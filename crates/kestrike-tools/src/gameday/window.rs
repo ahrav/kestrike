@@ -258,7 +258,10 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// the baseline window's, is strictly above the origin-load budget on its requests surely at or after the
 /// stop is a finding, which meets the guardrail; one above it only with the requests within a nonzero
 /// clock error of the stop, each counted in its own span or the first graded span, whichever is later, is
-/// an unknown. With no origin-load budget the rule reads `unobserved` and reads no row.
+/// an unknown. A request stamped inside the baseline window and within the clock error of the stop
+/// counts in the baseline only for the first comparison, so a
+/// span with no undecided request of its own can be an unknown.
+/// With no origin-load budget the rule reads `unobserved` and reads no row.
 ///
 /// # Panics
 ///
@@ -289,7 +292,9 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// stop on an interval's edge cuts no interval. A row within a nonzero clock error `error` of the stop
 /// counts apart, as undecided, in the first graded interval at the earliest; at a zero `error` a row at
 /// the stop is surely at or after it. An interval over the bound on its sure count is a finding, which meets the
-/// guardrail; one over it only with its undecided rows is an unknown.
+/// guardrail; otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
+/// rate computed from `base_n - blur`, even when `more` is zero. Each sentence states the baseline's
+/// whole count and, where some rows of the baseline window are undecided, their count.
 fn origin_rates(
     base: &Value,
     run: &Value,
@@ -307,16 +312,17 @@ fn origin_rates(
     let next = &cut + &one;
     let fold = since > &start + &cut.product(&step) && &start + &next.product(&step) < end;
     let first = if fold { next.clone() } else { cut.clone() };
-    let base_n = rows
-        .iter()
-        .filter(|row| inside(checked_field(row, "time"), base))
-        .count();
     let base_len = &time_at(base, "end") - &time_at(base, "start");
     let limit = number(bound);
+    let (mut base_n, mut blur) = (0_usize, 0_usize);
     let (mut counts, mut unsure) = (BTreeMap::new(), BTreeMap::new());
     for row in rows {
         let at = checked_field(row, "time");
         let side = stop.map_or(Some(true), |stop| later(at, stop, error));
+        if inside(at, base) {
+            base_n += 1;
+            blur += usize::from(side.is_none());
+        }
         let t = number(at);
         if side == Some(false) || (t < start && side.is_some()) {
             continue;
@@ -330,6 +336,11 @@ fn origin_rates(
         *into.entry(i).or_insert(0_usize) += 1;
     }
     let indices: BTreeSet<&Decimal> = counts.keys().chain(unsure.keys()).collect();
+    let of_them = if blur > 0 {
+        said!(", ", blur, " of them within the clock error of the stop")
+    } else {
+        Text::new()
+    };
     let (mut over, mut maybe) = (Vec::new(), Vec::new());
     for i in indices {
         let lo = if fold && *i == next {
@@ -360,22 +371,23 @@ fn origin_rates(
             base_n,
             " in ",
             shown(&base_len),
-            " s"
+            " s",
+            of_them
         );
-        // `k / (hi - lo) - base_n / base_len > limit`, with both sides multiplied by the two lengths,
+        // `k / (hi - lo) - base_k / base_len > limit`, with both sides multiplied by the two lengths,
         // which are positive here: the package check makes the baseline window nonempty, and `hi > lo`.
-        let exceeds = |k: usize| {
+        let exceeds = |k: usize, base_k: usize| {
             if hi > lo {
                 let span = &hi - &lo;
-                &whole(k).product(&base_len) - &whole(base_n).product(&span)
+                &whole(k).product(&base_len) - &whole(base_k).product(&span)
                     > limit.product(&span).product(&base_len)
             } else {
                 k > 0
             }
         };
-        if exceeds(n) {
+        if exceeds(n, base_n) {
             over.push(text);
-        } else if exceeds(n + more) {
+        } else if exceeds(n + more, base_n - blur) {
             maybe.push(text);
         }
     }
@@ -388,7 +400,8 @@ fn origin_rates(
         base_n,
         " requests in ",
         shown(&base_len),
-        " s"
+        " s",
+        of_them
     );
     found_or_held(over, held, true, maybe)
 }

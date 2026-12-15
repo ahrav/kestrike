@@ -18,7 +18,8 @@
 //!   unchanged, the reserved credits are one lower at once, and the read delivers the object's exact bytes.
 //! - `reads_refused_before_any_check_of_the_object_return_the_lease_whole`: a lease of another storage's
 //!   object (`ForeignLease`) and a read after `Volume::close` (`Closed`) each return the lease, with the
-//!   count and the reserved credits of the lease's own storage as they were.
+//!   count and the reserved credits of the lease's own storage as they were and the response buffer still
+//!   in its pool.
 //! - `a_first_submit_the_device_refuses_ends_the_lease`: the read is admitted and the device refuses its
 //!   first command for an invalid range: the refusal carries no lease, the count is one lower, the credit is
 //!   returned, the response buffer is back in its pool and no command is pending.
@@ -194,7 +195,13 @@ fn reads_refused_before_any_check_of_the_object_return_the_lease_whole() {
         let before = held(&storage, slot);
         let refused = dev.volume.read(own, u64::MAX).unwrap_err();
         let after = held(&storage, slot);
-        let closed_case = (refused.refusal, refused.lease.is_some(), before, after);
+        let closed_case = (
+            refused.refusal,
+            refused.lease.is_some(),
+            before,
+            after,
+            buffers.report(PoolKind::ReadResponse).free,
+        );
         (foreign_case, closed_case)
     };
     let ((refusal, returned, before, after, free), closed) = observed;
@@ -202,12 +209,16 @@ fn reads_refused_before_any_check_of_the_object_return_the_lease_whole() {
     assert!(returned, "a ForeignLease refusal returns the lease");
     assert_eq!(after, before, "neither storage's count or credits moved");
     assert_eq!(free, 1, "the response buffer stayed in its pool");
-    let (refusal, returned, before, after) = closed;
+    let (refusal, returned, before, after, free) = closed;
     assert_eq!(refusal, ReadRefusal::Closed);
     assert!(returned, "a Closed refusal returns the lease");
     assert_eq!(
         after, before,
         "the object's count and the reserved credits are unchanged"
+    );
+    assert_eq!(
+        free, 1,
+        "the response buffer stayed in its pool after the close"
     );
 }
 

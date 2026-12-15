@@ -174,7 +174,7 @@ fn every_corrupted_history_base_passes_unedited() {
 #[test]
 fn every_corrupted_history_control_fails_through_its_named_rule() {
     // Binding an expectation to the catalog requires a control entry that names this test.
-    // `scripts/verify-receipts.py admit` reads `controls` from `verification/obligations.json`
+    // `verify-receipts admit` reads `controls` from `verification/obligations.json`
     // and checks for each entry's `violation` text as a substring of the named test function's source.
     let expected = [
         (

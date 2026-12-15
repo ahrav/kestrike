@@ -1,6 +1,10 @@
 //! Pool carving, acquire and drop, and release gating, through the arena's public calls over the heap-backed platform.
 //! Expected offsets and ledgers come from the test's own arithmetic and model, never from the pools.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::HashMap;
 
 use super::super::ledger::EngineBudget;
@@ -55,8 +59,11 @@ fn arena() -> (BufferArena<TestPlatform>, Log) {
     .unwrap();
     let mut budget = EngineBudget::new(usize::MAX);
     let arena = BufferArena::initialize(&validated, platform, &mut budget).unwrap();
-    // A 16-byte record and a 4-byte free-stack entry per buffer, charged with the backing.
-    assert_eq!(budget.used(), TWO_MIB + 7 * 20);
+    // The budget includes the backing, `Pools`, two 8-byte reference counts, and 20 bytes per buffer (16-byte record plus 4-byte free-stack entry).
+    assert_eq!(
+        budget.used(),
+        TWO_MIB + size_of::<super::Pools>() + 16 + 7 * 20
+    );
     (arena, log)
 }
 

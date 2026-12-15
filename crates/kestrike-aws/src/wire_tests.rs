@@ -14,6 +14,7 @@ use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire, lost};
 use crate::config::MAX_DEADLINE;
 use crate::dial::{Dial, LOOKUPS, Lookup};
 use crate::loopback::{Answer, CAP, Resend, accept_one, refused, reply, reset, serve, silent};
+use kept_threads::detaches::detaches;
 
 fn send_with(
     wire: &impl Wire,
@@ -481,6 +482,10 @@ const UNTRUSTED_KEY: [u8; 48] = [
 fn untrusted_tls() -> (SocketAddr, thread::JoinHandle<Option<rustls::Error>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    #[allow(
+        deprecated,
+        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -530,6 +535,10 @@ fn trusting(address: SocketAddr) -> Vec<u8> {
     roots
         .add(CertificateDer::from(UNTRUSTED_CERTIFICATE.to_vec()))
         .unwrap();
+    #[allow(
+        deprecated,
+        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
+    )]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -647,6 +656,118 @@ fn a_lookup_that_fails_or_finds_no_address_reports_connect() {
             kind: io::ErrorKind::Other
         })
     );
+}
+
+/// The calling thread detaches no thread in three answered lookups and the
+/// wire's drop. A detach beside the helper's exit reads the helper's
+/// thread descriptor, which a helper that finds itself detached frees as
+/// it exits.
+#[test]
+fn answered_lookups_and_the_wires_drop_detach_no_thread() {
+    let wire = Https::resolving(failed_lookup);
+    let before = detaches();
+    for _ in 0..3 {
+        let (outcome, _) = send_to(&wire, "absent.invalid:80", Duration::from_secs(1));
+        assert_eq!(outcome.unwrap_err().kind, io::ErrorKind::HostUnreachable);
+    }
+    drop(wire);
+    assert_eq!(detaches() - before, 0);
+}
+
+fn slow_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    thread::sleep(Duration::from_millis(300));
+    Err(io::ErrorKind::NotFound.into())
+}
+
+/// The lookup outlives its 50 ms send, so the send and the wire's drop
+/// both end while the helper is still in the lookup. The calling thread
+/// detaches no thread in either.
+#[test]
+fn a_lookup_that_times_out_and_the_wires_drop_detach_no_thread() {
+    let wire = Https::resolving(slow_lookup);
+    let before = detaches();
+    let (outcome, _) = send_to(&wire, "slow.invalid:80", Duration::from_millis(50));
+    assert_eq!(outcome.unwrap_err().kind, io::ErrorKind::TimedOut);
+    drop(wire);
+    assert_eq!(detaches() - before, 0);
+}
+
+static COUNTED_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn counted_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    COUNTED_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    Err(io::ErrorKind::NotFound.into())
+}
+
+/// With no room for a thread's stack the lookup's helper cannot start: the
+/// send reports the operating system's `EAGAIN` as an unsent `WouldBlock`,
+/// and the resolver never runs. The refused lookup took no helper place:
+/// with room again, `LOOKUPS` lookups that outlive their sends all start.
+#[test]
+fn a_lookup_whose_helper_cannot_start_takes_no_helper_place() {
+    use kept_threads::starts::without_room_for_a_stack;
+    let name = "wire::tests::a_lookup_whose_helper_cannot_start_takes_no_helper_place";
+    if !kept_threads::child::enters(name, Duration::from_secs(60)) {
+        return;
+    }
+    let wire = Https::resolving(counted_lookup);
+    let send = || send_to(&wire, "counted.invalid:80", Duration::from_millis(50)).0;
+    let refused = without_room_for_a_stack(send);
+    assert_eq!(
+        refused,
+        Err(Lost {
+            at: LostAt::Connect,
+            kind: io::ErrorKind::WouldBlock
+        })
+    );
+    assert_eq!(COUNTED_LOOKUPS.load(Ordering::SeqCst), 0);
+    for _ in 0..LOOKUPS {
+        assert_eq!(send().unwrap_err().kind, io::ErrorKind::TimedOut);
+    }
+    assert_eq!(COUNTED_LOOKUPS.load(Ordering::SeqCst), LOOKUPS);
+}
+
+fn pinning_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    if target.starts_with("pinned") {
+        thread::sleep(Duration::from_secs(2));
+    }
+    Ok(vec![refused()])
+}
+
+/// Three lookups that do not return for two seconds pin three of the four
+/// helpers. The fourth helper still serves: each of twenty later sends
+/// gets its lookup's answer and reaches the connect, which is refused. A
+/// helper reads busy until its lookup has returned, a few instructions
+/// after the answer is out, so a send made within them is refused with
+/// `WouldBlock` and made again, for up to a second.
+#[test]
+fn a_lookup_with_all_but_one_helper_pinned_still_resolves() {
+    let wire = Https::resolving(pinning_lookup);
+    for _ in 0..LOOKUPS - 1 {
+        let (pinned, _) = send_to(&wire, "pinned.invalid:80", Duration::from_millis(20));
+        assert_eq!(pinned.unwrap_err().kind, io::ErrorKind::TimedOut);
+    }
+    for _ in 0..20 {
+        let until = Instant::now() + Duration::from_secs(1);
+        let served = loop {
+            let (served, _) = send_to(&wire, "served.invalid:80", Duration::from_secs(1));
+            let refused = served
+                .as_ref()
+                .is_err_and(|lost| lost.kind == io::ErrorKind::WouldBlock);
+            if !refused || Instant::now() >= until {
+                break served;
+            }
+            thread::yield_now();
+        };
+        assert_eq!(
+            served,
+            Err(Lost {
+                at: LostAt::Connect,
+                kind: io::ErrorKind::ConnectionRefused
+            })
+        );
+    }
 }
 
 /// `Expired` passes `Dial` each connect with no time left, the state ureq

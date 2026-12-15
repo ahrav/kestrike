@@ -1157,7 +1157,10 @@ fn a_listing_killed_at_its_wait_ends_with_its_descendants() {
         noted.display()
     );
     let frozen = frozen(&plan, &script);
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(300));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(300),
+    );
     assert!(listing.is_err());
     let descendant = std::fs::read_to_string(&noted).unwrap();
     let process = PathBuf::from("/proc").join(descendant.trim());
@@ -1178,7 +1181,10 @@ fn a_listing_whose_output_outlives_its_worker_fails_at_the_wait() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nsetsid sleep 5 &\nexit 0\n");
     let began = Instant::now();
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(300));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(300),
+    );
     assert!(began.elapsed() < Duration::from_secs(3));
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
@@ -1197,7 +1203,10 @@ fn a_listing_that_outlives_its_wait_fails_the_sweep() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
     let began = Instant::now();
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(200));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(200),
+    );
     assert!(began.elapsed() < Duration::from_secs(10));
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
@@ -1217,7 +1226,10 @@ fn a_listing_printed_inside_its_wait_is_parsed() {
     let script = format!("#!/bin/sh\nexec cat {}\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, LISTING).unwrap();
-    let listing = super::listed(Command::new(&frozen.program), READY_WAIT);
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     let parsed = Listing::parse(LISTING).unwrap();
     assert!(
         matches!(&listing, Ok(listing) if listing.keys.len() == parsed.keys.len()),
@@ -1238,7 +1250,10 @@ fn a_listing_whose_worker_fails_is_refused() {
     let script = format!("#!/bin/sh\ncat {}\nexit 3\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, LISTING).unwrap();
-    let listing = super::listed(Command::new(&frozen.program), READY_WAIT);
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("exit status: 3")),
         "{:?}",
@@ -1262,7 +1277,10 @@ fn a_rule_catalog_printed_inside_its_wait_is_parsed() {
     let script = format!("#!/bin/sh\nexec cat {}\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, CATALOG).unwrap();
-    let catalog = super::cataloged(Command::new(&frozen.program), READY_WAIT);
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     let texts: Vec<&str> = catalog
         .iter()
         .flatten()
@@ -1290,7 +1308,10 @@ fn a_rule_catalog_whose_worker_fails_is_refused() {
     let script = format!("#!/bin/sh\ncat {}\nexit 3\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, cut).unwrap();
-    let catalog = super::cataloged(Command::new(&frozen.program), READY_WAIT);
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     assert!(
         matches!(catalog.as_ref().err(), Some(Error::Held(reason)) if reason.contains("exit status: 3")),
         "{catalog:?}"
@@ -1307,12 +1328,40 @@ fn a_rule_catalog_that_outlives_its_wait_fails_the_sweep() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
     let began = Instant::now();
-    let catalog = super::cataloged(Command::new(&frozen.program), Duration::from_millis(200));
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(200),
+    );
     assert!(began.elapsed() < Duration::from_secs(10));
     assert!(
         matches!(catalog.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
         "{catalog:?}"
     );
+}
+
+fn noting(root: &Path) -> String {
+    let note = format!(": > \"{}/started.$$\"\necho 'sweep: ready'", root.display());
+    passing("").replacen("echo 'sweep: ready'", &note, 1)
+}
+
+fn noted_starts(root: &Path) -> usize {
+    let entries = std::fs::read_dir(root).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("started."))
+        .count()
+}
+
+/// The control launch checks that `noted_starts` detects a start of the
+/// archived worker.
+fn assert_a_start_is_noted(frozen: &Frozen<'_>) {
+    let before = noted_starts(&frozen.plan.root);
+    let control = archived(&frozen.program, &frozen.environment)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert_eq!(noted_starts(&frozen.plan.root), before + 1);
 }
 
 /// A sweep whose deadline has passed when it starts runs nothing: no
@@ -1325,24 +1374,13 @@ fn a_deadline_already_passed_starts_no_worker() {
     let host = Delegation::new("passed");
     let case = Case::new();
     let plan = plan(&case, 4);
-    let script = passing("").replacen(
-        "echo 'sweep: ready'",
-        ": > \"$0.$$\"\necho 'sweep: ready'",
-        1,
-    );
-    let frozen = frozen(&plan, &script);
+    let frozen = frozen(&plan, &noting(&plan.root));
     frozen
         .run(&host.root(), Some(Instant::now()), FLUSH)
         .unwrap();
     assert_eq!(totals(&frozen).next, 0);
-    let started = std::fs::read_dir(&plan.root)
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("worker.sh.")
-        })
-        .count();
-    assert_eq!(started, 0);
+    assert_eq!(noted_starts(&plan.root), 0);
+    assert_a_start_is_noted(&frozen);
 }
 
 /// A signal that arrived before the workers start, as during the
@@ -1356,24 +1394,13 @@ fn a_signal_pending_at_the_start_starts_no_worker() {
     let host = Delegation::new("pending");
     let case = Case::new();
     let plan = plan(&case, 4);
-    let script = passing("").replacen(
-        "echo 'sweep: ready'",
-        ": > \"$0.$$\"\necho 'sweep: ready'",
-        1,
-    );
-    let frozen = frozen(&plan, &script);
+    let frozen = frozen(&plan, &noting(&plan.root));
     crate::sys::block_interruptions().unwrap();
     crate::sys::interrupt(libc::SIGINT).unwrap();
     frozen.run(&host.root(), None, FLUSH).unwrap();
     assert_eq!(totals(&frozen).next, 0);
-    let started = std::fs::read_dir(&plan.root)
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("worker.sh.")
-        })
-        .count();
-    assert_eq!(started, 0);
+    assert_eq!(noted_starts(&plan.root), 0);
+    assert_a_start_is_noted(&frozen);
 }
 
 /// A sweep thread the host cannot start fails the sweep with that cause,
@@ -6328,4 +6355,230 @@ fn a_replay_differs_by_its_code_or_its_output() {
         compare(None, &counting, true),
         Some(("wall limit", None))
     ));
+}
+
+/// The name of the thread that calls [`Frozen::replay`] in the cases
+/// below. A thread without a name of its own carries the name of the
+/// thread that started it, so the thread that reads a replay's standard
+/// error carries this name too, and no thread of another test does.
+const REPLAYS: &str = "replays-a-run";
+
+/// The threads of this process that carry the name `name`.
+fn named(name: &str) -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .flatten()
+        .filter(|task| {
+            std::fs::read_to_string(task.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end() == name)
+        })
+        .count()
+}
+
+/// A worker script that starts a process which moves itself out of its pen
+/// into the cgroup `outside`, writes its process ID to `marker`, and then
+/// holds the worker's standard error open for `seconds`. The worker waits
+/// for the marker, prints the summary of a counting `upload` run and exits
+/// 0, so the pen holds no process and the pipe stays open.
+fn leaving(outside: &Path, marker: &Path, seconds: &str) -> String {
+    format!(
+        "#!/bin/sh\nsummary='{COUNTING}'\n\
+         sh -c 'echo $$ > {procs} && echo $$ > {marker}; exec sleep {seconds}' \
+         </dev/null >/dev/null &\n\
+         until [ -s {marker} ]; do sleep 0.01; done\n\
+         printf '%s' \"$summary\"\nexit 0\n",
+        procs = outside.join("cgroup.procs").display(),
+        marker = marker.display(),
+    )
+}
+
+/// Replays run 0 of `upload` of `frozen` on a thread named [`REPLAYS`], in
+/// a pen of `host`. Returns what the replay returned, an error as its
+/// debug text, how many threads carried the name when it returned, and
+/// whether it took more than ten seconds. A replay that takes that long
+/// has the process `marker` names ended under it, which closes the pipe
+/// that process held.
+fn replayed(
+    host: &Delegation,
+    frozen: &Frozen<'_>,
+    marker: &Path,
+) -> (Result<(), String>, usize, bool) {
+    let limits = Limits {
+        memory: frozen.plan.memory,
+        processes: frozen.plan.processes,
+    };
+    let pen = Arc::new(Pen::create(&host.root(), 0, limits).unwrap());
+    let profile = word("upload");
+    let seed = frozen.seed(&profile, 0).unwrap();
+    let end = || {
+        let holder = std::fs::read_to_string(marker).unwrap_or_default();
+        if holder.trim().parse::<u32>().is_ok() {
+            let _ = Command::new("kill").args(["-KILL", holder.trim()]).status();
+        }
+    };
+    let (ended, threads, waited) = std::thread::scope(|scope| {
+        let (done, returned) = std::sync::mpsc::channel();
+        let (pen, profile) = (&pen, &profile);
+        let replaying = std::thread::Builder::new()
+            .name(REPLAYS.into())
+            .spawn_scoped(scope, move || {
+                let ended = frozen.replay(0, pen, profile, 0, seed, &Block::default());
+                let ended = ended.map_err(|error| format!("{error:?}"));
+                let _ = done.send((ended, named(REPLAYS)));
+            })
+            .unwrap();
+        let first = returned.recv_timeout(Duration::from_secs(10));
+        let waited = first.is_err();
+        end();
+        let (ended, threads) = first.or_else(|_| returned.recv()).unwrap();
+        replaying.join().unwrap();
+        (ended, threads, waited)
+    });
+    // The reader of a replay that did not wait for it ends once the holder
+    // has, and no thread of this case outlives the case.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while named(REPLAYS) != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Arc::into_inner(pen).unwrap().remove().unwrap();
+    (ended, threads, waited)
+}
+
+/// The thread that reads a replay's standard error ends when the last
+/// writer closes the pipe. The worker here leaves a process outside the
+/// pen that holds the pipe for 0.3 s past the worker's exit, so that
+/// thread ends 0.3 s after the pen is empty. The replay returns once it
+/// has: the thread's handle would otherwise drop unjoined behind the
+/// pen's emptying, and detach a thread that may be exiting.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
+    let _processes = processes();
+    let host = Delegation::new("replay-reader");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &leaving(&outside, &marker, "0.3"));
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(
+        ended.is_ok() && !waited,
+        "premise: the replay ends, within ten seconds: {ended:?}"
+    );
+    assert!(
+        marker.exists(),
+        "premise: a process of the worker left the pen with the standard error open"
+    );
+    assert_eq!(
+        threads, 1,
+        "the replay returned before the thread that read its standard error had ended"
+    );
+}
+
+/// A process that left the pen can hold the standard error open for as
+/// long as it lives, and the pen's kill does not reach it. The replay
+/// waits for the thread that reads the pipe no longer than its bound: it
+/// returns while the holder, which sleeps a minute here, still runs, and
+/// leaves that thread in its read.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_returns_at_its_bound_while_a_process_outside_the_pen_holds_the_standard_error() {
+    let _processes = processes();
+    let host = Delegation::new("replay-holder");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &leaving(&outside, &marker, "60"));
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(ended.is_ok(), "premise: the replay ends: {ended:?}");
+    assert!(
+        marker.exists(),
+        "premise: a process of the worker left the pen with the standard error open"
+    );
+    assert!(
+        !waited,
+        "the replay waited for a reader whose pipe a process outside the pen holds"
+    );
+    assert_eq!(
+        threads, 2,
+        "the replay returned with the thread that reads the held pipe still in its read"
+    );
+}
+
+/// A worker that exits with the gate's code is judged by the first line
+/// of its standard error, so its replay reads that line however long the
+/// pipe stays open. The gate here fails with its line and its code and
+/// leaves a process outside the pen that holds the pipe for two seconds,
+/// twice the bound of a replay that is not judged by the line. The replay
+/// holds the sweep with the gate's line, and has joined the thread that
+/// read it.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bound() {
+    let _processes = processes();
+    let host = Delegation::new("replay-gate-holder");
+    let case = Case::new();
+    let marker = case.root.join("left-the-pen");
+    let outside = host.root.parent().unwrap().join("controller");
+    let plan = plan(&case, 1);
+    let frozen = frozen(&plan, &passing(":"));
+    let gate = format!(
+        "#!/bin/sh\n[ \"$(head -c 1)\" = G ] || exit 125\n\
+         sh -c 'echo $$ > {procs} && echo $$ > {marker}; exec sleep 2' \
+         </dev/null >/dev/null &\n\
+         until [ -s {marker} ]; do sleep 0.01; done\n\
+         echo '{line}No such file or directory (os error 2)' >&2\nexit 125\n",
+        procs = outside.join("cgroup.procs").display(),
+        marker = marker.display(),
+        line = crate::exit::GATE_LINE,
+    );
+    std::fs::write(&frozen.gate, gate).unwrap();
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    assert!(
+        marker.exists() && !waited,
+        "premise: a process of the gate left the pen with the standard error open, for two seconds"
+    );
+    assert!(
+        matches!(&ended, Err(held) if held.contains("os error 2")),
+        "the replay of a gate that failed did not hold the sweep with the gate's line: {ended:?}"
+    );
+    assert_eq!(
+        threads, 1,
+        "the replay returned before the thread that read its standard error had ended"
+    );
+}
+
+/// A reader still in its read when the wait ends is kept: `error_line`
+/// returns an empty line after `ERRORS_WAIT`, and the late readers hold
+/// the handle of the reader, which still runs. Once that reader has ended,
+/// the next reader kept late joins it, and is joined itself, since it has
+/// finished too.
+#[test]
+fn a_reader_past_the_wait_is_kept_and_a_later_keep_joins_it() {
+    let late = |thread: std::thread::ThreadId| LATE_READERS.holds(thread);
+    let finished = |thread: std::thread::ThreadId| !LATE_READERS.holds_unfinished(thread);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let _ = held.recv_timeout(Duration::from_secs(30));
+        String::from("late")
+    });
+    let running = reader.thread().id();
+    let start = Instant::now();
+    assert_eq!(error_line(reader), "");
+    assert!(start.elapsed() >= ERRORS_WAIT);
+    assert!(late(running));
+    drop(release);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !finished(running) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ended = std::thread::spawn(String::new);
+    while !ended.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let done = ended.thread().id();
+    keep_late(ended);
+    assert!(!late(running));
+    assert!(!late(done));
 }

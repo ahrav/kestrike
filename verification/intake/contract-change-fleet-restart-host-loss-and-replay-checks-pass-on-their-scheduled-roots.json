@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",
+  "kind": "contract-change",
+  "changed": "Two obligation records are added, fleet-scenarios-end-in-their-required-outcomes (job long-run) and fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots (job search-nightly), and the invariant of fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure is narrowed: the host loss in several roles reads root 1 where it read two roots, and the host-loss run's equal replay and its run of one arrival fewer leave the invariant for the record's LIMITS, which name the search-nightly record that runs them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots",
+    "reason": "The search-nightly record's invariant states the assertions that moved from the narrowed record to the scheduled tier: the host loss on root 2, and on root 3 a second run equal to the first, a replay equal in report and digest, and a run of one request that keeps the first arrival's draws, the boot order, each episode's firing round, every takeover and every record history of the full run. The workspace tests of the narrowed record run the host loss on root 1 and the refusal of its tape under more objects. The record fleet-scenarios-end-in-their-required-outcomes states the other new contract: every catalog entry ends in its required outcome on roots 1 to 16 and replays to an equal report."
+  }
+}

@@ -20,7 +20,8 @@ use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
 use crate::fis_support::stand_in::{StandIn, gone};
 use crate::fis_support::window::{
-    PATH, ignores, nocldwait, passed, role, window, window_with_input,
+    PATH, child_ended, children, ignores, nocldwait, passed, role, watch_children, window,
+    window_with_input,
 };
 use crate::fis_support::{delivered, operator, value};
 
@@ -28,14 +29,20 @@ struct Real {
     aws: Aws,
     clocks: System,
     calls: usize,
+    starts: usize,
 }
 
 impl Real {
     fn over(stand_in: &StandIn) -> Self {
+        Self::of(&stand_in.aws())
+    }
+
+    fn of(aws: &Text) -> Self {
         Self {
-            aws: Aws::new(&stand_in.aws()).expect("the command splits"),
+            aws: Aws::new(aws).expect("the command splits"),
             clocks: System,
             calls: 0,
+            starts: 0,
         }
     }
 }
@@ -52,6 +59,11 @@ impl Seam for Real {
     ) -> Result<Option<Value>, Interrupted> {
         self.calls += 1;
         self.aws.call(record, words, limit)
+    }
+
+    fn starts(&mut self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Interrupted> {
+        self.starts += 1;
+        self.aws.starts(record, words)
     }
 
     fn clocks(&mut self) -> &mut System {
@@ -364,6 +376,120 @@ fn a_limit_kills_the_child_and_a_limit_of_zero_starts_none() {
         begun.elapsed() < Duration::from_secs(8),
         "a limit of zero ends the call at once, where the stand-in sleeps 30 s"
     );
+}
+
+/// Whether this process has a child that no wait has reaped, running or ended.
+fn has_child() -> bool {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone, and
+    // `WNOWAIT` leaves every child waitable for its own waiter.
+    let found = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        libc::waitid(libc::P_ALL, 0, &mut info, options)
+    };
+    if found == 0 {
+        return true;
+    }
+    let error = io::Error::last_os_error();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+    false
+}
+
+/// Under calls of 3,000,000 s, past the range of a call's timeout, the real seam starts the child
+/// first. A stand-in that starts is killed and reaped, and the call then returns the limit's
+/// overflow; a command that names no program reads as no reply. The window resets SIGCHLD to its
+/// default action at its start and installs a handler that records each child's end, so the case
+/// reads that the start's child ended by SIGKILL. Its control arms are a child the window itself
+/// kills and a child that exits on its own.
+#[test]
+fn a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow() {
+    let name = "fis_controller::aws::a_limit_past_the_call_s_range_starts_the_child_and_reaps_it_ahead_of_the_overflow";
+    if role().is_none() {
+        passed(
+            "range",
+            &window(name, "range", &["--default-signal=CHLD"], &[]),
+        );
+        return;
+    }
+    watch_children();
+    let killed = (libc::CLD_KILLED, libc::SIGKILL);
+    assert!(!has_child(), "the window starts with no child");
+    let seen = children();
+    let mut held = std::process::Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the held child starts");
+    assert!(has_child(), "the look sees a child that is held unreaped");
+    held.kill().expect("the held child is killed");
+    assert!(has_child(), "a killed child stands until it is reaped");
+    held.wait().expect("the held child is reaped");
+    assert!(!has_child());
+    assert_eq!(child_ended(seen), killed, "a child the window killed");
+    let seen = children();
+    let exited = std::process::Command::new("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("the child runs");
+    assert!(exited.success());
+    assert_eq!(
+        child_ended(seen),
+        (libc::CLD_EXITED, 0),
+        "a child that exits on its own"
+    );
+
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let wide = Deadlines::new(0.05, 3_000_000.0).expect("the seconds are admitted");
+    let hang = call_words(&["ec2", "hang"]);
+    let stand_in = StandIn::new("aws-range");
+    let mut real = Real::over(&stand_in);
+    let seen = children();
+    let reply = fis_controller::call(&mut real, &wide, &mut record, &hang, None);
+    assert_eq!(
+        reply,
+        Err(Failure::Overflow(Text::from(
+            "a call of 3000000 s passes the range of the call's timeout"
+        )))
+    );
+    assert!(!has_child(), "the call returns with its child reaped");
+    assert_eq!(
+        child_ended(seen),
+        killed,
+        "the start's child ended by SIGKILL, where the stand-in sleeps 30 s and exits 0"
+    );
+    assert_eq!((real.starts, real.calls), (1, 0));
+
+    let narrow = Deadlines::new(0.05, 30.0).expect("the seconds are admitted");
+    let describe = call_words(&["ec2", "describe-volumes"]);
+    let seen = children();
+    let reply = fis_controller::call(&mut real, &narrow, &mut record, &describe, None);
+    assert_eq!(reply, Ok(Some(ok())), "a limit within the range is a call");
+    assert_eq!((real.starts, real.calls), (1, 1));
+    assert_eq!(
+        child_ended(seen),
+        (libc::CLD_EXITED, 0),
+        "a call's child that replied"
+    );
+
+    let mut absent = Real::of(&stand_in.absent());
+    let reply = fis_controller::call(&mut absent, &wide, &mut record, &hang, None);
+    assert_eq!(reply, Ok(None), "a start that fails is no reply");
+    assert_eq!((absent.starts, absent.calls), (1, 0));
+    assert!(!has_child());
+
+    store.deliver(Signal::Terminate);
+    record.arm();
+    let mut real = Real::over(&StandIn::new("aws-range-signal"));
+    let reply = fis_controller::call(&mut real, &wide, &mut record, &hang, None);
+    assert_eq!(
+        reply,
+        Err(Failure::Interrupted(Interrupted(Signal::Terminate))),
+        "a stored signal ends the call before the start"
+    );
+    assert_eq!((real.starts, real.calls), (0, 0));
 }
 
 #[test]
@@ -686,4 +812,85 @@ fn the_stand_in_and_the_mappings_sentence_hold_under_a_temporary_directory_of_an
         &window(name, "apostrophe", &[], &[("TMPDIR", tmpdir)]),
     );
     std::fs::remove_dir(&apostrophe).expect("the directory is empty");
+}
+
+#[ignore = "a process case of the FIS controller: it starts the controller and its stand-ins as processes under time limits a loaded gate runner can exceed, so the job fis-controller runs it on the schedule and on dispatch, with --ignored"]
+#[test]
+fn a_start_makes_one_cli_attempt_whatever_the_parent_allows() {
+    use crate::fis_support::process::{Fixture, Run, volume};
+    use crate::fis_support::role_aws::{object, string};
+
+    let mut fixture = Fixture::new("one-attempt");
+    fixture.plan(
+        Some(object(vec![
+            ("volumes", Value::Array(vec![volume(&[])])),
+            ("start_lost", Value::Integer(1u64.into())),
+            ("delete_lost", Value::Bool(true)),
+        ])),
+        Some(object(vec![
+            (
+                "observe",
+                Value::Array(vec![string("timeout"), string("stop")]),
+            ),
+            ("seconds", Value::Float(1.0)),
+        ])),
+    );
+    let manifest = fixture.manifest(&[("duration_seconds", Value::Integer(10u64.into()))]);
+    let ran = fixture.run_episode(Run {
+        profile: Some("fis-family-stop"),
+        manifest: Some(manifest),
+        environ: vec![("AWS_MAX_ATTEMPTS", Some(OsString::from("5")))],
+        ..Run::default()
+    });
+    assert_eq!(
+        (ran.code, ran.text("verdict")),
+        (Some(0), "HELD".to_owned()),
+        "{}",
+        ran.out()
+    );
+    let attempts: Vec<(String, String)> = fixture
+        .logged("attempts.log")
+        .iter()
+        .map(|line| {
+            let (verb, value) = line.split_once('=').expect("a verb and its attempts");
+            (verb.to_owned(), value.to_owned())
+        })
+        .collect();
+    let starts: Vec<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb == "start-experiment")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(
+        starts,
+        ["1", "1"],
+        "the lost start is sent again at one attempt"
+    );
+    let others: std::collections::BTreeSet<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb != "start-experiment")
+        .map(|(verb, _)| verb.as_str())
+        .collect();
+    for verb in [
+        "describe-volumes",
+        "create-experiment-template",
+        "get-experiment",
+        "stop-experiment",
+        "delete-experiment-template",
+        "list-experiment-templates",
+        "list-experiments",
+        "describe-volume-status",
+    ] {
+        assert!(others.contains(verb), "{verb} is called: {attempts:?}");
+    }
+    let values: std::collections::BTreeSet<&str> = attempts
+        .iter()
+        .filter(|(verb, _)| verb != "start-experiment")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(
+        values,
+        ["5"].into(),
+        "every other verb keeps the parent's value"
+    );
 }

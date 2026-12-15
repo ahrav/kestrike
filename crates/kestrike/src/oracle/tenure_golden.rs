@@ -28,6 +28,8 @@ pub(super) const C2: ClientId = ClientId(2);
 const C1_RESTARTED: ClientId = ClientId(3);
 pub(super) const CUT: CutId = CutId(1);
 const OTHER_CUT: CutId = CutId(2);
+/// A cut no golden activates and no capture names.
+const THIRD_CUT: CutId = CutId(3);
 
 const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
 
@@ -1612,6 +1614,8 @@ pub(super) fn tenure_goldens() -> Vec<History> {
     histories.extend(Pending::ALL.map(targeted_publication));
     histories.extend(LowerAnswer::ALL.map(lower_answer_accepted));
     histories.extend(Retained::ALL.map(retained));
+    histories.extend(CutRecord::ALL.map(recovered_from_a_cut_of_no_entry));
+    histories.extend([false, true].map(cold_start_after_a_cut_record));
     for removal in Removal::ALL {
         histories.push(removed_then_recaptured(removal, false));
         histories.push(removed_then_recaptured(removal, true));
@@ -1904,10 +1908,16 @@ pub(super) enum Retained {
     /// The whole volume is damaged, then T1 activates from a cut no capture
     /// recorded and restores C from it.
     UnrecordedCutRestored,
+    /// The history records the existence of the cut beside its captures; T1
+    /// restores nothing and every lookup misses.
+    RecordedCutLost,
+    /// The history records the existence of a second cut, which captured no
+    /// entry; T1 activates from it and restores C from it.
+    RecordedCutRestored,
 }
 
 impl Retained {
-    pub(super) const ALL: [Self; 71] = [
+    pub(super) const ALL: [Self; 73] = [
         Self::Restored,
         Self::Lost,
         Self::EvictedBefore,
@@ -1979,6 +1989,8 @@ impl Retained {
         Self::ColdStartDamagedAfterServing,
         Self::UnrecordedCut,
         Self::UnrecordedCutRestored,
+        Self::RecordedCutLost,
+        Self::RecordedCutRestored,
     ];
 }
 
@@ -2135,6 +2147,9 @@ pub(super) fn retained(retained: Retained) -> History {
         s.hold_slot(3, (K, A));
     }
     s.publish(J, C, BODY);
+    if retained == Retained::RecordedCutLost {
+        s.cut_recorded(RECOVERED, CUT);
+    }
     if matches!(
         retained,
         Retained::CaptureRefused | Retained::AllCapturesRefused
@@ -2209,6 +2224,7 @@ pub(super) fn retained(retained: Retained) -> History {
             }
         }
         Retained::UnrecordedCutRestored => s.damaged(RECOVERED, None),
+        Retained::RecordedCutRestored => s.cut_recorded(RECOVERED, OTHER_CUT),
         Retained::SupersededBefore => {
             s.publish_replacing(K, B, BODY);
         }
@@ -2286,7 +2302,9 @@ pub(super) fn retained(retained: Retained) -> History {
         Retained::ColdStart
         | Retained::ColdStartAfterWholeLoss
         | Retained::ColdStartDamagedAfterServing => None,
-        Retained::UnrecordedCut | Retained::UnrecordedCutRestored => Some(OTHER_CUT),
+        Retained::UnrecordedCut
+        | Retained::UnrecordedCutRestored
+        | Retained::RecordedCutRestored => Some(OTHER_CUT),
         _ => Some(CUT),
     };
     s.activate(RECOVERED, Some(T1), cut);
@@ -2309,7 +2327,7 @@ pub(super) fn retained(retained: Retained) -> History {
             s.restore(J, C, CUT);
             s.restore(J, B, CUT);
         }
-        Retained::UnrecordedCutRestored => {
+        Retained::UnrecordedCutRestored | Retained::RecordedCutRestored => {
             s.restore(J, C, OTHER_CUT);
         }
         Retained::EvictedBefore
@@ -2491,7 +2509,8 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::ColdStart
         | Retained::ColdStartDamagedAfterServing
         | Retained::UnrecordedCut
-        | Retained::AllCapturesRefused => {}
+        | Retained::AllCapturesRefused
+        | Retained::RecordedCutLost => {}
     }
     s.lookup(K, MISSING, None);
     s.lookup(J, MISSING, None);
@@ -2500,6 +2519,93 @@ pub(super) fn retained(retained: Retained) -> History {
         Retained::ColdStartDamagedAfterServing => s.damaged(RECOVERED, None),
         _ => {}
     }
+    s.finish()
+}
+
+/// How a history records `OTHER_CUT`, a cut that holds no entry of K or J,
+/// before a tenure activates from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CutRecord {
+    /// A cut record of `OTHER_CUT` before the activation.
+    Recorded,
+    /// No row names `OTHER_CUT` before the activation.
+    Unrecorded,
+    /// A cut record of `THIRD_CUT` before the activation.
+    OfAnotherCut,
+    /// A cut record of `OTHER_CUT` after the activation.
+    AfterActivation,
+    /// A cut record of `OTHER_CUT`, before the activation, whose outcome
+    /// carries no information.
+    Refused,
+    /// T1 activates from `OTHER_CUT` before any capture, and no cut record
+    /// names it.
+    EarlierActivation,
+}
+
+impl CutRecord {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Recorded,
+        Self::Unrecorded,
+        Self::OfAnotherCut,
+        Self::AfterActivation,
+        Self::Refused,
+        Self::EarlierActivation,
+    ];
+}
+
+/// A and C captured in `CUT`, then an acknowledged invalidation of each
+/// key, then a tenure activated from `OTHER_CUT`, which holds no entry: the
+/// tenure restores nothing and misses both keys. `record` says how the
+/// history records `OTHER_CUT`. The activated tenure is T1, or T2 under
+/// [`CutRecord::EarlierActivation`], where T1 activates from `OTHER_CUT`
+/// before A and C are published.
+pub(super) fn recovered_from_a_cut_of_no_entry(record: CutRecord) -> History {
+    let mut s = Script::new();
+    let recovering = if record == CutRecord::EarlierActivation {
+        s.activate(RECOVERED, Some(T1), Some(OTHER_CUT));
+        T2
+    } else {
+        T1
+    };
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (J, C), CUT, (0, 2));
+    s.invalidate(K, ACK);
+    s.invalidate(J, ACK);
+    match record {
+        CutRecord::Recorded => s.cut_recorded(RECOVERED, OTHER_CUT),
+        CutRecord::OfAnotherCut => s.cut_recorded(RECOVERED, THIRD_CUT),
+        CutRecord::Refused => {
+            s.without_information_next();
+            s.cut_recorded(RECOVERED, OTHER_CUT);
+        }
+        CutRecord::Unrecorded | CutRecord::AfterActivation | CutRecord::EarlierActivation => {}
+    }
+    s.activate(RECOVERED, Some(recovering), Some(OTHER_CUT));
+    if record == CutRecord::AfterActivation {
+        s.cut_recorded(RECOVERED, OTHER_CUT);
+    }
+    s.lookup(K, MISSING, None);
+    s.lookup(J, MISSING, None);
+    s.finish()
+}
+
+/// A and C published, and captured in `CUT` when `captured`; the history
+/// then records the existence of `OTHER_CUT`, which holds no entry, and T1
+/// activates with no cut and misses both keys.
+pub(super) fn cold_start_after_a_cut_record(captured: bool) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    if captured {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (J, C), CUT, (0, 2));
+    }
+    s.cut_recorded(RECOVERED, OTHER_CUT);
+    s.activate(RECOVERED, Some(T1), None);
+    s.lookup(K, MISSING, None);
+    s.lookup(J, MISSING, None);
     s.finish()
 }
 

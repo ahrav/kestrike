@@ -55,7 +55,7 @@ fn warmed(fixture: &mut Fixture, listed: &[VolumeEntry]) -> Survey {
         survey(fixture, START + tick * 10 * S, listed);
     }
     let surveyed = survey(fixture, START + 120 * S, listed);
-    assert!(!surveyed.plan.holds.warm_up);
+    assert!(!surveyed.plan().holds.warm_up);
     surveyed
 }
 
@@ -66,7 +66,7 @@ fn reserves(survey: &Survey) -> Vec<u32> {
         } if held == host(1) => Some(shard.get()),
         _ => None,
     };
-    survey.plan.steps.iter().filter_map(reserve).collect()
+    survey.plan().steps.iter().filter_map(reserve).collect()
 }
 
 fn actuated(fixture: &mut Fixture, survey: &Survey) -> Vec<(u32, Verdict)> {
@@ -89,14 +89,14 @@ fn commit(fixture: &Fixture, key: Key, value: Vec<u8>) {
     assert!(matches!(store.write(&key, &write), Written::Committed(_)));
 }
 
-fn written_by_another(fixture: &Fixture, entry: Entry) {
-    let census = crate::failover::standbys::tests::listing(ZONE, shard(1), entry);
+fn written_by_another(fixture: &Fixture, number: u32, entry: Entry) {
+    let census = crate::failover::standbys::tests::listing(ZONE, shard(number), entry);
     let value = crate::failover::records::Record::encode(&census);
     commit(fixture, Key::Standbys(ZONE), value);
 }
 
-fn entry_of(fixture: &Fixture, raised: u64) -> Entry {
-    let record: ShardRecord = stored(&fixture.store, Key::Shard(shard(1)));
+fn entry_of(fixture: &Fixture, number: u32, raised: u64) -> Entry {
+    let record: ShardRecord = stored(&fixture.store, Key::Shard(shard(number)));
     let mut target = Target::of(&record);
     target.generation = ShardGeneration::new(target.generation.get() + raised).unwrap();
     Entry {
@@ -118,7 +118,7 @@ fn two_reservations_on_one_tick_credit_a_standby_entry_only_on_the_active_volume
         assert_eq!(reserves(&survey), expected, "{case}");
         if expected.len() == 1 {
             let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
-            assert_eq!(state_of(&survey.plan, 2), refused, "{case}");
+            assert_eq!(state_of(survey.plan(), 2), refused, "{case}");
         }
         let verdicts = actuated(&mut fixture, &survey);
         let advanced: Vec<_> = expected.iter().map(|&n| (n, Verdict::Advance)).collect();
@@ -141,8 +141,8 @@ fn a_census_reread_after_another_reconciler_acted_credits_only_the_surveyed_acti
         designate_attached(&fixture, 1, host(1));
         let survey = warmed(&mut fixture, &[standby(1, listed)]);
         assert_eq!(reserves(&survey), [2], "{case}");
-        let entry = entry_of(&fixture, raised);
-        written_by_another(&fixture, entry);
+        let entry = entry_of(&fixture, 1, raised);
+        written_by_another(&fixture, 1, entry);
         let verdicts = actuated(&mut fixture, &survey);
         let expected = if admitted {
             Verdict::Advance
@@ -167,7 +167,7 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_on_one_tick() {
         let case = format!("{listed:?} unread {unread}");
         let mut fixture = fixture();
         designate_attached(&fixture, 1, host(1));
-        written_by_another(&fixture, entry_of(&fixture, 0));
+        written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
         let listed = [standby(1, listed)];
         for tick in 0..12 {
             survey(&mut fixture, START + tick * 10 * S, &listed);
@@ -176,17 +176,34 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_on_one_tick() {
             commit(&fixture, Key::Shard(shard(1)), vec![0xff; 8]);
         }
         let survey = survey(&mut fixture, START + 120 * S, &listed);
-        assert!(!survey.plan.holds.warm_up, "{case}");
-        let view = survey.observation.zone.as_ref().unwrap();
+        assert!(!survey.plan().holds.warm_up, "{case}");
+        let view = survey.observation().zone.as_ref().unwrap();
         assert_eq!(view.shards[0].records.is_err(), unread, "{case}");
         let expected: Vec<u32> = if admitted { vec![2] } else { Vec::new() };
         assert_eq!(reserves(&survey), expected, "{case}");
         if !admitted {
             let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
-            assert_eq!(state_of(&survey.plan, 2), refused, "{case}");
+            assert_eq!(state_of(survey.plan(), 2), refused, "{case}");
         }
         let verdicts = actuated(&mut fixture, &survey);
         let advanced: Vec<_> = expected.iter().map(|&n| (n, Verdict::Advance)).collect();
         assert_eq!(verdicts, advanced, "{case}");
     }
+}
+
+/// Host 1 holds the census entry of shard 2, which its report lists in the standby role on shard 2's active volume,
+/// and has one attachment slot free, which the plan reserves for shard 1. The survey then holds its shards in
+/// descending order, an order `ZoneLoop::observe` never builds, and the Reserve step still credits the entry.
+#[test]
+fn the_planner_and_reserve_credit_the_same_standby_entries_under_any_shard_order() {
+    let mut fixture = fixture();
+    designate_attached(&fixture, 2, host(1));
+    written_by_another(&fixture, 2, entry_of(&fixture, 2, 0));
+    let mut survey = warmed(&mut fixture, &[standby(2, volume(2))]);
+    assert_eq!(reserves(&survey), [1]);
+    let view = survey.edit().observation.zone.as_mut().unwrap();
+    view.shards.reverse();
+    let descending: Vec<u32> = view.shards.iter().map(|held| held.shard.get()).collect();
+    assert_eq!(descending, [2, 1]);
+    assert_eq!(actuated(&mut fixture, &survey), [(1, Verdict::Advance)]);
 }

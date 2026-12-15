@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests",
+  "kind": "contract-change",
+  "changed": "Three new obligation records, deploy-gate-admission-grading-and-halts, deploy-gate-room-keeps-caps-and-pairs-verified and zone-loop-deploy-phase-requests, and the invariants of reconciler-status-codec-bounded-labelled-and-authenticated, whose sealed status part carries the deploy gate's state, reason and ended-owner count, and of alarm-catalog-controls-and-reference-evaluator, whose catalog gains this ticket's rows and whose row hold-recorded-holder narrows: it pages a refused recorded-holder check of the restart's lineage arm alone, on the device route with the device hold's runbook, and a plain restart's recorded-holder refusal raises no page, and shard-blocked tickets it on a run of three statuses that show its shard blocked, whatever the store flag reads, because that hold ends by the fresh-host attach or a designated standby's takeover with no operator step.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests",
+    "reason": "Its invariant states the new contract of the zone loop's deploy phase: each admitted action yields one request to the owner's host, sealed under that host's request key and bound to the record's (shard, g, E), whose first copy leaves on a tick after the one that returned the admission; a delivery that times out keeps the action and its slot; an unreleased transfer withholds its shard's reservation, designation and release and charges the plan's admission budgets nothing; the progress bound runs from the admission; and the zone status carries the gate's state and reason. deploy-gate-admission-grading-and-halts states the gate's admission, grading, hold and halt rules the phase ticks, and deploy-gate-room-keeps-caps-and-pairs-verified the proved caps and owner-standby exclusion of an admission."
+  }
+}

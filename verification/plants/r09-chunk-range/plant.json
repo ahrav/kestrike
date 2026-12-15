@@ -2,7 +2,6 @@
   "id": "r09-chunk-range",
   "row": 9,
   "fix": {
-    "pull_request": 1586,
     "commit": "edddbf4445196536f3c28ecb4d5ac6a6b745a809"
   },
   "files": [
@@ -10,6 +9,7 @@
   ],
   "restores": "`ValidatedChunk::crc` asserts only that the range ends inside the chunk, so it accepts a wrapping or backward range.",
   "proof": "storage::sequence_read_tests::a_chunk_s_checksum_of_a_wrapping_or_backward_range_panics",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

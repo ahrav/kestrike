@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-qualified-row-lines-held-by-the-selector-library",
+  "kind": "contract-change",
+  "changed": "The invariant of qualified-row-lines-match-inside-the-rows-own-tests in verification/obligations.json names the selector library's test_outputs where it named select-tests.py's, and its transition names the tool select-tests where it named scripts/select-tests.py; its no_control and reference name the library's cases in crates/kestrike-tools/src/selector/rows_tests.rs in place of the deleted self-test.",
+  "property_action": {
+    "action": "none",
+    "reason": "The rule stands as it was: the tool's library judges the rows' lines with the same test_outputs and judge_rows, and the replay of the self-test's command starts against the script and the tool gave equal results for every qualified run."
+  }
+}

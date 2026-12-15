@@ -1,11 +1,16 @@
 //! The store client: exact-version writes on read values, adoption only from acknowledged commits, and the durable
 //! watermark every result is checked against.
 //!
-//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::take_over`],
-//!   [`Client::transfer`], [`Client::designate`] and [`Client::retire`] submit [`Write::Exact`] expecting the version
-//!   their [`Read`] holds, with the whole next value; the flip, the bump, the takeover, the transfer, the designation
-//!   and the retirement compute it from the read value. A successor that breaks [`Record::succeeds`] returns [`StoreError::Successor`] before the client
-//!   issues a request.
+//! - EXACT-VERSION: [`Client::replace`], [`Client::flip`], [`Client::bump`], [`Client::bump_bound`],
+//!   [`Client::take_over`], [`Client::transfer`], [`Client::designate`], [`Client::supersede`] and [`Client::retire`]
+//!   submit
+//!   [`Write::Exact`] expecting the version
+//!   their [`Read`] holds, with the whole next value; the flip, the bump, [`Client::bump_bound`], the takeover, the
+//!   transfer, the designation, the supersession and the retirement compute it from the read value. [`Client::replace`]
+//!   returns [`StoreError::Successor`] for a successor that breaks [`Record::succeeds`], before the client
+//!   issues a request. [`Client::supersede`] writes the record [`superseded`] computes from `read.value`, `volume`
+//!   and `host`. If [`superseded`] returns an error, the client returns [`StoreError::Flip`] before issuing a
+//!   request.
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],
 //!   only from its own acknowledged successful write. Only [`Bumped`] activates a session.
 //! - WATERMARK: a [`Regression`] withdraws the client, and so does a failed record of the raised watermark or a
@@ -24,24 +29,33 @@
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
+//! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
+//!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
+//!   memo changes in `read_volume` alone.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 
+use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bumped, designated, flipped, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
+    label_pending, superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
+    TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::FormatId;
+
+mod volume_memo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
@@ -57,7 +71,8 @@ pub enum StoreError {
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
-    /// The read value admits no flip; no request was made.
+    /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
+    /// read value, ending the operation before request dispatch.
     Flip(FlipRefusal),
     /// The client returns `Stale` before issuing a request if any condition holds:
     /// - Retirement admission rejects the read.
@@ -190,8 +205,6 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
-    /// A [`Regression::Checkpoint`]: at the adopted checkpoint's generation, a shard record named no checkpoint, an
-    /// older one, or another one with the adopted checkpoint's `(session, capture)`.
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
@@ -202,13 +215,35 @@ pub enum Alarm {
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
-/// current at that version.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// current at that version. Reads with matching keys, versions and values compare equal across read and write
+/// origins; only [`Read::naming`] consults the origin.
+#[derive(Clone)]
 pub struct Read<R> {
     key: Key,
     version: Version,
     value: R,
+    /// For a [`Client::read_sent`] read, `sent_at` holds the serving-clock sample the caller took before sending the
+    /// request.
+    sent_at: Option<u64>,
 }
+
+impl<R: std::fmt::Debug> std::fmt::Debug for Read<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Read")
+            .field("key", &self.key)
+            .field("version", &self.version)
+            .field("value", &self.value)
+            .finish()
+    }
+}
+
+impl<R: PartialEq> PartialEq for Read<R> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.key, self.version) == (other.key, other.version) && self.value == other.value
+    }
+}
+
+impl<R: Eq> Eq for Read<R> {}
 
 impl<R> Read<R> {
     pub fn version(&self) -> Version {
@@ -221,6 +256,96 @@ impl<R> Read<R> {
 
     pub fn into_value(self) -> R {
         self.value
+    }
+}
+
+/// A `Naming` identifies an acknowledged shard-record read, sent at `sent_at`, whose record names the tenure's shard,
+/// generation, owner, attempt and active volume. Only [`Read::naming`] constructs one, from a read sent through
+/// [`Client::read_sent`], and its `sent_at` is the sample that read carries. A renewal takes the value by move, so
+/// each `Naming` can renew a record-basis window at most once.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Naming {
+    sent_at: u64,
+    shard: Shard,
+    target: Target,
+    active: crate::failover::records::VolumeId,
+    single_reach: bool,
+}
+
+impl Naming {
+    pub(crate) fn sent_at(&self) -> u64 {
+        self.sent_at
+    }
+
+    pub(crate) fn single_reach(&self) -> bool {
+        self.single_reach
+    }
+
+    /// `names` compares the read's shard, `(g, owner, E)` and active volume with those of `session`.
+    pub(crate) fn names(&self, session: &crate::storage::Session) -> bool {
+        (self.shard, self.target, self.active)
+            == (session.shard(), session.target(), session.active())
+    }
+}
+
+impl Read<ShardRecord> {
+    /// Returns the [`Naming`] of a read sent through [`Client::read_sent`] at the sample it carries, when the record
+    /// names the shard, `(g, owner, E)` and active volume of `session`.
+    pub(crate) fn naming(&self, session: &crate::storage::Session) -> Option<Naming> {
+        let sent_at = self.sent_at?;
+        names(&self.value, session).then_some(Naming {
+            sent_at,
+            shard: session.shard(),
+            target: session.target(),
+            active: session.active(),
+            single_reach: self.value.single_reach(),
+        })
+    }
+
+    /// For both `Some(_)` and `None` in `sent_at`, `names_tenure` returns true exactly when the record matches `session`
+    /// on shard, `(g, owner, E)`, and active volume.
+    pub(crate) fn names_tenure(&self, session: &crate::storage::Session) -> bool {
+        identity(&self.value, session)
+    }
+}
+
+fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
+    #[cfg(test)]
+    if plant::NAMES_ANY.get() {
+        return true;
+    }
+    identity(record, session)
+}
+
+fn named_by<'e>(
+    enrolled: &'e Enrolled,
+    session: &crate::storage::Session,
+) -> Result<&'e Read<ShardRecord>, StoreError> {
+    if identity(&enrolled.0.value, session) {
+        Ok(&enrolled.0)
+    } else {
+        Err(StoreError::Stale(Stale::Target))
+    }
+}
+
+fn identity(record: &ShardRecord, session: &crate::storage::Session) -> bool {
+    record.shard == session.shard()
+        && Target::of(record) == session.target()
+        && record.active == session.active()
+}
+
+/// The record window's planted breaks: while `NAMES_ANY` is set, the naming check treats every record as naming the
+/// tenure, and [`restamp`] replaces the sample a read carries.
+#[cfg(test)]
+pub(crate) mod plant {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static NAMES_ANY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn restamp<R>(read: &mut super::Read<R>, sent_at: u64) {
+        read.sent_at = Some(sent_at);
     }
 }
 
@@ -242,9 +367,9 @@ impl Flipped {
 }
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
-/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`], the standby for
-/// [`Client::take_over`]. Only those two make one, each from an acknowledged commit, and an attempt
-/// adopts `n` only from this value.
+/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
+/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
     committed: Read<ShardRecord>,
@@ -271,6 +396,24 @@ impl Bumped {
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
+    }
+
+    pub(crate) fn enrolled(&self) -> Enrolled {
+        Enrolled(self.committed.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled(Read<ShardRecord>);
+
+impl Enrolled {
+    pub fn read(&self) -> &Read<ShardRecord> {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {
+        Self(read)
     }
 }
 
@@ -339,6 +482,11 @@ pub trait Tracked: Record + sealed::Sealed {
         }
     }
 
+    /// Record kinds can override `creation` to restrict which formats a create writes.
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        self.encoded(key)
+    }
+
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
@@ -379,6 +527,31 @@ impl Tracked for ShardRecord {
         *key == Key::Shard(self.shard)
     }
 
+    /// A `Shared` record that holds a label or a binding encodes bytes that decode without them, so `encoded`
+    /// returns `Field` for it before any request.
+    fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        let bytes = self.encode();
+        match Self::decode(&bytes) {
+            Ok(decoded) if decoded == *self && decoded.names(key) => Ok(bytes),
+            Ok(_) => Err(CodecError::Field),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
+    /// record. A named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        let bytes = self.encoded(key)?;
+        if !self.names_own_session() {
+            return Err(CodecError::Field);
+        }
+        match self.creatable() {
+            true => Ok(bytes),
+            false => Err(CodecError::Version),
+        }
+    }
+
     fn namespace(&self) -> Option<Namespace> {
         Some(self.namespace)
     }
@@ -390,7 +563,10 @@ impl Tracked for ShardRecord {
         mark: &mut Watermark,
     ) -> Result<bool, Regression> {
         mark.check_checkpoint(self)?;
-        mark.observe(key, (version, (self.generation.get(), self.attempts)))
+        mark.check_presence(self, version)?;
+        let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
+        mark.note_presence(self);
+        Ok(raised)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
@@ -430,6 +606,34 @@ impl Tracked for CoveragePage {
 impl Tracked for VolumeRecord {
     fn names(&self, key: &Key) -> bool {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
+    }
+
+    /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
+    #[cfg(test)]
+    fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
+        probe::decoded_volume();
+        Self::decode(&bytes)
+    }
+}
+
+/// A test build's count of the volume-record decodes the clients of a thread make for their reads.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VOLUME_DECODES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Counts one decode of a volume record's stored bytes for a read on this thread.
+    pub(super) fn decoded_volume() {
+        VOLUME_DECODES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The decodes of a volume record's stored bytes that the clients of this thread made for their reads since
+    /// the thread started. A write's check of its own encoding stands outside the count.
+    pub(crate) fn volume_decodes() -> u64 {
+        VOLUME_DECODES.with(Cell::get)
     }
 }
 
@@ -472,7 +676,7 @@ impl Tracked for Receipt {
 /// the one its log holds.
 ///
 /// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
-/// methods. `Client::flip` and `Client::retire` are crate-private:
+/// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -485,6 +689,20 @@ impl Tracked for Receipt {
 /// use kestrike::storage::store::{Client, Store, WatermarkLog};
 /// fn named<S: Store, L: WatermarkLog>() {
 ///     let _ = Client::<S, L>::retire;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::supersede;
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::drop_checkpoint;
 /// }
 /// ```
 ///
@@ -503,6 +721,10 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
+    #[cfg(test)]
+    single_reach_creates: bool,
+    /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
+    volumes: VolumeMemo,
 }
 
 impl<S: Store, L: WatermarkLog> Client<S, L> {
@@ -522,7 +744,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
+            #[cfg(test)]
+            single_reach_creates: false,
+            volumes: VolumeMemo::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admit_single_reach_creates(&mut self) {
+        self.single_reach_creates = true;
+    }
+
+    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
+        match value.creation(key) {
+            #[cfg(test)]
+            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            created => created,
+        }
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -560,6 +798,24 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
+    /// Reads `key` as [`Client::read`] does. The result carries `sent_at`, a serving-clock sample the caller took
+    /// before the call. Only a read made here builds a [`Naming`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub(crate) fn read_sent<R: Tracked>(
+        &mut self,
+        key: Key,
+        sent_at: u64,
+    ) -> Result<Read<R>, StoreError> {
+        let read = self.read_one(key).map(|(mut read, raised)| {
+            read.sent_at = Some(sent_at);
+            (read, raised)
+        });
+        self.settle_one(read)
+    }
+
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
     /// log write after the last read; the results return after that write completes. Once a result withdraws the
     /// client, every later key returns [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the
@@ -585,6 +841,27 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo));
         self.settle_one(read)
+    }
+
+    /// Reads the record of `volume` as [`Client::read`] does, through the client's memo (VOLUME-MEMO): stored bytes
+    /// equal to those the memo keeps return the kept value in place of a decode, under this read's version and
+    /// every check of a read. The serving owner's View and a waiting host's role read call it once a period. A read
+    /// that unwinds leaves the memo empty.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read`].
+    pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
+        let mut memo = std::mem::take(&mut self.volumes);
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes));
+        self.volumes = memo;
+        self.settle_one(read)
+    }
+
+    /// The bytes and the value the volume memo keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_volume(&self) -> Option<(&[u8], &VolumeRecord)> {
+        self.volumes.kept()
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
@@ -627,6 +904,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
+                sent_at: None,
             },
             raised,
         ))
@@ -641,10 +919,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Before any request: [`StoreError::Withdrawn`] once the client is withdrawn, [`StoreError::Namespace`], which
     /// withdraws the client, for a shard record of another store instance, and [`StoreError::Codec`] when `value`
     /// does not encode as a record of `key`. After the request: the errors of the write and of the watermark check.
+    /// For a shard record outside CREATE-WITHIN-WRITES, `create` returns [`StoreError::Codec`] before issuing a
+    /// request.
+    /// A shard record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = value.encoded(&key).map_err(StoreError::Codec)?;
+        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -660,16 +942,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// [`StoreError::Codec`] or [`StoreError::Namespace`] before any request when `record` does not encode as a shard
-    /// record or names another store instance;
+    /// record, [`Tracked::creation`] refuses its format, or it names another store instance;
     /// [`StoreError::Refused`] with [`Refusal::Condition`] for a page that exists with another value or version;
     /// [`StoreError::Unavailable`] when the read of such a page returns no value;
     /// [`StoreError::Regression`], which withdraws the client, when such a page reads below the mark the client holds
     /// for it, or reads absent while the client holds a mark for it.
+    /// The record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
-        record
-            .encoded(&Key::Shard(record.shard))
+        self.creation(&Key::Shard(record.shard), &record)
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
@@ -800,6 +1083,31 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
+    /// `read`'s version.
+    ///
+    /// # Errors
+    ///
+    /// Before request dispatch, `supersede` can return either [`StoreError::Withdrawn`] or [`StoreError::Flip`].
+    pub(crate) fn supersede(
+        &mut self,
+        read: &Read<ShardRecord>,
+        volume: VolumeId,
+        host: Host,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
+        let written = self.shard_write(read, &next);
+        #[cfg(test)]
+        if crate::failover::loss::tests::planted(crate::failover::loss::tests::Plant::Unconditional)
+            && written == Err(StoreError::Refused(Refusal::Condition))
+        {
+            let current = self.read::<ShardRecord>(read.key)?;
+            return self.shard_write(&current, &next);
+        }
+        written
+    }
+
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
     /// with a compare-and-swap on `read`'s version.
     ///
@@ -839,6 +1147,33 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn bump(&mut self, read: &Read<ShardRecord>) -> Result<Bumped, StoreError> {
         self.admit()?;
         let next = bumped(&read.value)?;
+        self.consume(read, &next)
+    }
+
+    /// A single-reach bump increments `E` by one and records `binding` in one exact-version compare-and-swap on
+    /// `read`'s version ([`bound`]). Only the acknowledged write returns [`Bumped`].
+    ///
+    /// The caller verifies that `read`'s value names its host as owner and supplies the instance and execution
+    /// incarnation of that host's current execution.
+    ///
+    /// # Errors
+    ///
+    /// Before any request: [`StoreError::Withdrawn`] after an earlier withdrawal,
+    /// [`StoreError::AttemptsExhausted`] when `read` holds `E` at
+    /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), [`StoreError::Namespace`], which withdraws the
+    /// client, when the record names another store instance, and [`StoreError::Codec`] for a `read` of
+    /// [`Reach::Shared`](crate::failover::records::Reach::Shared). Only the single-reach format encodes `binding`.
+    /// After the request: [`StoreError::Refused`] when the class reports the write as uncommitted, including when the
+    /// exact-version condition fails; [`StoreError::Unknown`] for a write that may have committed; and
+    /// [`StoreError::Log`] and [`StoreError::Regression`], which withdraw the client after the store reported the
+    /// commit.
+    pub fn bump_bound(
+        &mut self,
+        read: &Read<ShardRecord>,
+        binding: TenureBinding,
+    ) -> Result<Bumped, StoreError> {
+        self.admit()?;
+        let next = bound(&read.value, binding)?;
         self.consume(read, &next)
     }
 
@@ -907,8 +1242,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)`
-    /// than `target`, holds `E = 0` or names `standby` as owner; otherwise the errors of [`Client::replace`] after its
-    /// request.
+    /// than `target`, holds `E = 0` or names `standby` as owner; [`StoreError::Codec`] before any request when the
+    /// designated record has no encoding, as for a record of `Instance` or `Attached` reach; otherwise the errors of
+    /// [`Client::replace`] after its request.
     pub(crate) fn designate(
         &mut self,
         read: &Read<ShardRecord>,
@@ -920,8 +1256,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.shard_write(read, &next)
     }
 
-    /// Writes `next`, the record [`bumped`] or [`taken_over`] computed from `read`'s value, by an exact-version
-    /// compare-and-swap: the shared write of [`Client::bump`] and [`Client::take_over`].
+    /// Writes `next`, the record [`bumped`], [`bound`] or [`taken_over`] computed from `read`'s value, by an
+    /// exact-version compare-and-swap: the shared write of [`Client::bump`], [`Client::bump_bound`] and
+    /// [`Client::take_over`].
     fn consume(
         &mut self,
         read: &Read<ShardRecord>,
@@ -929,6 +1266,66 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Bumped, StoreError> {
         let committed = self.shard_write(read, next)?;
         Ok(Bumped { committed })
+    }
+
+    pub(crate) fn label_pending(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_pending(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    /// The client marks `id` committed on the shard record of `session`'s tenure using an exact-version
+    /// compare-and-swap on `enrolled`'s version ([`label_committed`]), and returns the acknowledged write as the next
+    /// witness.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `enrolled` does not name `session`'s
+    /// shard, `(g, owner, E)` and active volume; if [`label_committed`] refuses the transition, the client returns the
+    /// error before calling `shard_write`.
+    pub(crate) fn label_commit(
+        &mut self,
+        enrolled: &Enrolled,
+        session: &crate::storage::Session,
+        id: FormatId,
+    ) -> Result<Enrolled, StoreError> {
+        self.admit()?;
+        let read = named_by(enrolled, session)?;
+        let next = label_committed(&read.value, (session.shard(), session.target()), id)?;
+        self.shard_write(read, &next).map(Enrolled)
+    }
+
+    pub(crate) fn confirm_shard(
+        &mut self,
+        read: &Read<ShardRecord>,
+    ) -> Result<Enrolled, StoreError> {
+        self.replace(read, read.value).map(Enrolled)
+    }
+
+    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    ///
+    /// # Errors
+    ///
+    /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
+    /// Some(refused)` or the replacement fails `cleared`.
+    pub(crate) fn drop_checkpoint(
+        &mut self,
+        read: &Read<ShardRecord>,
+        session: &crate::storage::Session,
+        refused: NamedCheckpoint,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        if !identity(&read.value, session) {
+            return Err(StoreError::Stale(Stale::Target));
+        }
+        let next = dropped(&read.value, session.target(), refused)?;
+        self.shard_write(read, &next)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised
@@ -1030,6 +1427,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
+                sent_at: None,
             },
             raised,
         ))
@@ -1059,6 +1457,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    /// Makes the mark `result` raised durable with one log write and returns the result; a failed write withdraws
+    /// the client and replaces the result with [`StoreError::Log`].
     fn settle_one<R>(
         &mut self,
         result: Result<(Read<R>, bool), StoreError>,
@@ -1104,3 +1504,5 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_memo_tests;

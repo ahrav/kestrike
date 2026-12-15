@@ -20,8 +20,8 @@ use std::sync::atomic::Ordering;
 
 use super::owner::Storage;
 use super::publish_tests::{
-    RETRIES, TRIES, budget, completed, index_config, install_seam, key, report, storage,
-    tag_by_second_byte,
+    RESERVED_BIT, RETRIES, TRIES, budget, completed, index_config, install_seam, key, report,
+    storage, tag_by_second_byte,
 };
 use super::snapshot::SnapshotError;
 use super::test_platform::TestPlatform;
@@ -34,9 +34,6 @@ const EXCLUDED: u8 = 8;
 /// An absent tag whose summary bits are those of the present tag 16: the two differ in the tag's low three
 /// bits alone, which select no summary bit.
 const ADMITTED: u8 = 16 | 0b101;
-
-/// A control bit no well-formed bucket sets.
-const RESERVED_BIT: u64 = 1 << 60;
 
 fn tagged(tag: u8) -> Key {
     let mut k = key(0x20);

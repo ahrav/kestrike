@@ -12,11 +12,11 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ownership::real_uid;
 
+use super::clock::{Clock, Monotonic};
 use super::{cancel, shown};
 
 #[cfg(test)]
@@ -36,7 +36,12 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub(super) fn spawn(&self, mut command: Command) -> io::Result<Child> {
+    /// `spawn` starts `command` with the lock's descriptor open in the child: the child clears the
+    /// descriptor's close-on-exec flag before its `exec`. On Linux the child then runs the program
+    /// through the hook of `process::exec_last`: `cleared` tells whether
+    /// `command`'s environment was cleared, and `command` holds its program, arguments and
+    /// environment with its `arg0` unset. On other systems the standard library starts the program.
+    pub(super) fn spawn(&self, mut command: Command, cleared: bool) -> io::Result<Child> {
         let descriptor = self.file.as_raw_fd();
         // SAFETY: the closure runs in the forked child before its `exec`. Another thread of the parent
         // may have held a lock at the fork, so the child may call async-signal-safe functions alone and
@@ -52,15 +57,23 @@ impl Held {
                 Ok(())
             });
         }
+        #[cfg(target_os = "linux")]
+        {
+            use crate::process::{Environment, exec_last};
+            let environment = if cleared {
+                Environment::Cleared
+            } else {
+                Environment::Inherited
+            };
+            exec_last(&mut command, environment)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cleared;
         command.spawn()
     }
 
-    /// The unlock frees the lock for every descriptor of the open file description, including
-    /// descriptors inherited through [`Held::spawn`].
-    ///
-    /// # Errors
-    ///
-    /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
+    /// A link change after lock acquisition can redirect `path` while the descriptor still refers to
+    /// the locked file.
     pub(super) fn names(&self, path: &Path) -> bool {
         match (self.file.metadata(), fs::symlink_metadata(path)) {
             (Ok(held), Ok(found)) => {
@@ -70,6 +83,12 @@ impl Held {
         }
     }
 
+    /// The unlock frees the lock for every descriptor of the open file description, including
+    /// descriptors inherited through [`Held::spawn`].
+    ///
+    /// # Errors
+    ///
+    /// `release` retries `File::unlock` on `Interrupted` and returns any other error.
     pub(super) fn release(self) -> io::Result<()> {
         loop {
             match self.file.unlock() {
@@ -91,25 +110,6 @@ pub(super) enum Unheld {
     Refused(String),
     /// `Fault` carries the path and the system's error of a failed open, status read or attempt.
     Fault(String),
-}
-
-/// The clock a wait reads and pauses on, so a test advances time itself.
-trait Clock {
-    /// The time since the wait's first attempt.
-    fn elapsed(&self) -> Duration;
-    fn pause(&mut self, span: Duration);
-}
-
-struct Monotonic(Instant);
-
-impl Clock for Monotonic {
-    fn elapsed(&self) -> Duration {
-        self.0.elapsed()
-    }
-
-    fn pause(&mut self, span: Duration) {
-        thread::sleep(span);
-    }
 }
 
 /// `take` calls `note` once on the first contended attempt so the caller can report the wait.

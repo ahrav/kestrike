@@ -34,7 +34,7 @@ const MARKED: [&str; 2] = ["arm", "fire"];
 
 const RENAMED: &str = "renames `chaos`";
 
-struct Function<'a> {
+pub(crate) struct Function<'a> {
     /// The type of the item-level `impl` block that holds the function,
     /// or `""` for a function outside every such block.
     owner: &'a str,
@@ -49,7 +49,7 @@ struct Function<'a> {
 }
 
 impl Function<'_> {
-    fn qualified(&self) -> String {
+    pub(crate) fn qualified(&self) -> String {
         match (self.owner, self.via_trait) {
             ("", _) => self.name.to_owned(),
             (owner, false) => format!("{owner}::{}", self.name),
@@ -101,7 +101,7 @@ fn implemented<'a>(tokens: &[&'a str], at: usize) -> (&'a str, bool) {
 /// Every function of `source` that has a body. An `impl` opens a block
 /// only at item level, after a closed item, an attribute or an opening
 /// brace. `impl Trait` in a signature preserves the enclosing owner.
-fn functions<'a>(source: &'a str, tokens: &[&'a str]) -> Vec<Function<'a>> {
+pub(crate) fn functions<'a>(source: &'a str, tokens: &[&'a str]) -> Vec<Function<'a>> {
     enum Open<'a> {
         Impl(&'a str, bool),
         Function(usize),
@@ -179,7 +179,10 @@ fn functions<'a>(source: &'a str, tokens: &[&'a str]) -> Vec<Function<'a>> {
 /// The innermost function whose signature or body holds token `at`, so a
 /// call inside a closure belongs to the function that holds the closure
 /// and a parameter's name to the function that declares it.
-fn enclosing<'f, 'a>(functions: &'f [Function<'a>], at: usize) -> Option<&'f Function<'a>> {
+pub(crate) fn enclosing<'f, 'a>(
+    functions: &'f [Function<'a>],
+    at: usize,
+) -> Option<&'f Function<'a>> {
     functions
         .iter()
         .filter(|function| (function.start..function.body.end).contains(&at))
@@ -454,7 +457,7 @@ fn arguments<'t, 'a>(tokens: &'t [&'a str]) -> Vec<&'t [&'a str]> {
 
 /// The position of the bracket that closes the one at `tokens[open]`,
 /// counting parentheses, brackets and braces alike.
-fn closing(tokens: &[&str], open: usize) -> usize {
+pub(crate) fn closing(tokens: &[&str], open: usize) -> usize {
     let mut level = 0_usize;
     for (i, &token) in tokens.iter().enumerate().skip(open) {
         match token {
@@ -542,7 +545,7 @@ fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bool) {
 /// attribute whose predicate [`excludes_non_test`], from its first
 /// attribute to its end; and the count of those ranges that [`item_end`]
 /// flags.
-fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, usize) {
+pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, usize) {
     let attribute = |i: usize| tokens.get(i) == Some(&"#") && tokens.get(i + 1) == Some(&"[");
     let (mut out, mut open) = (Vec::new(), 0);
     let mut i = 0;

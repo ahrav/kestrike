@@ -369,8 +369,9 @@ impl Rig {
     }
 
     /// A proven stop with valid registers on the first read: afterwards every
-    /// record is free and the staging FIFO is empty.
-    fn stop(&mut self) {
+    /// record is free and the staging FIFO is empty. Returns the driver's
+    /// witness captured before `detach`.
+    fn stop(mut self) -> super::disk::DriverWitness {
         assert!(matches!(
             self.disk.quiesce(),
             QuiesceStatus::Pending | QuiesceStatus::Failed(_)
@@ -381,7 +382,8 @@ impl Rig {
             (witness.accepted, witness.staged, witness.certified),
             (0, 0, 0)
         );
-        assert!(self.disk.detach(&Unregistered::scripted()));
+        assert!(self.disk.detach(&Unregistered::scripted()).is_ok());
+        witness
     }
 }
 
@@ -695,10 +697,15 @@ fn refusal_with(fault: Option<i32>, refused_inline: bool) {
                 buffer: returned,
                 refusal: why,
             } = submit(&mut table, buffer, write, 1).unwrap_err();
+            let answered = if refused_inline {
+                RefusalReason::DeviceGone
+            } else {
+                reason
+            };
             assert_eq!(
                 why,
                 Refusal::Device(SubmitRefusal {
-                    reason,
+                    reason: answered,
                     code: Some(errno)
                 }),
                 "{case:?}"
@@ -917,10 +924,12 @@ fn refusal_controller_failure() {
     assert_eq!(
         why,
         Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::QueueFull,
+            reason: RefusalReason::DeviceGone,
             code: Some(libc::ENOMEM)
-        })
+        }),
+        "a refused call that latched the loss answers DeviceGone with the native code"
     );
+    assert_eq!(table.report().admission, crate::storage::Admission::Lost);
     assert_eq!((returned.kind(), returned.offset()), identity);
     assert_eq!(census(&mut table, &arena), before);
     assert_eq!(
@@ -938,15 +947,14 @@ fn refusal_controller_failure() {
         ran,
         "the device ran no callback during the refused submit"
     );
+    let natives = script(|s| s.submits.len());
     let again = submit(&mut table, returned, false, 0).unwrap_err();
     assert_eq!(
         again.refusal,
-        Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::DeviceGone,
-            code: None
-        }),
-        "the failure latched the driver gone"
+        Refusal::DeviceLost,
+        "the lost table refuses the next submit"
     );
+    assert_eq!(script(|s| s.submits.len()), natives, "with no native call");
     drop((again, table));
     assert!(arena.release().is_ok());
 }
@@ -1661,7 +1669,7 @@ fn finality_post_reuse_assumption_violation() {
         "assumption violation: a callback after A's terminal stages B's reused record"
     );
     assert!(rig.pick(1).0.is_empty());
-    rig.stop();
+    let witness = rig.stop();
     assert_eq!(
         origins_of(b)
             .iter()
@@ -1669,11 +1677,7 @@ fn finality_post_reuse_assumption_violation() {
             .collect::<Vec<_>>(),
         [Call::Free]
     );
-    assert_eq!(
-        rig.disk.witness().strays,
-        1,
-        "B's own callback finds a free record"
-    );
+    assert_eq!(witness.strays, 1, "B's own callback finds a free record");
 }
 
 /// Invalid-contract control: a refused submit whose callback the fixture

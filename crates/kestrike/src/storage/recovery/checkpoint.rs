@@ -42,6 +42,7 @@ use std::sync::Arc;
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
+use super::super::device::BlockWrite;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::prefetch::hint;
@@ -53,9 +54,10 @@ use super::capture::CaptureEntry;
 use super::delta::{Identity, identity_of};
 use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
-    LoadLimits, LoadRefusal, checked, entry_in_bounds, extent_range, fingerprint, key_high,
-    last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
+    fingerprint, key_high, last_fits, shared_key,
 };
+use super::sector::{self, WriteId};
 
 /// The bytes of one checkpoint unit.
 pub const UNIT_LEN: usize = IO_UNIT;
@@ -80,6 +82,13 @@ pub fn key(shard: Shard) -> [u8; 32] {
     key
 }
 
+/// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
+pub fn sectored_key(shard: Shard) -> [u8; 32] {
+    let mut key = key(shard);
+    key[..8].copy_from_slice(b"IMGCKCS1");
+    key
+}
+
 /// Which checkpoint a unit belongs to: the shard, the capturing session `s` and the capture number `c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -97,7 +106,38 @@ impl Checkpoint {
             version: u64::from(self.capture),
         }
     }
+
+    fn identity_under(self, write: BlockWrite, unit: u32) -> RecordIdentity {
+        let identity = self.identity(unit);
+        match write {
+            BlockWrite::Atomic => identity,
+            BlockWrite::Sealed => RecordIdentity {
+                key: sectored_key(self.shard),
+                ..identity
+            },
+        }
+    }
+
+    fn write(self, unit: u32) -> WriteId {
+        let identity = self.identity(unit);
+        WriteId {
+            session: identity.session,
+            sequence: identity.allocation,
+        }
+    }
 }
+
+/// A sealed row: the first 88 bytes of the atomic row, whose last word `put_row` writes as zero.
+const SECTORED_ROW: usize = ROW_LEN - 8;
+
+const fn row_stride(write: BlockWrite) -> usize {
+    match write {
+        BlockWrite::Atomic => ROW_LEN,
+        BlockWrite::Sealed => SECTORED_ROW,
+    }
+}
+
+const _: () = assert!(ROWS_AT + ROWS * SECTORED_ROW <= sector::room(UNIT_OVERHEAD));
 
 /// The record layout of every unit: one extent of `UNIT_LEN` bytes whose payload follows the header.
 pub(super) fn layout() -> (ValidRecordConfig, RecordLayout) {
@@ -151,7 +191,7 @@ pub fn encode(
 ) -> Result<Vec<Box<[u8; UNIT_LEN]>>, EncodeRefusal> {
     let counted = Counted::of(entries);
     encode_counted(
-        crc,
+        (crc, BlockWrite::Atomic),
         checkpoint,
         (entries, counted),
         slot_units,
@@ -442,7 +482,7 @@ pub type Units = Vec<Box<[u8; UNIT_LEN]>>;
 /// Every byte of a returned unit is written by this call, whatever a kept buffer held: the header by its seal, the
 /// counts and rows by the fill, and every other payload byte as zero directly before the seal.
 pub(crate) fn encode_counted<M: Members + ?Sized>(
-    crc: Crc32c,
+    (crc, write): (Crc32c, BlockWrite),
     checkpoint: Checkpoint,
     (members, counted): (&M, Counted),
     slot_units: u32,
@@ -463,17 +503,22 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             false => written,
         };
         unit[start + written..].fill(0);
+        if write == BlockWrite::Sealed {
+            sector::spread(unit);
+            sector::stamp(unit, checkpoint.write(at as u32));
+        }
         encode_header(
             crc,
             &layout,
-            &checkpoint.identity(at as u32),
+            &checkpoint.identity_under(write, at as u32),
             ExtentPosition::FIRST,
             &mut unit[..],
         )
         .expect("a unit holds its record");
     };
     // The payload bytes a data unit of `filled` rows holds: its count, four zero bytes, then its rows.
-    let rows_end = |filled: usize| ROWS_AT + filled * ROW_LEN;
+    let stride = row_stride(write);
+    let rows_end = |filled: usize| ROWS_AT + filled * stride;
     let mut out = std::mem::take(kept);
     let wanted = units(counted.rows.min(room)) as usize;
     out.try_reserve_exact(wanted.saturating_sub(out.len()))
@@ -502,8 +547,15 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
                 filled = 0;
             }
             let unit = &mut out[used - 1];
-            let at = start + ROWS_AT + filled * ROW_LEN;
-            put_row(&mut unit[at..at + ROW_LEN], &member, index as u16, *extent);
+            let at = start + ROWS_AT + filled * stride;
+            if write == BlockWrite::Atomic {
+                put_row(&mut unit[at..at + ROW_LEN], &member, index as u16, *extent);
+            } else {
+                let mut row = [0; ROW_LEN];
+                put_row(&mut row, &member, index as u16, *extent);
+                debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
+                unit[at..at + stride].copy_from_slice(&row[..stride]);
+            }
             filled += 1;
             unit[start..start + 4].copy_from_slice(&(filled as u32).to_le_bytes());
         }
@@ -538,6 +590,7 @@ thread_local! {
     /// A planted defect: a unit's seal leaves the payload past what the fill wrote as the buffer held it, so a kept
     /// buffer carries an earlier encode's bytes into the unit.
     pub(crate) static STALE_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ROW_TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn zeroed() -> Result<Box<[u8; UNIT_LEN]>, EncodeRefusal> {
@@ -565,6 +618,10 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
 fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
     let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
     let count = member.extents.len() as u16;
+    #[cfg(test)]
+    let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
+    #[cfg(not(test))]
+    let tail = 0;
     let words = [
         f0,
         f1,
@@ -577,7 +634,7 @@ fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
         expiry | (u64::from(index) << 48),
         u64::from(count),
         extent,
-        0,
+        tail,
     ];
     for (at, word) in words.into_iter().enumerate() {
         row[8 * at..8 * at + 8].copy_from_slice(&word.to_le_bytes());
@@ -714,6 +771,10 @@ pub struct Damage {
     pub failed: Vec<u32>,
     /// Units the device could not read; a later read of the slot may load them.
     pub unread: Vec<u32>,
+    /// `other` is true when `failed` is nonempty and every unit in `failed` decodes under the other block-write
+    /// encoding: its header, its chunk crc, its sector stamps under `Sealed`, and its counts or rows pass that
+    /// encoding's unit checks.
+    pub other: bool,
 }
 
 impl Damage {
@@ -723,6 +784,15 @@ impl Damage {
         match self.first {
             UnitDamage::Unread { .. } => LoadRefusal::Unreadable,
             _ => LoadRefusal::StaleWrite,
+        }
+    }
+
+    /// Returns `Limit` when `failed` is nonempty and every unit in `failed` verifies under the other block-write
+    /// encoding. Otherwise returns `Saved`.
+    pub fn cause(&self) -> LoadCause {
+        match self.other {
+            true => LoadCause::Limit,
+            false => LoadCause::Saved,
         }
     }
 }
@@ -912,6 +982,9 @@ pub struct SlotLoad {
     /// `Ok` when the final entries pass the load guard, else the refusal by the precedence [`SlotDecode::finish`]
     /// states; the warm install also refuses an `Ok` load that withheld a slot or suffix entry.
     pub verdict: Result<(), LoadRefusal>,
+    pub cause: Option<LoadCause>,
+    /// Whether a rule of the final set decided `verdict`'s refusal: entries past `n_max` or units past the capacity.
+    final_set: bool,
     /// Each destination's final entries: the slot's whole entries of sessions the reader admits that the suffix left in
     /// place, in unit order, then the suffix's live entries, in replay order. Element `d` is destination `d`, which
     /// holds every entry whose fingerprint the index's shard reduction routes to the `d`th enabled shard; `d` is that
@@ -937,6 +1010,8 @@ impl SlotLoad {
     pub(crate) fn handed(shards: Vec<Vec<Chunk>>) -> Self {
         Self {
             verdict: Ok(()),
+            cause: None,
+            final_set: false,
             shards,
             damage: None,
             suffix: SuffixReport::default(),
@@ -955,6 +1030,21 @@ impl SlotLoad {
             .as_ref()
             .is_some_and(|damage| !damage.unread.is_empty());
         !unread && self.suffix.installable()
+    }
+
+    pub(crate) fn refused_by_final_set(&self) -> bool {
+        self.final_set
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_final_set(&mut self) {
+        self.final_set = true;
+    }
+
+    /// `replace_verdict` clears `final_set` because the caller supplies the replacement refusal.
+    #[cfg(test)]
+    pub(crate) fn replace_verdict(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        (self.verdict, self.cause, self.final_set) = (Err(refusal), cause, false);
     }
 }
 
@@ -1218,33 +1308,55 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
     gone
 }
 
-/// The guard's refusal, as [`SlotDecode::finish`] states it, of the `found` whole slot entries in the batch guard's
-/// order, then of the final set of `entries` entries over `units` in-bounds units. The row checks and the guards' slot
-/// and unit bitmaps cover every decoded row, the rows of an entry a damaged unit cut included; each guard's seal
-/// compares the keys of the whole entries routed to it.
+/// `verdict` checks `found` before the per-entry rules and checks `entries` and `units` after them. The first failure
+/// determines the refusal, its cause, and whether a rule of the final set refused: `entries` past `n_max` or `units`
+/// past `capacity`.
 fn verdict(
     context: &Context,
     tally: Tally,
     (found, entries, units): (u64, u64, u64),
     guards: &[DestGuard],
-) -> Result<(), LoadRefusal> {
-    let (_, capacity) = context.checked?;
+) -> Result<(), (LoadRefusal, Option<LoadCause>, bool)> {
+    let (_, capacity) = context.checked.map_err(|refusal| (refusal, None, false))?;
     let slot = guards.iter().any(|g| g.slot);
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
-    let rules = [
-        (found > n_max, LoadRefusal::Entries),
-        (tally.shape, LoadRefusal::Bounds),
-        (key.is_some(), key.unwrap_or(LoadRefusal::Key)),
-        (tally.slot || slot, LoadRefusal::Slot),
-        (tally.bounds, LoadRefusal::Bounds),
-        (tally.total > capacity, LoadRefusal::Units),
-        (guards.iter().any(|g| g.overlap), LoadRefusal::Overlap),
-        (entries > n_max, LoadRefusal::Entries),
-        (units > capacity, LoadRefusal::Units),
+    let (saved, limit) = (Some(LoadCause::Saved), Some(LoadCause::Limit));
+    let slot_rules = [
+        (found > n_max, LoadRefusal::Entries, limit),
+        (tally.shape, LoadRefusal::Bounds, saved),
+        (
+            key.is_some(),
+            key.unwrap_or(LoadRefusal::Key),
+            saved.filter(|_| key == Some(LoadRefusal::Key)),
+        ),
+        (
+            tally.slot || slot,
+            LoadRefusal::Slot,
+            if slot { saved } else { limit },
+        ),
+        (
+            tally.bounds,
+            LoadRefusal::Bounds,
+            if tally.indirect { saved } else { limit },
+        ),
+        (tally.total > capacity, LoadRefusal::Units, limit),
+        (
+            guards.iter().any(|g| g.overlap),
+            LoadRefusal::Overlap,
+            saved,
+        ),
     ];
-    let first = rules.into_iter().find(|(fails, _)| *fails);
-    first.map_or(Ok(()), |(_, refusal)| Err(refusal))
+    let final_rules = [
+        (entries > n_max, LoadRefusal::Entries, limit),
+        (units > capacity, LoadRefusal::Units, limit),
+    ];
+    let first = |rules: &[(bool, LoadRefusal, Option<LoadCause>)], final_set| {
+        let failed = rules.iter().find(|(fails, ..)| *fails);
+        failed.map(|&(_, refusal, cause)| (refusal, cause, final_set))
+    };
+    let refused = first(&slot_rules, false).or_else(|| first(&final_rules, true));
+    refused.map_or(Ok(()), Err)
 }
 
 fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
@@ -1304,6 +1416,7 @@ pub(crate) fn mark(bits: &mut [u64], start: u64, end: u64) -> bool {
 #[derive(Debug)]
 struct Context {
     crc: Crc32c,
+    write: BlockWrite,
     checkpoint: Checkpoint,
     reader: u64,
     named: u32,
@@ -1329,6 +1442,10 @@ struct Tally {
     last: Option<usize>,
     shape: bool,
     bounds: bool,
+    /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
+    indirect: bool,
+    /// A unit failed [`Context::unit`] under the reader's block-write encoding and under the other one.
+    damaged: bool,
     slot: bool,
     total: u64,
 }
@@ -1343,6 +1460,8 @@ impl Tally {
         self.last = self.last.or(later.last);
         self.shape |= later.shape;
         self.bounds |= later.bounds;
+        self.indirect |= later.indirect;
+        self.damaged |= later.damaged;
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
     }
@@ -1531,6 +1650,7 @@ impl ReplayJob {
         let context = &self.context;
         let reader = (context.crc, context.checkpoint.shard, context.reader);
         let (live, report, patch) = patch(
+            context.write,
             reader,
             (&self.prefix, &context.limits),
             self.cut,
@@ -1578,7 +1698,8 @@ impl ReplayJob {
 }
 
 impl Window {
-    /// Decodes each unit, checks and routes every decoded row, and regroups the rows.
+    /// Checks, routes, and regroups each unit's decoded rows. If decoding fails, the decoder checks the unit against
+    /// the other block-write encoding. If both checks fail, it sets the tally's `damaged` flag.
     fn decode(self) -> WindowOut {
         #[cfg(test)]
         assert!(!WINDOW_PANIC.with(std::cell::Cell::get));
@@ -1591,8 +1712,12 @@ impl Window {
                 let (at, from) = ((unit - first) as usize * UNIT_LEN, rows.len());
                 let decoded = match self.bytes.get(at..at + UNIT_LEN) {
                     Some(bytes) => context
-                        .unit(unit, bytes, &mut tally, &mut rows)
-                        .map_err(Some),
+                        .unit(context.write, unit, bytes, &mut tally, &mut rows)
+                        .map_err(|failed| {
+                            let other = context.write.other();
+                            tally.damaged |= !context.verifies(other, unit, bytes, &mut rows);
+                            Some(failed)
+                        }),
                     None => Err(None),
                 };
                 decoded
@@ -1745,7 +1870,7 @@ impl SlotDecode {
     /// `destinations`, when the suffix LSN count overflows `u64`, or when the allocator refuses the destination table.
     /// Each destination's first job allocates its guard.
     pub fn new(
-        crc: Crc32c,
+        (crc, write): (Crc32c, BlockWrite),
         checkpoint: Checkpoint,
         units: u32,
         reader: u64,
@@ -1760,6 +1885,7 @@ impl SlotDecode {
         let (config, layout) = layout();
         let context = Context {
             crc,
+            write,
             checkpoint,
             reader,
             named: units,
@@ -1817,13 +1943,14 @@ impl SlotDecode {
 
     /// The estimated peak bytes a decode of `units` units under `limits` over `destinations` holds with at most
     /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each
-    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with
-    /// its routing fingerprint, its one extent's word in its window's run, and its drop bit in a mask of up to two
-    /// bits a row; per destination, its guard's buffers as [`guard_buffers`] counts them; and per window of the slot
-    /// and destination, four chunk handles, four pending places and
-    /// two masks of the least capacity, four words. A held window also counts each row's slot and span pieces
-    /// twice, in its destination's list and in the window's marks, each list holding up to its reservation or twice
-    /// its length. `None` when the estimate overflows `usize`.
+    /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with its routing
+    /// fingerprint, its one extent's word in its window's run, its drop bit in a mask of up to two bits a row, and
+    /// three words of its guard's buffers, its key fingerprint word, that word's doubling slack and its sort scratch;
+    /// per destination, its guard's slot and unit bitmaps and four key words; and per window of the slot and
+    /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
+    /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
+    /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
+    /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
     pub fn bytes(
         units: u32,
         limits: &LoadLimits,
@@ -2036,11 +2163,23 @@ impl SlotDecode {
 }
 
 impl Context {
+    /// Whether `bytes` decode as unit `unit` under `write` by every check of [`Context::unit`]. The decode's counts
+    /// go to a scratch tally, and `rows` keeps its length.
+    #[cold]
+    #[inline(never)]
+    fn verifies(&self, write: BlockWrite, unit: u32, bytes: &[u8], rows: &mut Vec<Row>) -> bool {
+        let (from, mut scratch) = (rows.len(), Tally::default());
+        let decoded = self.unit(write, unit, bytes, &mut scratch, rows);
+        rows.truncate(from);
+        decoded.is_ok() && scratch.short.is_none()
+    }
+
     /// Decodes unit `unit` from `bytes`: its rows onto the end of `rows`, or for unit 0 its counts in `tally`. A unit
     /// that fails its identity, crc or content check adds no row (CHECK-BEFORE-ROUTE).
     #[inline(never)]
     fn unit(
         &self,
+        write: BlockWrite,
         unit: u32,
         bytes: &[u8],
         tally: &mut Tally,
@@ -2049,7 +2188,7 @@ impl Context {
         let content = UnitDamage::Content { unit };
         let named = self.named;
         let expected = ExpectedHeader {
-            identity: self.checkpoint.identity(unit),
+            identity: self.checkpoint.identity_under(write, unit),
             reader: self.reader,
             position: ExtentPosition::FIRST,
             len_units: 1,
@@ -2057,10 +2196,26 @@ impl Context {
         };
         let verified = verify_header(self.crc, &self.config, bytes, &expected)
             .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;
-        let payload = &bytes[self.layout.header_bytes()..];
-        if self.crc.checksum(payload) != verified.chunk_crc(0) {
+        let start = self.layout.header_bytes();
+        if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {
             return Err(UnitDamage::Chunk { unit });
         }
+        let gathered: [u8; UNIT_LEN];
+        let payload = match write {
+            BlockWrite::Atomic => &bytes[start..],
+            BlockWrite::Sealed => {
+                if !sector::stamped(bytes, self.checkpoint.write(unit)) {
+                    return Err(UnitDamage::Chunk { unit });
+                }
+                let Ok(mut whole) = <[u8; UNIT_LEN]>::try_from(bytes) else {
+                    return Err(UnitDamage::Chunk { unit });
+                };
+                sector::gather(&mut whole);
+                gathered = whole;
+                &gathered[start..]
+            }
+        };
+        let stride = row_stride(write);
         let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
         if unit == 0 {
             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
@@ -2079,13 +2234,21 @@ impl Context {
             tally.counts = Some((rows, entries));
         } else {
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            let unused = &payload[ROWS_AT + filled.min(ROWS) * ROW_LEN..];
+            let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
             if filled == 0 || filled > ROWS || payload[4..ROWS_AT] != [0; 4] || nonzero(unused) {
                 return Err(content);
             }
-            let (packed, _) = payload[ROWS_AT..ROWS_AT + filled * ROW_LEN].as_chunks::<ROW_LEN>();
             let from = rows.len();
-            rows.extend(packed.iter().map_while(row));
+            let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+            if write == BlockWrite::Atomic {
+                rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
+            } else {
+                rows.extend(packed.chunks_exact(stride).map_while(|packed| {
+                    let mut whole = [0; ROW_LEN];
+                    whole[..stride].copy_from_slice(packed);
+                    row(&whole)
+                }));
+            }
             if rows.len() - from < filled {
                 rows.truncate(from);
                 return Err(content);
@@ -2138,7 +2301,10 @@ impl Context {
                     at = edge;
                 }
             }
-            Err(_) => tally.bounds = true,
+            Err(_) => {
+                tally.indirect |= !direct(row.extent);
+                tally.bounds = true;
+            }
         }
         if row.index + 1 == row.count
             && let Ok((record, _)) = &self.checked
@@ -2227,12 +2393,20 @@ impl SlotDecode {
         let live = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
         let entries = found - sum(|g| g.gone.dropped) + live;
         let units = sum(|g| g.units).saturating_add(suffix);
-        let verdict = match verdict(&self.context, self.tally, (found, entries, units), &guards) {
-            _ if inconsistent => Err(LoadRefusal::StaleWrite),
-            verdict => verdict,
-        };
+        let unchecked = self.context.checked.is_err();
+        let (verdict, cause, final_set) =
+            match verdict(&self.context, self.tally, (found, entries, units), &guards) {
+                _ if inconsistent => (
+                    Err(LoadRefusal::StaleWrite),
+                    (!unchecked).then_some(LoadCause::Saved),
+                    false,
+                ),
+                Err((refusal, cause, final_set)) => (Err(refusal), cause, final_set),
+                Ok(()) => (Ok(()), None, false),
+            };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
+        let other = !failed.is_empty() && !self.tally.damaged;
         // Each destination's chunk list takes the suffix's chunk in place, so the load allocates no new list.
         let shards = (guards.into_iter().zip(chunks))
             .map(|(guard, live)| {
@@ -2243,11 +2417,14 @@ impl SlotDecode {
             .collect();
         Some(SlotLoad {
             verdict,
+            cause,
+            final_set,
             shards,
             damage: first.map(|first| Damage {
                 first,
                 failed,
                 unread,
+                other,
             }),
             suffix: report,
             slot_superseded,

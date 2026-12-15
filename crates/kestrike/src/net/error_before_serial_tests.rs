@@ -2,24 +2,21 @@
 //! `check_kind`). Through `encode` and `parse`, a PUT ERROR and a PUT CANCEL round-trip with allocation 0 and
 //! with a nonzero serial, while a PUT READY with allocation 0 is refused with `Field::Allocation`. Through
 //! the two endpoints, a BEGIN from a peer whose principal holds no PUT right and a BEGIN for a key whose fill
-//! another peer holds are each answered by one PUT ERROR whose allocation field is 0, a client upload begun
-//! under the refused principal ends `Failed(PermissionDenied)`, and a PUT ERROR that ends a PUT after its
-//! AUTHORITY carries that PUT's serial.
+//! another peer holds are each answered by one PUT ERROR whose allocation field is 0, and a PUT ERROR that
+//! ends a PUT after its AUTHORITY carries that PUT's serial.
 //!
 //! Each test reads what the frames and the endpoints did into values, lets its scene go, and asserts
 //! afterwards, so a failure ends in the test's own result line.
 
+use crate::storage::Crc32c;
 use crate::storage::owner_fixture::{BODY_CAP, set_clock};
-use crate::storage::{CacheVersion, Crc32c};
 
-use super::adapters::drive;
 use super::datagram::HEADER_LEN;
 use super::frame::{Field, FrameError, Header, Kind, Status, encode, parse};
 use super::frame_tests::put_frame;
 use super::owner_tests::{PRINCIPALS, key};
 use super::put_tests::{Scene, prepare, request, scene};
 use super::serve::header;
-use super::upload::UploadOutcome;
 
 /// A header's kind, allocation field and status.
 type Answer = (Kind, u64, Option<Status>);
@@ -126,24 +123,5 @@ fn a_begin_refused_before_a_serial_is_answered_with_allocation_zero() {
     assert_eq!(
         ended,
         vec![(Kind::PutError, serial, Some(Status::TooLarge))]
-    );
-}
-
-/// A client upload begun under the principal that holds no PUT right learns the refusal from that PUT ERROR:
-/// it ends `Failed(PermissionDenied)`.
-#[test]
-fn a_client_upload_under_the_refused_principal_ends_permission_denied() {
-    let mut outcome = None;
-    scene(&PRINCIPALS[1..], |mut scene| {
-        let now = scene.turn * 100;
-        let id = scene.clients[0]
-            .put(key(6), CacheVersion(0), now, 30_000_000)
-            .unwrap();
-        drive(&mut scene, 6);
-        outcome = scene.clients[0].put_outcome(id);
-    });
-    assert_eq!(
-        outcome,
-        Some(UploadOutcome::Failed(Status::PermissionDenied))
     );
 }

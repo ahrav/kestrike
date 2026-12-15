@@ -1107,6 +1107,14 @@ fn capture_refusals_leave_counter_and_cursor_unchanged() {
     );
     assert_eq!(c.cursor(), Ok(0));
     assert_eq!(c.counter(), 1);
+    c.drained();
+    assert_eq!(
+        c.start((1, CaptureEpoch::default()), 4, 1, 8, true, side(1)),
+        Err(CaptureError::Drained),
+        "the drain's mark refuses the start ahead of the pass in flight"
+    );
+    assert_eq!(c.cursor(), Ok(0));
+    assert_eq!(c.counter(), 1);
 }
 
 #[test]
@@ -1757,6 +1765,41 @@ fn a_snapshot_member_leaving_makes_the_cut_unpublishable() {
     capture.abandon();
     assert_eq!(proof(&capture), Err(CaptureError::Abandoned));
 }
+/// `forget_drain` returns whether the mark it clears stood: `false` before the drain set it, `true` once it did,
+/// and `false` again with the mark cleared, after which a start is admitted.
+#[test]
+fn forget_drain_returns_whether_the_drains_mark_stood_and_clears_it() {
+    let mut c = Capture::default();
+    assert!(!c.forget_drain());
+    c.drained();
+    assert!(c.forget_drain());
+    assert!(!c.forget_drain());
+    assert_eq!(
+        c.start((1, CaptureEpoch::default()), 4, 1, 8, true, side(1)),
+        Ok(1)
+    );
+}
+/// `forget_join` returns whether the pass in flight held the released mark it clears: `false` with no pass in flight
+/// and for a pass no change released, `true` for a pass an unrecorded insertion released, whose proof it then
+/// admits, and `false` again with the mark cleared.
+#[test]
+fn forget_join_returns_whether_the_pass_in_flight_held_the_released_mark_and_clears_it() {
+    let proof = |c: &Capture| {
+        c.intact(tenure(), CaptureEpoch::default())
+            .map(|cut| cut.counter())
+    };
+    let mut c = Capture::default();
+    assert!(!c.forget_join());
+    c.start((1, CaptureEpoch::default()), 4, 1, 8, true, side(1))
+        .unwrap();
+    c.advance(4).unwrap();
+    assert!(!c.forget_join());
+    c.joined(false);
+    assert_eq!(proof(&c), Err(CaptureError::Released));
+    assert!(c.forget_join());
+    assert_eq!(proof(&c), Ok(1));
+    assert!(!c.forget_join());
+}
 /// A closed tenure before its drain: keys 1 to 3 belong to a proved cut, and the tenure's suffix is open.
 fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
@@ -1776,9 +1819,13 @@ fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
     s.close();
     (s, keys)
 }
-/// The shard and session of the tenure `closed_tenure` proves its passes under.
+/// The shard and session of the tenure `closed_tenure` proves its passes under: the session is [`SUFFIX_SESSION`],
+/// the one `open_suffix` opens the tenure's log under.
 fn tenure() -> (crate::net::ownership::Shard, u64) {
-    (crate::net::ownership::Shard::new(7).unwrap(), 2)
+    (
+        crate::net::ownership::Shard::new(7).unwrap(),
+        SUFFIX_SESSION,
+    )
 }
 fn drain_closed(s: &Storage<TestPlatform>) -> usize {
     let mut removed = 0;
@@ -1799,7 +1846,8 @@ fn finalize_closed(mut s: Storage<TestPlatform>) {
 }
 /// The close's drain keeps each object it unmaps in the recoverable set that the last checkpoint and its suffix
 /// describe. A pass started after the drain proves a cut only when its walk holds every drained object, and every
-/// start after the drain refuses `Drained`.
+/// start after the drain refuses `Drained`: the refusal leaves the counter at the closed tenure's one pass and the
+/// drain's mark standing, so the next start refuses too.
 #[test]
 fn no_pass_after_the_close_drain_proves_a_cut_without_the_drained_objects() {
     let (s, keys) = closed_tenure();
@@ -1825,10 +1873,13 @@ fn no_pass_after_the_close_drain_proves_a_cut_without_the_drained_objects() {
         finish(&s, counter).unwrap();
     }
     assert_eq!(started, Err(CaptureError::Drained));
+    assert_eq!(s.pool().capture_lock().unwrap().counter(), 1);
+    assert_eq!(s.start_capture(4, true, 4), Err(CaptureError::Drained));
     finalize_closed(s);
 }
 /// Between the close and its drain, a pass walks every published object and proves its cut. For a pass in flight
-/// when the drain ends a snapshot member's mapping, `cut_intact` returns `Err(CaptureError::Released)`.
+/// when the drain ends a snapshot member's mapping, `cut_intact` returns `Err(CaptureError::Released)`, and the
+/// start after that pass ends refuses `Drained`.
 #[test]
 fn a_pass_before_the_close_drain_proves_every_object_and_one_the_drain_overtakes_is_released() {
     let (s, keys) = closed_tenure();
@@ -1850,6 +1901,32 @@ fn a_pass_before_the_close_drain_proves_every_object_and_one_the_drain_overtakes
         Some(CaptureError::Released)
     );
     finish(&s, overtaken).unwrap();
+    assert_eq!(s.start_capture(4, true, 4), Err(CaptureError::Drained));
+    finalize_closed(s);
+}
+/// The drain overtakes a pass whose cursor stands at slot 0, so each mapping it ends is a snapshot member the walk
+/// has not reached: the removal saves the entry into the side list, `cut_intact` returns
+/// `Err(CaptureError::Released)`, and the start after that pass ends refuses `Drained`.
+#[test]
+fn a_drain_ahead_of_the_cursor_saves_each_entry_releases_the_pass_and_refuses_the_next_start() {
+    let (s, _) = closed_tenure();
+    let overtaken = s.start_capture(4, true, 4).unwrap();
+    assert_eq!(
+        drain_closed(&s),
+        3,
+        "premise: the drain ends the three mappings"
+    );
+    assert_eq!(
+        s.pool().capture_lock().unwrap().side_len(),
+        Ok(3),
+        "premise: each removal saved its entry"
+    );
+    assert_eq!(
+        s.cut_intact(tenure(), overtaken).err(),
+        Some(CaptureError::Released)
+    );
+    finish(&s, overtaken).unwrap();
+    assert_eq!(s.start_capture(4, true, 4), Err(CaptureError::Drained));
     finalize_closed(s);
 }
 /// A capture start seals the suffix's open block under the capture mutex and records the cut on the pass: a record
@@ -1890,12 +1967,7 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
         s.capture_visit(started.counter, 1, |_| {}).unwrap();
     }
     assert_eq!(
-        s.cut_intact(
-            (crate::net::ownership::Shard::new(7).unwrap(), 2),
-            started.counter
-        )
-        .unwrap()
-        .cut(),
+        s.cut_intact(tenure(), started.counter).unwrap().cut(),
         cut,
         "the sealed block is below the proof's cut"
     );
@@ -1924,7 +1996,10 @@ fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it(
     }
     finish(&s, started.counter).unwrap();
 }
-/// Opens `log` at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed and nothing durable.
+/// The session `open_suffix` opens its log under.
+const SUFFIX_SESSION: u64 = (3 << 32) | 2;
+/// Opens `log` under [`SUFFIX_SESSION`] at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed
+/// and nothing durable.
 fn open_suffix(log: &mut super::suffix::SuffixLog) {
     let layout = crate::failover::records::Layout {
         units: 21,
@@ -1939,7 +2014,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         uncertified: 1 << 20,
     };
     let suffix = crate::failover::records::Suffix {
-        session: (3 << 32) | 2,
+        session: SUFFIX_SESSION,
         start: 5,
         certified: 5,
         end: 20,
@@ -1968,7 +2043,12 @@ fn append(capture: &mut Capture, slot: usize) -> Result<u64, super::suffix::Suff
 }
 /// The cut the proof of the pass in flight carries, under the tenure `open_suffix` opens the log for.
 fn proven_cut(capture: &Capture) -> Result<u64, CaptureError> {
-    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let tenure = tenure();
+    assert_eq!(
+        capture.suffix.recorded().session,
+        tenure.1,
+        "premise: the proof's tenure names the session the log was opened under"
+    );
     capture
         .intact(tenure, CaptureEpoch::default())
         .map(|proof| proof.cut())

@@ -39,6 +39,7 @@
 
 use std::cell::Cell;
 
+use crate::storage::device::{Pool, PoolAnchor};
 use crate::storage::{Buffer, BufferArena, PacketLayout, Platform, PoolKind, RxPosted};
 
 /// Why a pool view was not built.
@@ -130,7 +131,9 @@ impl PacketPoolReport {
 /// ```
 pub struct PacketPool<'a> {
     // `new` claims `pool` through `claim_view`; `Drop` ends the claim.
-    pool: &'a crate::storage::device::Pool,
+    pool: &'a Pool,
+    /// Anchors `pool` for the receive mempool's ops state.
+    anchor: PoolAnchor,
     layout: PacketLayout,
     count: u32,
     data: Cell<u32>,
@@ -174,6 +177,7 @@ impl<'a> PacketPool<'a> {
         }
         Ok(Self {
             pool,
+            anchor: arena.pool_anchor(kind),
             layout,
             count: spec.count,
             data: Cell::new(0),
@@ -260,8 +264,14 @@ impl<'a> PacketPool<'a> {
 
     /// The arena pool the view holds.
     #[inline]
-    pub(crate) fn served(&self) -> &'a crate::storage::device::Pool {
+    pub(crate) fn served(&self) -> &'a Pool {
         self.pool
+    }
+
+    /// The anchor on the pool the view holds.
+    #[inline]
+    pub(crate) fn anchor(&self) -> &PoolAnchor {
+        &self.anchor
     }
 
     /// The data room's place in each buffer.

@@ -39,6 +39,13 @@ pub(super) enum Fault {
     /// An entry at or below the top has the group write bit and [`allowed`] is false for it.
     Unallowed,
     Linked,
+    /// A directory below the top or a Cargo or rustup entry has the group write bit, and
+    /// [`Reading::indistinct_group`] holds for the top's group id.
+    Unmapped,
+    /// A judged path's access control list contains an entry tagged `Tag::Allow` or `Tag::Other`.
+    Listed,
+    /// The read of a judged path's access control list failed.
+    Unread,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +94,9 @@ pub(super) fn directory(
         Stand::Own => (found.owner != user || found.mode & SHARED != 0).then_some(Fault::Foreign),
         Stand::Below if found.owner != user => Some(Fault::Owned),
         Stand::Below if found.mode & SHARED & !top.mode != 0 => Some(Fault::Wider),
-        Stand::Below => (found.group != top.group).then_some(Fault::Grouped),
+        Stand::Below if found.group != top.group => Some(Fault::Grouped),
+        Stand::Below => (found.mode & GROUP != 0 && reading.indistinct_group(top.group))
+            .then_some(Fault::Unmapped),
         Stand::Outside => (reading.foreign(found.owner, user) || found.mode & SHARED != 0)
             .then_some(Fault::Foreign),
     }
@@ -181,6 +190,117 @@ fn listed(_path: &Path) -> Option<bool> {
     None
 }
 
+/// The tag of one entry of a macOS access control list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tag {
+    /// `ACL_EXTENDED_ALLOW`.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "the macOS read and the cases construct it")
+    )]
+    Allow,
+    /// `ACL_EXTENDED_DENY`.
+    Deny,
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "the macOS read and the cases construct it")
+    )]
+    Other,
+}
+
+/// `tags == None` indicates a failed ACL read. Deny entries only restrict access, so a list of
+/// deny entries passes, as does a list with zero entries. An allow entry can grant access beyond
+/// the permissions indicated by the owner, group, and mode. [`screened`] returns
+/// `Some(Fault::Unread)` if the read fails and `Some(Fault::Listed)` if the list contains
+/// `Tag::Allow` or `Tag::Other`.
+pub(super) fn screened(tags: Option<&[Tag]>) -> Option<Fault> {
+    match tags {
+        None => Some(Fault::Unread),
+        Some(tags) if tags.iter().all(|tag| *tag == Tag::Deny) => None,
+        Some(_) => Some(Fault::Listed),
+    }
+}
+
+/// `entry_tags` returns the tags of the `ACL_TYPE_EXTENDED` entries that `acl_get_link_np` reads
+/// on `path` itself, followed by those that `acl_get_file` reads on the file `path` resolves to.
+/// A call that returns null with `ENOENT` contributes zero tags: macOS gives that answer for a
+/// file without a list and for a name that resolves to no file. `entry_tags` returns `None` when
+/// `path` contains a NUL byte, `acl_get_link_np` or `acl_get_file` returns null with an error
+/// other than `ENOENT`, or `acl_get_tag_type` fails.
+#[cfg(target_os = "macos")]
+fn entry_tags(path: &Path) -> Option<Vec<Tag>> {
+    use std::os::unix::ffi::OsStrExt;
+    type Object = *mut libc::c_void;
+    type Get = unsafe extern "C" fn(*const libc::c_char, libc::c_int) -> Object;
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> Object;
+        fn acl_get_file(path: *const libc::c_char, kind: libc::c_int) -> Object;
+        fn acl_get_entry(list: Object, id: libc::c_int, entry: *mut Object) -> libc::c_int;
+        fn acl_get_tag_type(entry: Object, tag: *mut libc::c_int) -> libc::c_int;
+        fn acl_free(object: Object) -> libc::c_int;
+    }
+    /// `ACL_TYPE_EXTENDED` of `<sys/acl.h>`.
+    const EXTENDED: libc::c_int = 0x100;
+    /// `ACL_FIRST_ENTRY` of `<sys/acl.h>`.
+    const FIRST: libc::c_int = 0;
+    /// `ACL_NEXT_ENTRY` of `<sys/acl.h>`.
+    const NEXT: libc::c_int = -1;
+    /// `ACL_EXTENDED_ALLOW` of `<sys/acl.h>`.
+    const ALLOW: libc::c_int = 1;
+    /// `ACL_EXTENDED_DENY` of `<sys/acl.h>`.
+    const DENY: libc::c_int = 2;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut tags = Vec::new();
+    for get in [acl_get_link_np as Get, acl_get_file as Get] {
+        // SAFETY: `path` is a NUL-terminated string that outlives the call, which returns a list
+        // it allocated or null.
+        let list = unsafe { get(path.as_ptr(), EXTENDED) };
+        if list.is_null() {
+            if io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+                return None;
+            }
+            continue;
+        }
+        let mut id = FIRST;
+        let mut read = true;
+        loop {
+            let mut entry: Object = std::ptr::null_mut();
+            // SAFETY: `list` is the unfreed list that `get` returned, and `entry` is storage for
+            // one entry pointer.
+            if unsafe { acl_get_entry(list, id, &raw mut entry) } != 0 {
+                break;
+            }
+            id = NEXT;
+            let mut tag: libc::c_int = 0;
+            // SAFETY: `entry` points into the unfreed `list`, and `tag` is storage for one tag.
+            if unsafe { acl_get_tag_type(entry, &raw mut tag) } != 0 {
+                read = false;
+                break;
+            }
+            tags.push(match tag {
+                ALLOW => Tag::Allow,
+                DENY => Tag::Deny,
+                _ => Tag::Other,
+            });
+        }
+        // SAFETY: `list` is the list that `get` allocated, and this is its one free.
+        unsafe { acl_free(list) };
+        if !read {
+            return None;
+        }
+    }
+    Some(tags)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the macOS form reads a list and can fail"
+)]
+fn entry_tags(_path: &Path) -> Option<Vec<Tag>> {
+    Some(Vec::new())
+}
+
 pub(super) fn allowed(top: Seen, way: &[Seen], user: u32) -> bool {
     let open = top.facts.owner == user
         && top.kind == Kind::Directory
@@ -214,6 +334,8 @@ pub(super) struct Place {
     build: PathBuf,
     tree: PathBuf,
     target: PathBuf,
+    /// The read of a path's entry tags that [`Place::faults`] hands to [`screened`].
+    tags: fn(&Path) -> Option<Vec<Tag>>,
 }
 
 impl Place {
@@ -230,6 +352,7 @@ impl Place {
             build: resolved(target)?,
             tree: tree.to_path_buf(),
             target: target.to_path_buf(),
+            tags: entry_tags,
         })
     }
 
@@ -295,9 +418,12 @@ impl Place {
                 let fault = if self.stand(at) != Stand::Outside && !link.is_symlink() {
                     if facts.owner != user || facts.mode & OTHERS != 0 {
                         Some(Fault::Foreign)
+                    } else if facts.mode & GROUP == 0 {
+                        None
+                    } else if reading.indistinct_group(top.group) {
+                        Some(Fault::Unmapped)
                     } else {
-                        (facts.mode & GROUP != 0 && !self.allows(&entry, user))
-                            .then_some(Fault::Unallowed)
+                        (!self.allows(&entry, user)).then_some(Fault::Unallowed)
                     }
                 } else {
                     let fault = match fs::metadata(&entry) {
@@ -308,11 +434,12 @@ impl Place {
                         },
                     };
                     match fault {
+                        Some(fault @ (Fault::Listed | Fault::Unread)) => Some(fault),
                         Some(_) if link.is_symlink() => Some(Fault::Linked),
                         fault => fault,
                     }
                 };
-                if let Some(fault) = fault {
+                if let Some(fault) = fault.or_else(|| self.list(&entry)) {
                     found.push((entry, fault));
                 }
             }
@@ -339,6 +466,10 @@ impl Place {
         allowed(top, &way, user)
     }
 
+    fn list(&self, at: &Path) -> Option<Fault> {
+        screened((self.tags)(at).as_deref())
+    }
+
     fn judged(
         &self,
         at: &Path,
@@ -347,13 +478,10 @@ impl Place {
         reading: Reading,
     ) -> Result<Option<Fault>, PathError> {
         match fs::metadata(at) {
-            Ok(found) => Ok(directory(
-                self.stand(at),
-                (&found).into(),
-                top,
-                user,
-                reading,
-            )),
+            Ok(found) => Ok(
+                directory(self.stand(at), (&found).into(), top, user, reading)
+                    .or_else(|| self.list(at)),
+            ),
             Err(error) if absent(&error) => Ok(None),
             Err(error) => Err(PathError::new(at, error)),
         }
@@ -367,13 +495,15 @@ impl Place {
         reading: Reading,
     ) -> Result<Option<Fault>, PathError> {
         for at in traversed(entry)? {
-            let outside = match fs::metadata(&at) {
-                Ok(found) => directory(Stand::Outside, (&found).into(), top, user, reading),
+            let fault = match fs::metadata(&at) {
+                Ok(found) => directory(Stand::Outside, (&found).into(), top, user, reading)
+                    .map(|_| Fault::Foreign)
+                    .or_else(|| self.list(&at)),
                 Err(error) if absent(&error) => None,
                 Err(error) => return Err(PathError::new(&at, error)),
             };
-            if outside.is_some() {
-                return Ok(Some(Fault::Foreign));
+            if fault.is_some() {
+                return Ok(fault);
             }
         }
         Ok(None)
@@ -445,6 +575,26 @@ fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
              file, or whose target or route another user owns or can write; put a file of your \
              own in its place, or clear the group and other write bits of its target and of each \
              directory on the way to it"
+        ),
+        Fault::Unmapped => format!(
+            "its group can write {paths}, and the group id of the checkout's top {top} is the \
+             kernel's overflow group id or that id cannot be read from \
+             /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the \
+             host; clear the group write bit of each named path. Where that file can be read, \
+             a checkout whose group id differs from the id in it passes too"
+        ),
+        Fault::Listed => format!(
+            "an access control list on {paths}, or on a directory on the way to the target of a \
+             link among them, holds an entry that is no deny entry, and such an entry can give \
+             another user access beyond the owner, group and mode; remove each such entry with \
+             chmod -a, or the whole list with chmod -N, or push from a checkout below \
+             directories that carry no such entry"
+        ),
+        Fault::Unread => format!(
+            "the access control list of {paths}, or of a directory on the way to the target of \
+             a link among them, cannot be read, so the row cannot tell whether an entry of it \
+             gives another user access beyond the owner, group and mode; push from a checkout \
+             whose directories and whose Cargo and rustup entries let you read their lists"
         ),
     }
 }

@@ -3,7 +3,7 @@
 
 use super::hosts::{self, HANDED, HANDOFF_ADMITTED};
 use super::oracles::REFUSED;
-use super::volume_tests::passing;
+use super::volume_tests::{passing, passing_and_replayed};
 use super::*;
 use crate::failover::rollout::State;
 
@@ -84,6 +84,27 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
         (H5, transferred.attempts + 1),
         "the target's own bump opens its tenure"
     );
+    // The report the loop read of the target states how the target took the shard: by a restart of its own that
+    // completed through the lineage arm, at the tenure of its own bump.
+    let own_bump = crate::oracle::Tenure {
+        g: bumped.generation.get(),
+        a: u64::from(bumped.attempts) * 2,
+    };
+    let Some((read, tenure, kind, outcome)) = transfer.recovered else {
+        panic!(
+            "no report the loop read of the target names a recovery kind at its tenure: {transfer:?}"
+        );
+    };
+    assert_eq!(
+        (tenure, kind, outcome),
+        (
+            own_bump,
+            crate::failover::report::RecoveryKind::Lineage,
+            Some(crate::failover::report::RecoveryOutcome::Completed)
+        ),
+        "the target's own bump, by its restart's lineage arm"
+    );
+    assert!(stopped < read, "{transfer:?}");
     let last = versions.last().unwrap();
     assert_eq!(last.owner.get(), H5);
     assert!(
@@ -237,7 +258,8 @@ pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_b
 
 /// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
 /// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0 takes the shard
-/// over warm. The gate halts with `Takeover`.
+/// over warm. The gate halts with `Takeover`. The run replays its tape to an equal report, and the checks count that
+/// replay.
 #[test]
 fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm()
  {
@@ -248,7 +270,9 @@ fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_own
 pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm_on(
     root: u64,
 ) {
-    let report = passing(&Config::planned_handoff_ended(root));
+    let before = replays();
+    let report = passing_and_replayed(&Config::planned_handoff_ended(root));
+    assert_eq!(replays(), before + 1, "the ended handoff's replay");
     assert_eq!(report.verdicts.settles, Verdict::Pass);
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
     let [transfer] = report.waves.transfers[..] else {
@@ -367,14 +391,25 @@ fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leave
 }
 
 /// One fault cell of the planned handoff on `root`, and its outcome. In every cell the shard keeps its generation and
-/// volume, no volume flips, H0's two other shards keep their boot tenures and serve the window's GETs, and the run
-/// earns credit with the cell's witnesses. A cell stopped before the withdrawal resumes H0's tenure in place: it
+/// volume, no volume flips, and the run earns credit with the cell's witnesses. In every cell but the unread
+/// takeover, H0's two other shards keep their boot tenures and serve the window's GETs. A cell stopped before the
+/// withdrawal resumes H0's tenure in place: it
 /// ends no tenure, runs no restart and leaves the attempt counter at the boot tenure's, and every status the reports
 /// show is a drain or a resume. A cell stopped after the withdrawal exits once the record names the target, and
 /// otherwise runs exactly one same-host restart and never resumes. A crash at a boundary before the transfer commits
 /// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
-/// before its device steps, the loop designates H0 by the fresh-host path and H0 takes the shard over warm; every
-/// surviving host then keeps live hosts in two partitions other than H5's, the detector's premise.
+/// before its device steps, its crash's loss draws no GET for shard 3, whose owner withdrew, the loop designates H0
+/// by the fresh-host path and H0 takes the shard over warm; every surviving host then keeps live hosts in two
+/// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
+/// check counts that replay.
+///
+/// In the unread takeover H0's transfer write is refused and H0 restarts the shard once in place; from the round
+/// after the loop read H0's exit withdrawn its store requests fail, so no tick reads the record at the restart's
+/// tenure; H0's host is lost once that tenure serves, and H5, still the record's standby, takes the shard over, as
+/// H3 takes over H0's two other shards. The loop's next read of the record names H5 two attempts above the admitted
+/// tenure, where a completed transfer's record stands, and the report it reads of H5 states a takeover as the
+/// recovery kind of that tenure. The gate halts `Takeover` on that tick and keeps the transfer unreleased to the
+/// run's end: no row of the wave log releases it (`WaveLog::released`).
 pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     root: u64,
     fault: super::handoff_faults::HandoffFault,
@@ -382,8 +417,10 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     use super::handoff_faults::{Answered, Boundary, HandoffFault, Reply, Step};
     use crate::failover::planned::Binding;
     use crate::failover::report::{ExitStatus, Resume};
-    let report = passing(&Config::handoff_fault(root, fault));
     let name = fault.name();
+    let before = replays();
+    let report = passing_and_replayed(&Config::handoff_fault(root, fault));
+    assert_eq!(replays(), before + 1, "{name}: the cell's replay");
     assert_eq!(report.verdicts.untouched, Verdict::Pass, "{name}");
     let (_, versions) = &report.evidence.histories[HANDED];
     let first = versions[0];
@@ -397,9 +434,19 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     let volumes = &report.volumes;
     assert_eq!((volumes.made, volumes.flipped), (0, 0), "{name}");
     assert_eq!(report.evidence.volumes.flips, 0, "{name}");
+    // H0's loss in the unread takeover ends the boot tenures of its two other shards, which H3 takes over.
+    let tenures = match fault {
+        HandoffFault::UnreadTakeover => 2,
+        _ => 1,
+    };
     for other in [0, 1] {
         let neighbour = &report.shards[other];
-        assert_eq!(neighbour.recoveries.len(), 1, "{name}: shard {}", other + 1);
+        assert_eq!(
+            neighbour.recoveries.len(),
+            tenures,
+            "{name}: shard {}",
+            other + 1
+        );
     }
     let shard = &report.shards[HANDED];
     let hosts: Vec<u64> = (shard.recoveries.iter()).map(|r| r.host.get()).collect();
@@ -421,12 +468,13 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     // The gate's last state. A drain that resumed is abandoned and the gate reads idle, as it does once it verified
     // the transfer that committed with an unknown answer. A handoff that gives the gate no positive evidence halts
     // it: at the progress bound for the refused request, the refused or lost transfer write and the crashed outgoing
-    // process, and on the takeover no transfer explains when the target dies.
+    // process, and on the takeover no transfer explains when the target dies. In the unread takeover the takeovers
+    // no transfer explains are those of H0's two other shards.
     let (_, _, state, reason) = (report.waves.states.last())
         .expect("the gate's states")
         .clone();
     let gate = match fault {
-        HandoffFault::TargetDies => (State::Halted, "Takeover"),
+        HandoffFault::TargetDies | HandoffFault::UnreadTakeover => (State::Halted, "Takeover"),
         HandoffFault::TransferUnknown => (State::Idle, "NoWave"),
         HandoffFault::Refused => (State::Halted, "ProgressUnverified"),
         fault if fault.before() => (State::Idle, "NoWave"),
@@ -440,7 +488,9 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
         HandoffFault::Unpublished
         | HandoffFault::StoreDown
         | HandoffFault::Crash(Boundary::FillsStopped) => step(Step::Publish, Reply::Unknown, false),
-        HandoffFault::TransferRefused => step(Step::Transfer, Reply::Refused, false),
+        HandoffFault::TransferRefused | HandoffFault::UnreadTakeover => {
+            step(Step::Transfer, Reply::Refused, false)
+        }
         HandoffFault::TransferLost | HandoffFault::Crash(Boundary::Withdrawn) => {
             step(Step::Transfer, Reply::Unknown, false)
         }
@@ -651,8 +701,139 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
                 "{name}: the Publish committed or not"
             );
         }
+        HandoffFault::UnreadTakeover => {
+            use super::handoff_faults::UNREAD_ROUNDS;
+            let h3 = 1004;
+            assert_eq!(report.crashes, 1, "{name}");
+            assert!(!resumed, "{name}: no resume after the withdrawal");
+            assert_eq!(
+                statuses,
+                [ExitStatus::Draining, ExitStatus::Withdrawn],
+                "{name}"
+            );
+            assert_eq!(
+                hosts,
+                [H0, H0, H5],
+                "{name}: one same-host restart, then the target's takeover"
+            );
+            assert_eq!(
+                exits,
+                [(boot, crate::host::Exit::Rerun(crate::host::Rerun::Planned))],
+                "{name}"
+            );
+            // The restart's bump keeps H5 the record's standby, and the takeover's write names H5 owner one attempt
+            // higher with no standby: the owner, the count and the cleared standby a completed transfer ends on.
+            let at = (versions.iter()).position(|v| v.owner.get() == H5).unwrap();
+            let (bumped, taken) = (versions[at - 1], versions[at]);
+            assert_eq!(
+                (bumped.owner.get(), bumped.attempts, bumped.standby),
+                (H0, at_boot + 1, Some(taken.owner)),
+                "{name}"
+            );
+            assert_eq!(
+                (taken.attempts, taken.standby),
+                (at_boot + 2, None),
+                "{name}"
+            );
+            assert_eq!(
+                (last.owner.get(), last.attempts),
+                (H5, at_boot + 2),
+                "{name}"
+            );
+            assert!(
+                last.standby.is_some(),
+                "{name}: a standby is enrolled again"
+            );
+            let acquired: Vec<(u32, u64, u64)> = (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.refused.is_none())
+                .map(|attempt| (attempt.shard, attempt.host, attempt.round))
+                .collect();
+            let [(1, first, _), (2, second, _), (S3, H5, taken)] = acquired[..] else {
+                panic!("{name}: three takeovers, the handed shard's by H5: {acquired:?}");
+            };
+            assert_eq!((first, second), (h3, h3), "{name}");
+            // What the loop read: the owner's exit withdrawn, then no record until the outage healed. Its reads of
+            // the record go from H0 at the admitted tenure to H5 two attempts higher, and the tenure of H0's restart
+            // is in no row.
+            let log = &report.waves;
+            let [transfer] = log.transfers[..] else {
+                panic!("{name}: one admitted transfer: {log:?}");
+            };
+            let withdrawn = (log.exits.iter())
+                .find(|(.., status)| *status == ExitStatus::Withdrawn)
+                .map(|(round, ..)| *round)
+                .unwrap();
+            let [Some(outage), Some(crash)] = report.hosts.fired[..] else {
+                panic!("{name}: both episodes fire: {:?}", report.hosts.fired);
+            };
+            let healed = outage + UNREAD_ROUNDS;
+            // H0's restart swept inside the outage, and the crash fired no earlier than the round its sweep ended.
+            let swept: Vec<u64> = (report.hosts.sweeps.iter())
+                .filter(|(of, ..)| *of == S3)
+                .map(|&(_, _, ended)| ended)
+                .collect();
+            let [restarted, _] = swept[..] else {
+                panic!("{name}: two sweeps of shard 3 after the boot: {swept:?}");
+            };
+            assert!(
+                outage < restarted && restarted <= crash,
+                "{name}: the restart's sweep ended at {restarted}, outage from {outage}, crash at {crash}"
+            );
+            let [(listed, S3, H0, admitted), (read, S3, H5, next)] = log.owners[..] else {
+                panic!("{name}: two reads of the record: {:?}", log.owners);
+            };
+            assert_eq!(
+                (listed, admitted, next),
+                (transfer.round, at_boot, at_boot + 2),
+                "{name}"
+            );
+            assert!(
+                withdrawn < outage && outage < crash && crash < taken && taken < healed,
+                "{name}: withdrawal read at {withdrawn}, outage from {outage}, crash at {crash}, takeover at {taken}"
+            );
+            assert!(healed <= read, "{name}: {healed} against {read}");
+            let held = (log.states.iter()).any(|(round, _, state, reason)| {
+                (outage..healed).contains(round)
+                    && *state == State::Held
+                    && reason.as_deref() == Some("Store")
+            });
+            assert!(held, "{name}: {:?}", log.states);
+            // The gate halts on the tick that reads the record again. The reports the loop read of H5 from inside the
+            // outage on state a takeover, completed, as the recovery of the record's tenure, which is the gate's one
+            // reading of a takeover above the tenure the transfer wrote. The gate keeps the transfer unreleased to the
+            // run's end.
+            let halted = (log.states.last()).map(|(round, ..)| *round);
+            assert_eq!(halted, Some(read), "{name}: {:?}", log.states);
+            let tenure = crate::oracle::Tenure {
+                g: last.generation.get(),
+                a: u64::from(last.attempts) * 2,
+            };
+            let Some((reported, at_tenure, kind, outcome)) = transfer.recovered else {
+                panic!("{name}: no report the loop read of H5 names a recovery kind: {transfer:?}");
+            };
+            assert_eq!(
+                (at_tenure, kind, outcome),
+                (
+                    tenure,
+                    crate::failover::report::RecoveryKind::Takeover,
+                    Some(crate::failover::report::RecoveryOutcome::Completed)
+                ),
+                "{name}"
+            );
+            assert!(taken < reported && reported <= read, "{name}: {transfer:?}");
+            assert_eq!(log.released, [], "{name}: the transfer stays unreleased");
+        }
         HandoffFault::TargetDies => {
             assert_eq!(report.crashes, 1, "{name}");
+            // Neither loss of the run watches shard 3: the handoff's window lists it lost, and the crash's loss opens
+            // after H0's tenure of it withdrew for the transfer, so no GET is drawn for it.
+            let drawn: Vec<_> = (report.hosts.arrivals.iter())
+                .filter(|(_, of, _)| *of == S3)
+                .collect();
+            assert!(
+                drawn.is_empty(),
+                "{name}: a GET was drawn for the withdrawn shard: {drawn:?}"
+            );
             let at = (versions.iter()).position(|v| v.owner.get() == H5).unwrap();
             assert_eq!(versions[at].standby, None, "{name}: no standby recorded");
             let fresh = reconcile::Repair::Need(crate::failover::standbys::Need::Fresh);
@@ -687,6 +868,33 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
             }
         }
         _ => unreachable!(),
+    }
+}
+
+/// The cell whose target dies before its device steps ends as it states on roots 8, 12 and 14. On each of them a
+/// draw of the crash's GETs over all six shards names shard 3 for the first round of the loss, while H0's withdrawn
+/// tenure of that shard still holds its slot of the live table.
+#[test]
+fn a_planned_handoff_whose_target_dies_ends_as_its_cell_states_on_roots_8_12_and_14() {
+    for root in [8, 12, 14] {
+        a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
+            root,
+            super::handoff_faults::HandoffFault::TargetDies,
+        );
+    }
+}
+
+/// The loss a dying target opens draws no GET for the shard whose owner withdrew for the transfer: the withdrawal
+/// closed that owner, so the shard serves through no loss until its next tenure does. On roots 3 and 6 a draw over
+/// all six shards names shard 3 for a later round of the loss, after the withdrawn tenure has left the live table,
+/// and the cell's check reads the arrivals the run drew.
+#[test]
+fn a_dying_target_s_loss_draws_no_get_for_the_shard_whose_owner_withdrew_on_roots_3_and_6() {
+    for root in [3, 6] {
+        a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
+            root,
+            super::handoff_faults::HandoffFault::TargetDies,
+        );
     }
 }
 
@@ -725,6 +933,154 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
         hosts::CHECKPOINT,
         "a shard record dropped or replaced its named checkpoint"
     );
+}
+
+/// Control of the checkpoint rule's order between versions. Each version that names another checkpoint than the one
+/// before it names a later one, by session and then by capture. The passing handoff's record names the seeded
+/// checkpoint and then the one the outgoing tenure published; with one version more that returns to the seeded
+/// checkpoint, or that keeps the published checkpoint's session and capture under other units or another slot, the
+/// report fails the rule. The passing wave's record of shard 1 names the checkpoints of two tenures in turn; a
+/// version more that names the earlier tenure's session under a higher capture fails the rule, a later capture of
+/// the last session passes it, and a return from that capture to the one before fails it. Each added version names
+/// the seeded checkpoint or a session a tenure of the shard activated, and the copy records a capture of each
+/// checkpoint it adds, so none is a misnamed or an unrecorded checkpoint. The own-tenure clause fails the
+/// handoff's three copies and the wave's earlier-session copy as well, each a checkpoint of another session than
+/// its version's own tenure. The order alone decides the wave's other copies: the later capture, the earlier
+/// capture, and the last checkpoint under other units or another slot, which keep the session of the last
+/// version's own tenure.
+#[test]
+fn control_a_planned_run_whose_record_returns_to_an_earlier_checkpoint_or_alters_one_fails_the_checkpoint_rule()
+ {
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    let rule = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(hosts::CHECKPOINT, rule);
+    let order = |named: NamedCheckpoint| (named.session, named.capture);
+    // `report` with one version more of cell `at`'s record for each listed checkpoint, each a copy of the last
+    // version but for the checkpoint it names, under the store version after the one before it, and with a
+    // recorded capture of each that the added version publishes, landed at the store version before that one. A
+    // checkpoint the run recorded keeps its own row.
+    let with = |report: &Report, at: usize, named: &[NamedCheckpoint]| {
+        let mut edited = report.clone();
+        let stored = &mut edited.evidence.shard_versions[at].1;
+        let next = stored.last().expect("a stored version") + 1;
+        let added: Vec<u64> = (next..).take(named.len()).collect();
+        stored.extend(&added);
+        let captures = &mut edited.evidence.captures[at];
+        captures.extend(
+            named
+                .iter()
+                .zip(added)
+                .map(|(&named, at)| (named, 0, Some(at - 1))),
+        );
+        let versions = &mut edited.evidence.histories[at].1;
+        let last = *versions.last().unwrap();
+        versions.extend(named.iter().map(|&named| ShardRecord {
+            checkpoint: Some(named),
+            ..last
+        }));
+        hosts::expected(&edited)
+    };
+    let handoff = passing(&Config::planned_handoff(1));
+    let versions = &handoff.evidence.histories[HANDED].1;
+    let seeded = versions[0].checkpoint.expect("a seeded checkpoint");
+    let published = (versions.last().unwrap().checkpoint).expect("a published checkpoint");
+    assert!(order(published) > order(seeded), "{versions:?}");
+    let units = NamedCheckpoint {
+        units: published.units + 1,
+        ..published
+    };
+    let slot = NamedCheckpoint {
+        slot: published.slot + 1,
+        ..published
+    };
+    let wave = passing(&Config::wave(1));
+    let versions = &wave.evidence.histories[0].1;
+    let last = (versions.last().unwrap().checkpoint).expect("the new tenure's checkpoint");
+    let before = (versions.iter().rev())
+        .filter_map(|version| version.checkpoint)
+        .find(|named| named.session != last.session)
+        .expect("the boot tenure's checkpoint");
+    assert!(
+        before.session < last.session && before != seeded,
+        "{versions:?}"
+    );
+    let earlier = NamedCheckpoint {
+        capture: last.capture + 1,
+        ..before
+    };
+    let next = NamedCheckpoint {
+        capture: last.capture + 1,
+        ..last
+    };
+    // The wave's last version names a checkpoint of its own tenure's session, so the own-tenure clause passes a
+    // copy that keeps that session, and the order alone decides the two below.
+    let newest = versions.last().unwrap();
+    let own = (newest.generation.get() << 32) | (u64::from(newest.attempts) * 2);
+    assert_eq!(last.session, own, "{versions:?}");
+    let own_units = NamedCheckpoint {
+        units: last.units + 1,
+        ..last
+    };
+    let own_slot = NamedCheckpoint {
+        slot: last.slot + 1,
+        ..last
+    };
+    let judged = [
+        ("the seeded one again", with(&handoff, HANDED, &[seeded])),
+        ("other units", with(&handoff, HANDED, &[units])),
+        ("another slot", with(&handoff, HANDED, &[slot])),
+        ("the same one", with(&handoff, HANDED, &[published])),
+        ("an earlier session", with(&wave, 0, &[earlier])),
+        ("a later capture", with(&wave, 0, &[next])),
+        ("an earlier capture", with(&wave, 0, &[next, last])),
+        (
+            "other units of its own tenure",
+            with(&wave, 0, &[own_units]),
+        ),
+        (
+            "another slot of its own tenure",
+            with(&wave, 0, &[own_slot]),
+        ),
+    ];
+    let handed = Verdict::Fail(rule, format!("shard {S3}"));
+    let first = Verdict::Fail(rule, "shard 1".into());
+    assert_eq!(
+        judged,
+        [
+            ("the seeded one again", handed.clone()),
+            ("other units", handed.clone()),
+            ("another slot", handed),
+            ("the same one", Verdict::Pass),
+            ("an earlier session", first.clone()),
+            ("a later capture", Verdict::Pass),
+            ("an earlier capture", first.clone()),
+            ("other units of its own tenure", first.clone()),
+            ("another slot of its own tenure", first),
+        ]
+    );
+}
+
+/// `Plant::TargetUnwaited` reads unplanted on a run in which it withholds no period. The standby-changed fault cell
+/// clears the record's standby while the named standby's process waits, and the outgoing owner keeps the shard: the
+/// cell's next view period meets a waiting process, no named standby and no handoff target. With the plant on that
+/// cell the run counts the same wait periods and role changes as the run without it and does not read planted.
+#[test]
+fn the_unwaited_target_plant_reads_unplanted_on_a_run_whose_cleared_standby_leaves_no_target() {
+    use super::handoff_faults::HandoffFault;
+    let config = Config::handoff_fault(1, HandoffFault::StandbyChanged);
+    let legal = passing(&config);
+    let (_, versions) = &legal.evidence.histories[HANDED];
+    let cleared = versions.windows(2).any(|pair| {
+        pair[0].owner == pair[1].owner && pair[0].standby.is_some() && pair[1].standby.is_none()
+    });
+    assert!(cleared, "{versions:?}");
+    let waited = &legal.shards[HANDED].waits;
+    assert!(!waited.is_empty(), "the named standby waited");
+    let planted = config.hostile(Plant::TargetUnwaited, HANDED as u32);
+    let planted = run_shared(&planted).expect("a run inside the limits");
+    assert_eq!(&planted.shards[HANDED].waits, waited);
+    assert_eq!(planted.hosts.role_changes, legal.hosts.role_changes);
+    assert!(!planted.planted, "{}", planted.summary());
 }
 
 /// A fault cell's crash or store loss stops the duty store of the armed cell alone: the stores of the other cells its
@@ -784,4 +1140,408 @@ pub(super) fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun
     let witnesses = super::waves::fault_witnesses(&report, fault);
     let missing = witnesses.iter().filter(|(held, _)| !*held).count();
     assert!(missing >= 2, "{}: {witnesses:?}", fault.name());
+}
+
+/// The witnesses of a recovery after the transfer read the handed shard's recoveries after its first: the first is
+/// the boot tenure's, on H0, the outgoing host, with a full sweep. Each passing run's report holds that boot row and
+/// one recovery more, and with the list cut to its boot row the report reads the witness of that recovery missing:
+/// H0's restart after the withdrawal in the cells whose transfer never committed and in the crash cells before it,
+/// and the designated host's takeover, H0's, in the cell whose target dies and in the ended form. The boot row
+/// alone names H0 with every object served, so a read of the list's last row would credit it.
+#[test]
+fn a_handed_shard_whose_recoveries_end_at_its_boot_row_reads_no_recovery_after_the_transfer() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let restarted = "witness restart-after-withdrawal missing";
+    let recovered = "witness designated-host-recovered missing";
+    assert_eq!(
+        (hosts::RESTART_AFTER_WITHDRAWAL, hosts::DESIGNATED_RECOVERED),
+        (restarted, recovered)
+    );
+    let boot_alone = |report: &Report| {
+        let mut cut = report.clone();
+        let recoveries = &mut cut.shards[HANDED].recoveries;
+        assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+        let boot = recoveries[0];
+        assert_eq!(boot.host.get(), H0);
+        assert!(
+            boot.sweep
+                .is_some_and(|(of, served)| of > 0 && of == served)
+        );
+        recoveries.truncate(1);
+        cut
+    };
+    let unreached = |witnesses: Vec<(bool, &'static str)>| -> Vec<&'static str> {
+        (witnesses.into_iter())
+            .filter(|(reached, _)| !reached)
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let cells = [
+        HandoffFault::TransferRefused,
+        HandoffFault::TransferLost,
+        HandoffFault::Crash(Boundary::Published),
+        HandoffFault::TargetDies,
+    ]
+    .map(|fault| {
+        let report = passing(&Config::handoff_fault(1, fault));
+        let whole = unreached(super::waves::fault_witnesses(&report, fault));
+        assert!(whole.is_empty(), "{}: {whole:?}", fault.name());
+        let cut = super::waves::fault_witnesses(&boot_alone(&report), fault);
+        (fault.name(), unreached(cut))
+    });
+    assert_eq!(
+        cells,
+        [
+            ("transfer-refused", vec![restarted]),
+            ("transfer-lost", vec![restarted]),
+            ("crash-after-publish", vec![restarted]),
+            ("target-dies", vec![recovered]),
+        ]
+    );
+    let ended = passing(&Config::planned_handoff_ended(1));
+    let designated = (ended.recon.designations.iter()).any(|d| d.shard == S3 && d.host == H0);
+    assert!(designated, "the loop designates the outgoing host");
+    let whole = unreached(super::waves::handoff_witnesses(&ended));
+    assert!(whole.is_empty(), "{whole:?}");
+    let cut = super::waves::handoff_witnesses(&boot_alone(&ended));
+    assert_eq!(unreached(cut), [recovered]);
+    assert_eq!(
+        hosts::expected(&boot_alone(&ended)),
+        Verdict::Unrun(recovered)
+    );
+}
+
+/// The witnesses of a recovery after the transfer read a recovery only at a tenure above the one the handed request
+/// binds. Each passing run's report holds the boot row, at the tenure the request binds, and one recovery above it.
+/// With every request the sink handed for the shard bound to that second recovery's tenure, as when the recovery
+/// came before the transfer and the outgoing owner took the request in the tenure it opened, nothing recovered after
+/// the transfer, and the report reads the witness of that recovery missing: in the cells whose transfer never
+/// committed, in a crash cell before it, in the cell whose target dies and in the ended form. The second row names
+/// the witness's host with every object served, so a read of the last row after the boot row would credit it.
+#[test]
+fn a_handed_shard_whose_last_recovery_stands_at_the_tenure_its_request_binds_reads_no_recovery_after_the_transfer()
+ {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let restarted = "witness restart-after-withdrawal missing";
+    let recovered = "witness designated-host-recovered missing";
+    assert_eq!(
+        (hosts::RESTART_AFTER_WITHDRAWAL, hosts::DESIGNATED_RECOVERED),
+        (restarted, recovered)
+    );
+    let before = |report: &Report| {
+        let mut early = report.clone();
+        let recoveries = &early.shards[HANDED].recoveries;
+        assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+        let (boot, last) = (recoveries[0].tenure, recoveries[1].tenure);
+        let handed: Vec<_> = (early.waves.handed.iter_mut())
+            .filter(|handed| handed.shard == S3)
+            .collect();
+        assert!(!handed.is_empty());
+        for handed in handed {
+            assert!(handed.tenure == boot && boot < last, "{handed:?}");
+            handed.tenure = last;
+        }
+        early
+    };
+    let unreached = |witnesses: Vec<(bool, &'static str)>| -> Vec<&'static str> {
+        (witnesses.into_iter())
+            .filter(|(reached, _)| !reached)
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let cells = [
+        HandoffFault::TransferRefused,
+        HandoffFault::TransferLost,
+        HandoffFault::Crash(Boundary::Published),
+        HandoffFault::TargetDies,
+    ]
+    .map(|fault| {
+        let report = passing(&Config::handoff_fault(1, fault));
+        let early = super::waves::fault_witnesses(&before(&report), fault);
+        (fault.name(), unreached(early))
+    });
+    assert_eq!(
+        cells,
+        [
+            ("transfer-refused", vec![restarted]),
+            ("transfer-lost", vec![restarted]),
+            ("crash-after-publish", vec![restarted]),
+            ("target-dies", vec![recovered]),
+        ]
+    );
+    let ended = passing(&Config::planned_handoff_ended(1));
+    let early = super::waves::handoff_witnesses(&before(&ended));
+    assert_eq!(unreached(early), [recovered]);
+}
+
+/// The unread takeover ends as its cell states on roots 1, 2 and 3: the deploy gate keeps the transfer whose shard its
+/// target took over unreleased, and the run earns credit.
+#[test]
+fn a_takeover_by_a_refused_transfer_s_target_that_the_loop_never_read_keeps_the_transfer_unreleased_on_roots_1_to_3()
+ {
+    let fault = super::handoff_faults::HandoffFault::UnreadTakeover;
+    for root in 1..=3 {
+        a_planned_handoff_fault_cell_ends_as_its_cell_states_on(root, fault);
+    }
+}
+
+/// The unread takeover's run on root 1 and the acquired takeover of shard 3 by H5 in its host log, by index.
+fn unread_takeover() -> (Report, usize) {
+    use super::handoff_faults::HandoffFault;
+    let report = run_shared(&Config::handoff_fault(1, HandoffFault::UnreadTakeover))
+        .expect("a run inside the limits");
+    let at = (report.hosts.takeovers.iter())
+        .position(|attempt| (attempt.shard, attempt.host) == (S3, H5) && attempt.refused.is_none())
+        .expect("H5's takeover of shard 3");
+    (report, at)
+}
+
+/// [`unread_takeover`] with its transfer written into the wave log as released: the row a gate that graded the
+/// transfer verified would have left, 48 rounds after the tick that halted it. The run itself logs no such row.
+fn released_takeover() -> (Report, usize) {
+    let (mut report, at) = unread_takeover();
+    assert_eq!(report.waves.released, []);
+    let [transfer] = report.waves.transfers[..] else {
+        panic!("one admitted transfer: {:?}", report.waves.transfers);
+    };
+    let (halted, ..) = *report.waves.states.last().expect("the gate's states");
+    report.waves.released.push(super::waves::Released {
+        round: halted + 48,
+        zone: 1,
+        shard: S3,
+        to: H5,
+        admitted: transfer.round,
+    });
+    (report, at)
+}
+
+/// Control of the release rule, one case for each clause of its reading of the takeover log. The unread takeover's
+/// report passes the wave checks as its run logged it, with the transfer unreleased. With the transfer of shard 3
+/// to H5 written in as released ([`released_takeover`]) it fails the rule: the hosts' log holds H5's acquired
+/// takeover of that shard between the admission and the release. That report passes the wave checks with that
+/// takeover logged for another shard, for another host, refused, in the round of the admission, or one round after
+/// the release, and with no released transfer; it fails the rule again with the takeover logged in the round of
+/// the release. The completed handoff, whose gate released the transfer with no takeover in the log, passes, and so
+/// does that report with a takeover of the shard by its target logged after the release.
+#[test]
+fn control_the_release_rule_reads_only_an_acquired_takeover_of_the_shard_by_its_target_between_admission_and_release()
+ {
+    let rule = "a deploy phase released a transfer whose shard its target took over";
+    assert_eq!(super::oracles::WAVE_RELEASED_TAKEOVER, rule);
+    let (logged, _) = unread_takeover();
+    assert_eq!(super::waves::checked(&logged), None);
+    let (report, at) = released_takeover();
+    let [released] = report.waves.released[..] else {
+        panic!("one released transfer: {:?}", report.waves.released);
+    };
+    let taken = report.hosts.takeovers[at].round;
+    assert!(released.admitted < taken && taken < released.round);
+    let failed = |taken: u64| {
+        let at = format!(
+            "round {} zone 1 shard {S3} taken over by host {H5} at round {taken}",
+            released.round
+        );
+        Some(Verdict::Fail(rule, at))
+    };
+    let judged = |edit: &dyn Fn(&mut Report)| {
+        let mut altered = report.clone();
+        edit(&mut altered);
+        super::waves::checked(&altered)
+    };
+    let cases = [
+        ("with the transfer released", judged(&|_| ()), failed(taken)),
+        (
+            "another shard's takeover",
+            judged(&|r| r.hosts.takeovers[at].shard = S3 + 1),
+            None,
+        ),
+        (
+            "another host's takeover",
+            judged(&|r| r.hosts.takeovers[at].host = H0),
+            None,
+        ),
+        (
+            "a refused takeover",
+            judged(&|r| r.hosts.takeovers[at].refused = Some("Stopped".into())),
+            None,
+        ),
+        (
+            "a takeover in the round of the admission",
+            judged(&|r| r.hosts.takeovers[at].round = released.admitted),
+            None,
+        ),
+        (
+            "a takeover one round after the release",
+            judged(&|r| r.hosts.takeovers[at].round = released.round + 1),
+            None,
+        ),
+        (
+            "a takeover in the round of the release",
+            judged(&|r| r.hosts.takeovers[at].round = released.round),
+            failed(released.round),
+        ),
+        (
+            "no released transfer",
+            judged(&|r| r.waves.released.clear()),
+            None,
+        ),
+    ];
+    for (case, judged, expected) in cases {
+        assert_eq!(judged, expected, "{case}");
+    }
+    let moved = passing(&Config::planned_handoff(1));
+    let [done] = moved.waves.released[..] else {
+        panic!("one released transfer: {:?}", moved.waves.released);
+    };
+    assert_eq!((done.shard, done.to), (S3, H5));
+    assert!(moved.hosts.takeovers.is_empty());
+    assert_eq!(super::waves::checked(&moved), None);
+    let mut later = moved.clone();
+    later.hosts.takeovers.push(hosts::Attempt {
+        shard: S3,
+        host: H5,
+        refused: None,
+        commands: Vec::new(),
+        round: done.round + 1,
+        firings: 0,
+    });
+    assert_eq!(super::waves::checked(&later), None);
+    later.hosts.takeovers[0].round = done.round;
+    let inside = super::waves::checked(&later);
+    assert_eq!(inside.and_then(|failed| failed.rule()), Some(rule));
+}
+
+/// Control of the released-transfer rows, one run for each clause of their reading of the gate. A row is a transfer
+/// the gate listed unreleased and then no longer lists, with no `Abandon` sent, under the round it was first
+/// listed. The wave, whose gate releases restarts alone, logs none. The deadline cell, whose controller abandons
+/// the resumed handoff, logs none though its gate lists the transfer no longer. The refused transfer, whose gate
+/// keeps the transfer unreleased to the run's end, logs none. The completed handoff logs its one transfer once,
+/// under the round of its admission, at a round after the target's first read at its own tenure.
+#[test]
+fn control_a_released_row_is_a_transfer_its_gate_listed_and_lists_no_longer_with_no_abandon_sent() {
+    use super::handoff_faults::HandoffFault;
+    let wave = passing(&Config::wave(1));
+    assert!(!wave.waves.admitted.is_empty() && wave.waves.transfers.is_empty());
+    assert_eq!(wave.waves.released, []);
+    let abandoned = passing(&Config::handoff_fault(1, HandoffFault::Deadline));
+    let last = abandoned.waves.states.last().expect("the gate's states");
+    assert_eq!((last.2, last.3.as_deref()), (State::Idle, Some("NoWave")));
+    assert_eq!(abandoned.waves.transfers.len(), 1);
+    assert_eq!(abandoned.waves.released, []);
+    let kept = passing(&Config::handoff_fault(1, HandoffFault::TransferRefused));
+    let last = kept.waves.states.last().expect("the gate's states");
+    assert_eq!(
+        (last.2, last.3.as_deref()),
+        (State::Halted, Some("ProgressUnverified"))
+    );
+    assert_eq!(kept.waves.transfers.len(), 1);
+    assert_eq!(kept.waves.released, []);
+    let moved = passing(&Config::planned_handoff(1));
+    let [transfer] = moved.waves.transfers[..] else {
+        panic!("one admitted transfer: {:?}", moved.waves);
+    };
+    let [released] = moved.waves.released[..] else {
+        panic!("one released transfer: {:?}", moved.waves.released);
+    };
+    let expected = super::waves::Released {
+        round: released.round,
+        zone: 1,
+        shard: S3,
+        to: H5,
+        admitted: transfer.round,
+    };
+    assert_eq!(released, expected);
+    let idle = (moved.waves.states.iter())
+        .find(|(round, _, state, _)| *round > transfer.round && *state == State::Idle)
+        .map(|(round, ..)| *round);
+    assert_eq!(idle, Some(released.round), "{:?}", moved.waves.states);
+}
+
+/// Control of the unread takeover's witnesses, one altered report for each clause. The run's report reaches both.
+/// With no crash counted it reads the host's loss missing. It reads the unread takeover missing with no withdrawn
+/// exit among the statuses the loop read; with H5's takeover logged for another shard, for another host, or
+/// refused; with the loop's first read of the record naming another owner than H0; with its second read naming H0,
+/// naming H5 one attempt above the admitted tenure, which is the tenure a transfer writes, or coming after a read
+/// of H0 at the tenure of its restart; and with one read alone. The run's required outcome reads them: it passes
+/// as the run logged it and reads the host's loss missing with no crash counted.
+#[test]
+fn control_the_unread_takeover_s_witnesses_read_the_host_s_loss_the_target_s_takeover_and_the_loop_s_two_reads()
+ {
+    use super::handoff_faults::HandoffFault;
+    use crate::failover::report::ExitStatus;
+    let lost = "witness outgoing-host-lost-after-its-restart missing";
+    let unread = "witness target-takeover-unread-by-the-loop missing";
+    assert_eq!(
+        (hosts::OUTGOING_LOST, hosts::TAKEOVER_UNREAD),
+        (lost, unread)
+    );
+    let (report, at) = unread_takeover();
+    let [(_, S3, H0, admitted), (read, S3, H5, _)] = report.waves.owners[..] else {
+        panic!("two reads of the record: {:?}", report.waves.owners);
+    };
+    let missing = |edit: &dyn Fn(&mut Report)| -> Vec<&'static str> {
+        let mut altered = report.clone();
+        edit(&mut altered);
+        let witnesses = super::waves::fault_witnesses(&altered, HandoffFault::UnreadTakeover);
+        (witnesses.into_iter())
+            .filter(|(reached, _)| !reached)
+            .map(|(_, witness)| witness)
+            .collect()
+    };
+    let cases = [
+        ("as the run logged it", missing(&|_| ()), vec![]),
+        ("no crash", missing(&|r| r.crashes = 0), vec![lost]),
+        (
+            "no withdrawn exit read",
+            missing(&|r| (r.waves.exits).retain(|(.., status)| *status != ExitStatus::Withdrawn)),
+            vec![unread],
+        ),
+        (
+            "another shard's takeover",
+            missing(&|r| r.hosts.takeovers[at].shard = S3 + 1),
+            vec![unread],
+        ),
+        (
+            "another host's takeover",
+            missing(&|r| r.hosts.takeovers[at].host = H0),
+            vec![unread],
+        ),
+        (
+            "a refused takeover",
+            missing(&|r| r.hosts.takeovers[at].refused = Some("Stopped".into())),
+            vec![unread],
+        ),
+        (
+            "a first read of another owner",
+            missing(&|r| r.waves.owners[0].2 = H5),
+            vec![unread],
+        ),
+        (
+            "a second read of the outgoing owner",
+            missing(&|r| r.waves.owners[1].2 = H0),
+            vec![unread],
+        ),
+        (
+            "a second read at the tenure a transfer writes",
+            missing(&|r| r.waves.owners[1].3 = admitted + 1),
+            vec![unread],
+        ),
+        (
+            "a read of the restart's tenure between the two",
+            missing(&|r| r.waves.owners.insert(1, (read - 2, S3, H0, admitted + 1))),
+            vec![unread],
+        ),
+        (
+            "one read alone",
+            missing(&|r| r.waves.owners.truncate(1)),
+            vec![unread],
+        ),
+    ];
+    for (case, missing, expected) in cases {
+        assert_eq!(missing, expected, "{case}");
+    }
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let mut uncrashed = report.clone();
+    uncrashed.crashes = 0;
+    assert_eq!(hosts::expected(&uncrashed), Verdict::Unrun(lost));
 }

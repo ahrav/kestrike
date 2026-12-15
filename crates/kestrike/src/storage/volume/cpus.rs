@@ -75,7 +75,7 @@ impl CpuSet {
     ///
     /// # Errors
     ///
-    /// As [`apply`](Self::apply).
+    /// As `apply`.
     pub fn apply_current(&self) -> std::io::Result<()> {
         // SAFETY: `pthread_self` names the calling thread, which stays live for the call.
         unsafe { self.apply(libc::pthread_self()) }

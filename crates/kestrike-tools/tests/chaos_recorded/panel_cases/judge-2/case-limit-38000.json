@@ -1,0 +1,72 @@
+{
+  "id": "limit-38000",
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "cwd": "<checkout>",
+  "script": "chaos/judges/core/validity.py",
+  "args": [
+    "ks-cluster-link-faults",
+    "--evidence",
+    "chaos/runs/cluster-stale-read",
+    "--receipt",
+    "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+  ],
+  "environment": {
+    "LC_ALL": "C",
+    "PATH": "/usr/bin:/bin"
+  },
+  "environment_policy": "Clear inherited environment before running the command.",
+  "address_space_KiB": 38000,
+  "address_space_bytes": 38912000,
+  "command": [
+    "/usr/bin/prlimit",
+    "--as=38912000",
+    "--",
+    "/usr/bin/python3.9",
+    "-I",
+    "-B",
+    "chaos/judges/core/validity.py",
+    "ks-cluster-link-faults",
+    "--evidence",
+    "chaos/runs/cluster-stale-read",
+    "--receipt",
+    "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+  ],
+  "setup_sh": "set -eu\nexport S=<tree>\nmkdir -p \"$S/receipts/cluster-stale-read\"\ncp -R chaos/runs/cluster-stale-read \"$S/evidence\"\n/usr/bin/python3.9 -I -B - \"$S/evidence/run.json\" <<'PY'\nfrom pathlib import Path\nimport sys\np = Path(sys.argv[1])\nb = p.read_bytes()\nassert b[3855:3919] == b'c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7'\nb = b[:3855] + b'1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0' + b[3918:]\np.write_bytes(b)\nPY",
+  "evidence_sha256": {
+    "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+    "history.jsonl": "fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed",
+    "run.json": "1557af982300ed02828ae83f5cc013127413c22116865e31e3c61bc8b37c885b",
+    "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "sweep-status.json": "b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7"
+  },
+  "run_sh": "env -i LC_ALL=C PATH=/usr/bin:/bin /usr/bin/unshare -Ur -m --propagation private /bin/sh -ec 'mount --bind \"$1/evidence\" chaos/runs/cluster-stale-read; mount -o remount,bind,ro chaos/runs/cluster-stale-read; mount --bind \"$1/receipts\" chaos/receipts; shift; exec \"$@\"' sh \"$S\" /usr/bin/prlimit --as=38912000 -- /usr/bin/python3.9 -I -B chaos/judges/core/validity.py ks-cluster-link-faults --evidence chaos/runs/cluster-stale-read --receipt chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+  "reset_sh": "rm -f \"$S/receipts/cluster-stale-read/ks-cluster-link-faults.json\"",
+  "comparison": "Use the recorded stdout, stderr, exit and written files directly. UTF-8 strings include all bytes (including trailing spaces and newlines). run.judged in the receipt is UTC wall time: its literal bytes are retained separately for each invocation.",
+  "host_note": "Observed on x86_64 Linux 6.12.116-143.222.amzn2023.x86_64 with /usr/bin/python3.9 (3.9.25). The interpreter and locale mappings count against RLIMIT_AS; these are observations at these limits, not portable thresholds.",
+  "runs": [
+    {
+      "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+      "stderr": "",
+      "exit": 2,
+      "written": [
+        {
+          "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+          "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {},\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:09:36Z\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n",
+          "sha256": "e9be579880538ed3e3eccaa534af10061816cc15c618f3816b9e35f3d4727be7"
+        }
+      ]
+    },
+    {
+      "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+      "stderr": "",
+      "exit": 2,
+      "written": [
+        {
+          "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+          "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {},\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:09:36Z\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n",
+          "sha256": "e9be579880538ed3e3eccaa534af10061816cc15c618f3816b9e35f3d4727be7"
+        }
+      ]
+    }
+  ]
+}

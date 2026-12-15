@@ -1,0 +1,1 @@
+macro_closure.py: the kept definitions change these expansions; kept definitions: ['"WANT" it\'s\x01\x7f', '"WANT_B" same']; all definitions: ['"WANT" tab\tquote\'s and "both"', '"WANT_B" back\\\\slash']

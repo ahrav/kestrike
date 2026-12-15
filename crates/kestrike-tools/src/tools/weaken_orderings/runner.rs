@@ -7,37 +7,39 @@
 //! file-name component before a path is built from them or a lane starts; that holds the name alone, and
 //! the work directory they are joined to is the caller's.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use super::execute::{GENMC_DEADLINE, GENMC_SETUP, LOOM_DEADLINE, Launch, with_defaults};
 use super::files::sha256;
 use super::halt::Halt;
-use super::pins::{Pins, lane_env, overlay, pin, workflow_pins};
+use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
+use crate::genmc::configuration::{NotTable, projected};
 use crate::genmc::correspondence::check_correspondence;
 use crate::genmc::evidence::{Roots, check_config};
 use crate::genmc::input::listed;
 use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
-use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
+use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_decoded};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{GENMC, OUTSIDE, family_kernel, lookup_name, row_entries};
-use crate::orderings::sources::{diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::check::{GENMC, Models, OUTSIDE, family_kernel, lookup_name, row_entries};
+use crate::orderings::sources::{Reader, Unread, kernel_texts, message_literals, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
-use crate::process::{Interrupt, captured};
+use crate::process::{Environment, Interrupt};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
 use crate::shell::join;
 use crate::text::{newlines, text};
+use crate::tools::cargo_config::{LIMIT, printed};
 
 /// The run of a test's command, `(exit code, seconds)`, as [`super::execute::execute`] gives it.
 pub(super) type Execute = fn(
@@ -57,6 +59,9 @@ pub(super) struct Ran {
     exit: Option<Integer>,
     text: String,
     evidence: PathBuf,
+    /// Whether the roots of a GenMC case's first passed command check were the first roots of its
+    /// evidence directory. It is unset until a command check of the case passes.
+    matched: OnceCell<bool>,
 }
 
 /// The runs of one plant, by lane and test.
@@ -80,17 +85,61 @@ impl Failure {
     }
 }
 
-/// `Checked` maps each path the check read to the result of its one read: the text, or the read's
-/// failure.
-pub(super) type Checked = BTreeMap<String, Result<String, Failure>>;
+/// One read of a file: its text with the file's own line endings, the SHA-256 of its bytes, and
+/// `exact`, which is true when the text holds no `\r`. A run plants in the text with each line end
+/// as `\n` and writes that text back, which restores an exact file byte for byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Source {
+    pub(super) text: String,
+    pub(super) digest: String,
+    pub(super) exact: bool,
+}
 
-/// `replayed` gives a recorded read's result again: a refusal of a path outside the checkout as the
-/// error [`Outside::into_error`] makes of it, any other error with the kind and the text it held.
-pub(super) fn replayed(result: &Result<String, Failure>) -> io::Result<String> {
-    result.clone().map_err(|failure| match failure {
-        Failure::Outside(outside) => outside.into_error(),
-        Failure::Other(kind, text) => io::Error::new(kind, text),
-    })
+impl Source {
+    /// The read of a file that holds `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Invalid UTF-8 in `bytes` produces the same error as reading the file as text.
+    pub(super) fn of(mut bytes: &[u8]) -> io::Result<Self> {
+        let digest = hexdigest(bytes);
+        let mut text = String::new();
+        bytes.read_to_string(&mut text)?;
+        let exact = !text.contains('\r');
+        Ok(Self {
+            text,
+            digest,
+            exact,
+        })
+    }
+}
+
+/// `Checked` maps each path the check read to the result of its one read: the file as a [`Source`],
+/// or the read's failure.
+pub(super) type Checked = BTreeMap<String, Result<Source, Failure>>;
+
+/// `recorded` is the read `checked` holds for `path`.
+///
+/// # Errors
+///
+/// `recorded` returns the failure of that read: [`Outside::into_error`] for a path outside the
+/// checkout, and for any other failure an error with the recorded kind and text. A path absent from
+/// `checked` gives an error that names the path.
+pub(super) fn recorded<'c>(checked: &'c Checked, path: &str) -> io::Result<&'c Source> {
+    match checked.get(path) {
+        Some(Ok(source)) => Ok(source),
+        Some(Err(Failure::Outside(outside))) => Err(outside.clone().into_error()),
+        Some(Err(Failure::Other(kind, text))) => Err(io::Error::new(*kind, text.clone())),
+        None => Err(io::Error::other(format!(
+            "the copy's check did not read {path}"
+        ))),
+    }
+}
+
+/// `replaying` is a reader over `checked` alone: for each path it returns the text or the failure
+/// that [`recorded`] gives.
+pub(super) fn replaying(checked: &Checked) -> impl Fn(&str) -> io::Result<String> + '_ {
+    move |path| recorded(checked, path).map(|source| source.text.clone())
 }
 
 pub(super) struct Runner<'l> {
@@ -109,10 +158,13 @@ pub(super) struct Runner<'l> {
     rebuilt: Option<Text>,
     declared: Value,
     kernels: BTreeMap<String, String>,
-    /// The model source each loom test's first lookup found, `None` where it found none: the run looks up
-    /// the tests of every `kill` and `unrun` loom entry of the catalog right after the copy's check, and
-    /// any other test at its first judgment with a failure, under the plant then in place.
+    /// The model source of each loom test, `None` where a lookup found none: the tests of every `kill`
+    /// and `unrun` loom entry of the catalog take the one the copy's check held them to, and any other
+    /// test the one its first judgment with a failure looks up, under the plant then in place.
     pub(super) models: RefCell<BTreeMap<Text, Option<(String, String)>>>,
+    /// The roots of the first case with roots of each GenMC lane call, by the call's evidence directory.
+    /// Every later case of that directory is held to them, whichever entry judges it.
+    first: BTreeMap<PathBuf, Roots>,
 }
 
 /// `text_of` is `path` as Python's `str` of a path writes it.
@@ -199,7 +251,7 @@ fn git(top: &Path) -> Command {
 fn same_tree(top: &Path, revision: &str, copy: &Path, interrupt: &Interrupt) -> Result<(), Halt> {
     let mut listing = git(top);
     listing.args(["ls-tree", "-r", "-z", revision]);
-    with_defaults(&mut listing);
+    with_defaults(&mut listing, Environment::Inherited)?;
     let listed = crate::process::capture(&mut listing, interrupt)??;
     let code = returncode(listed.status);
     if code != 0 {
@@ -260,11 +312,11 @@ impl<'l> Runner<'l> {
         let interrupt = launch.interrupt;
         let mut parse = git(top);
         parse.args(["rev-parse", "HEAD"]);
-        with_defaults(&mut parse);
         let shown = format!(
             "['git', '-C', {}, 'rev-parse', 'HEAD']",
             text_of(top).repr()
         );
+        with_defaults(&mut parse, Environment::Inherited)?;
         let parsed = crate::process::capture(&mut parse, interrupt)??;
         let code = returncode(parsed.status);
         if code != 0 {
@@ -280,22 +332,22 @@ impl<'l> Runner<'l> {
         let copy = work.join("copy");
         let mut archive = git(top);
         archive.args(["archive", &revision]).stdout(Stdio::piped());
-        with_defaults(&mut archive);
+        with_defaults(&mut archive, Environment::Inherited)?;
         let mut archiving = archive.spawn()?;
         let mut tar = Command::new("tar");
         tar.arg("-x").arg("-C").arg(&copy);
         if let Some(stream) = archiving.stdout.take() {
             tar.stdin(stream);
         }
-        with_defaults(&mut tar);
-        let extracting = match tar.spawn() {
-            Ok(extracting) => extracting,
-            Err(error) => {
-                let _ = archiving.kill();
-                let _ = archiving.wait();
-                return Err(error.into());
-            }
-        };
+        let extracting =
+            match with_defaults(&mut tar, Environment::Inherited).and_then(|()| tar.spawn()) {
+                Ok(extracting) => extracting,
+                Err(error) => {
+                    let _ = archiving.kill();
+                    let _ = archiving.wait();
+                    return Err(error.into());
+                }
+            };
         // The command holds this process's copy of the pipe's read end; dropping it leaves `tar` the only
         // reader, so `git archive` gets a broken pipe when `tar` ends early.
         drop(tar);
@@ -321,60 +373,70 @@ impl<'l> Runner<'l> {
             declared: Value::Null,
             kernels: BTreeMap::new(),
             models: RefCell::new(BTreeMap::new()),
+            first: BTreeMap::new(),
         })
     }
 
-    /// `read` is the text of `path` in the copy as it stands, with `\r\n` and a lone `\r` read as `\n`.
-    ///
     /// # Errors
     ///
     /// The read fails, as when the file cannot be read as UTF-8.
     pub(super) fn read(&self, path: &str) -> io::Result<String> {
-        read_source(&self.copy, path)
+        read_decoded(&self.copy, path)
     }
 
-    /// `model` is the name and the text of loom test `test`'s model source, as its first lookup in this
-    /// run found them, `None` where that lookup found none. The lookup searches under the name
-    /// [`lookup_name`] gives for `test`, and the cache keys each result, `None` included, by the full
-    /// name. The name is the path the compiler records for the file, which a panic in it reports. Each
-    /// module file is read where the lookup finds it under the copy.
+    /// `source` reads `path` in the copy once and returns the text [`Runner::read`] gives with the
+    /// digest of the bytes read.
+    pub(super) fn source(&self, path: &str) -> io::Result<Source> {
+        let relative: PathBuf = Path::new(path)
+            .components()
+            .filter(|component| *component != Component::CurDir)
+            .collect();
+        Source::of(&fs::read(self.copy.join(relative))?)
+    }
+
+    /// `model` is the name and the text of loom test `test`'s model source: the one the run remembers for
+    /// `test`, or else the one its first lookup in this run finds, `None` where that lookup finds none.
+    /// The lookup searches under the name [`lookup_name`] gives for `test`, and the cache keys each
+    /// result, `None` included, by the full name. The name is the model source's path as the lookup
+    /// joins it from the declarations it follows, which is the path the compiler records for the file
+    /// and a panic in it reports where the compiler builds the module from that file; the lookup
+    /// follows module declarations regardless of their `cfg` conditions. The lookup reads each module
+    /// file at the path it finds under the copy.
     ///
     /// # Errors
     ///
-    /// A refusal of exit 2 for a module file outside the copy, which is not read.
+    /// `model` returns exit 2 when path validation finds a module file outside the copy before reading
+    /// it, when the token reader refuses a module file whose declarations the lookup reads, or when a
+    /// file the lookup reads, the model source included, holds a lone `\r`. The lookup reads the model
+    /// source's tokens only where the test stands in an inline module of it.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
-        self.model_read(test, &|path| self.read(path))
-    }
-
-    fn model_read(
-        &self,
-        test: &Text,
-        read: &dyn Fn(&str) -> io::Result<String>,
-    ) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
         }
+        let read = |path: &str| self.read(path);
         let found = match lookup_name(test) {
-            Some(name) => module_file(&name, &self.copy, read)
-                .map_err(|outside| Halt::stop(2, text!(OUTSIDE, outside.to_string())))?,
+            Some(name) => module_file(&name, &self.copy, &read).map_err(|unread| match unread {
+                Unread::Outside(outside) => Halt::stop(2, text!(OUTSIDE, outside.to_string())),
+                Unread::NoRust { .. } => Halt::stop(2, text!(unread.to_string())),
+            })?,
             None => None,
         };
         self.models.borrow_mut().insert(test.clone(), found.clone());
         Ok(found)
     }
 
-    /// `remember_models` fills the model cache from `catalog`.
+    /// `remember_models` stores, for each loom test of a `kill` or an `unrun` entry of `catalog`, the
+    /// model source `models` holds for the test: the file's name and the text the copy's check
+    /// validated the test against. The stored source replaces any model the cache holds for the test.
+    /// Each test uses the validated model even if the copy changes after the check.
     ///
     /// # Errors
     ///
     /// `remember_models` returns `KeyError: 'rows'` if `catalog.rows` is missing or has a type other
     /// than array. A non-object row yields `a catalog row is no object`. An error from [`row_entries`]
-    /// yields `ValueError: ` followed by the error reason. A lookup halts as [`Runner::model`] says.
-    pub(super) fn remember_models(&self, catalog: &Value, checked: &Checked) -> Result<(), Halt> {
-        let read = |path: &str| match checked.get(path) {
-            Some(result) => replayed(result),
-            None => self.read(path),
-        };
+    /// yields `ValueError: ` followed by the error reason. A test of those entries that `models` lacks
+    /// is refused with exit 2 and a sentence that names it.
+    pub(super) fn remember_models(&self, catalog: &Value, models: &Models) -> Result<(), Halt> {
         let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
             return Err(Halt::failed("KeyError: 'rows'"));
         };
@@ -393,9 +455,21 @@ impl<'l> Runner<'l> {
                 }
                 if let Some(Value::Array(tests)) = entry.get("tests") {
                     for test in tests {
-                        if let Value::String(test) = test {
-                            self.model_read(test, &read)?;
-                        }
+                        let Value::String(test) = test else {
+                            continue;
+                        };
+                        let Some(found) = models.get(test) else {
+                            return Err(Halt::stop(
+                                2,
+                                text!(
+                                    "the copy's check held the loom test ",
+                                    test.repr(),
+                                    " to no model source"
+                                ),
+                            ));
+                        };
+                        let mut remembered = self.models.borrow_mut();
+                        remembered.insert(test.clone(), Some(found.clone()));
                     }
                 }
             }
@@ -411,16 +485,15 @@ impl<'l> Runner<'l> {
         }
     }
 
-    /// `prepare` reads the copy's GenMC declaration and kernel texts, once the check has accepted the
-    /// copy, and holds each case name the declaration reads to [`check_names`].
+    /// `prepare` takes the copy's GenMC declaration from `read`, reads the copy's kernel texts for the
+    /// names of the kernel files, and validates each declared case name with [`check_names`].
     ///
     /// # Errors
     ///
     /// The declaration or a kernel file cannot be read, or a refusal of exit 2 for a case name of
     /// another shape.
-    pub(super) fn prepare(&mut self) -> Result<(), Halt> {
-        let source = self
-            .read(GENMC)
+    pub(super) fn prepare(&mut self, read: Reader<'_>) -> Result<(), Halt> {
+        let source = read(GENMC)
             .map_err(|error| Halt::failed(PathError::new(&self.copy.join(GENMC), error)))?;
         let path = self.copy.join(GENMC);
         self.declared = json::parse(&source)
@@ -443,11 +516,15 @@ impl Runner<'_> {
     /// `check_configs` stops the run where the merged Cargo configuration that a selected lane builds
     /// under holds an entry that shapes a build, as the GenMC judge reads one: the copy's for both lanes,
     /// the kernel package's for GenMC. A loom selection also stops on a `LOOM_*` environment entry.
+    /// Each read records the configuration's projection, [`projected`], as `cargo-config.json` in an
+    /// evidence directory of its own. Cargo's standard output reaches the run's memory alone and its
+    /// standard error the null device, since either can hold a registry token or a URL with
+    /// credentials.
     ///
     /// # Errors
     ///
-    /// A refusal of exit 2 for a read that fails or an entry that shapes the build; a recorded signal; a
-    /// failure for an output or a start that fails.
+    /// A refusal of exit 2 for a read that fails, by an error of [`printed`], or an entry that shapes
+    /// the build; a recorded signal; a failure for an output or a start that fails.
     pub(super) fn check_configs(&mut self, lanes: &BTreeSet<&str>) -> Result<(), Halt> {
         let mut probes = vec![("copy", self.copy.clone())];
         if lanes.contains("genmc") {
@@ -467,12 +544,6 @@ impl Runner<'_> {
                 "--format",
                 "json",
             ];
-            let config = recorded.join("cargo-config.json");
-            let sink = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&config)
-                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
             let mut command = Command::new(words[0]);
             command
                 .args(&words[1..])
@@ -480,30 +551,17 @@ impl Runner<'_> {
                 .env_clear()
                 .envs(lane_env(&self.environ, &self.work, &self.pins))
                 .stdin(Stdio::inherit())
-                .stdout(sink)
-                .stderr(Stdio::piped());
-            with_defaults(&mut command);
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            with_defaults(&mut command, Environment::Cleared)?;
             let child = command.spawn()?;
-            let done = captured(child, self.launch.interrupt)??;
-            let code = returncode(done.status);
-            if code != 0 {
-                let stderr = Text::from(String::from_utf8_lossy(&done.stderr).as_ref()).strip();
-                let lines = stderr.splitlines();
-                let tail = Text::join(" | ", &lines[lines.len().saturating_sub(3)..]);
+            let merged = printed(child, LIMIT, self.launch.interrupt)?.map_err(|ended| {
                 let shown: Vec<Text> = words.iter().map(|word| Text::from(*word)).collect();
-                return Err(Halt::stop(
+                Halt::stop(
                     2,
-                    text!(
-                        join(&shown),
-                        " in ",
-                        text_of(&directory),
-                        " exited ",
-                        code,
-                        ": ",
-                        tail
-                    ),
-                ));
-            }
+                    text!(join(&shown), " in ", text_of(&directory), " ", ended),
+                )
+            })?;
             let shapes = |refusal: &dyn std::fmt::Display| {
                 Halt::stop(
                     2,
@@ -515,6 +573,22 @@ impl Runner<'_> {
                     ),
                 )
             };
+            let projection = projected(&merged).map_err(|NotTable(key)| {
+                shapes(&format_args!(
+                    "the cargo configuration's {key} is a value other than a table"
+                ))
+            })?;
+            let config = recorded.join("cargo-config.json");
+            let line = format!(
+                "{}\n",
+                json::text_sorted(&Value::Object(projection.clone()))
+            );
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&config)
+                .and_then(|mut record| record.write_all(line.as_bytes()))
+                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
             match check_config(&recorded) {
                 Ok(()) => {}
                 Err(error @ (Error::Refusal(_) | Error::Value(_) | Error::Type(_))) => {
@@ -525,10 +599,7 @@ impl Runner<'_> {
             if !lanes.contains("loom") {
                 continue;
             }
-            let read = fs::read_to_string(&config)
-                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
-            let parsed = json::parse(&read).map_err(|error| shapes(&error))?;
-            let loom = loom_entries(&parsed);
+            let loom = loom_entries(&Value::Object(projection));
             if !loom.is_empty() {
                 let named: Vec<Text> = loom.iter().map(|entry| text!("env.", entry)).collect();
                 return Err(Halt::stop(
@@ -677,7 +748,14 @@ impl Runner<'_> {
             let mut members = Object::new();
             members.insert(
                 "command",
-                Value::String(text!("RUSTFLAGS=\"--cfg loom\" ", join(&words))),
+                Value::String(text!(
+                    "RUSTFLAGS=\"--cfg loom\" ",
+                    UNITS,
+                    "=",
+                    LIBRARY_TEST_UNITS,
+                    " ",
+                    join(&words)
+                )),
             );
             members.insert("exit", code_value(code));
             members.insert("seconds", Value::Float(seconds));
@@ -692,6 +770,7 @@ impl Runner<'_> {
                     exit: None,
                     text,
                     evidence: PathBuf::new(),
+                    matched: OnceCell::new(),
                 },
             );
         }
@@ -725,30 +804,46 @@ impl Runner<'_> {
 
 /// `site_of` is the site in the model source `text` at `path` of `failure`, a value Python reads as true:
 /// the line of its one message literal that holds the failure's text, `None` where no literal or more
-/// than one does or the text holds a lone surrogate.
+/// than one does, where a candidate literal of [`message_literals`] holds it too, or `failure` contains
+/// a lone surrogate.
 ///
 /// # Errors
 ///
-/// A failure that is no text, where `text` holds a message literal, fails with the tool's sentence
-/// that the failure is no text.
+/// A failure that is no text, where `text` holds a message literal or a candidate literal, fails with
+/// the tool's sentence that the failure is no text.
+/// If the token reader rejects `text`, `site_of` stops the run with exit code 2 and the diagnostic
+/// `{path}:{line}: {reason}`.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
-    let sites = diagnostic_sites(text);
+    let refused = |refusal: crate::rust_tokens::Refusal| {
+        Halt::stop(
+            2,
+            text!(
+                path,
+                ":",
+                refusal.line(),
+                ": ",
+                refusal.reason().to_string()
+            ),
+        )
+    };
+    let (sites, unsplit) = message_literals(text).map_err(refused)?;
     let failure = match failure {
         Value::String(failure) => failure.to_str(),
-        _ if sites.is_empty() => return Ok(None),
+        _ if sites.is_empty() && unsplit.is_empty() => return Ok(None),
         _ => {
             return Err(Halt::failed(
                 "a loom entry's failure is no text, so no message literal of its model can hold it",
             ));
         }
     };
+    let holds = |content: &String| failure.is_some_and(|failure| content.contains(failure));
     let lines: Vec<usize> = sites
         .into_iter()
-        .filter(|(content, _)| failure.is_some_and(|failure| content.contains(failure)))
+        .filter(|(content, _)| holds(content))
         .map(|(_, line)| line)
         .collect();
     Ok(match lines.as_slice() {
-        [line] => Some((path.to_owned(), *line)),
+        [line] if !unsplit.iter().any(holds) => Some((path.to_owned(), *line)),
         _ => None,
     })
 }
@@ -758,11 +853,13 @@ impl Runner<'_> {
     /// case once per plant into `runs`: the cases not yet run go to one lane call, with the profile
     /// [`profile`] chooses.
     ///
-    /// Of the cases this call judges under one lane call's evidence directory, the first whose outcome
-    /// carries [`Roots`] gives that lane call's roots. A later case of the same directory whose roots
-    /// differ gets no verdict and no executions, and a case with the first roots keeps its verdict. Cases
-    /// of two lane calls are compared with no roots but their own call's, and a later call of `genmc`
-    /// starts with no roots held.
+    /// Of the cases of one lane call's evidence directory, the first whose command check passed gives
+    /// that directory's [`Roots`], and the runner holds them to the end of the run. A later case of the
+    /// same directory whose roots differ gets no verdict and no executions, in this call and in each
+    /// later call that names it, and a case with the first roots is judged on its evidence. A case keeps
+    /// the answer of its first passed command check for the plant: a later judgment admits it only where
+    /// that answer and the roots its recorded command names then both match the directory's first
+    /// roots. A case is compared with the roots of its own lane call's directory alone.
     ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
@@ -843,12 +940,12 @@ impl Runner<'_> {
                     exit,
                     text: String::new(),
                     evidence: evidence.clone(),
+                    matched: OnceCell::new(),
                 };
                 runs.insert(("genmc", case.clone()), ran);
             }
         }
         let mut results = Vec::new();
-        let mut first: BTreeMap<PathBuf, Roots> = BTreeMap::new();
         for case in cases {
             let ran = &runs[&("genmc", case.clone())];
             let (verdict, reason, executions) = if ran.code.is_none() {
@@ -861,7 +958,6 @@ impl Runner<'_> {
                 let kernel = family_kernel(case, &self.kernels).map(|(path, _)| path);
                 let kill = kernel.map(|kernel| (failure, kernel));
                 let named = case.to_str().unwrap_or_default();
-                // `first` holds the roots of the first case with roots of each evidence directory.
                 let outcome = genmc_result(
                     &self.copy,
                     &self.declared,
@@ -871,10 +967,12 @@ impl Runner<'_> {
                     row.is_some(),
                     ran.exit.as_ref(),
                     |roots| {
-                        let held = first
+                        let held = self
+                            .first
                             .entry(ran.evidence.clone())
                             .or_insert_with(|| roots.clone());
-                        held == roots
+                        let matches = held == roots;
+                        *ran.matched.get_or_init(|| matches) && matches
                     },
                 )
                 .map_err(Halt::failed)?;

@@ -10,13 +10,19 @@
 //! unexpired credentials it waits for at most half the time left, so the
 //! send keeps the other half. `keys` checks the credentials it returns
 //! against one clock reading and returns that reading for signing.
+//!
+//! The refresh runs on one of the role's helper threads, of which a role
+//! keeps at most `REFRESHERS`. A refresh that finds each of them still
+//! inside a request of an earlier refresh is refused with `WouldBlock`,
+//! and so is one that needs a new helper while the process's orphans are
+//! at their bound (`kept_threads::LIVE_ORPHANS`).
 
 use std::io;
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use kept_threads::Workers;
 use kestrike::bind::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 
 use crate::clock::{Clock, parse_utc};
@@ -33,6 +39,11 @@ pub const REFRESH_WAIT: Duration = Duration::from_millis(500);
 /// Each refresh opens its own session with this lifetime in seconds.
 const TOKEN_TTL: u32 = 60;
 
+/// The helper threads a role keeps. A helper whose request outlives its
+/// refresh's wait stays in that request for up to one wait more, so the
+/// next refresh takes the second helper.
+pub(crate) const REFRESHERS: usize = 2;
+
 const LISTING: &str = "iam/security-credentials/";
 
 /// `Role` holds the instance role's latest credentials and refreshes them
@@ -43,6 +54,8 @@ pub struct Role {
     held: Option<Held>,
     /// The deadline of the last refresh attempted.
     attempted: Option<Instant>,
+    /// The threads that read the metadata service for this role.
+    helpers: Workers,
 }
 
 #[derive(Debug)]
@@ -72,6 +85,7 @@ impl Role {
             endpoint,
             held: None,
             attempted: None,
+            helpers: Workers::new("credential refresh", REFRESHERS),
         }
     }
 
@@ -107,7 +121,7 @@ impl Role {
         let attempted = left.is_some() && self.attempted == Some(deadline);
         if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
             self.attempted = Some(deadline);
-            let refreshed = fetch(self.endpoint, deadline, left.is_some());
+            let refreshed = fetch(self.endpoint, deadline, left.is_some(), &self.helpers);
             now = clock.now();
             match refreshed.and_then(|held| {
                 if held.remaining(now).is_zero() {
@@ -138,13 +152,26 @@ impl Role {
 }
 
 /// `fetch` reads the role name and then its credential document through
-/// one IMDSv2 session on a helper thread, and waits for the helper's
+/// one IMDSv2 session on a thread of `helpers`, and waits for the helper's
 /// result until a cutoff `refresh_wait` after the call to `fetch`. Each of
 /// the helper's three requests, the session token, the listing and the
 /// document, may take the whole wait, and the helper checks the cutoff
 /// before it starts each one. A request already started can run on for up
-/// to one wait after `fetch` returns.
-fn fetch(endpoint: SocketAddr, deadline: Instant, held: bool) -> Result<Held, io::ErrorKind> {
+/// to one wait after `fetch` returns, and its helper is busy until then.
+///
+/// # Errors
+///
+/// `TimedOut` when no time is left or the cutoff passes first,
+/// `WouldBlock` when every helper is busy or none may start, the operating
+/// system's error kind for a helper that cannot start, `Other` for a
+/// helper that ended without a result, and otherwise the kind of the
+/// read's own error.
+fn fetch(
+    endpoint: SocketAddr,
+    deadline: Instant,
+    held: bool,
+    helpers: &Workers,
+) -> Result<Held, io::ErrorKind> {
     let start = Instant::now();
     let wait = refresh_wait(deadline.saturating_duration_since(start), held);
     if wait.is_zero() {
@@ -157,9 +184,8 @@ fn fetch(endpoint: SocketAddr, deadline: Instant, held: bool) -> Result<Held, io
         bytes: LIMITS.bytes,
     };
     let (sender, receiver) = mpsc::sync_channel(1);
-    thread::Builder::new()
-        .name("credential refresh".to_owned())
-        .spawn(move || {
+    helpers
+        .run(move || {
             let _ = sender.send(read(endpoint, limits, cutoff));
         })
         .map_err(|error| error.kind())?;

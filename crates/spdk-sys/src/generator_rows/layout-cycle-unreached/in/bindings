@@ -1,0 +1,6 @@
+pub struct plain {
+    pub x: u8,
+}
+pub struct __loop {
+    pub __bindgen_anon_1: __loop,
+}

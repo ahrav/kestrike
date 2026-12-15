@@ -12,6 +12,7 @@ use super::super::device::{
 };
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+use crate::failover::serving::{Event, Outcome, State, Token};
 
 /// A serving clock that advances one microsecond at every read, so a step that never completes reaches its
 /// deadline after as many polls as the deadline holds microseconds. A read past [`TICKS`] panics, so a wait that
@@ -87,11 +88,91 @@ pub(crate) fn bounds_with(
     .expect("a window above the Report period, the deadline and the clock error")
 }
 
+/// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
+/// the authority carries, the call the attach gate's pass makes, and returns the token the machine then holds.
+/// `None` when there is no value to cross on or the machine refuses the crossing.
+pub(crate) fn cross(
+    authority: &mut super::ServingAuthority,
+    fenced: Option<super::Fenced>,
+) -> Option<Token> {
+    let fenced = fenced.or_else(|| authority.pending_fence.take())?;
+    let crossed = authority.machine.cross_boundary(&fenced);
+    matches!(
+        crossed,
+        Outcome::Moved {
+            to: State::Recovering,
+            ..
+        }
+    )
+    .then(|| authority.machine.token())
+    .flatten()
+}
+
+/// Steps `authority`'s serving machine with `event`, as a volume's turn delivers it.
+pub(crate) fn deliver(authority: &mut super::ServingAuthority, event: Event) -> Outcome {
+    authority.machine.step(event)
+}
+
+pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
+    let token = authority.machine.token()?;
+    Some(Pair {
+        exhid: token.exhid,
+        key: token.key,
+    })
+}
+
+/// `fenced_pair` returns `None` when `pending_fence` and the held token name different pairs, because the attach gate
+/// rejects that mismatch as `Unfenced(NotHolder)`.
+pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
+    let pending = (authority.pending_fence.as_ref()).map(super::fence::Fenced::own);
+    match (pending, token_pair(authority)) {
+        (Some(pending), Some(token)) => (pending == token).then_some(pending),
+        (pending, token) => pending.or(token),
+    }
+}
+
+pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
+    let mut authority = super::ServingAuthority::fixture_standby();
+    pend(&mut authority, own);
+    authority
+}
+
+pub(crate) fn pend(authority: &mut super::ServingAuthority, own: Pair) {
+    authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
+}
+
 pub(crate) struct ZeroClock;
 
 impl super::super::ServingClock for ZeroClock {
     fn now_us(&self) -> Option<u64> {
         Some(0)
+    }
+}
+
+pub(crate) struct Latching {
+    pub(crate) inner: Box<dyn super::super::ServingClock>,
+    pub(crate) control: super::super::device::sim::SimControl,
+    pub(crate) armed: Rc<Cell<Option<(usize, usize)>>>,
+    pub(crate) readings: Rc<Cell<usize>>,
+}
+
+impl super::super::ServingClock for Latching {
+    fn now_us(&self) -> Option<u64> {
+        let read = super::super::device::Operation::Read;
+        if let Some((delivered, at)) = self.armed.get()
+            && self.control.delivered(read) >= delivered
+        {
+            let reading = self.readings.get() + 1;
+            self.readings.set(reading);
+            if reading == at {
+                self.control.set_gone();
+            }
+        }
+        self.inner.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.inner.clear_suspend();
     }
 }
 
@@ -278,11 +359,26 @@ pub(crate) struct Registry {
     /// Medium admissions the volume granted, each with the reservation commands logged when it came and whether a
     /// medium command had already been submitted.
     pub(crate) admissions: Vec<(usize, bool)>,
+    pub(crate) admission_panics: bool,
+    /// If `reach_at_report` is set, `pick_completions` consumes it on the next Report dequeue and calls
+    /// `control.state_single_reach(pair)`.
+    pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
+    pub(crate) report_check_unwinds: bool,
+    /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
+    pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
+    pub(crate) gone_at_service: Option<super::super::device::sim::SimControl>,
+    pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
+    pub(crate) refusals: usize,
+    pub(crate) lost_unwinds: bool,
+    pub(crate) lost_queries: usize,
+    pub(crate) lost_unwinds_at: Option<usize>,
+    pub(crate) held: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -334,8 +430,20 @@ impl Default for Registry {
             fail_after: None,
             services: 0,
             admissions: Vec::new(),
+            admission_panics: false,
+            reach_at_report: None,
             medium: 0,
             report_check: None,
+            gone_at_submit: None,
+            gone_at_pick: None,
+            gone_at_service: None,
+            gone_at_refusal: None,
+            refusals: 0,
+            report_check_unwinds: false,
+            lost_unwinds: false,
+            lost_queries: 0,
+            lost_unwinds_at: None,
+            held: 0,
         }
     }
 }
@@ -364,6 +472,10 @@ impl Reserving {
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
         Self { limits, ..self }
     }
+
+    pub(crate) fn into_disk(self) -> SimDisk {
+        self.inner
+    }
 }
 
 impl Registry {
@@ -376,7 +488,17 @@ impl Registry {
     }
 
     /// The Report commands the host double issuing as `issuer` submitted, answered or still pending.
+    ///
+    /// # Panics
+    ///
+    /// When `log` and `issuers` differ in length: the tally pairs the two index for index, and a command logged with
+    /// no issuer pairs each later command with the issuer of the command after it.
     pub(crate) fn reports_by(&self, issuer: Pair) -> usize {
+        assert_eq!(
+            self.log.len(),
+            self.issuers.len(),
+            "each logged command has its issuer"
+        );
         let logged = self.log.iter().zip(&self.issuers);
         (logged.filter(|(command, by)| command.is_report() && **by == issuer)).count()
     }
@@ -487,7 +609,7 @@ impl Registry {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -520,16 +642,39 @@ unsafe impl Disk for Reserving {
         let logged = registry.log.len();
         let after_medium = registry.medium > 0;
         registry.admissions.push((logged, after_medium));
+        assert!(!registry.admission_panics, "the scripted admission panics");
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         Some(self.limits)
     }
 
+    fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
+        self.inner.single_reach()
+    }
+
+    fn lost(&self) -> bool {
+        let unwinds = (self.registry.try_borrow_mut()).is_ok_and(|mut registry| {
+            registry.lost_queries += 1;
+            let query = registry.lost_queries;
+            let counted = registry.lost_unwinds_at.take_if(|at| *at == query);
+            std::mem::take(&mut registry.lost_unwinds) || counted.is_some()
+        });
+        if unwinds {
+            std::panic::panic_any("the loss query unwinds");
+        }
+        self.inner.lost()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::device::ReportError> {
+        let unwinds = (self.registry.try_borrow_mut())
+            .is_ok_and(|mut registry| std::mem::take(&mut registry.report_check_unwinds));
+        if unwinds {
+            std::panic::resume_unwind(Box::new("the Report check unwinds"));
+        }
         if let Some(error) = self.registry.borrow().report_check {
             return Err(error);
         }
@@ -550,6 +695,10 @@ unsafe impl Disk for Reserving {
         }
         let mut registry = self.registry.borrow_mut();
         if let Some(reason) = registry.refuse {
+            registry.refusals += 1;
+            if let Some(control) = registry.gone_at_refusal.take() {
+                control.set_gone();
+            }
             return Err(SubmitRefusal { reason, code: None });
         }
         if registry.unwind {
@@ -576,10 +725,21 @@ unsafe impl Disk for Reserving {
             registry.issuers.push(own);
             self.pending.push_back((token, command, memory));
         });
+        if let Some(control) = registry.gone_at_submit.take() {
+            control.set_gone();
+        }
         Ok(())
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let latch = self.registry.borrow_mut().gone_at_pick.take();
+        if let Some((control, fails)) = latch {
+            control.set_gone();
+            if fails {
+                self.registry.borrow_mut().held = self.pending.len();
+                return;
+            }
+        }
         self.inner.pick_completions(sink);
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
@@ -587,6 +747,12 @@ unsafe impl Disk for Reserving {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                if matches!(command, ReservationCommand::Report { .. })
+                    && let Some((control, pair)) = registry.reach_at_report.take()
+                {
+                    control
+                        .state_single_reach(pair, crate::failover::single_reach::tests::instance());
+                }
                 let status = match registry.fail_after {
                     Some((0, status)) => {
                         registry.fail_after = None;
@@ -617,11 +783,28 @@ unsafe impl Disk for Reserving {
     }
 
     fn service(&mut self) {
-        self.registry.borrow_mut().services += 1;
+        let latch = {
+            let mut registry = self.registry.borrow_mut();
+            registry.services += 1;
+            registry.gone_at_service.take()
+        };
+        if let Some(control) = latch {
+            control.set_gone();
+        }
         self.inner.service();
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
     }
+}
+
+/// The Report tally by issuing pair refuses a table that logged a command with no issuer: counted over that table,
+/// each later command would pair with the issuer of the command after it.
+#[test]
+#[should_panic(expected = "each logged command has its issuer")]
+fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
+    let mut table = Registry::default();
+    table.log.push(ReservationCommand::Report { not_before: 0 });
+    let _ = table.reports_by(own());
 }

@@ -11,6 +11,7 @@ use super::{
     staging_with, umask as read_umask,
 };
 use crate::paths::tests::{Scratch, names_in};
+use crate::text::Text;
 
 /// `umask` reads the calling thread's mask from its status file as bytes, since the `Name:` line
 /// holds the thread's name as the kernel keeps it, which need be no UTF-8.
@@ -224,6 +225,84 @@ fn a_score_that_cannot_be_renamed_leaves_no_staging_file() {
     assert!(error.to_string().contains("score.json"), "{error}");
     assert!(target.is_dir());
     assert_eq!(staged(&scratch.0), 0);
+}
+
+/// `publish` creates `target` and `target/plants` as the kernel creates a directory of mode 0777 there:
+/// each takes the mode bits of a control directory that `create_dir_all` makes at the same depth of a
+/// second scratch directory, on a thread whose own umask is 027. `publish` stages the score in
+/// `target/plants` and replaces the score there on a second call. `publish_with` returns an error when
+/// the parent directory is missing.
+#[test]
+fn a_score_s_missing_directories_are_made_at_the_publish() {
+    let (scratch, control) = (
+        Scratch::new("publish-made"),
+        Scratch::new("publish-control"),
+    );
+    let plants = scratch.0.join("target/plants");
+    let target = plants.join("score.json");
+    let beside = control.0.join("target/plants");
+    let (published, made) = (target.clone(), beside.clone());
+    std::thread::spawn(move || {
+        // SAFETY: on success, `unshare(CLONE_FS)` gives the calling thread a private filesystem
+        // context.
+        let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+        assert_eq!(
+            unshared, 0,
+            "the thread takes a filesystem context of its own"
+        );
+        // SAFETY: `umask` sets the mask of the private context unshared above.
+        unsafe { libc::umask(0o027) };
+        publish(&published, "{}\n", 0o022).expect("the score is written");
+        fs::create_dir_all(&made).expect("the control directories are made");
+    })
+    .join()
+    .expect("the thread ends");
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "{}\n");
+    assert_eq!(names_in(&plants), ["score.json"]);
+    assert_eq!(names_in(&scratch.0), ["target"]);
+    let mode = |path: &std::path::Path| {
+        let status = fs::symlink_metadata(path).expect("stats");
+        assert!(status.is_dir(), "{}", path.display());
+        status.permissions().mode() & 0o7777
+    };
+    assert_eq!(
+        mode(&scratch.0.join("target")),
+        mode(&control.0.join("target"))
+    );
+    assert_eq!(mode(&plants), mode(&beside));
+    publish(&target, "[]\n", 0o022).expect("the score is replaced");
+    assert_eq!(fs::read_to_string(&target).expect("reads"), "[]\n");
+    assert_eq!(names_in(&plants), ["score.json"]);
+    let absent = scratch.0.join("absent/report.json");
+    publish_with(&absent, "{}\n", Creation::Mode(0o666)).expect_err("no directory stands");
+    assert_eq!(names_in(&scratch.0), ["target"]);
+}
+
+/// If a regular file occupies `target` or `target/plants`, `publish` reports the score's parent
+/// directory with the operating system's error, and the file keeps its bytes.
+#[test]
+fn a_file_where_a_directory_of_the_score_belongs_fails_the_publish() {
+    let scratch = Scratch::new("publish-file");
+    let rows = [
+        ("target", "Not a directory (os error 20)"),
+        ("target/plants", "File exists (os error 17)"),
+    ];
+    for (taken, why) in rows {
+        let taken = scratch.0.join(taken);
+        fs::create_dir_all(taken.parent().expect("a directory")).expect("made");
+        fs::write(&taken, "a file\n").expect("written");
+        let plants = scratch.0.join("target/plants");
+        let error =
+            publish(&plants.join("score.json"), "{}\n", 0o022).expect_err("a file is no directory");
+        assert_eq!(
+            error.to_string(),
+            format!("{}: {why}", Text::from_os(plants.as_os_str()))
+        );
+        assert_eq!(fs::read_to_string(&taken).expect("reads"), "a file\n");
+        fs::remove_file(&taken).expect("removed");
+    }
+    assert_eq!(names_in(&scratch.0), ["target"]);
+    assert!(names_in(&scratch.0.join("target")).is_empty());
 }
 
 struct Refusing;

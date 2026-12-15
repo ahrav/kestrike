@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-detect-declared-finite-models",
+  "kind": "contract-change",
+  "changed": "A window close with observed = false reads a held declared suspicion gray: Peer::close of crates/kestrike/src/failover/detect.rs masks the reading after it sets the fresh-declaration mark, and closeWindow of quint/detect.qnt reads Gray unless the close is observed and its window admitted a heartbeat and no healthy one. Before, a close after a pause read Declared on the heartbeats of the window the pause spans, however old. The suspicion, its counts and the mark Peer::declares stay as they were. DeclaredReadingIsFresh of quint/detect.qnt requires an observed close; the model gains DeclaredCountFollowsWindows in its safety conjunction, which states the declared count at every observed close; and its free step draws a counted declared vote only where two votes stand. The invariant of detect-declared-finite-models states both properties, and the record lists the three cases of the gray-declaring prefix and the two controls. The detect replay derives each probe's result from the detector's last close in place of the model's recorded result. The committed detect traces carry the digest of the changed model.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "detect-declared-finite-models",
+    "reason": "Its invariant states DeclaredReadingIsFresh with the observed close and DeclaredCountFollowsWindows; its tests list detect-safety, which checks both on the free search, and the three cases after the gray-declaring prefix; its controls list detect-mutant-gap-reads-declared, which reads a held declaration declared at an unobserved close, and detect-mutant-empty-close-resets-declared, which zeroes the count at an observed window with no heartbeat. The Rust side of the unobserved close is checked by failover::detect_tests::an_unobserved_close_reads_a_declaration_gray_and_keeps_it and by the gap clause of the window Kani harness."
+  }
+}

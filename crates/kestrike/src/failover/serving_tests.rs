@@ -470,6 +470,8 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
     let causes = [
         Cause::RecordedHolder,
         Cause::Unheld,
+        Cause::Unverified,
+        Cause::HolderVolume,
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Status(Deposing::Conflict),
         Cause::Status(Deposing::PreemptAborted),
@@ -546,6 +548,39 @@ fn a_successor_observation_at_any_step_ends_flip_requests() {
     assert!(!after.flip_open(), "a closed machine requests no flip");
 }
 
+/// A closed machine keeps its withdrawal as it is: one that a lapsed deferral withdrew with `Cause::Unverified` and
+/// that then closed takes no retirement trigger, so it keeps the cause and requests no flip.
+#[test]
+fn a_closed_machine_keeps_an_unverified_withdrawal_whatever_trigger_follows() {
+    let session = crate::storage::next_session();
+    let (_, machines) = rows(&session);
+    for (row, start) in machines[..4].iter().enumerate() {
+        let mut closed = start.clone();
+        closed.step(Event::Withdraw(Cause::Unverified));
+        assert_eq!(
+            closed.step(Event::Close),
+            Outcome::Moved {
+                to: State::Closed,
+                effect: Effect::None,
+            },
+            "row {row}"
+        );
+        for trigger in crate::failover::superseded_flip_tests::triggers() {
+            let mut machine = closed.clone();
+            assert_eq!(
+                machine.step(Event::Withdraw(trigger)),
+                Outcome::Stayed(Reason::Closed),
+                "row {row}: {trigger:?}"
+            );
+            assert_eq!(
+                (machine.cause(), machine.flip_request()),
+                (Some(Cause::Unverified), None),
+                "row {row}: {trigger:?}"
+            );
+        }
+    }
+}
+
 /// TransferRetainsVolume: a planned exit withdraws every state before the withdrawal with no flip request, and no
 /// retirement trigger after it requests one, since the shard's next tenure takes over the same volume.
 #[test]
@@ -589,6 +624,7 @@ fn withdraw_on_each_trigger() {
         Cause::RecordedHolder,
         Cause::Unheld,
         Cause::Unverified,
+        Cause::HolderVolume,
         Cause::Report(ReportTrigger::new(NotSole::ReservationType).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap()),
         Cause::Report(ReportTrigger::new(NotSole::ForeignRegistrant).unwrap()),
@@ -713,7 +749,7 @@ fn withdraw_on_each_trigger() {
     }
     assert_eq!(
         escalations,
-        7 * 4,
+        8 * 4,
         "premise: the trigger after each quiet withdrawal but a planned one escalated in every row"
     );
 
@@ -1481,6 +1517,7 @@ fn a_page_fence_names_a_successor_only_as_an_activated_session() {
         Cause::RecordedHolder,
         Cause::Unheld,
         Cause::Unverified,
+        Cause::HolderVolume,
         Cause::ForceDetach,
     ];
     let session = crate::storage::next_session();
@@ -1520,4 +1557,64 @@ fn a_page_fence_names_a_successor_only_as_an_activated_session() {
             );
         }
     }
+}
+
+/// A GET runs the read gate's checks in the read gate's order and then the withhold. Over every state, held token,
+/// window, time and withhold, a GET answers as the Read under the same token does, except `Withheld` where the
+/// Read is admitted and the withhold holds. The authority's report reads its refusal and its withhold from one
+/// GET gate on this rule.
+#[test]
+fn a_get_answers_as_the_read_does_but_for_the_withhold() {
+    let session = crate::storage::next_session();
+    let (token, _) = rows(&session);
+    let other = Token {
+        lineage: token.lineage + 1,
+        ..token
+    };
+    let (mut admitted, mut refused, mut withholds) = (0, 0, 0);
+    for state in [
+        State::PreBoundary,
+        State::Recovering,
+        State::Serving,
+        State::Withdrawn,
+        State::Closed,
+    ] {
+        for held in [None, Some(token), Some(other)] {
+            for window in [
+                (None, None),
+                (Some(10), None),
+                (None, Some(20)),
+                (Some(10), Some(20)),
+            ] {
+                for now in [5, 10, 15, 20, 25] {
+                    for withheld in [false, true] {
+                        let standing = Standing {
+                            state,
+                            token: held,
+                            window_start: window.0,
+                            window_end: window.1,
+                            fills: false,
+                            withheld,
+                        };
+                        let read = admit(standing, Operation::Read, token, now);
+                        let get = admit(standing, Operation::Get, token, now);
+                        let expected = match read {
+                            Ok(_) if withheld => Err(Denial::Withheld),
+                            answer => answer,
+                        };
+                        assert_eq!(get, expected, "{standing:?} at {now}");
+                        match get {
+                            Ok(_) => admitted += 1,
+                            Err(Denial::Withheld) => withholds += 1,
+                            Err(_) => refused += 1,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        admitted > 0 && withholds > 0 && refused > 0,
+        "the table reaches an admission, a withhold and a shared refusal: {admitted}, {withholds}, {refused}"
+    );
 }

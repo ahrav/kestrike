@@ -6,9 +6,9 @@
 //! FB value; the durable retention of the attachment's refusal; the activation record's write and read-back at its
 //! unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose `checkpoint` is `None`, first conditioned
 //! on the bump's committed version, so a record unchanged since the bump confirms on that first write; the fence of
-//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a [`Fencing::fence_all`] pass; and the release
+//! every coverage page in at most [`FENCE_ROUNDS`] rounds, each round a `Fencing::fence_all` pass; and the release
 //! of that retention. The tenure starts with
-//! an empty index and serves misses until [`Fencing::coverage`] answers, so every FILL follows the fence of every
+//! an empty index and serves misses until `Fencing::coverage` answers, so every FILL follows the fence of every
 //! page.
 //!
 //! Invariants:
@@ -34,6 +34,7 @@
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
+//!   When a bump returns [`Refusal::Unsent`], [`Refused::flip`] is `None`.
 //!   Once the bump committed, this sequence leaves `E = 1` on every refusal, so the next start takes the restart
 //!   sequence while the record stays as the bump wrote it. Two refusals show another writer moved the record, and
 //!   the next start's role read decides there: [`Check::Superseded`], by the Confirm reread, and a
@@ -73,7 +74,7 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Lineage, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
@@ -141,6 +142,9 @@ pub enum Check {
     Unobserved,
     Deposed,
     Restart,
+    /// The step-1 shard record names this reach, which the single-reach fresh sequence serves; the refusal requests no
+    /// flip and comes before any write.
+    Reach(Reach),
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
@@ -204,7 +208,7 @@ impl Check {
     /// active volume, and a [`Check::Fence`] of a page whose newer fence is an activated session
     /// ([`Session::is_activated`]), which only a later tenure writes. Every other coverage refusal, a newer fence
     /// that is no activated session included, leaves the record as the bump wrote it and reads `true`. A
-    /// [`Check::Bump`] reads `false`: [`Fresh::run`] attaches a flip request to every bump error other than a
+    /// [`Check::Bump`] reads `false`. [`Refused::flip`] is `None` for [`Refusal::Unsent`] and for a
     /// failed version condition. The phase marks the bump because the first device command is the next point of
     /// refusal after it.
     pub(crate) fn restarts(&self) -> bool {
@@ -226,6 +230,7 @@ impl Check {
             | Check::Unobserved
             | Check::Deposed
             | Check::Restart
+            | Check::Reach(_)
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
@@ -286,14 +291,14 @@ impl Refused {
 /// pairs of the enrollment's volume record, which seed the serving authority's admitted set.
 #[derive(Debug)]
 pub struct Activated {
-    session: Session,
-    fenced: Fenced,
-    fencing: Fencing,
-    recorded: Vec<Pair>,
+    pub(super) session: Session,
+    pub(super) fenced: Fenced,
+    pub(super) fencing: Fencing,
+    pub(super) recorded: Vec<Pair>,
     /// The subset of `recorded` that the enrollment's volume record associates with an ended attach.
-    ended: Vec<Pair>,
+    pub(super) ended: Vec<Pair>,
     /// The number of the attach entry for which the enrollment's volume record enrolls the own pair.
-    attach: Option<u32>,
+    pub(super) attach: Option<u32>,
 }
 
 impl Activated {
@@ -439,9 +444,8 @@ impl Fresh {
         let own = record.pair();
         let bumped = client.bump(shard).map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
-            let uncommitted = matches!(error, StoreError::Refused(Refusal::Condition));
             let refused = Refused {
-                flip: (!uncommitted).then(|| bump_target(&error, read)),
+                flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
                 check: Check::Bump(error),
             };
             match unknown.then(|| local.retain_refusal(record)) {
@@ -567,6 +571,9 @@ impl Fresh {
             .map_err(unread)?;
         let record = shard.value();
         let quiet = |check| Refused { check, flip: None };
+        if record.reach != Reach::Shared {
+            return Err(quiet(Check::Reach(record.reach)));
+        }
         if record.active == self.holder.volume
             && record.owner == self.holder.host
             && record.attempts > 0
@@ -651,12 +658,8 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(
-                error,
-                StoreError::Unavailable
-                    | StoreError::Unknown
-                    | StoreError::Refused(Refusal::Condition)
-            ))
+            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
+                && !uncommitted(&error))
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
@@ -695,6 +698,15 @@ impl Fresh {
             }
         })
     }
+}
+
+/// `Refusal::Condition` and `Refusal::Unsent` establish that the write remained uncommitted.
+/// When a bump or Confirm returns either refusal, `Refused::flip` is `None`.
+fn uncommitted(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+    )
 }
 
 fn ends_tenure(status: DeviceStatus) -> bool {

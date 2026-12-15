@@ -199,3 +199,86 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
         )
     );
 }
+
+#[test]
+fn a_lock_entry_replaced_behind_its_open_refuses_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let entry = state.join("bind.lock");
+    fs::write(&entry, "").unwrap();
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+    let (ran, at) = (std::rc::Rc::clone(&acted), entry.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
+        let (runs, _) = ran.get();
+        let replaced = fs::remove_file(&at).is_ok() && fs::write(&at, "").is_ok();
+        ran.set((runs + 1, replaced));
+    });
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let replacement_free = !locked(&entry);
+    let later = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(fixture);
+    assert_eq!(
+        (acted.get(), refused, replacement_free, later),
+        ((1, true), Err(io::ErrorKind::Other), true, Ok(())),
+        "((act runs, replaced), acquire, the replacement unlocked, a later acquire)"
+    );
+}
+
+/// The act replaces the `bind.lock` entry while `acquire` holds the entry's lock, ahead of `acquire`'s
+/// comparison of the state path. `acquire` returns `io::ErrorKind::Other` and leaves both files unlocked.
+#[test]
+fn a_lock_entry_replaced_while_the_state_path_is_compared_refuses_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let (entry, aside) = (state.join("bind.lock"), state.join("bind.lock.aside"));
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false, false)));
+    let (ran, at, moved) = (std::rc::Rc::clone(&acted), entry.clone(), aside.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockNames", move || {
+        let (runs, ..) = ran.get();
+        let held = locked(&at);
+        let replaced = fs::rename(&at, &moved).is_ok() && fs::write(&at, "").is_ok();
+        ran.set((runs + 1, held, replaced));
+    });
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let still_locked = [locked(&aside), locked(&entry)];
+    let later = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(fixture);
+    assert_eq!(
+        (acted.get(), refused, still_locked, later),
+        (
+            (1, true, true),
+            Err(io::ErrorKind::Other),
+            [false, false],
+            Ok(())
+        ),
+        "((act runs, the entry locked at the act, replaced), acquire, [the file acquire locked, the replacement] still locked, a later acquire)"
+    );
+}
+
+#[test]
+fn the_owner_lock_keeps_the_path_it_was_taken_with_as_an_absolute_path_that_resolves_no_link() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let link = fixture.root.join("link-to-owner");
+    symlink(&state, &link).unwrap();
+    let lock = OwnerLock::acquire(&link).unwrap();
+    let taken = (lock.named().to_owned(), lock.state_dir().to_owned());
+    let relative = lock
+        .reached_by(Path::new("relative/state"))
+        .map(|lock| lock.named().to_owned());
+    let canonical = fs::canonicalize(&state).unwrap();
+    let joined = std::env::current_dir().unwrap().join("relative/state");
+    drop(fixture);
+    assert_eq!(taken, (link, canonical));
+    assert_eq!(relative.ok(), Some(joined));
+}

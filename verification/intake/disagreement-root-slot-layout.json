@@ -8,5 +8,5 @@
   ],
   "disagrees": "With a persistence unit above 4096 bytes, root block 1 covers bytes that source 1 gives to checkpoint units, so a checkpoint-unit write overwrites a root slot.",
   "holds": "Source 2 holds: block 0 is root slot A and block 1 root slot B, each one write of the persistence unit. Source 1 is corrected: the prefix opens with a root area of ROOT_UNITS = 8 units, the activation record takes unit 8 and checkpoint slot k starts at unit 9 + k*S, so no 4096-byte unit of the records layout shares a byte with a root block on a unit of at most 16384 bytes, and attach refuses a wider unit. Source 2 gains that bound on the root blocks.",
-  "corrected": 2329
+  "corrected": true
 }

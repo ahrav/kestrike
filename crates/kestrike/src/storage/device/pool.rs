@@ -23,6 +23,7 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 
 use super::area::DmaArea;
 use super::config::{PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig};
@@ -112,6 +113,43 @@ pub(crate) struct Pool {
 /// Every kind's pool, indexed by [`PoolKind::index`]; an absent kind's pool has no buffers.
 pub(crate) struct Pools {
     pools: [Pool; PoolKind::ALL.len()],
+}
+
+/// One pool of an arena's shared [`Pools`], kept allocated at one address while the anchor lives, through a move or a drop of the arena value.
+///
+/// An anchor owns a share of the pools' allocation alone. The backing stays the arena's, and [`BufferArena::release`](super::BufferArena::release) unmaps it while anchors live.
+/// The anchor's only access to its pool is the `unsafe` [`pool`](Self::pool), so safe code makes a buffer handle only under a borrow of the arena.
+#[derive(Clone)]
+pub(crate) struct PoolAnchor {
+    pool: NonNull<Pool>,
+    /// Owns the allocation `pool` points into.
+    _pools: Rc<Pools>,
+}
+
+impl PoolAnchor {
+    pub(super) fn new(pools: &Rc<Pools>, kind: PoolKind) -> Self {
+        Self {
+            pool: NonNull::from(pools.pool(kind)),
+            _pools: Rc::clone(pools),
+        }
+    }
+
+    /// The anchored pool.
+    ///
+    /// # Safety
+    ///
+    /// Every buffer handle made through the returned reference is made and dropped while the arena's backing is mapped.
+    #[inline]
+    pub(crate) unsafe fn pool(&self) -> &Pool {
+        // SAFETY: `pool` points into the allocation `self._pools` owns, which stays live at one address while the anchor lives.
+        unsafe { self.pool.as_ref() }
+    }
+
+    /// The anchors and arena that own the shared pools, this anchor included.
+    #[cfg(test)]
+    pub(crate) fn owners(&self) -> usize {
+        Rc::strong_count(&self._pools)
+    }
 }
 
 /// Every buffer of the requested kind is held, or the arena has no pool of that kind.
@@ -216,9 +254,16 @@ pub struct NicHold<'a> {
 }
 
 impl Pools {
-    /// Bytes [`with_capacity`](Self::with_capacity) allocates for `config`: per buffer, one record and one free-stack entry.
+    /// Bytes of the one allocation an `Rc<Pools>` holds: the strong and weak counts, then the pools, which align as the counts do.
+    const SHARED_BYTES: usize = {
+        assert!(align_of::<Self>() == align_of::<usize>());
+        2 * size_of::<usize>() + size_of::<Self>()
+    };
+
+    /// Bytes [`with_capacity`](Self::with_capacity) allocates for `config`: the shared pools and, per buffer, one record and one free-stack entry.
     pub(crate) fn metadata_bytes(config: &ValidatedBufferConfig) -> usize {
-        Self::buffer_count(config) * (size_of::<Record>() + size_of::<Cell<u32>>())
+        Self::SHARED_BYTES
+            + Self::buffer_count(config) * (size_of::<Record>() + size_of::<Cell<u32>>())
     }
 
     fn buffer_count(config: &ValidatedBufferConfig) -> usize {
@@ -228,8 +273,8 @@ impl Pools {
             .sum()
     }
 
-    /// Allocates every record and stack slot up front, empty, so carving and every later transition allocate nothing.
-    pub(crate) fn with_capacity(config: &ValidatedBufferConfig) -> Self {
+    /// Allocates the shared pools and reserves space for one record and one free-stack entry per configured buffer.
+    pub(crate) fn with_capacity(config: &ValidatedBufferConfig) -> Rc<Self> {
         let pools = PoolKind::ALL.map(|kind| {
             let spec = config.pool(kind);
             Pool {
@@ -247,7 +292,7 @@ impl Pools {
                 served: Cell::new(false),
             }
         });
-        Self { pools }
+        Rc::new(Self { pools })
     }
 
     /// Carves `area`, the whole backing, into each present pool at its validated start, every buffer free.
@@ -326,6 +371,19 @@ impl Pools {
     #[inline]
     pub(crate) fn acquire(&self, kind: PoolKind) -> Result<Buffer<'_>, PoolExhausted> {
         self.pool(kind).acquire()
+    }
+
+    /// Acquires a free buffer of `kind` only when neither a packet pool view nor a device mempool claims `kind`.
+    ///
+    /// # Errors
+    ///
+    /// `PoolExhausted` when a packet pool view holds `kind`, a device mempool serves it, every buffer of `kind` is held or the arena has none.
+    #[inline]
+    pub(crate) fn acquire_unclaimed(&self, kind: PoolKind) -> Result<Buffer<'_>, PoolExhausted> {
+        if self.viewed(kind) || self.served(kind) {
+            return Err(PoolExhausted { kind });
+        }
+        self.acquire(kind)
     }
 
     /// Pops a free buffer of `kind` and posts it to a device for receive.

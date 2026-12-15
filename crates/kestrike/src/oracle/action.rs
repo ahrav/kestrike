@@ -5,13 +5,17 @@
 //! records an outcome names the one outcome family it admits;
 //! [`NoInformation`] outcomes are valid for every outcome-recording kind
 //! that [`ActionKind::admits_no_information`] accepts.
-//! `Persistence`, `Admission`, `Restart`, `Captured` and `Damaged` are
-//! recovery evidence kinds and require abstract or qualified evidence; a
-//! lookup may also carry qualified evidence. Every other kind may be live;
-//! the ledger accepts abstract evidence on fill, receive, write completion,
-//! publication, replacement and invalidation rows without effect, leaves
-//! captures and damage to the retained-set judgment, and rejects any other
-//! abstract kind unless its outcome carries no information.
+//! `Persistence`, `Admission`, `Restart`, `Captured`, `Damaged`,
+//! `CutRecorded` and `Dropped` are recovery evidence kinds and require abstract or
+//! qualified evidence; a lookup may also carry qualified evidence. Every
+//! other kind may be live; the ledger accepts abstract evidence on fill,
+//! receive, write completion, publication, replacement and invalidation rows
+//! without effect, leaves captures, cut records and damage to the
+//! retained-set judgment, and rejects any other abstract kind unless its
+//! outcome carries no information. A `CutRecorded` row requires a cut and
+//! no key; the row `Script::cut_recorded` writes names its cut alone, so it
+//! counts toward no bound on a history's keys.
+//! A `Dropped` row requires a cut and the tenure that dropped it.
 //! The remote PUT kinds, from `PutBegin` on, describe one upload attempt;
 //! [`attempt`](super::attempt) holds their further rules.
 
@@ -88,10 +92,15 @@ pub(crate) enum ActionKind {
     Captured,
     /// Damage found at recovery in one unit, or in the whole volume.
     Damaged,
+    /// A retained cut exists: its capture was published, whatever entries
+    /// it holds.
+    CutRecorded,
+    /// `Dropped` identifies the retained cut and the tenure that dropped it.
+    Dropped,
 }
 
 impl ActionKind {
-    pub(crate) const ALL: [Self; 35] = [
+    pub(crate) const ALL: [Self; 37] = [
         Self::Fill,
         Self::Receive,
         Self::WriteCompleted,
@@ -127,6 +136,8 @@ impl ActionKind {
         Self::Restore,
         Self::Captured,
         Self::Damaged,
+        Self::CutRecorded,
+        Self::Dropped,
     ];
 
     /// The fields a row of this kind must carry, in the order admission
@@ -134,8 +145,9 @@ impl ActionKind {
     pub(crate) const fn required(self) -> &'static [Field] {
         use super::row::Field::{
             BodyLength, CapturedUnits, Cause, Checkpoint, Clock, Custodian, CustodyEnd, Cut,
-            Episode, Fact, Fragment, Grant, Incarnation, Invocation, Key, Label, MetadataLength,
-            Outcome, Payload, Receipt, Report, Resource, Response, Serial, Session, Subject,
+            Episode, Fact, Fragment, Grant, Incarnation, Invocation, Key, Label, LoadCause,
+            MetadataLength, Outcome, Payload, Receipt, Report, Resource, Response, Serial, Session,
+            Subject, Tenure,
         };
         match self {
             Self::Fill => &[
@@ -212,6 +224,8 @@ impl ActionKind {
             Self::Restore => &[Key, Label, Cut, Response, Episode],
             Self::Captured => &[Key, Label, Cut, CapturedUnits, Response, Episode],
             Self::Damaged => &[Response, Episode],
+            Self::CutRecorded => &[Cut, Response, Episode],
+            Self::Dropped => &[Cut, Tenure, LoadCause, Response, Episode],
         }
     }
 
@@ -249,7 +263,13 @@ impl ActionKind {
     pub(crate) const fn requires_recovery_evidence(self) -> bool {
         matches!(
             self,
-            Self::Persistence | Self::Admission | Self::Restart | Self::Captured | Self::Damaged
+            Self::Persistence
+                | Self::Admission
+                | Self::Restart
+                | Self::Captured
+                | Self::Damaged
+                | Self::CutRecorded
+                | Self::Dropped
         )
     }
 }

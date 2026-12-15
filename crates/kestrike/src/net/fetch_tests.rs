@@ -2372,10 +2372,11 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
         cancels(&mut client, 9_000),
         [(Kind::Cancel, Status::TimedOut as u16)]
     );
+    let terminal = client.core.terminal(&client.requests, id).unwrap();
     assert_eq!(
-        decider(&client, id),
-        Decider::Wait,
-        "exhausted attempts end the client's wait"
+        (terminal.decided_by, terminal.decided_us),
+        (Decider::Wait, 9_000),
+        "exhausted attempts end the client's wait at the time of the tick that found them spent"
     );
     assert!(client.close(id));
 

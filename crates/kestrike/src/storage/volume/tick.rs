@@ -10,9 +10,9 @@
 //! A tick marks itself armed for its length, so a tick that unwinds leaves the volume lost.
 //! A read waiting for a grant waits outside the ready set with its deadline under `next_deadline`; a read whose kept grant's submit found no room, for its next command or for a command ahead, waits in the waiting set, and a tick submits from that set only while reads hold fewer than `read_commands` table slots, stopping at the first submit refused as full.
 //! The waiting pass submits in slot order from a cursor of its own, which moves to the slot after each read it submits and stays on every other call, so a waiting read is attempted within `read_ops - 1` waiting submits of other reads, wherever the tick's cursor stands.
-//! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays neither.
-//! A read a tick leaves waiting with no submit, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room.
-//! A tick that finds every command of the share held moves every waiting read into that subset, so a read whose submit found the share with room is passed by later reads only until the share is full again.
+//! While another read waits in the waiting set for a command of the read share, `read` queues the first command there, a grant queues any command it would otherwise submit in that call, and the tick's scan queues a kept grant's next command and a hand-off's command ahead for the waiting pass of the same call; a read whose own submit found the share with room, and which waits for its locator, a buffer, the table or the device queue, delays none of them.
+//! A read that joins the waiting set in a tick that makes no submit of it, because an earlier submit of the call found no room or the call's submit burst is spent, waits for a command of the read share until a submit of it finds the share with room; a read already in the set keeps the mark it has through a tick that found a command of the share free and makes no submit of it.
+//! A tick that finds every command of the share held moves every waiting read into that subset, and a terminals call whose output has room for terminals does the same before it takes them from the table, so a read whose submit found the share with room is passed by later reads only until the share is full again.
 //! `close` puts both back into the ready set and later ticks end them `Quiesced` as output room allows, and a lost volume's tick with output room visits the live records in slot order from the cursor while two output slots stay spare, which ends each one free to end `Lost`.
 //! Reads take the byte budget in slot order from a cursor that moves one slot only on a call that serves them, so a call without output room keeps every read's turn.
 
@@ -71,12 +71,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
+    /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        if self.armed || self.table.report().admission == Admission::Lost {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         self.authority_deadlines();
         self.recovery.tick_at(now);
         self.observe_transition();
@@ -84,8 +85,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.halt_metadata();
         }
         if spare(out) >= 2 {
+            self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
                 self.authority_deadlines();
@@ -95,7 +98,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
         }
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
     }
 
     /// Requires `poll_terminals` earlier in this turn, whose deadline sample this call keeps. Polls the device again, so a command that completed since `poll_terminals` applies in this turn with the terminals that call collected, then advances work; the work step samples the deadlines again before it applies a terminal or submits a Report.
@@ -113,6 +116,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         sample: bool,
     ) -> TickReport {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         if sample {
             self.authority_deadlines();
         }
@@ -120,17 +125,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.recovery.tick_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
-        if self.armed || self.table.report().admission == Admission::Lost {
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
         if self.lost {
             self.halt_metadata();
         }
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         let report = self.tick(now, out);
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
         if self.lost {
             let _ = self
                 .storage
@@ -139,6 +142,44 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.observe_recovery();
         report
+    }
+
+    /// Whether a turn's call starts on a lost device.
+    /// A call whose output has room for a poll reads the table's record: its poll asks the driver once and records the answer ahead of any terminal.
+    /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
+    #[inline]
+    fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
+        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+    }
+
+    /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
+    /// `observe_recorded_loss` reads `CommandTable::recorded_loss`, which a poll, an accepted submit, or a quiesce can populate. [`observe_driver_loss`](Self::observe_driver_loss) queries the driver for any loss latched since the last of those operations.
+    #[inline]
+    pub(crate) fn observe_recorded_loss(&mut self) -> bool {
+        if !self.lost && self.table.recorded_loss() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
+    }
+
+    /// Like [`observe_recorded_loss`](Self::observe_recorded_loss), `observe_driver_loss` halts metadata on newly observed loss. It queries the driver through `CommandTable::lost` to detect loss latched since the table's last record.
+    /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
+    pub(super) fn observe_driver_loss(&mut self) -> bool {
+        if !self.lost && self.table.lost() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
+    }
+
+    /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
+    pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
+        if self.armed.get() && !self.lost {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.observe_driver_loss()
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -150,15 +191,22 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             .apply(super::super::readiness::Event::Withdraw);
     }
 
-    fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
-        // While reads hold every command of the share, each waiting read waits for one, whatever its last submit waited for.
+    /// Moves every waiting read into the subset that waits for a command of the read share while reads hold every command of it, whatever each read's last submit waited for.
+    /// Each call that applies terminals runs this before it takes them from the table, so a command a terminal frees from a full share finds every waiting read marked, and a first submit, a grant or a scan submit that follows waits behind them.
+    #[inline]
+    fn mark_waiting_at_full_share(&mut self) {
         if self.share_full() {
             self.waiting.share_all();
         }
+    }
+
+    fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_recorded_loss();
         }
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
@@ -221,6 +269,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let reports = self.authority_reports();
         let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        self.observe_recorded_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))
@@ -612,7 +661,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         let token = terminal.token();
         if record.ahead.tokens().any(|ahead| ahead == token) {
-            self.read_held -= 1;
+            debug_assert!(
+                self.read_free < self.read_commands,
+                "a read terminal applies to a command the share counts"
+            );
+            self.read_free += 1;
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
@@ -646,7 +699,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
-        self.read_held -= 1;
+        debug_assert!(
+            self.read_free < self.read_commands,
+            "a read terminal applies to a command the share counts"
+        );
+        self.read_free += 1;
         let arrived = matches!(terminal, Terminal::Read { .. });
         self.report.reads_done += u64::from(arrived);
         self.report.reads_failed += u64::from(!arrived);
@@ -705,7 +762,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.share_full() {
             return Submission::Busy;
         }
-        let Ok(buffer) = self.arena.acquire(PoolKind::ReadResponse) else {
+        let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
         let refusal = match self.submit_read(slot, buffer) {
@@ -783,7 +840,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Submits the read in `slot`'s next command ahead, after its current command and any already ahead, for a grant or for a kept grant the tick spends.
     /// An empty pool or a submit refused as full is `Busy`; any other refusal is `Ended`, keeps the grant for the read's next command, and `DeviceLost` or `DeviceGone` loses the volume.
     pub(super) fn submit_next_ahead(&mut self, slot: u32) -> Submission {
-        let Ok(buffer) = self.arena.acquire(PoolKind::ReadResponse) else {
+        let Ok(buffer) = self.table.pools().acquire_unclaimed(PoolKind::ReadResponse) else {
             return Submission::Busy;
         };
         match self.submit_ahead(slot, buffer) {
@@ -913,7 +970,7 @@ fn verify<'a>(
                 }
                 command.end = command.chunks_end(&claimed);
                 *next_chunk = command.end;
-                // Commands submitted ahead in this extent before the header verified each start at the previous command's end window, so their chunks follow in order; commands ahead in the next extent wait for its own header.
+                // Commands submitted ahead in this extent before the header verified each start at the previous command's end window, so their chunks follow in order; a command ahead in a later extent waits for that extent's own header.
                 let mut end = command.end;
                 let extent = command.extent;
                 for ahead in ahead

@@ -8,7 +8,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use super::super::failure::Failure;
 use super::{
@@ -16,6 +16,8 @@ use super::{
 };
 use crate::host_stop::{Delivered, Disk, Record};
 use crate::paths::tests::Scratch;
+use crate::restart::{rerun, runs_its_own_rows, started_again};
+use crate::text::Text;
 
 static QUIET: Delivered = Delivered::new();
 
@@ -56,7 +58,9 @@ fn names(directory: &Path) -> Vec<String> {
 /// create and close writes the new text.
 #[test]
 fn a_failed_create_or_close_leaves_the_previous_version() {
-    let scratch = Scratch::new("fis-whole-steps");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("fis-whole's-steps");
     let (directory, target) = place(&scratch, "create");
     let refused = |_: &Path| Err(io::Error::from_raw_os_error(libc::EACCES));
     let error = write_file_by(
@@ -69,10 +73,10 @@ fn a_failed_create_or_close_leaves_the_previous_version() {
         "new\n",
     )
     .expect_err("refused");
-    let shown = format!("{}", directory.join("f.json.partial").display());
+    let shown = Text::from_os(directory.join("f.json.partial").as_os_str()).repr();
     assert_eq!(
         error.to_string(),
-        format!("[Errno 13] Permission denied: '{shown}'")
+        format!("[Errno 13] Permission denied: {shown}")
     );
     assert_eq!(fs::read_to_string(&target).expect("reads"), "old");
     assert_eq!(names(&directory), ["f.json"]);
@@ -240,31 +244,18 @@ fn the_partial_file_is_made_exclusively() {
     );
 }
 
-/// The variable that marks a child run of one case of this file.
 const CHILD: &str = "KESTRIKE_TOOLS_FIS_WHOLE_CHILD";
 
 /// Runs the case `name` of this file again in a child that `/bin/sh` starts after `setup` (a shell
 /// command), in `directory`, and requires that the child ran that one case and it passed.
 fn in_child(name: &str, setup: &str, directory: &Path) {
-    let exe = std::env::current_exe().expect("the test executable resolves");
-    let output = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .arg("-c")
-        .arg(format!(
-            "{setup} && exec \"$0\" --exact --test-threads=1 \"$1\""
-        ))
-        .arg(&exe)
-        .arg(format!("fis_controller::whole::tests::{name}"))
-        .current_dir(directory)
-        .env(CHILD, "1")
-        .stdin(Stdio::null())
-        .output()
-        .expect("the child runs");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "the child's case passes: {stdout}");
-    assert!(
-        stdout.contains("test result: ok. 1 passed"),
-        "the child ran its one case: {stdout}"
-    );
+        .arg(format!("{setup} && exec \"$0\" \"$@\""))
+        .arg(std::env::current_exe().expect("the test executable resolves"))
+        .current_dir(directory);
+    rerun(command, module_path!(), name, CHILD);
 }
 
 /// The partial file is made with mode 0644 and the rename keeps it at the name. A umask of 0 is
@@ -273,7 +264,7 @@ fn in_child(name: &str, setup: &str, directory: &Path) {
 #[test]
 fn the_partial_file_has_mode_0644_and_keeps_it_at_the_name() {
     let mode = |path: &Path| fs::metadata(path).expect("stat").permissions().mode() & 0o7777;
-    if std::env::var_os(CHILD).is_none() {
+    if started_again(CHILD).is_none() {
         let scratch = Scratch::new("fis-whole-mode-parent");
         return in_child(
             "the_partial_file_has_mode_0644_and_keeps_it_at_the_name",
@@ -296,7 +287,7 @@ fn the_partial_file_has_mode_0644_and_keeps_it_at_the_name() {
 /// the case runs again in a child started in a scratch directory.
 #[test]
 fn a_relative_path_is_written_from_the_working_directory() {
-    if std::env::var_os(CHILD).is_none() {
+    if started_again(CHILD).is_none() {
         let scratch = Scratch::new("fis-whole-relative");
         in_child(
             "a_relative_path_is_written_from_the_working_directory",
@@ -361,7 +352,7 @@ fn a_pure_path_has_python_s_parent_and_partial_name() {
 /// that `/bin/sh` starts after `trap '' XFSZ` and `ulimit -f 1`.
 #[test]
 fn a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version() {
-    if std::env::var_os(CHILD).is_none() {
+    if started_again(CHILD).is_none() {
         let scratch = Scratch::new("fis-whole-fsize-parent");
         return in_child(
             "a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version",
@@ -379,4 +370,15 @@ fn a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_ver
     let (_, small) = place(&scratch, "small");
     write_file(&Disk, &mut Record::new(&QUIET), &small, &"x".repeat(100)).expect("under the limit");
     assert_eq!(fs::read(&small).expect("reads").len(), 100);
+}
+
+#[test]
+fn a_child_case_runs_only_with_the_token_of_its_start() {
+    for name in [
+        "the_partial_file_has_mode_0644_and_keeps_it_at_the_name",
+        "a_relative_path_is_written_from_the_working_directory",
+        "a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version",
+    ] {
+        runs_its_own_rows(module_path!(), name, CHILD, &[], 1);
+    }
 }

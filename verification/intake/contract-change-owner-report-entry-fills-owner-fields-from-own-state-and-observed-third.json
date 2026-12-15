@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-report-entry-fills-owner-fields-from-own-state-and-observed-third",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, with no change of production code; the doc comment of Storage::suffix_backlog in crates/kestrike/src/storage/capture.rs changed with it. The record owner-report-entry-fills-owner-fields-from-own-state-and-observed now states how the storage reads the suffix backlog the entry reports: under one try of the capture mutex, none for a log that never opened or whose own admission closed and for a held or poisoned mutex, the queue bound and age 0 with no clock sample for an idle open log, the open block aged from its first record to a sample taken under the guard, and an open log that keeps reporting after the storage admission flag that Storage::close sets. Its transition names Storage::suffix_backlog as the read of SuffixLog::backlog, and its tests list gains net::owner_entry_tests::an_open_suffix_log_gives_the_entry_its_backlog, net::owner_entry_tests::an_owner_closed_before_its_first_poll_reads_no_recovery_time, net::takeover_history_tests::the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal, net::takeover_history_tests::the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold, storage::volume::warm::suffix_sim_tests::the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex and storage::volume::warm::read_tests::every_slot_read_holds_a_window_charge_and_every_destination_job_a_guard_charge.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-report-entry-fills-owner-fields-from-own-state-and-observed",
+    "reason": "Its invariant states the clause, and storage::volume::warm::suffix_sim_tests::the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex, which its tests list gained, is the clause's witness. Storage::suffix_backlog behaved this way before, so the record's controls list is unchanged."
+  }
+}

@@ -210,3 +210,9 @@ fn the_same_reset_with_a_proven_stop_returns_the_chains_and_the_close_completes(
         "the owner drained: every chain returned, every request ended: {seen:?}"
     );
 }
+
+crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
+    a_reset_with_an_unproven_stop_keeps_the_chains_out_and_the_close_blocked,
+    an_uncertain_post_with_an_unproven_stop_keeps_the_chains_out_and_the_close_blocked,
+    the_same_reset_with_a_proven_stop_returns_the_chains_and_the_close_completes,
+);

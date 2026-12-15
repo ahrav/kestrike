@@ -8,19 +8,6 @@
 //! "once the environment is stable ... every client ends with an active
 //! session".
 //!
-//! Q1 realizes the schedule of the Q1 session model's reachability
-//! witnesses `witnessPendingDisplaced` and `witnessDisplacedRestart`, the
-//! cases `reach-witnessPendingDisplaced` and `reach-witnessDisplacedRestart`
-//! of `quint/check.py`: a replacement boot sends its HELLO, the owner's
-//! CHALLENGE for it is delayed, and the older boot's HELLO reaches the owner
-//! in that delay and takes the pending handshake. The replacement's CONFIRM
-//! and each of its [`CONFIRM_REPEATS`] repeats then name a handshake the
-//! owner no longer holds, and the client restarts with a fresh HELLO. No
-//! frame is delayed or sent by the older boot after that HELLO, so the
-//! environment is stable from there on. The sibling runs the same steps
-//! without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM
-//! activates.
-//!
 //! Each history then judges that the owner and the replacement client hold
 //! one session for the peer, other than the one the older boot held, and
 //! that a GET under it reads the resident version exactly inside its one

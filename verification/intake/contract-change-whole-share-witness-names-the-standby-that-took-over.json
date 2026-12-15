@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-whole-share-witness-names-the-standby-that-took-over",
+  "kind": "contract-change",
+  "changed": "One phrase of the invariant of fleet-repair-settles-every-shard-or-names-a-backed-blocker in verification/obligations.json. It said a share built over one owner fails F6 by its roles rule on the standby that takes s3 over. It now says on the standby that takes s0 and s1 over. In the re-enrollment run H0 alone is lost: H3, the named standby of s0 and s1, takes both over, H5 takes s2 over, and s3, which H3 owns from boot, loses its standby H0 and is taken over by no host. The record's test a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_roles selected H3 through s3's boot recovery; it now selects the host through s0 and asserts that the selected host took the shard over. The doc of the test and of the live controls carry the same correction; the live plant's index 3 names H3 by member index and is unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The phrase states what the runs already do: no rule text, judgment, test list or test outcome changes. The witness judges the same host, H3, with the same altered share and the same roles rule; it reaches H3 through a shard H3 took over, and its new assertion on the run's takeover log fails for a shard no host took over."
+  }
+}

@@ -50,8 +50,10 @@ pub(super) fn later_exact(t: &Decimal, mark: &Decimal, error: &Decimal) -> Optio
 ///
 /// # Panics
 ///
-/// When `time` is `Some(t)`, `ends_observation` panics if `t` is not a finite JSON number or `p` lacks
-/// its run window or `clock_error_seconds`.
+/// When `time` is `Some(t)`, `ends_observation` panics if `t` is not a finite JSON number, if `p`
+/// lacks `run` or `clock_error_seconds`, if `run` is not an object with a `start` field, or if
+/// `run.start` or `clock_error_seconds` is not a finite JSON number. When `run.start <= t`,
+/// `ends_observation` also panics if `run.end` is missing or is not a finite JSON number.
 pub fn ends_observation(p: &Object, time: Option<&Value>) -> bool {
     let Some(time) = time else {
         return false;
@@ -61,6 +63,21 @@ pub fn ends_observation(p: &Object, time: Option<&Value>) -> bool {
     let error = number(checked_member(p, "clock_error_seconds"));
     number(checked_field(run, "start")) <= time
         && &time - &error < number(checked_field(run, "end"))
+}
+
+/// `must_be_sealed` holds for a restoration of package `p` stamped `time` where `time` less
+/// `clock_error_seconds` is before the run window's end. The seal is dated at or after that end, so
+/// such a restoration may have stood when the seal was written, and the seal check refuses evidence
+/// whose seal leaves it out.
+///
+/// # Panics
+///
+/// `must_be_sealed` panics if `time` is not a finite JSON number, if `p` lacks `run` or
+/// `clock_error_seconds`, if `run` is not an object that holds `end`, or if `run.end` or
+/// `clock_error_seconds` is not a finite JSON number.
+pub fn must_be_sealed(p: &Object, time: &Value) -> bool {
+    let end = number(checked_field(checked_member(p, "run"), "end"));
+    &number(time) - &number(checked_member(p, "clock_error_seconds")) < end
 }
 
 /// `check_order` returns the anchors of [`check_roles`] for package `p` and its parsed `files`.
@@ -136,7 +153,9 @@ pub(super) fn check_order(
 
 /// `check_roles` anchors each shard at the first record in commit order that matches the role pin on
 /// `VERSION_FIELDS` and qualifies under the read-time rule: the last commit definitely before the read,
-/// or a commit whose order relative to the read is uncertain under nonzero `error`.
+/// or a commit whose order relative to the read is uncertain under nonzero `error`. A shard with such a
+/// last commit requires an anchor when that commit's timestamp is at or after the `from` of the file's
+/// coverage span; before `from`, the collection can lack a later version, which the read then names.
 fn check_roles(
     p: &Object,
     files: &BTreeMap<Text, Value>,
@@ -145,6 +164,9 @@ fn check_roles(
     let roles = files
         .get(&Text::from("injection/roles.json"))
         .expect("the layout requires the roles");
+    let coverage = files
+        .get(&Text::from("coverage.json"))
+        .expect("the layout requires the coverage");
     let read_at = checked_field(roles, "time");
     let mut anchors = BTreeMap::new();
     for shard in shards(p) {
@@ -169,7 +191,12 @@ fn check_roles(
                     .iter()
                     .all(|(key, _)| checked_field(row, key) == checked_field(pin, key))
         });
-        need(last.is_none() || anchor.is_some(), || {
+        let span = checked_object(coverage)
+            .get_text(&rel)
+            .expect("the layout covers each shard's records");
+        let from = number(checked_field(span, "from"));
+        let named = anchor.is_some() || last.is_none_or(|last| time(&rows[last]) < from);
+        need(named, || {
             said!(
                 "injection/roles.json reads shard ",
                 shard,

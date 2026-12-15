@@ -30,4 +30,6 @@ pub(crate) struct Read {
     pub(super) generation: u32,
     pub(super) len: usize,
     pub(super) bytes: Vec<u8>,
+    /// `closures` records the soak's record-window closure count at read admission.
+    pub(super) closures: u64,
 }

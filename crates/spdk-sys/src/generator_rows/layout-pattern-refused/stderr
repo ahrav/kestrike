@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "layout_table.py", line 18, in <module>
+    enums = re.compile(sys.argv[4])
+  File "<python library>/re.py", line 252, in compile
+    return _compile(pattern, flags)
+  File "<python library>/re.py", line 304, in _compile
+    p = sre_compile.compile(pattern, flags)
+  File "<python library>/sre_compile.py", line 788, in compile
+    p = sre_parse.parse(p, flags)
+  File "<python library>/sre_parse.py", line 955, in parse
+    p = _parse_sub(source, state, flags & SRE_FLAG_VERBOSE, 0)
+  File "<python library>/sre_parse.py", line 444, in _parse_sub
+    itemsappend(_parse(source, state, verbose, nested + 1,
+  File "<python library>/sre_parse.py", line 843, in _parse
+    raise source.error("missing ), unterminated subpattern",
+re.error: missing ), unterminated subpattern at position 1

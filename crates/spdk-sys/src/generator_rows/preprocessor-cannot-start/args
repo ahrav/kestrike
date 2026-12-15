@@ -1,0 +1,5 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+/nonexistent/preprocessor

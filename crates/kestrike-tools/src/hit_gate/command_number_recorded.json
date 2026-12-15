@@ -1,0 +1,26 @@
+{
+  "recorded": {
+    "commit": "03158855b88a152aed10f333d5d8ad9be557997f",
+    "release": "3.9.25",
+    "judge_sha256": "58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974",
+    "command": "Load hit-gate.py, hardware-lane.py, reproduce-test.py and select-tests.py from the recorded commit with git show. Write manifest.json and catalog.json from command_recorded.json's inputs. In the row directory, write campaign.json as {\"campaign\": \"c1\", \"runs\": [], \"note\": TOKEN} without a newline, and write earlier receipt to receipt.json. Run LC_ALL=C.UTF-8 python3 -I path/to/frozen/scripts/hit-gate.py judge --manifest manifest.json --obligations catalog.json --campaign campaign.json --output receipt.json. Hash campaign.json and the resulting receipt, substituting only its judge digest with {judge_sha256}."
+  },
+  "rows": {
+    "long-integer": {
+      "token": "11111111111111111111111111111111111111111111111111111111111111111",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "input_sha256": "5e836758ac6b58a294ee72ec0f56c85b2abaa81828f208c34d20be620c9b7a92",
+      "receipt_sha256": "a25b2c926bc7a3b626d8711553d38bce0420a60c6e0a5ed2ad37afb425e4361d"
+    },
+    "long-fraction-exponent": {
+      "token": "0.00000000000000000000000000000000000000000000000000000000000000001e+1000000001",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "",
+      "input_sha256": "3e9e6c97d09cdcf25085e243132a2a725fd216c796db47297fa3b91c7f99390e",
+      "receipt_sha256": "667d11ff5de531a81f8f4bd19a1a111d8bbfcfd56bdc3e8508ec148764d867b3"
+    }
+  }
+}

@@ -21,6 +21,7 @@ fn valid() -> (Watermark, Vec<u8>) {
         version: Version::new(version).unwrap(),
         value,
         adopted,
+        seen: super::Presence::default(),
     };
     let named = NamedCheckpoint {
         slot: 1,

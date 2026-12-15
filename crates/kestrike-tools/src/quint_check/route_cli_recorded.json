@@ -1,0 +1,3279 @@
+{
+  "family": "route",
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
+      "quint/route.qnt": "90808322caa94487f384a8d45315abb1e982950e"
+    }
+  },
+  "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "git": "#!/bin/sh\nif [ \"$3\" = rev-parse ]; then printf '%s\\n' '7592e8ab22ec6810fe3fce64e2ad1d23224842c1'; fi\n",
+  "names": [
+    "route-typecheck",
+    "route-safety",
+    "route-replay",
+    "route-reach-witnessCandidate",
+    "route-reach-witnessBound",
+    "route-reach-witnessConflictAB",
+    "route-reach-witnessConflictBA",
+    "route-reach-witnessDark",
+    "route-reach-witnessDarkKept",
+    "route-reach-witnessDarkBelow",
+    "route-reach-witnessStale",
+    "route-reach-witnessFlip",
+    "route-reach-witnessDuplicate",
+    "route-reach-witnessRequest",
+    "route-reach-witnessRequestWithheld",
+    "route-reach-witnessAccepted",
+    "route-reach-witnessRejected",
+    "route-reach-witnessConflictExit",
+    "route-reach-witnessWithdrawn",
+    "route-reach-witnessWithdrawalOvertaken",
+    "route-reach-witnessReadyOnBound",
+    "route-reach-witnessWithdrawalAfterOtherReady",
+    "route-reach-witnessReopenedWithdraws",
+    "route-reach-witnessRebound",
+    "route-mutant-latest-arrival-merge",
+    "route-mutant-accept-below-high-water",
+    "route-mutant-order-on-epoch-alone",
+    "route-mutant-retired-generation-rebinds",
+    "route-mutant-stale-retirement-darkens",
+    "route-mutant-lower-retirement-ignored",
+    "route-mutant-dark-absorbs-later-generations",
+    "route-mutant-dark-sends-requests",
+    "route-mutant-candidate-keeps-any-binding",
+    "route-mutant-overtaken-withdrawal-unbinds",
+    "route-mutant-withdrawal-ignores-binder",
+    "route-mutant-ready-on-bound-keeps-binder"
+  ],
+  "logs": {
+    "route-typecheck": [
+      0,
+      ""
+    ],
+    "route-safety": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n"
+    ],
+    "route-replay": [
+      0,
+      "core replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n"
+    ],
+    "route-reach-witnessCandidate": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n"
+    ],
+    "route-reach-witnessBound": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n"
+    ],
+    "route-reach-witnessConflictAB": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessConflictBA": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessDark": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n"
+    ],
+    "route-reach-witnessDarkKept": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessDarkBelow": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessStale": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessFlip": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessDuplicate": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessRequest": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessRequestWithheld": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-reach-witnessAccepted": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessRejected": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-reach-witnessConflictExit": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-reach-witnessWithdrawn": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-reach-witnessWithdrawalOvertaken": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-reach-witnessReadyOnBound": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-reach-witnessWithdrawalAfterOtherReady": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n"
+    ],
+    "route-reach-witnessReopenedWithdraws": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n"
+    ],
+    "route-reach-witnessRebound": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n"
+    ],
+    "route-mutant-latest-arrival-merge": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-accept-below-high-water": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-order-on-epoch-alone": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-retired-generation-rebinds": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-stale-retirement-darkens": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-lower-retirement-ignored": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-dark-absorbs-later-generations": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-dark-sends-requests": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-candidate-keeps-any-binding": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n"
+    ],
+    "route-mutant-overtaken-withdrawal-unbinds": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n"
+    ],
+    "route-mutant-withdrawal-ignores-binder": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n"
+    ],
+    "route-mutant-ready-on-bound-keeps-binder": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n"
+    ]
+  },
+  "refusals": [
+    "typecheck-error",
+    "child-nonzero",
+    "unordered-violation",
+    "short-search",
+    "refuse-route-replay-wrong-traces",
+    "refuse-route-replay-wrong-actions",
+    "refuse-route-replay-no-agreement",
+    "refuse-route-replay-no-test-pass",
+    "refuse-route-replay-child-error",
+    "refuse-route-replay-interrupted",
+    "refuse-route-safety-no-terminal",
+    "refuse-route-safety-no-completion",
+    "refuse-route-safety-no-state",
+    "refuse-route-typecheck-typecheck-exit"
+  ],
+  "rows": [
+    {
+      "id": "run-route-typecheck",
+      "names": [
+        "route-typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-typecheck\nPASS route-typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-typecheck",
+            "command": [
+              "typecheck",
+              "route.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "7"
+            },
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-typecheck/": "",
+        "route-typecheck/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-typecheck/quint.log": "arg=typecheck\narg=route.qnt\n",
+        "route-typecheck/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-typecheck/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-safety",
+      "names": [
+        "route-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\nPASS route-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 5,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-replay",
+      "names": [
+        "route-replay"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\nPASS route-replay\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-replay",
+            "command": [
+              "test",
+              "-p",
+              "kestrike",
+              "--lib",
+              "--",
+              "--ignored",
+              "--exact",
+              "failover::detect_route_replay_tests::generated_route_traces_replay",
+              "--nocapture"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "7"
+            },
+            "traces": 2,
+            "actions": 36,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessCandidate",
+      "names": [
+        "route-reach-witnessCandidate"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessCandidate\nPASS route-reach-witnessCandidate\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessCandidate",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessCandidate/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "1f2cea4c829e15d3d85bf51a99f38bd61bf3b9fac9f5fb3600e405af13bbc932"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessCandidate/": "",
+        "route-reach-witnessCandidate/case.qnt": "1f2cea4c829e15d3d85bf51a99f38bd61bf3b9fac9f5fb3600e405af13bbc932",
+        "route-reach-witnessCandidate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessCandidate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
+        "route-reach-witnessCandidate/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessCandidate/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessBound",
+      "names": [
+        "route-reach-witnessBound"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessBound\nPASS route-reach-witnessBound\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessBound",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessBound/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "0ea81f22cd5d0871b6c598a70160667a6922ef53d84cafbafee38a5f72004980"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessBound/": "",
+        "route-reach-witnessBound/case.qnt": "0ea81f22cd5d0871b6c598a70160667a6922ef53d84cafbafee38a5f72004980",
+        "route-reach-witnessBound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessBound/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
+        "route-reach-witnessBound/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessBound/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessConflictAB",
+      "names": [
+        "route-reach-witnessConflictAB"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessConflictAB\nPASS route-reach-witnessConflictAB\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessConflictAB",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessConflictAB/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "fdfee5e8822e9cf628f9dd5b3eb7fb0494ac4caa89df1a0d3b0658b95b1bb7f2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessConflictAB/": "",
+        "route-reach-witnessConflictAB/case.qnt": "fdfee5e8822e9cf628f9dd5b3eb7fb0494ac4caa89df1a0d3b0658b95b1bb7f2",
+        "route-reach-witnessConflictAB/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessConflictAB/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessConflictAB/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessConflictAB/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessConflictBA",
+      "names": [
+        "route-reach-witnessConflictBA"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessConflictBA\nPASS route-reach-witnessConflictBA\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessConflictBA",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessConflictBA/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "1a668ecd577874c9e94aaf165e9704df954e029291c2dc03d9edf8ebbc0cb589"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessConflictBA/": "",
+        "route-reach-witnessConflictBA/case.qnt": "1a668ecd577874c9e94aaf165e9704df954e029291c2dc03d9edf8ebbc0cb589",
+        "route-reach-witnessConflictBA/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessConflictBA/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessConflictBA/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessConflictBA/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessDark",
+      "names": [
+        "route-reach-witnessDark"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessDark\nPASS route-reach-witnessDark\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessDark",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessDark/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "842a487fc3dd51fe3bfa3ee4bbb348a88dc94aff93b244ef00b25bca802e7b0e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessDark/": "",
+        "route-reach-witnessDark/case.qnt": "842a487fc3dd51fe3bfa3ee4bbb348a88dc94aff93b244ef00b25bca802e7b0e",
+        "route-reach-witnessDark/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessDark/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
+        "route-reach-witnessDark/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessDark/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessDarkKept",
+      "names": [
+        "route-reach-witnessDarkKept"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessDarkKept\nPASS route-reach-witnessDarkKept\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessDarkKept",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessDarkKept/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "5e9de0599ea7c742cee28147bc13ab221ea134edd527215df2f2a751be68e1fd"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessDarkKept/": "",
+        "route-reach-witnessDarkKept/case.qnt": "5e9de0599ea7c742cee28147bc13ab221ea134edd527215df2f2a751be68e1fd",
+        "route-reach-witnessDarkKept/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessDarkKept/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessDarkKept/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessDarkKept/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessDarkBelow",
+      "names": [
+        "route-reach-witnessDarkBelow"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessDarkBelow\nPASS route-reach-witnessDarkBelow\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessDarkBelow",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessDarkBelow/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "dd6914701e737ab10fa955e9cfa6b7c84c2ea399c0df698e91fd2553513e8df1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessDarkBelow/": "",
+        "route-reach-witnessDarkBelow/case.qnt": "dd6914701e737ab10fa955e9cfa6b7c84c2ea399c0df698e91fd2553513e8df1",
+        "route-reach-witnessDarkBelow/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessDarkBelow/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessDarkBelow/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessDarkBelow/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessStale",
+      "names": [
+        "route-reach-witnessStale"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessStale\nPASS route-reach-witnessStale\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessStale",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessStale/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "63f75e79104e7a980c8909257006595e65d2f672a5f58709a0ea42a62adcddc0"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessStale/": "",
+        "route-reach-witnessStale/case.qnt": "63f75e79104e7a980c8909257006595e65d2f672a5f58709a0ea42a62adcddc0",
+        "route-reach-witnessStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessStale/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessStale/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessStale/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessFlip",
+      "names": [
+        "route-reach-witnessFlip"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessFlip\nPASS route-reach-witnessFlip\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessFlip",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessFlip/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "5e0d003bafabcf7bc9bba82a1e7bf7f3b59fc273bb8b610684986cd16dcef380"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessFlip/": "",
+        "route-reach-witnessFlip/case.qnt": "5e0d003bafabcf7bc9bba82a1e7bf7f3b59fc273bb8b610684986cd16dcef380",
+        "route-reach-witnessFlip/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessFlip/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessFlip/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessFlip/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessDuplicate",
+      "names": [
+        "route-reach-witnessDuplicate"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessDuplicate\nPASS route-reach-witnessDuplicate\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessDuplicate",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessDuplicate/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "c72386cb048e376542424a099aa2e5da61158a7720f9dd4dd0423375e449646b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessDuplicate/": "",
+        "route-reach-witnessDuplicate/case.qnt": "c72386cb048e376542424a099aa2e5da61158a7720f9dd4dd0423375e449646b",
+        "route-reach-witnessDuplicate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessDuplicate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessDuplicate/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessDuplicate/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessRequest",
+      "names": [
+        "route-reach-witnessRequest"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessRequest\nPASS route-reach-witnessRequest\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessRequest",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessRequest/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "7477c153b9dc266ab1c92bad1747df334cea06fd0020f2de607a46f3d86fdec4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessRequest/": "",
+        "route-reach-witnessRequest/case.qnt": "7477c153b9dc266ab1c92bad1747df334cea06fd0020f2de607a46f3d86fdec4",
+        "route-reach-witnessRequest/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessRequest/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessRequest/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessRequest/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessRequestWithheld",
+      "names": [
+        "route-reach-witnessRequestWithheld"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessRequestWithheld\nPASS route-reach-witnessRequestWithheld\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessRequestWithheld",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessRequestWithheld/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "a1f05b0667c50dec2dca3a77adf30c179c4bdac72fbf04ad92141aca35349deb"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessRequestWithheld/": "",
+        "route-reach-witnessRequestWithheld/case.qnt": "a1f05b0667c50dec2dca3a77adf30c179c4bdac72fbf04ad92141aca35349deb",
+        "route-reach-witnessRequestWithheld/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessRequestWithheld/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-reach-witnessRequestWithheld/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessRequestWithheld/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessAccepted",
+      "names": [
+        "route-reach-witnessAccepted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessAccepted\nPASS route-reach-witnessAccepted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessAccepted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessAccepted/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "b9e4c2595d23410f4d6d04ed73b12e79a496518864c6799a8b088775a2d40fae"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessAccepted/": "",
+        "route-reach-witnessAccepted/case.qnt": "b9e4c2595d23410f4d6d04ed73b12e79a496518864c6799a8b088775a2d40fae",
+        "route-reach-witnessAccepted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessAccepted/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessAccepted/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessAccepted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessRejected",
+      "names": [
+        "route-reach-witnessRejected"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessRejected\nPASS route-reach-witnessRejected\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessRejected",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessRejected/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "51477fcf1de3e4d2a9349992be6b33c1727e6379de727fdb492934b355c3df32"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessRejected/": "",
+        "route-reach-witnessRejected/case.qnt": "51477fcf1de3e4d2a9349992be6b33c1727e6379de727fdb492934b355c3df32",
+        "route-reach-witnessRejected/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessRejected/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-reach-witnessRejected/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessRejected/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessConflictExit",
+      "names": [
+        "route-reach-witnessConflictExit"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessConflictExit\nPASS route-reach-witnessConflictExit\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessConflictExit",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessConflictExit/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "fc8e15ec71014f3509af87749b4602079164d0f89e490c350ff7c9a8d72cae68"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessConflictExit/": "",
+        "route-reach-witnessConflictExit/case.qnt": "fc8e15ec71014f3509af87749b4602079164d0f89e490c350ff7c9a8d72cae68",
+        "route-reach-witnessConflictExit/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessConflictExit/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-reach-witnessConflictExit/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessConflictExit/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessWithdrawn",
+      "names": [
+        "route-reach-witnessWithdrawn"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessWithdrawn\nPASS route-reach-witnessWithdrawn\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessWithdrawn",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessWithdrawn/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "fb8f6eb36b64548fb734bba0594a584c44c3083067faeb5780e0851f2b66a8e5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessWithdrawn/": "",
+        "route-reach-witnessWithdrawn/case.qnt": "fb8f6eb36b64548fb734bba0594a584c44c3083067faeb5780e0851f2b66a8e5",
+        "route-reach-witnessWithdrawn/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessWithdrawn/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-reach-witnessWithdrawn/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessWithdrawn/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessWithdrawalOvertaken",
+      "names": [
+        "route-reach-witnessWithdrawalOvertaken"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessWithdrawalOvertaken\nPASS route-reach-witnessWithdrawalOvertaken\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessWithdrawalOvertaken",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessWithdrawalOvertaken/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "d74528543fecb04bfb94c93053c056409d75b41a579fbeeedd284e6256641187"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessWithdrawalOvertaken/": "",
+        "route-reach-witnessWithdrawalOvertaken/case.qnt": "d74528543fecb04bfb94c93053c056409d75b41a579fbeeedd284e6256641187",
+        "route-reach-witnessWithdrawalOvertaken/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessWithdrawalOvertaken/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-reach-witnessWithdrawalOvertaken/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessWithdrawalOvertaken/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessReadyOnBound",
+      "names": [
+        "route-reach-witnessReadyOnBound"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessReadyOnBound\nPASS route-reach-witnessReadyOnBound\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessReadyOnBound",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessReadyOnBound/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "587a39bf0fcb2f8fa843ce72733dfbc51b97b451d04cc6fe42781df68a697dcc"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessReadyOnBound/": "",
+        "route-reach-witnessReadyOnBound/case.qnt": "587a39bf0fcb2f8fa843ce72733dfbc51b97b451d04cc6fe42781df68a697dcc",
+        "route-reach-witnessReadyOnBound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessReadyOnBound/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-reach-witnessReadyOnBound/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessReadyOnBound/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessWithdrawalAfterOtherReady",
+      "names": [
+        "route-reach-witnessWithdrawalAfterOtherReady"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessWithdrawalAfterOtherReady\nPASS route-reach-witnessWithdrawalAfterOtherReady\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessWithdrawalAfterOtherReady",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessWithdrawalAfterOtherReady/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              10,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "bd8ed89da8b1d726505ae71b104b67b003f44075c6fe6f52e74cda45be8ceb19"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessWithdrawalAfterOtherReady/": "",
+        "route-reach-witnessWithdrawalAfterOtherReady/case.qnt": "bd8ed89da8b1d726505ae71b104b67b003f44075c6fe6f52e74cda45be8ceb19",
+        "route-reach-witnessWithdrawalAfterOtherReady/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessWithdrawalAfterOtherReady/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
+        "route-reach-witnessWithdrawalAfterOtherReady/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessWithdrawalAfterOtherReady/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessReopenedWithdraws",
+      "names": [
+        "route-reach-witnessReopenedWithdraws"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessReopenedWithdraws\nPASS route-reach-witnessReopenedWithdraws\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessReopenedWithdraws",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessReopenedWithdraws/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              10,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "8940c0beec3d5cf59f5bab083e2defc1315bd892f24b6c1c7ae9039cae1206b7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessReopenedWithdraws/": "",
+        "route-reach-witnessReopenedWithdraws/case.qnt": "8940c0beec3d5cf59f5bab083e2defc1315bd892f24b6c1c7ae9039cae1206b7",
+        "route-reach-witnessReopenedWithdraws/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessReopenedWithdraws/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
+        "route-reach-witnessReopenedWithdraws/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessReopenedWithdraws/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-reach-witnessRebound",
+      "names": [
+        "route-reach-witnessRebound"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessRebound\nPASS route-reach-witnessRebound\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-reach-witnessRebound",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-reach-witnessRebound/tlc.json",
+              "--invariant",
+              "unreached",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              10,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+              "case.qnt": "76eb9dfb3ffa85d514f4e1f669ae2fedfb7d41204d14840f0d747b758c41f82b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessRebound/": "",
+        "route-reach-witnessRebound/case.qnt": "76eb9dfb3ffa85d514f4e1f669ae2fedfb7d41204d14840f0d747b758c41f82b",
+        "route-reach-witnessRebound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessRebound/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
+        "route-reach-witnessRebound/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessRebound/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-latest-arrival-merge",
+      "names": [
+        "route-mutant-latest-arrival-merge"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-latest-arrival-merge\nPASS route-mutant-latest-arrival-merge\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-latest-arrival-merge",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-latest-arrival-merge/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "cfd98c12a8fa9349437e523491f0604555fe10dbba78433f4aa3bda9cd5d85e3",
+              "case.qnt": "ae5acba5d3b2f1bf26fead5a7a276a2d95c6d5e852d1673c798e3e50a461c1c9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-latest-arrival-merge/": "",
+        "route-mutant-latest-arrival-merge/case.qnt": "ae5acba5d3b2f1bf26fead5a7a276a2d95c6d5e852d1673c798e3e50a461c1c9",
+        "route-mutant-latest-arrival-merge/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-latest-arrival-merge/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-latest-arrival-merge/route.qnt": "cfd98c12a8fa9349437e523491f0604555fe10dbba78433f4aa3bda9cd5d85e3",
+        "route-mutant-latest-arrival-merge/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-accept-below-high-water",
+      "names": [
+        "route-mutant-accept-below-high-water"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-accept-below-high-water\nPASS route-mutant-accept-below-high-water\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-accept-below-high-water",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-accept-below-high-water/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "ae71e0c3c2333304868a199c441c96ccedf8515a010354b0fd5257ae4c646829",
+              "case.qnt": "7634e200bfb6b08bc70be377c4944cccae3a3045b9fadcacc02d47ad4600b566"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-accept-below-high-water/": "",
+        "route-mutant-accept-below-high-water/case.qnt": "7634e200bfb6b08bc70be377c4944cccae3a3045b9fadcacc02d47ad4600b566",
+        "route-mutant-accept-below-high-water/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-accept-below-high-water/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-accept-below-high-water/route.qnt": "ae71e0c3c2333304868a199c441c96ccedf8515a010354b0fd5257ae4c646829",
+        "route-mutant-accept-below-high-water/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-order-on-epoch-alone",
+      "names": [
+        "route-mutant-order-on-epoch-alone"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-order-on-epoch-alone\nPASS route-mutant-order-on-epoch-alone\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-order-on-epoch-alone",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-order-on-epoch-alone/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "d5227d1e013c3af6cfbf12b5c25858adfd396b13b4c2162788420e074098ef24",
+              "case.qnt": "68f3582dc27f58b61e8e391ee3a02b6994ccb2cfbe26e3f1c48ec5da770a19a5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-order-on-epoch-alone/": "",
+        "route-mutant-order-on-epoch-alone/case.qnt": "68f3582dc27f58b61e8e391ee3a02b6994ccb2cfbe26e3f1c48ec5da770a19a5",
+        "route-mutant-order-on-epoch-alone/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-order-on-epoch-alone/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-order-on-epoch-alone/route.qnt": "d5227d1e013c3af6cfbf12b5c25858adfd396b13b4c2162788420e074098ef24",
+        "route-mutant-order-on-epoch-alone/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-retired-generation-rebinds",
+      "names": [
+        "route-mutant-retired-generation-rebinds"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-retired-generation-rebinds\nPASS route-mutant-retired-generation-rebinds\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-retired-generation-rebinds",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-retired-generation-rebinds/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "ecbe5d962b2c3549aa5390b0bf4221701ae51ddefebfaf295b8b85c9d37744cd",
+              "case.qnt": "2dcb750bddc03e257269684672e7477ebbab2bf9d900335bce4e90f6d04a8dc6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-retired-generation-rebinds/": "",
+        "route-mutant-retired-generation-rebinds/case.qnt": "2dcb750bddc03e257269684672e7477ebbab2bf9d900335bce4e90f6d04a8dc6",
+        "route-mutant-retired-generation-rebinds/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-retired-generation-rebinds/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-retired-generation-rebinds/route.qnt": "ecbe5d962b2c3549aa5390b0bf4221701ae51ddefebfaf295b8b85c9d37744cd",
+        "route-mutant-retired-generation-rebinds/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-stale-retirement-darkens",
+      "names": [
+        "route-mutant-stale-retirement-darkens"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-stale-retirement-darkens\nPASS route-mutant-stale-retirement-darkens\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-stale-retirement-darkens",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-stale-retirement-darkens/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "0435e94a0ee816cc87f70783317f6b0e01d1afd44c12e432eb044736fd8ac4b8",
+              "case.qnt": "bec22c1ba69e113104e99969de191b72b81cf2b330cbb728d8c18d0766e88a07"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-stale-retirement-darkens/": "",
+        "route-mutant-stale-retirement-darkens/case.qnt": "bec22c1ba69e113104e99969de191b72b81cf2b330cbb728d8c18d0766e88a07",
+        "route-mutant-stale-retirement-darkens/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-stale-retirement-darkens/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-stale-retirement-darkens/route.qnt": "0435e94a0ee816cc87f70783317f6b0e01d1afd44c12e432eb044736fd8ac4b8",
+        "route-mutant-stale-retirement-darkens/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-lower-retirement-ignored",
+      "names": [
+        "route-mutant-lower-retirement-ignored"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-lower-retirement-ignored\nPASS route-mutant-lower-retirement-ignored\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-lower-retirement-ignored",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-lower-retirement-ignored/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "64ad090e89ffa8c474d416597f431580c721a4450a2c9ce58eb6d0f7a77f2d4f",
+              "case.qnt": "733a84460b7d7494186df6c3c1223c0e7902455be2513d4434801bc0ec29ff96"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-lower-retirement-ignored/": "",
+        "route-mutant-lower-retirement-ignored/case.qnt": "733a84460b7d7494186df6c3c1223c0e7902455be2513d4434801bc0ec29ff96",
+        "route-mutant-lower-retirement-ignored/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-lower-retirement-ignored/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-lower-retirement-ignored/route.qnt": "64ad090e89ffa8c474d416597f431580c721a4450a2c9ce58eb6d0f7a77f2d4f",
+        "route-mutant-lower-retirement-ignored/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-dark-absorbs-later-generations",
+      "names": [
+        "route-mutant-dark-absorbs-later-generations"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-dark-absorbs-later-generations\nPASS route-mutant-dark-absorbs-later-generations\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-dark-absorbs-later-generations",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-dark-absorbs-later-generations/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "c207cc4722fa05dfe8d0f2a5ba9256a236781f45a3f131acf7d598175a0d0029",
+              "case.qnt": "acd2c4f747b1aba4d35099596ea6d4e3143ef36f2b76e3c6972a43f1eab88bc9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-dark-absorbs-later-generations/": "",
+        "route-mutant-dark-absorbs-later-generations/case.qnt": "acd2c4f747b1aba4d35099596ea6d4e3143ef36f2b76e3c6972a43f1eab88bc9",
+        "route-mutant-dark-absorbs-later-generations/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-dark-absorbs-later-generations/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-dark-absorbs-later-generations/route.qnt": "c207cc4722fa05dfe8d0f2a5ba9256a236781f45a3f131acf7d598175a0d0029",
+        "route-mutant-dark-absorbs-later-generations/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-dark-sends-requests",
+      "names": [
+        "route-mutant-dark-sends-requests"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-dark-sends-requests\nPASS route-mutant-dark-sends-requests\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-dark-sends-requests",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-dark-sends-requests/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "b201cef4e6bb2b66b66841dbd47d3cead50b70aa43d81599937939994b8a4d93",
+              "case.qnt": "aac560b31b26ebf534772ab7a7b6c0de977ac44b72a9fa46f3ed7213dfd2ce03"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-dark-sends-requests/": "",
+        "route-mutant-dark-sends-requests/case.qnt": "aac560b31b26ebf534772ab7a7b6c0de977ac44b72a9fa46f3ed7213dfd2ce03",
+        "route-mutant-dark-sends-requests/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-dark-sends-requests/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-dark-sends-requests/route.qnt": "b201cef4e6bb2b66b66841dbd47d3cead50b70aa43d81599937939994b8a4d93",
+        "route-mutant-dark-sends-requests/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-candidate-keeps-any-binding",
+      "names": [
+        "route-mutant-candidate-keeps-any-binding"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-candidate-keeps-any-binding\nPASS route-mutant-candidate-keeps-any-binding\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-candidate-keeps-any-binding",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-candidate-keeps-any-binding/tlc.json",
+              "--invariant",
+              "RouteMonotonic",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              6,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "route.qnt": "113e59282a764b10817700f0e263ab2e445b5c718c9bab51e6d2b5e1abd3ce1a",
+              "case.qnt": "e55e4e538c0a94f6cb8484fdcc02b84e5e6e7b14127039cdeafcccd71981cffb"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-candidate-keeps-any-binding/": "",
+        "route-mutant-candidate-keeps-any-binding/case.qnt": "e55e4e538c0a94f6cb8484fdcc02b84e5e6e7b14127039cdeafcccd71981cffb",
+        "route-mutant-candidate-keeps-any-binding/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-candidate-keeps-any-binding/tlc.json\narg=--invariant\narg=RouteMonotonic\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 3\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\n",
+        "route-mutant-candidate-keeps-any-binding/route.qnt": "113e59282a764b10817700f0e263ab2e445b5c718c9bab51e6d2b5e1abd3ce1a",
+        "route-mutant-candidate-keeps-any-binding/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-overtaken-withdrawal-unbinds",
+      "names": [
+        "route-mutant-overtaken-withdrawal-unbinds"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-overtaken-withdrawal-unbinds\nPASS route-mutant-overtaken-withdrawal-unbinds\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-overtaken-withdrawal-unbinds",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-overtaken-withdrawal-unbinds/tlc.json",
+              "--invariant",
+              "WithdrawalOrdered",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              8,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "route.qnt": "73837dd28b30049c310b910401528fe46f84023457fe41f26dc8fc033f9ca9ab",
+              "case.qnt": "f60dd708f0896a36f2f2b93310e14e0eafe0f01fda3b28ba87ac4425a685ba69"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-overtaken-withdrawal-unbinds/": "",
+        "route-mutant-overtaken-withdrawal-unbinds/case.qnt": "f60dd708f0896a36f2f2b93310e14e0eafe0f01fda3b28ba87ac4425a685ba69",
+        "route-mutant-overtaken-withdrawal-unbinds/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-overtaken-withdrawal-unbinds/tlc.json\narg=--invariant\narg=WithdrawalOrdered\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n8 states generated, 4 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 4\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\n",
+        "route-mutant-overtaken-withdrawal-unbinds/route.qnt": "73837dd28b30049c310b910401528fe46f84023457fe41f26dc8fc033f9ca9ab",
+        "route-mutant-overtaken-withdrawal-unbinds/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-withdrawal-ignores-binder",
+      "names": [
+        "route-mutant-withdrawal-ignores-binder"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-withdrawal-ignores-binder\nPASS route-mutant-withdrawal-ignores-binder\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-withdrawal-ignores-binder",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-withdrawal-ignores-binder/tlc.json",
+              "--invariant",
+              "WithdrawalOrdered",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              10,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "route.qnt": "9313af988275035715c499044e4f9db34512a2a9667d3a37f8b4425e232737e1",
+              "case.qnt": "48993d8eb20c412c14dd0b6183715edffa9be7e48ca3cb75130239430f524627"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-withdrawal-ignores-binder/": "",
+        "route-mutant-withdrawal-ignores-binder/case.qnt": "48993d8eb20c412c14dd0b6183715edffa9be7e48ca3cb75130239430f524627",
+        "route-mutant-withdrawal-ignores-binder/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-withdrawal-ignores-binder/tlc.json\narg=--invariant\narg=WithdrawalOrdered\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
+        "route-mutant-withdrawal-ignores-binder/route.qnt": "9313af988275035715c499044e4f9db34512a2a9667d3a37f8b4425e232737e1",
+        "route-mutant-withdrawal-ignores-binder/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-route-mutant-ready-on-bound-keeps-binder",
+      "names": [
+        "route-mutant-ready-on-bound-keeps-binder"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  route-mutant-ready-on-bound-keeps-binder\nPASS route-mutant-ready-on-bound-keeps-binder\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "route-mutant-ready-on-bound-keeps-binder",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "coreCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/route-mutant-ready-on-bound-keeps-binder/tlc.json",
+              "--invariant",
+              "WithdrawalOrdered",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              10,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "route.qnt": "b6de42214e55a2bdaa1a9cfe2ba6ae0e4b1287ac98ce97dcc08b8a723d93188c",
+              "case.qnt": "48993d8eb20c412c14dd0b6183715edffa9be7e48ca3cb75130239430f524627"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-mutant-ready-on-bound-keeps-binder/": "",
+        "route-mutant-ready-on-bound-keeps-binder/case.qnt": "48993d8eb20c412c14dd0b6183715edffa9be7e48ca3cb75130239430f524627",
+        "route-mutant-ready-on-bound-keeps-binder/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-mutant-ready-on-bound-keeps-binder/tlc.json\narg=--invariant\narg=WithdrawalOrdered\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n10 states generated, 5 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\nState 3: <action>\n/\\ count = 2\nState 4: <action>\n/\\ count = 3\nState 5: <action>\n/\\ count = 4\n",
+        "route-mutant-ready-on-bound-keeps-binder/route.qnt": "b6de42214e55a2bdaa1a9cfe2ba6ae0e4b1287ac98ce97dcc08b8a723d93188c",
+        "route-mutant-ready-on-bound-keeps-binder/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "route-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-typecheck\n",
+      "stderr": "quint-check: route-typecheck: the model does not typecheck\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-typecheck",
+          "reason": "route-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-typecheck/": "",
+        "route-typecheck/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-typecheck/quint.log": "arg=typecheck\narg=route.qnt\nerror: bad model\n",
+        "route-typecheck/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "error: bad model\n"
+      ]
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "route-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\n",
+      "stderr": "quint-check: route-safety: expected a completed check without violation (exit 1)\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-safety",
+          "reason": "route-safety: expected a completed check without violation (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n"
+      ]
+    },
+    {
+      "id": "unordered-violation",
+      "names": [
+        "route-reach-witnessCandidate"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-reach-witnessCandidate\n",
+      "stderr": "quint-check: route-reach-witnessCandidate: the violation's trace holds 2 states labelled ['1', '3'], not states 1 to N in order\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-reach-witnessCandidate",
+          "reason": "route-reach-witnessCandidate: the violation's trace holds 2 states labelled ['1', '3'], not states 1 to N in order"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-reach-witnessCandidate/": "",
+        "route-reach-witnessCandidate/case.qnt": "1f2cea4c829e15d3d85bf51a99f38bd61bf3b9fac9f5fb3600e405af13bbc932",
+        "route-reach-witnessCandidate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-reach-witnessCandidate/tlc.json\narg=--invariant\narg=unreached\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 3: <action>\n/\\ count = 1\n",
+        "route-reach-witnessCandidate/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-reach-witnessCandidate/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\nState 1: <action>\n/\\ count = 0\nState 3: <action>\n/\\ count = 1\n"
+      ]
+    },
+    {
+      "id": "short-search",
+      "names": [
+        "route-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\n",
+      "stderr": "quint-check: route-safety: the search stopped with 1 states left on its queue\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-safety",
+          "reason": "route-safety: the search stopped with 1 states left on its queue"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 1 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 1 states left on queue\nThe depth of the complete state graph search is 5\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-wrong-traces",
+      "names": [
+        "route-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "quint-check: route-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=36 agreement=all\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=3 actions=36 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-wrong-actions",
+      "names": [
+        "route-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "quint-check: route-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-no-agreement",
+      "names": [
+        "route-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "quint-check: route-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=36 agreement=none\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=2 actions=36 agreement=none\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-no-test-pass",
+      "names": [
+        "route-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "quint-check: route-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=36 agreement=all\ntest result: FAILED. 0 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "core replay: traces=2 actions=36 agreement=all\ntest result: FAILED. 0 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-child-error",
+      "names": [
+        "route-replay"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "quint-check: route-replay: core replay failed or reported no agreement\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: core replay failed or reported no agreement"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "core replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-replay-interrupted",
+      "names": [
+        "route-replay"
+      ],
+      "code": 124,
+      "stdout": "Evidence: {dir}/out\nRUN  route-replay\n",
+      "stderr": "",
+      "python_exception": null,
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-replay",
+          "reason": "route-replay: incomplete command exit 124"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-replay/": "",
+        "route-replay/bin/": "",
+        "route-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "route-replay/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_route_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n",
+        "route-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        124,
+        "core replay: traces=2 actions=36 agreement=all\ntest result: ok. 1 passed;\n"
+      ]
+    },
+    {
+      "id": "refuse-route-safety-no-terminal",
+      "names": [
+        "route-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\n",
+      "stderr": "quint-check: route-safety: expected a completed check without violation (exit 0)\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-safety",
+          "reason": "route-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "[ok] No violation found\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n"
+      ]
+    },
+    {
+      "id": "refuse-route-safety-no-completion",
+      "names": [
+        "route-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\n",
+      "stderr": "quint-check: route-safety: expected a completed check without violation (exit 0)\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-safety",
+          "reason": "route-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n"
+      ]
+    },
+    {
+      "id": "refuse-route-safety-no-state",
+      "names": [
+        "route-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-safety\n",
+      "stderr": "quint-check: route-safety: TLC reports no explored state\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-safety",
+          "reason": "route-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-safety/": "",
+        "route-safety/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=coreCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/route-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 0 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
+        "route-safety/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 0 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n"
+      ]
+    },
+    {
+      "id": "refuse-route-typecheck-typecheck-exit",
+      "names": [
+        "route-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  route-typecheck\n",
+      "stderr": "quint-check: route-typecheck: the model does not typecheck\n",
+      "python_exception": "RuntimeError",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "route-typecheck",
+          "reason": "route-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "route-typecheck/": "",
+        "route-typecheck/case.qnt": "3b5ac7834bc785ccefd5ee5316fe8abeefbf063afa26baab9916c84f1091f9e5",
+        "route-typecheck/quint.log": "arg=typecheck\narg=route.qnt\n",
+        "route-typecheck/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
+        "route-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        2,
+        ""
+      ]
+    }
+  ]
+}

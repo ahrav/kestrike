@@ -23,6 +23,7 @@ use super::entry::{Entry, Finished};
 use super::git::{self, CallError, Done};
 use super::output::Pins;
 use super::prepare::Inputs;
+use super::proof::Counted;
 use super::record::Plant;
 use super::removal::remove;
 use super::verdict::NoVerdict;
@@ -39,21 +40,10 @@ pub struct Run<'a> {
     /// The head's committer date in strict ISO 8601.
     pub(super) date: String,
     trees: Vec<PathBuf>,
-    /// The judge of the proof's reruns, once the proof's setup stands.
-    pub(super) judge: Option<Judge>,
-    pub(super) on_head: Vec<(Text, Result<u8, NoVerdict>)>,
+    pub(super) on_head: Vec<((Text, Text), Result<Counted, NoVerdict>)>,
     pub(super) proof_tree: Option<PathBuf>,
     pub(super) proof_failure: Option<NoVerdict>,
     pub(super) base: Option<Result<(PathBuf, Pins), NoVerdict>>,
-}
-
-/// The staged helper as the proof's setup left it: the source of the helper and the source of the
-/// selector it loads, each as read once, which every question loads, and the helper's verdict texts
-/// of exits 0 and 1.
-pub(super) struct Judge {
-    pub(super) helper: Vec<u8>,
-    pub(super) selector: Vec<u8>,
-    pub(super) results: [Text; 2],
 }
 
 /// Why [`Run::add_tree`] added no worktree: the step's ending, or a failure before Git answered,
@@ -96,13 +86,55 @@ pub(super) fn lock_bytes(file: File, lock: &[u8]) -> io::Result<Option<Vec<u8>>>
     Ok(Some(read))
 }
 
-/// `open_lock` rejects a symbolic link in the final path component and opens a FIFO for reading even
-/// when no writer is present.
+/// `open_lock` rejects a symbolic link in the final path component, opens a FIFO for reading even
+/// when no writer is present, and opens a terminal device without making it the runner's controlling
+/// terminal.
 pub(super) fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
+}
+
+/// `tree_holds_lock` holds when `tree/Cargo.lock` is a regular file of exactly the bytes of `lock`,
+/// read through one [`open_lock`] descriptor, at most one byte past `lock`.
+fn tree_holds_lock(tree: &Path, lock: &[u8]) -> bool {
+    open_lock(&tree.join("Cargo.lock"))
+        .and_then(|file| lock_bytes(file, lock))
+        .is_ok_and(|read| read.as_deref() == Some(lock))
+}
+
+/// `write_lock` creates `tree/Cargo.lock` new with the bytes of `lock`. An entry that already stands
+/// there counts as written if it satisfies [`tree_holds_lock`]: a regular file of exactly those
+/// bytes, as a worktree of a head that tracks the checkout's `Cargo.lock` holds.
+///
+/// # Errors
+///
+/// Every other entry that stands there gives "`what` holds another Cargo.lock than the checkout's":
+/// a regular file with different bytes, a symlink (even to a matching file), a directory, a FIFO,
+/// and a file that cannot be opened or read. A create, size check or write of [`write_new`] that
+/// fails for another cause gives "the run's Cargo.lock cannot be written into" `what` with the
+/// operating system's text, and any newly created file remains.
+fn write_lock(tree: &Path, lock: &[u8], what: &str) -> Result<(), NoVerdict> {
+    match write_new(&tree.join("Cargo.lock"), lock) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if tree_holds_lock(tree, lock) {
+                Ok(())
+            } else {
+                Err(NoVerdict::plain(text!(
+                    what,
+                    " holds another Cargo.lock than the checkout's"
+                )))
+            }
+        }
+        Err(error) => Err(NoVerdict::plain(text!(
+            "the run's Cargo.lock cannot be written into ",
+            what,
+            ": ",
+            super::files::strerror(&error)
+        ))),
+    }
 }
 
 /// `stands` holds for a path whose status reads, through a link when `follow` holds and of the entry
@@ -161,7 +193,6 @@ impl<'a> Run<'a> {
             interrupt,
             date: crate::text::strip_str(&shown.stdout).to_owned(),
             trees: Vec::new(),
-            judge: None,
             on_head: Vec::new(),
             proof_tree: None,
             proof_failure: None,
@@ -351,30 +382,12 @@ impl<'a> Run<'a> {
         Ok(remained)
     }
 
-    /// `write_lock` writes the run's `Cargo.lock` into `tree`, `what`, which must hold none.
     pub(super) fn write_lock(&self, tree: &Path, what: &str) -> Result<(), NoVerdict> {
-        let path = tree.join("Cargo.lock");
-        match write_new(&path, self.inputs.lock()) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(NoVerdict::plain(text!(what, " already holds a Cargo.lock")))
-            }
-            Err(error) => Err(NoVerdict::plain(text!(
-                "the run's Cargo.lock cannot be written into ",
-                what,
-                ": ",
-                super::files::strerror(&error)
-            ))),
-        }
+        write_lock(tree, self.inputs.lock(), what)
     }
 
-    /// `holds_lock` holds when `tree` holds a regular `Cargo.lock` of exactly the run's bytes, read
-    /// through one descriptor that follows no link and waits for no writer, at most one byte past the
-    /// run's lockfile.
     pub(super) fn holds_lock(&self, tree: &Path) -> bool {
-        open_lock(&tree.join("Cargo.lock"))
-            .and_then(|file| lock_bytes(file, self.inputs.lock()))
-            .is_ok_and(|read| read.as_deref() == Some(self.inputs.lock()))
+        tree_holds_lock(tree, self.inputs.lock())
     }
 
     /// `keep_git_error` appends a failed Git step's error output to `place/git.err`, going past a write
@@ -500,9 +513,14 @@ fn proof_line(plant: &Plant, entry: &Entry, exits: Option<(u8, u8)>) -> Text {
 impl Run<'_> {
     /// `run_store` runs the selected plants in the two phases and returns their entries in store order.
     /// In the first phase a plant writes `ID: RESULT` to `err` when its apply check settles it, and
-    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end; in the second
+    /// `ID: proof RESULT` or `ID: proof {'head': H, 'plant': P}` once its proof reruns end. For a
+    /// plant whose two reruns both count and whose reset of the proof's worktree succeeds, a line
+    /// `ID: the record of the proof's rerun on the SIDE cannot be named: CAUSE` follows the proof
+    /// line for each side whose record the run cannot name; in the second
     /// every plant writes `ID: RESULT`. The run reads the signal record after each step, and while a
-    /// line waits for room in `err`.
+    /// line waits for room in `err`. A plant whose patch applies reruns its proof by starting
+    /// `/proc/self/exe` as `TREE reproduce-test` with the option words, so a caller runs the store in a
+    /// process whose image is the `kestrike-tools` binary.
     ///
     /// # Errors
     ///
@@ -530,10 +548,11 @@ impl Run<'_> {
             }
             entries.push((plant, entry, tree));
         }
-        let mut proofs: Vec<Text> = Vec::new();
+        let mut proofs: Vec<(Text, Text)> = Vec::new();
         for (plant, entry, _) in &entries {
-            if entry.verdict().is_none() && !proofs.contains(plant.proof()) {
-                proofs.push(plant.proof().clone());
+            let rerun = plant.rerun();
+            if entry.verdict().is_none() && !proofs.contains(&rerun) {
+                proofs.push(rerun);
             }
         }
         if !proofs.is_empty() {
@@ -544,9 +563,22 @@ impl Run<'_> {
             if entry.verdict().is_some() {
                 continue;
             }
+            let mut unnamed = Vec::new();
             let exits = match self.live(plant) {
-                Ok((head, planted)) => {
+                Ok(((head, head_log), (planted, planted_log))) => {
                     entry.prove(head, planted);
+                    entry.logged(head_log.as_ref().ok(), planted_log.as_ref().ok());
+                    for (side, log) in [("head", head_log), ("plant", planted_log)] {
+                        if let Err(why) = log {
+                            unnamed.push(text!(
+                                plant.id(),
+                                ": the record of the proof's rerun on the ",
+                                side,
+                                " cannot be named: ",
+                                why
+                            ));
+                        }
+                    }
                     Some((head, planted))
                 }
                 Err(ending) => {
@@ -557,6 +589,9 @@ impl Run<'_> {
             };
             self.interrupt.check()?;
             progress(err, &proof_line(plant, entry, exits), self.interrupt)?;
+            for line in unnamed {
+                progress(err, &line, self.interrupt)?;
+            }
         }
         let remained = self.release_proof()?;
         let held: Vec<Text> = remained

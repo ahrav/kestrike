@@ -3,7 +3,8 @@
 //! The crate declares the native calls and structures Kestrike's
 //! storage driver, memory registration and packet transport need, and C
 //! entry points (`spdk_sys_*`) for operations the native headers define as
-//! macros, static inline functions or bitfields, plus the registry query and
+//! macros, static inline functions or bitfields, plus the registry query,
+//! the held log and
 //! the layout table. It holds no safe wrappers: each image
 //! cache module that calls a function owns the wrapper and its invariants.
 //!
@@ -22,8 +23,10 @@
 //! version or the headers the bindings were generated from are missing or
 //! differ. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
-//! `cf36799c473a686fa14fde9af97f917a2125d3d5`, unpatched, built from the
-//! SPDK tree with:
+//! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
+//! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
+//! apply `crates/spdk-sys/native/patches/0001-nvme-skip-pci-uevent-listener.patch`
+//! to the SPDK tree before running:
 //!
 //! ```text
 //! ./configure --prefix=/usr/local --without-shared --disable-tests --disable-unit-tests \
@@ -42,6 +45,13 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
+//! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
+//! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
+//! `DPDKBUILD_FLAGS`. A manual build on Graviton5 passes make
+//! `DPDKBUILD_FLAGS="-Denable_driver_sdk=true -Dplatform=v2"`. DPDK then
+//! compiles for `-mcpu=neoverse-v2` and the install's flags name that core, as
+//! on Graviton4. SPDK's own sources compile for `-march=native`.
+//!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
@@ -56,8 +66,11 @@
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
 //! beside the other options above, installed with `make install` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
-//! records `-lasan` in its DPDK link metadata. The build requires the Rust
-//! flags to select `-Zsanitizer=address` for this install, and fails naming
+//! records `-lasan` in its DPDK link metadata. Configured with
+//! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:
+//! its flags name `-march=x86-64-v2`, so it selects a record of its own. The
+//! build requires the Rust flags to select `-Zsanitizer=address` for a
+//! sanitized install, and fails naming
 //! the Rust flags' sanitizers otherwise. The sanitized configuration runs on
 //! the pinned nightly with `RUSTFLAGS="-Zsanitizer=address
 //! -Cforce-frame-pointers=yes"`, `-Zbuild-std` and
@@ -70,6 +83,18 @@
 //! which `shim_tests` runs a child that reads a header from a one-byte
 //! allocation and requires the sanitizer's report to name the shim.
 //!
+//! # Bindings-only build
+//!
+//! `SPDK_SYS_BINDINGS_ONLY` names an install record of the target, as
+//! `x86_64-unknown-linux-gnu-native`. The build then reads no install,
+//! compiles no shim and checks no digest: it emits the record's generated
+//! output, so `cargo check` and `cargo clippy` read the crate and its
+//! dependents for a target the build host has no install of. The record of
+//! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
+//! does. The variable is refused for the build host's own target and for a
+//! record of another target, and the build names a library that does not
+//! exist, so a build that links the crate fails.
+//!
 //! # Generated bindings
 //!
 //! `crates/spdk-sys/regenerate.sh` writes the bindings and layout tables of
@@ -77,11 +102,12 @@
 //! by the digest of the three files, and records the install under
 //! `src/generated/installs/` by its target triple and core, the core being
 //! the `-mcpu` or `-march` value of the install's compile flags, with `-asan`
-//! appended for an address-sanitized install. An aarch64 install targets the
-//! build host's core, so Graviton3 (`neoverse-v1`) and Graviton4
-//! (`neoverse-v2`) installs each have a record, as do the native, portable
-//! (`x86-64-v2`) and sanitized native x86_64 installs. A record holds the
-//! install's target, sanitizer and flags, the digest of its installed
+//! appended for an address-sanitized install. An aarch64 install's flags name
+//! the core DPDK compiled for, so Graviton3 (`neoverse-v1`) installs have one
+//! record and Graviton4 and Graviton5 (`neoverse-v2`) installs share another.
+//! The native and portable (`x86-64-v2`) x86_64 variants each have separate
+//! records for sanitized and unsanitized installs. A record
+//! holds the install's target, sanitizer and flags, the digest of its installed
 //! headers and the name of the output its headers generate; installs whose
 //! headers generate the same files share one output. Each output's bindings
 //! file records the generator digest of the crate files
@@ -118,7 +144,8 @@ pub use bindings::*;
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
 /// digest against the selected install record and the generator digest
-/// against the selected output's bindings.
+/// against the selected output's bindings. A bindings-only build names the
+/// record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]
@@ -133,7 +160,21 @@ mod layout_table {
 mod generated_tests;
 
 #[cfg(test)]
+mod generators_tests;
+
+#[cfg(test)]
+#[path = "../native/layout_table.rs"]
+mod layout_generator;
+
+#[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+mod log_tests;
+
+#[cfg(test)]
+#[path = "../native/macro_closure.rs"]
+mod macro_closure;
 
 #[cfg(test)]
 #[path = "../native/metadata.rs"]

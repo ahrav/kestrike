@@ -1,0 +1,146 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# == 1 && $1 == --version ]]; then
+    printf '%s\n' 'QEMU emulator version 9.2.0 (fake)' "Copyright (c) 2003-2026 the fake QEMU's developers"
+    exit 0
+fi
+mode=$FAKE_GUEST
+state=$FAKE_STATE
+store() {
+    local path=${state:-.}/$1
+    [[ ! -L $path && ( ! -e $path || -f $path ) ]] || exit 1
+    printf '%s' "$2" > "$path"
+}
+join_args() {
+    local IFS=$'\n'
+    if ! printf '%s' "$*" | /usr/bin/iconv -f UTF-8 -t UTF-16LE > /dev/null; then
+        store argv.txt ''
+        exit 1
+    fi
+    store argv.txt "$*"
+}
+join_args "$@"
+unset backing
+for arg do
+    if [[ $arg == file=* ]]; then
+        backing=${arg%%,*}
+        backing=${backing#file=}
+        break
+    fi
+done
+store backing.txt "${backing?missing drive}"
+[[ $backing != - ]] || backing=./-
+size=$(/usr/bin/stat -Lc %s -- "$backing")
+store backing-bytes.txt "$size"
+say() { printf '%s\n' "$1"; }
+report() { say "guest-binder: $1"; }
+flood() {
+    local LC_ALL=C.UTF-8 n=$FAKE_FLOOD
+    local space
+    printf -v space '%b' ' \t\n\r\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'
+    local pattern="^[$space]*([+-]?)([0-9](_?[0-9])*)[$space]*$"
+    [[ $n =~ $pattern ]] || exit 1
+    local sign=${BASH_REMATCH[1]} digits=${BASH_REMATCH[2]//_/} max=9223372036854775807
+    (( ${#digits} <= 4300 )) || exit 1
+    digits=${digits#"${digits%%[!0]*}"}
+    digits=${digits:-0}
+    [[ $sign != - ]] || max=9223372036854775808
+    if (( ${#digits} > 19 )) || { (( ${#digits} == 19 )) && [[ $digits > $max ]]; }; then exit 1; fi
+    if [[ $sign != - ]]; then
+        /usr/bin/head -c "$digits" /dev/zero | /usr/bin/tr '\0' x
+    fi
+    say ''
+}
+pause_guest() {
+    exec {seed}<<<''
+    [[ -p /proc/self/fd/$seed ]] || exit 1
+    exec {timer}<>"/proc/self/fd/$seed"
+    builtin read -r -u "$seed"
+    exec {seed}<&-
+    read -r -t 600 -u "$timer" || [[ $? -gt 128 ]]
+    exec {timer}>&-
+}
+descendant() {
+    /usr/bin/sleep 600 &
+    store grandchild.pid "$!"
+}
+ready='ready kernel=6.1.0 modules=nvme,vfio-pci iommu=intel'
+case $mode in
+    stubborn) trap '' TERM; descendant; report "$ready"; pause_guest ;;
+    silent) pause_guest ;;
+    closed) exit 0 ;;
+esac
+say 'Linux version 6.1.0 (fake)'
+report "$ready"
+case $mode in
+    flood) flood ;;
+    stall) descendant; pause_guest ;;
+    crash) exit 1 ;;
+esac
+say 'running 1 test'
+started="test ${FAKE_TEST-} ... "
+if [[ $mode != unrefused ]]; then
+    say "${started}guest-binder: default refused"
+    started=''
+fi
+say "${started}guest-binder: controller 0000:00:04.0 model \"QEMU NVMe Ctrl\" pci 1b36:0010 namespace nvme0n1 group 5"
+if [[ $mode == unbound ]]; then
+    say FAILED
+    say 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2470 filtered out; finished in 0.10s'
+    report 'exit 101'
+    exit 0
+fi
+for witness in 'substituted file refused' 'other block node refused' 'holder refused' claimed; do
+    [[ $mode == unclaimed && $witness == claimed ]] || report "$witness"
+done
+report bound
+[[ $mode == unreleased ]] || report released
+ids=(
+    bind::network_tests::a_namespace_converges_after_a_partial_batch_and_a_retry
+    bind::network_tests::a_namespace_custom_label_refuses_the_capture
+    bind::network_tests::a_namespace_refuses_each_unrepresented_attribute
+    bind::network_tests::a_namespace_round_trips_a_down_link_at_the_minimum_ipv4_mtu
+    bind::network_tests::a_namespace_round_trips_addresses_and_routes_on_an_up_link
+    bind::network_tests::a_namespace_round_trips_onto_a_renamed_device
+    bind::network_tests::a_namespace_round_trips_the_maximum_mtu
+    bind::network_tests::every_namespace_replay_case_is_witnessed
+)
+[[ $mode == namespace-tools ]] || report 'namespace tools ready'
+for id in "${ids[@]}"; do
+    result=passed
+    if [[ $id == "${ids[0]}" ]]; then
+        case $mode in
+            namespace-missing) continue ;;
+            namespace-substituted) id=bind::network_tests::substituted ;;
+            namespace-failed) result=failed ;;
+            namespace-timeout) result=timed-out ;;
+            namespace-duplicate) report "namespace $id $result" ;;
+        esac
+    fi
+    report "namespace $id $result"
+done
+case $mode in
+    namespace-overflow-duplicate|namespace-overflow-unexpected)
+        for ((i=0; i<256; i++)); do report "padding $i"; done
+        id=${ids[0]}
+        [[ $mode == namespace-overflow-duplicate ]] || id=bind::network_tests::unexpected
+        report "namespace $id passed" ;;
+esac
+if [[ $mode == zero ]]; then
+    say 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 2470 filtered out; finished in 0.00s'
+else
+    say ok
+    say 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2470 filtered out; finished in 1.20s'
+fi
+case $mode in
+    malformed-exit) report "exit $FAKE_EXIT"; exit 0 ;;
+    double-exit) report 'exit 1' ;;
+esac
+if [[ $mode == guest-exit ]]; then report 'exit 3'; else report 'exit 0'; fi
+case $mode in
+    late-flood) flood; report "namespace ${ids[0]} passed" ;;
+    linger) trap 'exit 0' TERM; exec >&- 2>&-; pause_guest ;;
+    qemu-exit) exit 1 ;;
+esac
+exit 0

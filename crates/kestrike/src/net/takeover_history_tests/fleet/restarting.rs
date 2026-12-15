@@ -586,8 +586,9 @@ impl Fleet<'_> {
     }
 
     /// Logs the incarnation of `closed` with `ending`. Under the `DeviceAhead` plant an incarnation that ended
-    /// refused or unread first logs one more Report on cell `at`'s reservation table and then reads its commands
-    /// again from that table, so the table is the one source of the Report in the incarnation's log.
+    /// refused or unread first logs one more Report on cell `at`'s reservation table, issued as the pair its device
+    /// double issues its commands under (`Cell::local_of`), and then reads its commands again from that table, so
+    /// the table is the one source of the Report in the incarnation's log.
     pub(super) fn restart_end(&mut self, at: usize, closed: Option<Closed>, ending: Ending) {
         let Some(mut closed) = closed else {
             return;
@@ -602,9 +603,15 @@ impl Fleet<'_> {
                 | Ending::Discarded
         );
         if refused && self.config.planted(super::Plant::DeviceAhead) {
-            let table = std::rc::Rc::clone(&self.cells[at].world.reservation);
+            let cell = &self.cells[at];
+            let (pair, _) = (cell.local_of(member)).expect("the incarnation's local record");
+            let table = std::rc::Rc::clone(&cell.world.reservation);
             let report = crate::storage::ReservationCommand::Report { not_before: 0 };
-            table.borrow_mut().log.push(report);
+            {
+                let mut table = table.borrow_mut();
+                table.log.push(report);
+                table.issuers.push(pair);
+            }
             closed.commands = super::owners::commands_since(&table, closed.logged);
             self.planted = true;
         }
@@ -632,8 +639,13 @@ impl Fleet<'_> {
     }
 
     /// Logs the incarnation of `closed`, whose tenure's bring-up on cell `at` started, as unopened, in the log's
-    /// order of returns, and keeps its place until that bring-up ends ([`Fleet::restart_risen`]), with the rounds a
-    /// latency window charged its requests and the rounds its bring-up waited.
+    /// order of returns, with the rounds a latency window charged its requests and the rounds its bring-up waited.
+    /// The caller queues that bring-up next ([`Fleet::queue_rise`]), which keys the incarnation's place in the log
+    /// by the bring-up's tenure ([`Fleet::restart_queued`]).
+    ///
+    /// # Panics
+    ///
+    /// When the bring-up of the incarnation logged before this one was not queued.
     pub(super) fn restart_rising(
         &mut self,
         at: usize,
@@ -645,17 +657,37 @@ impl Fleet<'_> {
         }
         self.restart_end(at, closed, Ending::Unopened);
         let logged = self.degraded.restarts.incarnations.len() - 1;
-        self.restart_rises.push((at, logged, charged, deferred));
+        let unqueued = (self.restart_logged).replace((at, logged, charged, deferred));
+        assert_eq!(unqueued, None, "a logged bring-up that was not queued");
     }
 
-    /// Ends the logged incarnation whose tenure's bring-up on cell `at` ended: with `tenure`, the tenure whose
-    /// session opened, or unopened as logged with none.
-    pub(super) fn restart_risen(&mut self, at: usize, tenure: Option<crate::oracle::Tenure>) {
-        let Some(index) = self.restart_rises.iter().position(|(of, ..)| *of == at) else {
+    /// Keys the incarnation [`Fleet::restart_rising`] logged for cell `at` since the last bring-up was queued, if
+    /// one was, by `tenure`, the tenure of the bring-up that joined those in progress. With no tenure the bring-up
+    /// ended before its first poll: the incarnation stays unopened as logged and keeps no place.
+    ///
+    /// # Panics
+    ///
+    /// When that incarnation was logged for another cell.
+    pub(super) fn restart_queued(&mut self, at: usize, tenure: Option<Tenure>) {
+        let Some((of, logged, charged, deferred)) = self.restart_logged.take() else {
             return;
         };
-        let (_, logged, charged, deferred) = self.restart_rises.remove(index);
+        assert_eq!(of, at, "the logged incarnation's bring-up is queued");
         if let Some(tenure) = tenure {
+            (self.restart_rises).push(((at, tenure), logged, charged, deferred));
+        }
+    }
+
+    /// Ends the logged incarnation whose bring-up of `tenure` on cell `at` ended: with that tenure when its
+    /// session `opened`, and unopened as logged otherwise. The bring-up of a tenure no logged incarnation returned
+    /// ends no incarnation.
+    pub(super) fn restart_risen(&mut self, at: usize, tenure: Tenure, opened: bool) {
+        let rises = &mut self.restart_rises;
+        let Some(index) = rises.iter().position(|(of, ..)| *of == (at, tenure)) else {
+            return;
+        };
+        let (_, logged, charged, deferred) = rises.remove(index);
+        if opened {
             self.degraded.restarts.incarnations[logged].ending = Ending::Tenure {
                 tenure,
                 charged,

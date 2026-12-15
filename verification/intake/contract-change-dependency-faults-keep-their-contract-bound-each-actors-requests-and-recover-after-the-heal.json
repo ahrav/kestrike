@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal",
+  "kind": "contract-change",
+  "changed": "Two new obligation records, dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal and dependency-fault-scenarios-pass-on-their-scheduled-roots, and the invariant of fleet-zone-repair-and-host-scenarios-pass-on-their-second-root, whose scheduled repair and host case counts 28 checks and 56 lines, where it counted 23 and 51, and whose five added checks pass the assertions dependency-fault-scenarios-pass-on-their-scheduled-roots states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal",
+    "reason": "Its invariant states the new contract for a dependency fault of the fleet: catalog C12, under which enrolled standbys take over inside a zone's control-plane outage while no attach, detach or create reaches the zone double and the loop designates no host; the request bound of U65-D1, under which each tick of a faulted reconciler sends on each key at most the requests of its intended operations during the fault, in the first recovery window and on its first tick after the heal; and recovery, under which every shard ends served with an enrolled standby. dependency-fault-scenarios-pass-on-their-scheduled-roots holds the same judgments on the scheduled roots with the stuck enrollment and the outage-call plant, and the changed invariant of fleet-zone-repair-and-host-scenarios-pass-on-their-second-root counts those checks and keeps its own assertions."
+  }
+}

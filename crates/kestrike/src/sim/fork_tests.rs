@@ -1,14 +1,16 @@
 //! Forked children judged by their frame and their exit status. The
 //! process checks fork and so run only in the single-threaded worker; the
-//! frame codec and the refusal on a second thread run under libtest too.
+//! frame codec, the refusal on a second thread and the words of the
+//! child's `close_range` run under libtest too.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use super::fork::{
-    Boundary, Classified, REPORT_FD, Refusal, Report, Spawned, Verdict, collect, descriptors,
-    eligible, exit, frame, spawn, unframe,
+    Boundary, Classified, REPORT_FD, Refusal, Report, SETUP_FAILED, Spawned, Verdict,
+    close_above_report, collect, descriptors, eligible, exit, frame, spawn, unframe,
 };
+use crate::bind::tool_tests::{MATCHED, answer_words};
 
 /// Forks a child that runs `body` over its report and exits with the code
 /// it returns, 101 when it panics, and collects it within `wait`.
@@ -154,7 +156,9 @@ pub(crate) fn credited_only_on_framed_success() -> Result<(), String> {
 
 /// A child holds its standard streams and its report and nothing else: a
 /// file and a pipe the parent opened before the fork are closed in the
-/// child and stay open in the parent.
+/// child and stay open in the parent. A child whose `close_range` fails
+/// exits [`SETUP_FAILED`] before its body runs: the outer child installs a
+/// `close_range` filter, and the inner child inherits it during setup.
 pub(crate) fn inherited_descriptors_close() -> Result<(), String> {
     let file = std::fs::File::open("/dev/null").map_err(|error| error.to_string())?;
     let (reader, writer) = std::io::pipe().map_err(|error| error.to_string())?;
@@ -171,6 +175,19 @@ pub(crate) fn inherited_descriptors_close() -> Result<(), String> {
     }
     if descriptors()? != before {
         return Err("the parent's descriptors changed".into());
+    }
+    let refused = child(Duration::from_secs(20), |report| {
+        answer_words(libc::SYS_close_range, [4, 0xffff_ffff, 0, 0, 0, 0], MATCHED);
+        let inner = child(Duration::from_secs(10), |inner| {
+            i32::from(!inner.send(Verdict::Success, b"ran"))
+        });
+        i32::from(!report.send(Verdict::Success, format!("{inner:?}").as_bytes()))
+    })?;
+    let expected = format!("{:?}", Ok::<_, String>(Classified::Silent(SETUP_FAILED)));
+    if refused != Classified::Success(expected.clone().into_bytes()) {
+        return Err(format!(
+            "a child whose close was refused ended {refused:?}, not {expected}"
+        ));
     }
     drop((file, reader, writer));
     Ok(())
@@ -373,6 +390,33 @@ fn only_success_is_credited_and_every_class_is_named_apart() {
     assert_eq!(
         credited,
         [true, false, false, false, false, false, false, false]
+    );
+}
+
+/// The child's `close_range` reaches the kernel as its number and six
+/// machine words: descriptor 4, the first above the report, the largest
+/// descriptor number, and zero in the flags and in the three slots the
+/// handler leaves unread. The filter answers the call ahead of its handler
+/// with [`MATCHED`] for exactly those words and with another error for any
+/// other six, so the case closes no descriptor. The case runs in a fresh
+/// process of one test, so the filter, which stays on the case's thread,
+/// ends with that process.
+#[test]
+fn the_close_above_the_report_reaches_the_kernel_with_six_words_unused_ones_zero() {
+    crate::exact_child::run(
+        "sim::fork_tests::the_close_above_the_report_reaches_the_kernel_with_six_words_unused_ones_zero",
+        Duration::from_secs(60),
+        || {
+            answer_words(libc::SYS_close_range, [4, 0xffff_ffff, 0, 0, 0, 0], MATCHED);
+            // SAFETY: `answer_words` returns only once its filter is
+            // installed on this thread, and the filter answers every
+            // `close_range` of the thread ahead of its handler, so the
+            // call closes no descriptor.
+            let closed = unsafe { close_above_report() };
+            let error = std::io::Error::last_os_error();
+            assert!(!closed, "the filter answers the call with an error");
+            assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
+        },
     );
 }
 

@@ -11,9 +11,16 @@
 //! that file, as a case that writes an event the moment it starts does. Where a case names watched
 //! paths, each start records whether an entry stood at each of them when the start came, so a case
 //! reads what the started case could have found there.
+//!
+//! [`Starts::close`] is the plane's close of a launch's log: it takes the file by value and drops it,
+//! which releases the descriptor once, and then returns the error number a case set as
+//! [`Starts::close_fails`], or success where the case set none. It takes any file at any time: a
+//! close needs no start before it, and a case that checks which file a launch closes does so in a
+//! seam of its own around the plane. The case a start handed out keeps its copy of the log.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 
@@ -57,6 +64,11 @@ pub(crate) struct Starts {
     pub(crate) stood: Vec<Vec<bool>>,
     /// The time a start that hands out a case takes on the plane's clock; zero unless a case sets it.
     pub(crate) takes: std::time::Duration,
+    pub(crate) bases: Vec<Vec<(OsString, OsString)>>,
+    /// The error number [`Starts::close`] returns; none where the close succeeds.
+    pub(crate) close_fails: Option<i32>,
+    /// The count of logs [`Starts::close`] took.
+    pub(crate) closed: usize,
 }
 
 impl Starts {
@@ -90,6 +102,7 @@ impl Starts {
             reserved: launch.reservation.is_some(),
         };
         self.log.push(started.clone());
+        self.bases.push(launch.base.to_vec());
         self.stood.push(
             self.watched
                 .iter()
@@ -102,6 +115,10 @@ impl Starts {
                 .iter()
                 .any(|(later, _)| later == name)
         };
+        let given = |at: usize, name: &OsString| {
+            launch.base[..at].iter().any(|(earlier, _)| earlier == name)
+                || launch.environment.iter().any(|(added, _)| added == name)
+        };
         if launch.words.is_empty()
             || launch.words.iter().any(nul)
             || launch
@@ -109,9 +126,15 @@ impl Starts {
                 .iter()
                 .enumerate()
                 .any(|(at, (name, value))| !replaced(at, name) && (nul(name) || nul(value)))
+            || launch
+                .base
+                .iter()
+                .enumerate()
+                .any(|(at, (name, value))| !given(at, name) && (nul(name) || nul(value)))
         {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
+        kestrike_tools::environ::check(launch.base)?;
         kestrike_tools::environ::check(launch.environment)?;
         if launch.words[0].is_empty() {
             return Err(io::Error::from_raw_os_error(libc::ENOENT));
@@ -130,6 +153,17 @@ impl Starts {
         }
         case.attach(launch.log.try_clone()?);
         Ok(case)
+    }
+
+    /// Drops `log`, counts it, and returns the error of [`Starts::close_fails`] where a case set
+    /// one. The file is owned here, so its descriptor is released once whatever the close returns.
+    pub(crate) fn close(&mut self, log: File) -> io::Result<()> {
+        drop(log);
+        self.closed += 1;
+        match self.close_fails {
+            Some(number) => Err(io::Error::from_raw_os_error(number)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -212,6 +246,41 @@ pub(crate) fn unlaunchable(program: &[OsString]) -> Vec<Row> {
             program.to_vec(),
             vec![pair(b"GOOD", b"v")],
             Gives::Starts,
+        ),
+    ]
+}
+
+pub(crate) type BaseRow = (&'static str, Vec<(OsString, OsString)>, bool);
+
+pub(crate) fn added() -> Vec<(OsString, OsString)> {
+    vec![(
+        OsString::from("KESTRIKE_FIS_STARTED"),
+        OsString::from("mark"),
+    )]
+}
+
+pub(crate) fn bases() -> Vec<BaseRow> {
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    vec![
+        (
+            "a base name with = behind its first byte",
+            vec![pair("BAD=KEY", "v")],
+            false,
+        ),
+        (
+            "a NUL in a base value the case gets",
+            vec![pair("GOOD", "v\0w")],
+            false,
+        ),
+        (
+            "a NUL in a base value an earlier entry of its name hides",
+            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
+            true,
+        ),
+        (
+            "a NUL in a base value an added variable replaces",
+            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
+            true,
         ),
     ]
 }

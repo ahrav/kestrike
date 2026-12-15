@@ -10,6 +10,18 @@
 //! control-plane evidence. The client route preserves `RouteMonotonic` over `(g, a)`: equal-tenure identity conflicts
 //! withhold requests and responses until a higher tenure.
 
+// The tests of every module declared below this macro, and of the modules
+// below those, build in the `failover_unit` test target, whose root keeps
+// what `failover_unit_test!` receives; the library's test target and
+// `net_unit` drop them. A module below that defines its own `unit_test!`
+// decides for itself: the Quint replay modules and the two modules of the
+// `isa-aarch64` lane's tests keep theirs in the library's target, where
+// those lanes run them by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod admission;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -64,6 +76,8 @@ pub mod serving;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod serving_kani;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod single_reach;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod standbys;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod symbolic_kani;
@@ -97,6 +111,8 @@ mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod poll_no_observation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod poll_own_ended_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
@@ -113,9 +129,13 @@ mod search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_boundary_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_record_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod tenure_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -155,6 +175,8 @@ mod flip_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod nominate_pure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod reach_readers_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod report_gauge_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod restart_warm_source_tests;
@@ -170,6 +192,8 @@ mod route_tests;
 mod stale_suspicion_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod successor_rule_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) mod supersede_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod superseded_flip_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -49,6 +49,7 @@ const SENT: &str = "sent";
 
 /// `role` is this test executable started again for the test `name` alone, with [`WINDOW`] holding the
 /// name, in `cwd` with `env` as its whole environment.
+/// The caller adds the start token with `Start::of` before it starts the command.
 fn role(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     defaults(&mut command);
@@ -77,6 +78,7 @@ fn start_window(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> String 
 
 /// `start_role` is [`start_window`]; with `group` the run leads a process group of its own, so a signal
 /// sent to its group reaches no process outside the run. Both of the run's streams are captured.
+/// The case fails unless the run claimed the token that `Start::of` made for it.
 fn start_role(name: &str, cwd: &Path, env: &[(OsString, OsString)], group: bool) -> String {
     let mut command = role(name, cwd, env);
     if group {
@@ -274,7 +276,7 @@ fn score_window() {
         &mut std::io::stderr(),
     );
     assert_eq!(INTERRUPT.recorded(), Some(libc::SIGTERM));
-    assert_eq!(code, 0);
+    assert_eq!(code, 3);
 }
 
 /// A signal that lands once the score is written ends nothing: the run prints its score's lines and
@@ -286,7 +288,9 @@ fn a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit() {
         return;
     }
     let mut fx = Fixture::new();
-    let args = fx.args(&["p-miss"], &[], None);
+    // The role runs in this test executable, which a proof rerun would start again as its image;
+    // the patch of `p-stale` settles as `does not apply`, so the run goes from its check to the score.
+    let args = fx.args(&["p-stale"], &[], None);
     let joined: Vec<String> = args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -298,7 +302,7 @@ fn a_signal_that_lands_once_the_score_is_written_leaves_the_run_its_own_exit() {
     fx.no_stand_in_failed();
     let sentence = fx.sentence();
     assert!(stdout.contains(&sentence), "{stdout}");
-    fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
+    fx.verdict("p-stale", "does not apply", "");
 }
 
 const GUARD_CASE: &str = "plant_runner::signals::a_stand_in_whose_parent_is_not_the_named_process_sends_no_signal_and_goes_on";
@@ -517,8 +521,8 @@ fn orphaned_stand_ins() {
     orphaned(&row(&place, "late"), true);
 }
 
-/// Whether this process is the one a case started for `name` alone: [`WINDOW`] holds the name, and the
-/// arguments run that test and no other.
+/// Whether this process claimed the start token that [`STARTED`] names.
+/// A claiming process panics unless [`WINDOW`] holds `name` and its arguments hold `--exact` and `name`.
 fn plays(name: &str) -> bool {
     if started_again(STARTED).is_none() {
         return false;

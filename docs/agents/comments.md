@@ -1,8 +1,9 @@
 # Comments
 
 Read this before changing source comments, as `AGENTS.md` directs.
-`scripts/forbid-comment-markers.sh` rejects comment-lint override markers; the
-rules below need judgment.
+`scripts/forbid-comment-markers.sh` rejects comment-lint override markers and
+the tool `tracker-references` rejects tracker references; the other rules
+below need judgment.
 
 ## A comment describes the code and nothing else
 
@@ -15,7 +16,7 @@ Never write these:
 | Category | Example |
 | --- | --- |
 | Tracking IDs | `// F-011: BatchValidation error variant` |
-| PR or review references | `// PR blotter pull request 124`, `// per review feedback` |
+| PR or review references | `// the add-counting-filter-tally change`, `// per review feedback` |
 | Provenance | a file, class, method, or parameter name from the implementation this code was ported from |
 | Parity justification | `// matches the original`, `// same as the reference codec` |
 | Test justification | `// Added to cover finding F7` |
@@ -39,6 +40,92 @@ body under [the issue workflow](issue-tracker.md).
 // BAD (test): decodes the same way as the reference codec
 // GOOD (test): 'W' decodes to nibble 0, so an all-'W' tail yields eight zero bytes.
 ```
+
+## Tracker references
+
+No tracked file names a tracker item or a code review: code, comments,
+documents, records and test fixtures alike. A reference is a number behind `#`,
+a number behind the words issue, ticket, pull request or PR, a link to an
+issue or a pull request, or a record member that holds such a number. A
+reference tells a reader nothing without the tracker, and it goes stale when
+the item closes or the tracker moves.
+
+State the fact the reference stood for. Where a record names the work that
+owns a gap or delivers an input, name that work by what it delivers, in
+lowercase words joined by hyphens, as `store-qualification` or
+`failover-completion`. A tool compares such a name as text and reads no
+tracker.
+
+`bash scripts/tool.sh tracker-references --commit HEAD` reads every file of
+the head's tree, and `--staged` reads each file that the index changes against
+`HEAD`, whole and from the index. The tool exits 1 and lists each reference by
+file and line, and exits 2 where Git fails. The pre-commit hook runs the
+staged form and the `tracker-references` workflow the other. A file that
+already holds a reference therefore fails the hook on its next change, until
+the reference is gone.
+
+The tool's help, `-h`, lists the forms it reports and the uses of `#` before a
+number that it passes. The rule stands in
+`crates/kestrike-tools/src/tools/tracker_references/rule.rs` with its cases.
+It reads text and cannot tell every count from every citation, so it holds to
+these readings:
+
+- A number behind a tracker word is a reference, also behind the word's
+  plural and also where the number starts the next line. Reword a count that
+  follows such a word.
+- A member named `issue` or `pull_request` whose value starts with a number
+  is a reference. Name the member otherwise where it holds text.
+- An AArch64 immediate passes in the instruction forms the rule names: a
+  memory operand, a shift or an extend, a trap mnemonic or `msr` where an
+  instruction may start, and the operand list of a mnemonic of its list. The
+  list covers the instructions the tree uses; add a mnemonic to it with a
+  case when an instruction needs one.
+- The number of a protocol Report passes with one or two digits, and
+  `Report` and its number may stand on two adjacent lines. A barrier's option
+  and a checker's count pass with one or two digits as well.
+- A frame of a Rust backtrace, a sanitizer's or a debugger's frame and a line
+  of the fuzzer's log pass by their form. A quoted frame of one symbol passes;
+  the same words outside quotes are reported.
+
+The check leaves the tracker references of two sets of files unread. Their
+rewrite is decided with the chaos contract and its owner. A pass of the check
+approves no change to them: `chaos/approval-policy.md` says who may change a
+frozen path, and the other files change as any file does.
+
+- the paths the chaos contract freezes (`frozen_paths` of
+  `chaos/project.yaml`, read from the tree the check scans), and the paths
+  the rule holds by name: the readiness claim `chaos/READINESS.md`, the
+  ledger `chaos/ledger.json`, the receipts `chaos/receipts/`, the run
+  evidence `chaos/runs/`, the judges' cases `chaos/tests/`, and the chaos
+  tools' recorded cases `crates/kestrike-tools/tests/chaos_recorded/` and
+  `crates/kestrike-tools/tests/chaos_contract_streams/`.
+  [The chaos guide](chaos.md#when-the-receipts-of-record-are-made-again)
+  states what a run receipt binds by digest and how the contract check
+  compares the claim. `chaos/tests/` and the two
+  directories of recorded cases are passed whole, the Rust cases and the
+  fixture guide in them included. The campaign's interview, survey and loop
+  records are read like any other file.
+- the `issue` member of the campaign supervisor's known-findings rows
+  (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
+  cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
+  status prints it and a frozen chaos judge reads it. Every other reference in
+  those files is reported.
+
+A quotation written into a tracked file names the work as well. Where a
+quoted text, script or command holds a tracker reference, the name of the
+work in square brackets replaces the whole reference: the number with its
+`#`, its tracker word or its link. A number inside an identifier, a path or a
+run id is no reference and stays as quoted, and so do the words around the
+bracket. A sentence that introduces the quotation or stands beside it, or a
+dated note of the same record, says what the bracket holds.
+
+Name the work the text meant. A number names an item only within its own
+tracker, and this repository's history holds numbers of an earlier tracker
+too. Before a name replaces a reference, read the commit that first wrote the
+reference and the words around it against the title of the item, and take the
+name from the item those agree on. A reference that names the earlier
+repository belongs to that tracker. Where the item cannot be confirmed, state
+the fact the reference stood for and give no name.
 
 ## What to document
 

@@ -17,6 +17,7 @@ fn reach(store: &Shared, actor: u32, faults: &Rc<RefCell<ActorFaults>>) -> Fault
 
 /// Each actor's reads and writes count by key as the actor sends them, the requests an outage window stops count as
 /// stopped and never reach the store, and the store's count of a key equals the sum of the counts the actors' reaches passed on.
+/// A count taken since an earlier count of its actor and key is each of its three fields less the earlier one's.
 #[test]
 fn each_actor_s_requests_count_by_key_and_the_store_counts_the_passed_sum() {
     let store = Shared::new();
@@ -58,6 +59,9 @@ fn each_actor_s_requests_count_by_key_and_the_store_counts_the_passed_sum() {
     }
     assert_eq!(counts.passed(&key), 3);
     assert_eq!(counts.sent(2, &key).since(sent(1, 0, 0)), sent(1, 0, 0));
+    // Actor 1's count stood at one read, one write and one stopped request after its stopped read, so the stopped
+    // write alone is sent since then.
+    assert_eq!(counts.sent(1, &key).since(sent(1, 1, 1)), sent(0, 1, 1));
 }
 
 /// Two stacked reaches each count the requests they see. The outer reach hands the requests it passes to the inner
@@ -120,8 +124,50 @@ fn stacked_reaches_count_a_request_once_a_layer_and_the_inner_arm_applies() {
     assert_eq!((counts.queued(1), counts.queued(2)), (0, 0));
 }
 
+/// An outage of the outer of two stacked reaches stops a request at the outer reach. The outer actor counts the
+/// request as stopped, and the inner actor and the store count nothing of it, so the key's `passed` sum stays the
+/// store's count plus the inner actor's reads and writes.
+#[test]
+fn an_outage_of_the_outer_reach_stops_a_request_before_the_inner_reach_counts_it() {
+    let store = Shared::new();
+    let faults = Rc::new(RefCell::new(ActorFaults::default()));
+    let mut stacked = Faulted {
+        inner: reach(&store, 2, &faults),
+        actor: 1,
+        faults: faults.clone(),
+    };
+    let key = Key::Shard(Shard::new(1).expect("a shard"));
+    let first = super::Version::FIRST;
+    assert_eq!(
+        stacked.write(&key, &Write::Create(vec![1])),
+        Outcome::Committed(first)
+    );
+    faults.borrow_mut().outage(Some(1), 5, 8);
+    faults.borrow_mut().set_now(5);
+    assert_eq!(stacked.read(&key), Err(super::Unavailable));
+    let exact = Write::Exact {
+        expect: first,
+        value: vec![2],
+    };
+    assert_eq!(stacked.write(&key, &exact), Outcome::Unknown);
+    let sent = |reads, writes, stopped| Sent {
+        reads,
+        writes,
+        stopped,
+    };
+    let counts = faults.borrow();
+    assert_eq!(counts.sent(1, &key), sent(1, 2, 2));
+    assert_eq!(counts.sent(2, &key), sent(0, 1, 0));
+    let inner = counts.sent(2, &key);
+    let requests = store.0.borrow().requests(&key);
+    assert_eq!((requests, counts.passed(&key)), (1, 2));
+    assert_eq!(counts.passed(&key) - (inner.reads + inner.writes), requests);
+    assert_eq!(store.0.borrow().commit_count(&key), 1);
+}
+
 /// A latency window charges each request of its actor inside the window its charge, once per request; `charge`
-/// returns the sum and clears it, and a request of another actor or outside the window adds nothing.
+/// returns the sum and clears it, and a request of another actor or outside the window adds nothing. A request
+/// inside two windows that reach its actor is charged the sum of both.
 #[test]
 fn a_latency_window_charges_each_of_its_actor_s_requests_and_charge_clears_the_sum() {
     let store = Shared::new();
@@ -144,21 +190,30 @@ fn a_latency_window_charges_each_of_its_actor_s_requests_and_charge_clears_the_s
         0,
         "the window ends before its upper bound"
     );
-    faults.borrow_mut().set_now(2);
-    assert_eq!(faults.borrow_mut().charge(2), 0);
+    assert_eq!(
+        faults.borrow_mut().charge(2),
+        0,
+        "a request inside another actor's window"
+    );
     faults.borrow_mut().latency(None, 4, 5, 1);
-    faults.borrow_mut().set_now(4);
-    let _ = faults.borrow_mut().charge(2);
     let _ = two.read(&key);
     assert_eq!(
         faults.borrow_mut().charge(2),
         1,
         "an unscoped window charges every actor"
     );
+    faults.borrow_mut().latency(Some(2), 4, 5, 2);
+    let _ = two.read(&key);
+    assert_eq!(
+        faults.borrow_mut().charge(2),
+        3,
+        "a request is charged every window in force"
+    );
 }
 
 /// An unknown-reply window gives each write of its actor inside the window the window's arm, after any arm or write
-/// arm the actor queued: a committed timeout applies the write and replies unknown. Reads, writes outside the window
+/// arm the actor queued: a committed timeout applies the write and replies unknown, and a timeout that does not
+/// commit replies unknown and leaves the key's commits as they were. Reads, writes outside the window
 /// and writes of another actor pass, and a window with no actor reaches every actor.
 #[test]
 fn an_unknown_reply_window_times_out_its_actor_s_writes_inside_it_and_leaves_reads() {
@@ -222,12 +277,18 @@ fn an_unknown_reply_window_times_out_its_actor_s_writes_inside_it_and_leaves_rea
         Outcome::Unknown,
         "an unscoped window reaches every actor"
     );
+    assert_eq!(
+        store.0.borrow().commit_count(&other),
+        1,
+        "the window's timeout did not commit the write"
+    );
 }
 
 /// The store double records, for each key, the commit position of each version whose write returned an acknowledged
 /// commit to its caller: a passed write, and a duplicated write's first application. A commit whose reply timed out,
 /// a write acknowledged with no commit and a write the store did not commit record none, and neither does a held
-/// write that commits inside the request of a write acknowledged with no commit.
+/// write that commits inside the request of a write acknowledged with no commit, nor a parked write that `release`
+/// applies.
 #[test]
 fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
     use super::Version;
@@ -269,12 +330,25 @@ fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
     assert_eq!(writer.write(&key, &exact(4, 9)), Outcome::Unknown);
     store.schedule(Arm::LostWrite);
     assert_eq!(writer.write(&key, &exact(4, 10)), Outcome::Committed(at(6)));
+    {
+        let sim = store.0.borrow();
+        assert_eq!(sim.commit_count(&key), 5);
+        assert_eq!(
+            sim.acknowledged(&key),
+            [1, 3, 4],
+            "the held write's commit belongs to no acknowledged reply"
+        );
+    }
+    // A parked write's reply was unknown, and its release commits it outside any request.
+    store.schedule(Arm::Hold);
+    assert_eq!(writer.write(&key, &exact(5, 11)), Outcome::Unknown);
+    assert_eq!(store.release(), [Outcome::Committed(at(6))]);
     let sim = store.0.borrow();
-    assert_eq!(sim.commit_count(&key), 5);
+    assert_eq!(sim.commit_count(&key), 6);
     assert_eq!(
         sim.acknowledged(&key),
         [1, 3, 4],
-        "the held write's commit belongs to no acknowledged reply"
+        "the released write's commit belongs to no acknowledged reply"
     );
     assert_eq!(
         sim.replied.get(&key),
@@ -286,4 +360,28 @@ fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
         sim.acknowledged(&Key::Shard(Shard::new(3).expect("a shard"))),
         [0usize; 0]
     );
+}
+
+/// The store double lists the writes of a key it has yet to apply, the held ones ahead of the parked ones: a delayed
+/// write until the next request that holds nothing applies it, and a parked write until its release. It lists none
+/// under a key no such write names.
+#[test]
+fn the_store_double_lists_a_key_s_held_and_parked_writes_until_each_applies() {
+    use super::sim::Arm;
+    let store = Shared::new();
+    let key = Key::Shard(Shard::new(1).expect("a shard"));
+    let other = Key::Shard(Shard::new(2).expect("a shard"));
+    let mut writer = store.clone();
+    let deferred = |of: &Key| -> Vec<Write> { store.0.borrow().deferred(of).cloned().collect() };
+    let (parked, held) = (Write::Create(vec![1]), Write::Create(vec![2]));
+    store.schedule(Arm::Hold);
+    assert_eq!(writer.write(&key, &parked), Outcome::Unknown);
+    store.schedule(Arm::Delay);
+    assert_eq!(writer.write(&key, &held), Outcome::Unknown);
+    assert_eq!(deferred(&key), [held, parked.clone()]);
+    assert_eq!(deferred(&other), []);
+    let _ = writer.read(&other);
+    assert_eq!(deferred(&key), [parked], "the read applied the held write");
+    store.release();
+    assert_eq!(deferred(&key), []);
 }

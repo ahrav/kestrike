@@ -8,11 +8,11 @@
 //! it is not.
 //!
 //! The first test gives one pass, in order, an unrecorded leave with step 0, unrecorded leaves with steps
-//! above `t0`, and recorded leaves of snapshot members with steps 1, 5 and `t0`; `intact` returns the same
-//! proof after each. An unrecorded leave of the snapshot member with step 5 then makes it return `Released`,
-//! and no later leave of any kind brings the proof back. The pass ends, and the next pass is publishable. The
-//! second test has no recorded leave: on a pass of its own each, an unrecorded leave with step 1 and with step
-//! `t0` releases the pass, and one with step 0, `t0 + 1` or `u64::MAX` does not.
+//! above `t0`, and recorded leaves with steps 0, 1, 5 and `t0`; `intact` returns the same proof after each. An
+//! unrecorded leave of the snapshot member with step 5 then makes it return `Released`, and no later leave of
+//! any kind brings the proof back. The pass ends, and the next pass is publishable. The second test has no
+//! recorded leave: on a pass of its own each, an unrecorded leave with step 1 and with step `t0` releases the
+//! pass, and one with step 0, `t0 + 1` or `u64::MAX` does not.
 //!
 //! `Capture::joined` records that a member joined the membership. The third test gives a pass a recorded join,
 //! which keeps its proof, then an unrecorded join, which releases it. The next pass holds the suffix required
@@ -71,8 +71,8 @@ fn each(leaves: &[(u64, bool)], expected: Answer) -> Vec<((u64, bool), Answer)> 
     leaves.iter().map(|&leave| (leave, expected)).collect()
 }
 
-/// Leaves that keep a pass publishable: unrecorded ones of no snapshot member, then recorded ones of
-/// snapshot members, the member with step `T0` included.
+/// Leaves that keep a pass publishable: unrecorded ones of no snapshot member, then recorded ones, with step 0
+/// and with the snapshot steps 1, 5 and `T0`.
 const KEEPING: [(u64, bool); 7] = [
     (0, false),
     (T0 + 1, false),
@@ -118,7 +118,7 @@ fn only_an_unrecorded_leave_of_a_snapshot_member_releases_the_pass() {
     assert_eq!(
         kept,
         each(&KEEPING, proof),
-        "an unrecorded leave of no snapshot member and a recorded leave of a snapshot member \
+        "an unrecorded leave of no snapshot member and a recorded leave, with step 0 or of a snapshot member, \
          keep the pass publishable, with the same proof"
     );
     assert_eq!(

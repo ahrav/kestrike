@@ -29,6 +29,11 @@
 //! metadata names is dropped because the Rust sanitizer runtime supplies it,
 //! the registry probes carry the target and sanitizer flags, and the crate
 //! compiles with `cfg(spdk_sys_asan)`.
+//!
+//! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
+//! than the build host, the build does none of this: it emits that record's
+//! generated output, `cfg(spdk_sys_asan)` where the record states the
+//! sanitizer, and a library that does not exist.
 
 use std::env;
 use std::fmt::Write as _;
@@ -45,7 +50,8 @@ mod select;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
-     static archives, headers and pkg-config metadata (see crates/spdk-sys/src/lib.rs)";
+     static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
+     (see crates/spdk-sys/src/lib.rs)";
 const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 /// SPDK's record of the system libraries its archives call.
 const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
@@ -55,10 +61,14 @@ const GENERATED: &str = "src/generated";
 
 fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
     let target = env::var("TARGET").unwrap_or_default();
+    if let Ok(name) = env::var("SPDK_SYS_BINDINGS_ONLY") {
+        return bindings_only(&name, &target);
+    }
     let pc_path =
         env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
     println!("cargo::rerun-if-changed={pc_path}");
@@ -98,14 +108,7 @@ fn main() {
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
-    println!("cargo::rustc-check-cfg=cfg(spdk_sys_asan)");
-    if sanitizer.is_some() {
-        println!("cargo::rustc-cfg=spdk_sys_asan");
-    }
-    println!(
-        "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS={}",
-        probe_flags(&target, sanitizer).join("\x1f")
-    );
+    emit_sanitizer(&target, sanitizer);
     let install = select_install(&target, sanitizer, &cflags);
     let generated = Path::new(GENERATED)
         .join(select::OUTPUTS)
@@ -133,6 +136,8 @@ fn main() {
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
+    let nvme_archive = libdir.join("libspdk_nvme.a");
+    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rustc-link-search=native={}", libdir.display());
     let mut recorded = String::new();
     for archive in &plan.archives {
@@ -177,8 +182,42 @@ fn main() {
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
 }
 
+/// Emits the bindings of the install record `name` and no native build. The
+/// library it names does not exist, so a build that links the crate fails.
+fn bindings_only(name: &str, target: &str) {
+    let host = env::var("HOST").unwrap_or_default();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(GENERATED);
+    let all = select::recorded(&root).unwrap_or_else(|e| fail(&e.to_string()));
+    let named = |install: &&select::Install| select::bindings_only(install, name, target, &host);
+    let refused = format!("`{name}` is no record of {target}, or the build host is {target}");
+    let install = all.iter().find(named).unwrap_or_else(|| fail(&refused));
+    let output = root.join(select::OUTPUTS).join(&install.output);
+    let (record, rustc) = (&install.record, env::var("RUSTC").unwrap_or_default());
+    emit_sanitizer(target, select::recorded_sanitizer(install));
+    println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
+    println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
+    println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
+    println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+    println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
+}
+
+/// Emits what a build under `sanitizer` compiles with: `cfg(spdk_sys_asan)`
+/// for a sanitized install, and the registry probes' target and sanitizer
+/// flags. A bindings-only build takes `sanitizer` from the record it names,
+/// so it reads the code the record's own build compiles.
+fn emit_sanitizer(target: &str, sanitizer: Option<&str>) {
+    println!("cargo::rustc-check-cfg=cfg(spdk_sys_asan)");
+    if sanitizer.is_some() {
+        println!("cargo::rustc-cfg=spdk_sys_asan");
+    }
+    println!(
+        "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS={}",
+        probe_flags(target, sanitizer).join("\x1f")
+    );
+}
+
 /// Sources archived into the shim library besides [`REGISTRY_SOURCE`].
-const SHIM_SOURCES: [&str; 3] = ["shim.c", "mbuf.c", "mbuf_free.c"];
+const SHIM_SOURCES: [&str; 4] = ["shim.c", "log.c", "mbuf.c", "mbuf_free.c"];
 /// The registry query's source, which compiles with the installed PCI bus
 /// object's size as `SPDK_SYS_PCI_BUS_SIZE`.
 const REGISTRY_SOURCE: &str = "registry.c";
@@ -335,8 +374,9 @@ fn rustflags() -> Vec<String> {
 
 /// The one record under `src/generated/installs` of `target`, `sanitizer`
 /// and the install's compile flags, its include root normalized. An aarch64
-/// install's flags name the build host's core (`-mcpu=neoverse-v1` on
-/// Graviton3, `-mcpu=neoverse-v2` on Graviton4) and an x86_64 install's name
+/// install's flags name the core DPDK compiled for (`-mcpu=neoverse-v1` on
+/// Graviton3, `-mcpu=neoverse-v2` on Graviton4 and on Graviton5, which share
+/// one record) and an x86_64 install's name
 /// `-march=native` or the portable `-march=x86-64-v2`, and an ASan install
 /// records its sanitizer, so each keeps its own record; the header digest is
 /// checked against the chosen record afterwards.
@@ -455,6 +495,43 @@ fn check_generation_inputs(
         recorded("// SPDK "),
         recorded("// Bundled DPDK "),
     );
+}
+
+fn check_nvme_listener(archive: &Path) -> Result<(), String> {
+    let output = Command::new("nm")
+        .arg(bfd_target())
+        .arg("--format=posix")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(format!(
+            "reading symbols of {}: {}: {}",
+            archive.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    let symbols = std::str::from_utf8(&output.stdout)
+        .map_err(|e| format!("reading symbols of {}: {e}", archive.display()))?;
+    let mut driver = false;
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("nvme_driver_init"), Some("T")) => driver = true,
+            (Some("spdk_pci_event_listen"), Some(_)) => {
+                return Err(format!(
+                    "{} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
+                    archive.display(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !driver {
+        return Err(format!("{} defines no nvme_driver_init", archive.display()));
+    }
+    Ok(())
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry

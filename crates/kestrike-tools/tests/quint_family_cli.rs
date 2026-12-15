@@ -1,0 +1,1009 @@
+#![cfg(target_os = "linux")]
+
+//! For non-null `port`, `canonical` requires `--server-endpoint` to equal
+//! `127.0.0.1:<port>` before masking the port number in both fields.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path};
+use std::process::{Command, Stdio};
+
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
+
+use crate::quint_check::{Outcome, WITHIN, ended, observed, scratch, tool, tree};
+use crate::restart::{bounded, executable, waitable};
+
+const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+
+/// The declared paths serve as exact keys in the recorded blob map.
+#[derive(Clone, Copy)]
+pub(crate) struct Sources<'a> {
+    pub(crate) module_path: &'a str,
+    pub(crate) module_blob: &'a str,
+    pub(crate) model_path: &'a str,
+    pub(crate) model_blob: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Refusal<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) exit: i32,
+    pub(crate) python_exception: Option<&'a str>,
+}
+
+const fn runtime_error(id: &str) -> Refusal<'_> {
+    Refusal {
+        id,
+        exit: 1,
+        python_exception: Some("RuntimeError"),
+    }
+}
+
+const REFUSALS: &[Refusal<'_>] = &[
+    runtime_error("typecheck-error"),
+    runtime_error("child-nonzero"),
+    runtime_error("unordered-violation"),
+    runtime_error("short-search"),
+];
+
+pub(super) fn object(value: &Value) -> &Object {
+    let Value::Object(value) = value else {
+        panic!("expected an object")
+    };
+    value
+}
+
+pub(super) fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("missing fixture member {key}"))
+}
+
+pub(super) fn text(value: &Value) -> &str {
+    let Value::String(value) = value else {
+        panic!("expected text")
+    };
+    value.to_str().expect("fixture text is UTF-8")
+}
+
+pub(super) fn array(value: &Value) -> &[Value] {
+    let Value::Array(value) = value else {
+        panic!("expected an array")
+    };
+    value
+}
+
+fn code(value: &Value) -> i32 {
+    let Value::Integer(value) = value else {
+        panic!("expected an exit or port integer")
+    };
+    value.to_string().parse().expect("integer fits i32")
+}
+
+fn names(row: &Object) -> Vec<&str> {
+    array(member(row, "names")).iter().map(text).collect()
+}
+
+fn canonical(results: &str) -> (String, BTreeMap<String, u16>) {
+    let Value::Object(mut record) = json::parse_unique(results).expect("strict result JSON") else {
+        panic!("expected a result record")
+    };
+    let Some(Value::Array(results)) = record.get_mut("results") else {
+        panic!("missing results")
+    };
+    let mut ports = BTreeMap::new();
+    for entry in results {
+        let Value::Object(row) = entry else {
+            panic!("expected a case result")
+        };
+        let port = member(row, "port");
+        if port == &Value::Null {
+            continue;
+        }
+        let port = u16::try_from(code(port)).expect("the result port fits u16");
+        assert_ne!(port, 0);
+        let case = text(member(row, "case")).to_owned();
+        assert!(ports.insert(case, port).is_none(), "duplicate TLC result");
+        let Some(Value::Array(argv)) = row.get_mut("command") else {
+            panic!("missing argv")
+        };
+        let at = argv
+            .iter()
+            .position(|word| text(word) == "--server-endpoint")
+            .expect("TLC endpoint")
+            + 1;
+        assert_eq!(text(&argv[at]), format!("127.0.0.1:{port}"));
+        argv[at] = Value::String("127.0.0.1:{port}".into());
+        row.insert("port", Value::String("{port}".into()));
+    }
+    (json::text_sorted(&Value::Object(record)), ports)
+}
+
+pub(super) fn authority(record: &Object, sources: Sources<'_>) -> bool {
+    let info = object(member(record, "recorded"));
+    let blobs = object(member(info, "blobs"));
+    text(member(info, "commit")) == FROZEN
+        && text(member(info, "python")) == "3.9.25"
+        && blobs.len()
+            == if sources.module_path == "quint/check.py" {
+                2
+            } else {
+                3
+            }
+        && text(member(blobs, "quint/check.py")) == RUNNER
+        && blobs
+            .get(sources.module_path)
+            .is_some_and(|value| text(value) == sources.module_blob)
+        && blobs
+            .get(sources.model_path)
+            .is_some_and(|value| text(value) == sources.model_blob)
+}
+
+fn required_rows(record: &Object, refusals: &[Refusal<'_>]) -> bool {
+    let ids: Vec<_> = names(record)
+        .into_iter()
+        .map(|name| format!("run-{name}"))
+        .chain(refusals.iter().map(|rule| rule.id.to_owned()))
+        .collect();
+    array(member(record, "rows"))
+        .iter()
+        .map(|row| text(member(object(row), "id")))
+        .eq(ids.iter().map(String::as_str))
+}
+
+fn refusal_stimuli(record: &Object) -> String {
+    let probes = array(member(record, "rows"))
+        .iter()
+        .filter_map(|row| {
+            let row = object(row);
+            let id = member(row, "id");
+            if text(id).starts_with("run-") {
+                return None;
+            }
+            let selected = array(member(row, "names"));
+            let [name] = selected else {
+                panic!("a refusal selects one case");
+            };
+            let stimulus = row
+                .get("override")
+                .unwrap_or_else(|| member(object(member(record, "logs")), text(name)));
+            Some(Value::Array(vec![
+                id.clone(),
+                name.clone(),
+                stimulus.clone(),
+            ]))
+        })
+        .collect();
+    let mut frame = Object::new();
+    frame.insert("quint", member(record, "quint").clone());
+    frame.insert("cargo", record.get("cargo").cloned().unwrap_or(Value::Null));
+    frame.insert("refusals", Value::Array(probes));
+    hexdigest(json::line_sorted(&Value::Object(frame)).as_bytes())
+}
+
+pub(super) fn exclusive(path: &Path, data: &[u8]) {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap()
+        .write_all(data)
+        .unwrap();
+}
+
+fn cargo_script(record: &Object) -> Option<&str> {
+    record
+        .get("cargo")
+        .filter(|value| **value != Value::Null)
+        .map(text)
+}
+
+fn cargo_for<'a>(record: &'a Object, selected: &str) -> Result<Option<&'a str>, &'static str> {
+    let id = format!("run-{selected}");
+    let row = array(member(record, "rows"))
+        .iter()
+        .map(object)
+        .find(|row| text(member(row, "id")) == id)
+        .ok_or("the selected case has no passing recording")?;
+    let [result] = array(member(object(member(row, "results")), "results")) else {
+        return Err("the passing recording has no single result");
+    };
+    let words = array(member(object(result), "command"));
+    if words.first().is_some_and(|word| text(word) == "test") {
+        return cargo_script(record)
+            .map(Some)
+            .ok_or("Cargo replay has no recorded relay");
+    }
+    Ok(None)
+}
+
+fn cargo_tripwire(root: &Path) {
+    executable(
+        &root.join("bin/cargo"),
+        "#!/bin/sh\necho 'unexpected Cargo start' >&2\nexit 99\n",
+    );
+}
+
+fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
+    executable(&root.join("bin/cargo"), script);
+    command
+        .env("QUINT_REPLAY_ROOT", root)
+        .env("QUINT_REPLAY_CASE", name);
+}
+
+fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome {
+    let directory = scratch(text(member(record, "quint")));
+    let root = &directory.0;
+    executable(&root.join("bin/git"), text(member(record, "git")));
+    executable(
+        &root.join("bin/python3"),
+        "#!/bin/sh\necho 'unexpected Python bridge' >&2\nexit 99\n",
+    );
+    let logs = object(member(record, "logs"));
+    let storage = root.join("logs");
+    fs::create_dir(&storage).unwrap();
+    for name in selected {
+        let [status, log] = array(row.get("override").unwrap_or_else(|| member(logs, name))) else {
+            panic!("a case log has one exit status and text")
+        };
+        let status = code(status);
+        assert!((0..=255).contains(&status));
+        exclusive(&storage.join(format!("{name}.log")), text(log).as_bytes());
+        exclusive(
+            &storage.join(format!("{name}.exit")),
+            format!("{status}\n").as_bytes(),
+        );
+    }
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let mut cmd = tool(top);
+    let mut path = root.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    cmd.arg("--quint")
+        .arg(root.join("quint"))
+        .args(["--workers", "2"]);
+    for name in selected {
+        cmd.args(["--case", name]);
+    }
+    cmd.arg("--output")
+        .arg(root.join("out"))
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", path)
+        .env("LC_ALL", "C.UTF-8")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let [name] = selected else {
+        panic!("one case selects the child relay");
+    };
+    match cargo_for(record, name).unwrap() {
+        Some(script) => install_cargo(root, name, script, &mut cmd),
+        None => cargo_tripwire(root),
+    }
+    observed(bounded(cmd, WITHIN), root)
+}
+
+fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'static str> {
+    let mut endpoint = false;
+    let mut observed = None;
+    let mut normalized = String::new();
+    for line in contents.split_inclusive('\n') {
+        if endpoint {
+            let port: u16 = line
+                .strip_prefix("arg=127.0.0.1:")
+                .and_then(|line| line.strip_suffix('\n'))
+                .and_then(|port| port.parse().ok())
+                .filter(|port| *port != 0)
+                .ok_or("invalid logged TLC endpoint")?;
+            if observed.replace(port).is_some() {
+                return Err("duplicate logged TLC endpoint");
+            }
+            normalized.push_str("arg=127.0.0.1:{port}\n");
+        } else {
+            normalized.push_str(line);
+        }
+        endpoint = line == "arg=--server-endpoint\n";
+    }
+    if endpoint {
+        return Err("missing logged TLC endpoint argument");
+    }
+    if expected.is_some() && expected != observed {
+        return Err("logged TLC endpoint differs from result port");
+    }
+    Ok(normalized)
+}
+
+pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
+    if found.code != Some(code(member(row, "code"))) {
+        return Err("exit");
+    }
+    if found.out != text(member(row, "stdout")) {
+        return Err("stdout");
+    }
+    if found.err != text(member(row, "stderr")) {
+        return Err("stderr and refusal");
+    }
+    if !found.made {
+        return Err("output directory");
+    }
+    let results = found
+        .files
+        .get("out/results.json")
+        .ok_or("missing results.json")?;
+    let (results, mut ports) = canonical(results);
+    if results != json::text_sorted(member(row, "results")) {
+        return Err("results.json");
+    }
+    let recorded: BTreeMap<_, _> = object(member(row, "files"))
+        .iter()
+        .map(|(name, data)| (name.to_str().unwrap(), text(data).to_owned()))
+        .collect();
+    let mut actual = BTreeMap::new();
+    for (name, contents) in &found.files {
+        let tail = name
+            .strip_prefix("out/")
+            .expect("output relative to scratch");
+        if tail.is_empty() || tail == "results.json" {
+            continue;
+        }
+        let contents = if tail.ends_with(".qnt") {
+            hexdigest(contents.as_bytes())
+        } else if let Some(case) = tail.strip_suffix("/quint.log") {
+            let log = logged_endpoint(contents, ports.remove(case))?;
+            if cargo
+                && recorded
+                    .get(tail)
+                    .is_some_and(|frozen| frozen.starts_with("arg=test\n"))
+            {
+                let rest = log
+                    .strip_prefix("arg=test\narg=--locked\n")
+                    .ok_or("Cargo --locked immediately after test")?;
+                format!("arg=test\n{rest}")
+            } else {
+                log
+            }
+        } else {
+            contents.to_owned()
+        };
+        actual.insert(tail, contents);
+    }
+    if !ports.is_empty() {
+        return Err("missing TLC log for recorded result port");
+    }
+    if actual != recorded {
+        return Err("output entries or bytes");
+    }
+    Ok(())
+}
+
+fn refusal_matches(row: &Object, refusal: &Refusal<'_>) -> bool {
+    let exception = member(row, "python_exception");
+    let class_matches = match refusal.python_exception {
+        Some(wanted) => matches!(exception, Value::String(found) if found.to_str() == Some(wanted)),
+        None => exception == &Value::Null,
+    };
+    code(member(row, "code")) == refusal.exit
+        && class_matches
+        && match refusal.exit {
+            1 => true,
+            124 => refusal.python_exception.is_none() && text(member(row, "stderr")).is_empty(),
+            _ => false,
+        }
+}
+
+pub(crate) fn check(family: &str, count: usize, source: &str, model: &str, document: &str) {
+    check_with(
+        family,
+        count,
+        Sources {
+            module_path: &format!("quint/{family}_check.py"),
+            module_blob: source,
+            model_path: &format!("quint/{family}.qnt"),
+            model_blob: model,
+        },
+        REFUSALS,
+        document,
+    );
+}
+
+fn source_path(name: &str, extension: &str) -> bool {
+    let path = Path::new(name);
+    path.starts_with("quint")
+        && path.extension().is_some_and(|part| part == extension)
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn worker_path(text: &str) -> bool {
+    let continues_a_path =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b'}');
+    ["/home/", "/data/"].iter().any(|root| {
+        text.match_indices(root)
+            .any(|(at, _)| !text[..at].bytes().next_back().is_some_and(continues_a_path))
+    })
+}
+
+fn names_worker_path(value: &Value) -> bool {
+    match value {
+        Value::String(text) => worker_path(&text.to_string()),
+        Value::Array(items) => items.iter().any(names_worker_path),
+        Value::Object(members) => members
+            .iter()
+            .any(|(key, member)| worker_path(&key.to_string()) || names_worker_path(member)),
+        Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Null => false,
+    }
+}
+
+pub(crate) fn check_with(
+    family: &str,
+    count: usize,
+    sources: Sources<'_>,
+    refusals: &[Refusal<'_>],
+    document: &str,
+) {
+    check_at(&tree(), family, count, sources, refusals, document);
+}
+
+fn check_at(
+    top: &Path,
+    family: &str,
+    count: usize,
+    sources: Sources<'_>,
+    refusals: &[Refusal<'_>],
+    document: &str,
+) {
+    assert!(source_path(sources.module_path, "py"));
+    assert!(source_path(sources.model_path, "qnt"));
+    let ids: BTreeSet<_> = refusals.iter().map(|rule| rule.id).collect();
+    assert!(!ids.is_empty() && ids.len() == refusals.len());
+    assert!(refusals.iter().all(|rule| !rule.id.is_empty()
+        && !rule.id.starts_with("run-")
+        && matches!(rule.exit, 1 | 124)
+        && rule.python_exception.is_none_or(|name| !name.is_empty())
+        && (rule.exit != 124 || rule.python_exception.is_none())));
+    let parsed = json::parse_unique(document).expect("the family corpus has unique JSON keys");
+    assert!(
+        !names_worker_path(&parsed),
+        "{family}: the recording contains a worker path"
+    );
+    let record = object(&parsed);
+    assert_eq!(text(member(record, "family")), family);
+    assert!(
+        authority(record, sources),
+        "the corpus names the frozen sources"
+    );
+    assert!(
+        required_rows(record, refusals),
+        "every named CLI outcome is recorded"
+    );
+    let complete = names(record);
+    for name in &complete {
+        cargo_for(record, name).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+    }
+    let pins = json::parse_unique(include_str!("quint_family_refusals.json")).unwrap();
+    let expected = text(member(object(&pins), family));
+    assert_eq!(
+        refusal_stimuli(record),
+        expected,
+        "{family}: refusal stimuli differ"
+    );
+    let mut missing = record.clone();
+    let Some(Value::Array(rows)) = missing.get_mut("rows") else {
+        unreachable!()
+    };
+    assert!(rows.pop().is_some());
+    assert!(!required_rows(&missing, refusals));
+    let mut wrong = record.clone();
+    let Some(Value::Object(info)) = wrong.get_mut("recorded") else {
+        unreachable!()
+    };
+    info.insert("commit", Value::String("another commit".into()));
+    assert!(!authority(&wrong, sources));
+    let rows = array(member(record, "rows"));
+    let distinct: BTreeSet<_> = complete.iter().copied().collect();
+    let actual: BTreeSet<_> = object(member(record, "logs"))
+        .iter()
+        .map(|(key, _)| key.to_str().unwrap())
+        .collect();
+    assert_eq!(complete.len(), count);
+    assert_eq!(distinct.len(), count);
+    assert_eq!(actual, distinct);
+    assert!(complete.iter().all(|name| {
+        (family == "session" || name.starts_with(&format!("{family}-")))
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }));
+    if family == "session" {
+        let cases = kestrike_tools::quint_check::DISPATCH
+            .cases(&top.join("quint"))
+            .unwrap();
+        let declared = cases
+            .iter()
+            .map(|case| case.fields())
+            .filter(|case| case.family == family)
+            .map(|case| case.name.as_str());
+        assert!(
+            complete.iter().copied().eq(declared),
+            "session roster differs"
+        );
+    }
+    let completed = rows.iter().map(|value| {
+        let row = object(value);
+        let id = text(member(row, "id"));
+        let selected = names(row);
+        assert!(selected.iter().all(|name| distinct.contains(name)));
+        assert_eq!(selected.len(), 1);
+        let results = array(member(object(member(row, "results")), "results"));
+        if let Some(name) = id.strip_prefix("run-") {
+            assert_eq!(selected, [name]);
+            assert_eq!(code(member(row, "code")), 0);
+            assert_eq!(results.len(), 1);
+            assert_eq!(text(member(object(&results[0]), "case")), name);
+        } else {
+            assert!(results.is_empty());
+            let expected = refusals
+                .iter()
+                .find(|rule| rule.id == id)
+                .expect("a pinned refusal ID");
+            assert!(
+                refusal_matches(row, expected),
+                "{id}: recorded exit, stderr or exception differs from the pinned refusal"
+            );
+        }
+        (row, run(top, record, row, &selected))
+    });
+    let expected = count
+        .checked_add(refusals.len())
+        .expect("the row count fits");
+    verify_executions(family, expected, cargo_script(record).is_some(), completed)
+        .unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+fn verify_executions<'a>(
+    family: &str,
+    expected: usize,
+    cargo: bool,
+    completed: impl Iterator<Item = (&'a Object, Outcome)>,
+) -> Result<(), String> {
+    let mut checked = 0usize;
+    for (row, found) in completed {
+        let id = text(member(row, "id"));
+        comparison(row, &found, cargo)
+            .map_err(|reason| format!("{family} {id}: {reason}, stderr {:?}", found.err))?;
+        let mut changed = row.clone();
+        let Some(Value::Object(result)) = changed.get_mut("results") else {
+            unreachable!()
+        };
+        let complete = member(result, "complete") == &Value::Bool(true);
+        result.insert("complete", Value::Bool(!complete));
+        assert_eq!(comparison(&changed, &found, cargo), Err("results.json"));
+        checked = checked.checked_add(1).expect("the executed count fits");
+    }
+    if checked == 0 || checked != expected {
+        return Err(format!(
+            "{family}: executed {checked} of {expected} CLI replay rows"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_family_replay_reads_its_supplied_checkout() {
+    let checkout = tree();
+    let scratch = scratch("#!/bin/sh\nexit 99\n");
+    let selected = scratch.0.join("checkout");
+    fs::create_dir_all(selected.join("quint")).unwrap();
+    for entry in fs::read_dir(checkout.join("quint")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "qnt") {
+            fs::copy(entry.path(), selected.join("quint").join(entry.file_name())).unwrap();
+        }
+    }
+    let mut model = fs::read(checkout.join("quint/fill.qnt")).unwrap();
+    model.extend_from_slice(b"\n// supplied checkout\n");
+    fs::write(selected.join("quint/fill.qnt"), &model).unwrap();
+    let error = std::panic::catch_unwind(|| {
+        check_at(
+            &selected,
+            "fill",
+            24,
+            Sources {
+                module_path: "quint/fill_check.py",
+                module_blob: "e705e6baaf41f2e6004aa75fce3b9218d76b4e93",
+                model_path: "quint/fill.qnt",
+                model_blob: "c34dfe2c2d9c2d000fbf6f27a7b180e40bf96a70",
+            },
+            REFUSALS,
+            include_str!("quint_fill_cli_recorded.json"),
+        );
+    })
+    .expect_err("the supplied model differs from its recording");
+    assert_eq!(
+        error.downcast_ref::<String>().map(String::as_str),
+        Some("fill run-fill-typecheck: results.json, stderr \"\"")
+    );
+}
+
+#[test]
+fn a_refusal_with_the_same_id_cannot_change_its_child_status_or_log() {
+    let frozen = r#"{"quint":"relay","rows":[{"id":"typecheck-error","names":["probe"],"override":[0,"error\n"]},{"id":"child-nonzero","names":["probe"],"override":[8,""]}]}"#;
+    let hash = |body: &str| refusal_stimuli(object(&json::parse_unique(body).unwrap()));
+    let expected = hash(frozen);
+    for (original, replacement) in [
+        ("[0,", "[1,"),
+        ("\"error\\n\"", "\"failed\\n\""),
+        ("probe", "different"),
+        ("relay", "changed"),
+    ] {
+        let changed = frozen.replacen(original, replacement, 1);
+        assert_ne!(hash(&changed), expected, "{original}");
+    }
+    let swapped = frozen.replacen(r#"[0,"error\n"]"#, r#"[8,""]"#, 1);
+    assert_ne!(hash(&swapped), expected, "another refusal's stimulus");
+}
+
+#[test]
+fn the_starter_refuses_zero_executed_rows() {
+    assert_eq!(
+        verify_executions("stand-in", 1, false, std::iter::empty()),
+        Err("stand-in: executed 0 of 1 CLI replay rows".into())
+    );
+}
+
+#[test]
+fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
+    let dir = scratch("#!/bin/sh\nexit 2\n");
+    let body = "set -eu; mkdir -p out/probe; printf '%s' sample > out/probe/case.qnt; \
+                printf '%s\n' '{\"date\":\"today\",\"complete\":true,\"results\":[{\"seconds\":0,\"port\":null}]}' > out/results.json; \
+                printf '%s\n' 'PASS probe (0.25s)' 'PASS probe (context)' 'stand-in complete'; \
+                printf '%s\n' 'stand-in diagnostic' >&2";
+    waitable().unwrap();
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", body])
+        .current_dir(&dir.0)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut found = ended(child, &dir.0);
+    let fixture = json::parse_unique(&format!(
+        r#"{{
+        "id":"run-stand-in","code":0,"stdout":"PASS probe\nPASS probe (context)\nstand-in complete\n","stderr":"stand-in diagnostic\n",
+        "results":{{"complete":true,"results":[{{"port":null}}]}},
+        "files":{{"probe/":"","probe/case.qnt":"{}"}}
+    }}"#,
+        hexdigest(b"sample")
+    ))
+    .unwrap();
+    assert_eq!(comparison(object(&fixture), &found, false), Ok(()));
+    let kept = found.files.remove("out/probe/case.qnt").unwrap();
+    assert_eq!(
+        comparison(object(&fixture), &found, false),
+        Err("output entries or bytes")
+    );
+    found.files.insert("out/probe/case.qnt".into(), kept);
+    assert_eq!(
+        verify_executions(
+            "stand-in",
+            1,
+            false,
+            std::iter::once((object(&fixture), found))
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_pinned_incomplete_row_requires_exit_124_and_empty_diagnostics() {
+    let expected = Refusal {
+        id: "incomplete",
+        exit: 124,
+        python_exception: None,
+    };
+    let fixture = json::parse_unique(
+        r#"{
+        "names":["join-replay"],
+        "rows":[{"id":"run-join-replay"},
+                {"id":"incomplete","code":124,"stderr":"","python_exception":null}]
+    }"#,
+    )
+    .unwrap();
+    let fixture = object(&fixture);
+    assert!(required_rows(fixture, &[expected]));
+    assert!(!required_rows(fixture, &[runtime_error("another refusal")]));
+    let mut row = object(&array(member(fixture, "rows"))[1]).clone();
+    assert!(refusal_matches(&row, &expected));
+    assert!(!refusal_matches(&row, &runtime_error(expected.id)));
+    row.insert("stderr", Value::String("an unexpected diagnostic".into()));
+    assert!(!refusal_matches(&row, &expected));
+    row.insert("stderr", Value::String("".into()));
+    row.insert("python_exception", Value::String("RuntimeError".into()));
+    assert!(!refusal_matches(&row, &expected));
+    let other =
+        json::parse_unique(r#"{"code":1,"stderr":"error","python_exception":"ValueError"}"#)
+            .unwrap();
+    assert!(refusal_matches(
+        object(&other),
+        &Refusal {
+            id: "value",
+            exit: 1,
+            python_exception: Some("ValueError")
+        }
+    ));
+}
+
+#[test]
+fn recorded_sources_use_the_declared_module_and_model_names() {
+    for (module, model) in [
+        ("quint/join_check.py", "quint/joins.qnt"),
+        ("quint/detect_route_check.py", "quint/detect.qnt"),
+    ] {
+        let fixture = json::parse_unique(&format!(
+            r#"{{"recorded":{{
+            "commit":"{FROZEN}","python":"3.9.25","blobs":{{
+              "quint/check.py":"{RUNNER}","{module}":"fixture","{model}":"model"
+            }}
+        }}}}"#
+        ))
+        .unwrap();
+        let sources = Sources {
+            module_path: module,
+            module_blob: "fixture",
+            model_path: model,
+            model_blob: "model",
+        };
+        assert!(authority(object(&fixture), sources));
+        assert!(!authority(
+            object(&fixture),
+            Sources {
+                model_path: "quint/join.qnt",
+                ..sources
+            }
+        ));
+        assert!(!authority(
+            object(&fixture),
+            Sources {
+                module_path: "quint/detect_check.py",
+                ..sources
+            }
+        ));
+    }
+}
+
+#[test]
+fn provenance_refusal_reaches_the_frozen_commit_check() {
+    let sources = Sources {
+        module_path: "quint/stand-in_check.py",
+        module_blob: "fixture",
+        model_path: "quint/stand-in.qnt",
+        model_blob: "model",
+    };
+    let valid = format!(
+        r#"{{"family":"stand-in","recorded":{{
+        "commit":"{FROZEN}","python":"3.9.25","blobs":{{
+            "quint/check.py":"{RUNNER}","quint/stand-in_check.py":"fixture","quint/stand-in.qnt":"model"
+        }}
+    }},"names":["stand-in-probe"],"rows":[{{"id":"run-stand-in-probe"}},{{"id":"typecheck-error"}},
+        {{"id":"child-nonzero"}},{{"id":"unordered-violation"}},{{"id":"short-search"}}]}}"#
+    );
+    let parsed = json::parse_unique(&valid).unwrap();
+    assert!(authority(object(&parsed), sources));
+    assert!(required_rows(object(&parsed), REFUSALS));
+    let wrong = valid.replacen(FROZEN, "another commit", 1);
+    let panic = std::panic::catch_unwind(|| check("stand-in", 1, "fixture", "model", &wrong))
+        .expect_err("a different frozen revision is refused");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the corpus names the frozen sources")
+    );
+}
+
+#[test]
+fn a_worker_path_is_refused_where_it_starts_a_path() {
+    let sources = Sources {
+        module_path: "quint/stand-in_check.py",
+        module_blob: "fixture",
+        model_path: "quint/stand-in.qnt",
+        model_blob: "model",
+    };
+    // Each document names another commit, so one that passes the path guard stops at the
+    // provenance check.
+    let refusal = |member: &str| {
+        let document = format!(
+            r#"{{"family":"stand-in",{member},"recorded":{{
+                "commit":"another commit","python":"3.9.25","blobs":{{}}
+            }}}}"#
+        );
+        let panic = std::panic::catch_unwind(|| {
+            check_with("stand-in", 1, sources, REFUSALS, &document);
+        })
+        .expect_err("a document with another commit is refused");
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .expect("the refusal is text")
+    };
+    let log = |text: &str| format!(r#""logs":{{"stand-in-probe":[0,"{text}"]}}"#);
+    for member in [
+        log("/home/u/x"),
+        log("Output directory: /data/u/x"),
+        log(r"first line\n/home/u/x"),
+        log("jar:file:/data/u/x"),
+        r#""files":{"/home/u/x":""}"#.to_owned(),
+    ] {
+        assert_eq!(
+            refusal(&member),
+            "stand-in: the recording contains a worker path",
+            "{member}"
+        );
+    }
+    for member in [
+        log("jar:file:/opt/quint/home/x"),
+        log("arg={dir}/home/x"),
+        log("{dir}/out/data/x"),
+        r#""files":{"out/home/":""}"#.to_owned(),
+    ] {
+        assert_eq!(
+            refusal(&member),
+            "the corpus names the frozen sources",
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn a_logged_tlc_port_must_equal_the_result_port_before_masking() {
+    let fixture = json::parse_unique(r#"{
+        "code":0,"stdout":"","stderr":"",
+        "results":{"results":[{"case":"probe","command":["verify","--server-endpoint","127.0.0.1:{port}"],"port":"{port}"}]},
+        "files":{"probe/quint.log":"arg=--server-endpoint\narg=127.0.0.1:{port}\n"}
+    }"#).unwrap();
+    let log_path = "out/probe/quint.log";
+    let mut found = Outcome {
+        code: Some(0),
+        out: String::new(),
+        err: String::new(),
+        made: true,
+        files: BTreeMap::from([
+            ("out/results.json".into(), r#"{"results":[{"case":"probe","command":["verify","--server-endpoint","127.0.0.1:4321"],"port":4321}]}"#.into()),
+            (log_path.into(), "arg=--server-endpoint\narg=127.0.0.1:4321\n".into()),
+        ]),
+    };
+    assert_eq!(comparison(object(&fixture), &found, false), Ok(()));
+    found.files.insert(
+        log_path.into(),
+        "arg=--server-endpoint\narg=127.0.0.1:4322\n".into(),
+    );
+    assert_eq!(
+        comparison(object(&fixture), &found, false),
+        Err("logged TLC endpoint differs from result port")
+    );
+}
+
+#[test]
+fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
+    let fixture = json::parse_unique(
+        r#"{
+        "code":0,"stdout":"","stderr":"",
+        "results":{"results":[{"command":["test","-p","keyops"],"port":null}]},
+        "files":{"probe/quint.log":"arg=test\narg=-p\narg=keyops\nreport\n"}
+    }"#,
+    )
+    .unwrap();
+    let row = object(&fixture);
+    let result_path = "out/results.json";
+    let log_path = "out/probe/quint.log";
+    let locked = "arg=test\narg=--locked\narg=-p\narg=keyops\nreport\n";
+    let mut found = Outcome {
+        code: Some(0),
+        out: String::new(),
+        err: String::new(),
+        made: true,
+        files: BTreeMap::from([
+            (
+                result_path.into(),
+                json::text_sorted(member(row, "results")),
+            ),
+            (log_path.into(), locked.into()),
+        ]),
+    };
+    assert_eq!(comparison(row, &found, true), Ok(()));
+    assert_eq!(
+        comparison(row, &found, false),
+        Err("output entries or bytes")
+    );
+    for without_lock in [
+        "arg=test\narg=-p\narg=keyops\nreport\n",
+        "arg=test\narg=-p\narg=keyops\narg=--locked\nreport\n",
+    ] {
+        found.files.insert(log_path.into(), without_lock.into());
+        assert_eq!(
+            comparison(row, &found, true),
+            Err("Cargo --locked immediately after test")
+        );
+    }
+    for changed in [
+        "arg=test\narg=--locked\narg=--locked\narg=-p\narg=keyops\nreport\n",
+        "arg=test\narg=--locked\narg=-p\narg=keyops\na different report\n",
+    ] {
+        found.files.insert(log_path.into(), changed.into());
+        assert_eq!(
+            comparison(row, &found, true),
+            Err("output entries or bytes")
+        );
+    }
+    found.files.insert(log_path.into(), locked.into());
+    found.files.insert(
+        result_path.into(),
+        r#"{"results":[{"command":["test","--locked","-p","keyops"],"port":null}]}"#.into(),
+    );
+    assert_eq!(comparison(row, &found, true), Err("results.json"));
+}
+
+#[test]
+fn cargo_replay_requires_its_relay_and_other_cases_get_a_tripwire() {
+    let recorded = r#"{"rows":[{"id":"run-probe","results":{"results":[{"command":["test"]}]}}]}"#;
+    let record = json::parse_unique(recorded).unwrap();
+    let mut fixture = object(&record).clone();
+    assert_eq!(
+        cargo_for(&fixture, "probe"),
+        Err("Cargo replay has no recorded relay")
+    );
+    fixture.insert("cargo", Value::Null);
+    assert_eq!(
+        cargo_for(&fixture, "probe"),
+        Err("Cargo replay has no recorded relay")
+    );
+    fixture.insert("cargo", Value::String("relay".into()));
+    assert_eq!(cargo_for(&fixture, "probe"), Ok(Some("relay")));
+    let scratch = scratch("#!/bin/sh\nexit 2\n");
+    cargo_tripwire(&scratch.0);
+    let mut command = Command::new("cargo");
+    command.env_clear().env("PATH", scratch.0.join("bin"));
+    let output = bounded(command, WITHIN);
+    assert_eq!(output.status.code(), Some(99));
+    assert_eq!(output.stderr, b"unexpected Cargo start\n");
+}
+
+#[test]
+fn the_cargo_stand_in_reads_the_selected_report_from_another_working_directory() {
+    let dir = scratch("#!/bin/sh\nexit 2\n");
+    let root = &dir.0;
+    fs::create_dir(root.join("logs")).unwrap();
+    fs::create_dir(root.join("cwd")).unwrap();
+    exclusive(
+        &root.join("logs/keyops-replay.log"),
+        b"selected Cargo report\n",
+    );
+    exclusive(&root.join("logs/keyops-replay.exit"), b"3\n");
+    let script = "#!/bin/sh\nset -eu\nprintf 'arg=%s\\n' \"$@\"\nat=$QUINT_REPLAY_ROOT/logs/$QUINT_REPLAY_CASE\ncat \"$at.log\" >&2\nIFS= read -r result < \"$at.exit\"\nexit \"$result\"\n";
+    let mut cmd = Command::new("cargo");
+    let mut path = root.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    cmd.args(["test", "--lib"])
+        .env_clear()
+        .env("PATH", path)
+        .current_dir(root.join("cwd"))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    install_cargo(root, "keyops-replay", script, &mut cmd);
+    waitable().unwrap();
+    let found = ended(cmd.spawn().unwrap(), root);
+    assert_eq!(found.code, Some(3));
+    assert_eq!(found.out, "arg=test\narg=--lib\n");
+    assert_eq!(found.err, "selected Cargo report\n");
+}

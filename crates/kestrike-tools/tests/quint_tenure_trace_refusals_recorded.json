@@ -1,0 +1,19 @@
+{
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/tenure_check.py": "58142041de519358e8daf0b15e22077888bfc561",
+      "quint/tenure.qnt": "29c7c198df39204cba72e216f2932c93fa49ab6b"
+    }
+  },
+  "trace_tree": "facfe18e2d911c6a3fe99f9e15edbebb368ca074",
+  "trace": "fresh_activates.itf.json",
+  "rows": [
+    {"id": "missing", "code": 1, "stdout": "Evidence: {dir}/out\n", "stderr": "quint-check: tenure_replay_fixtures: fixture names differ from the declaration\n", "python_exception": "ValueError", "results": {"revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1", "dirty": [], "quint": "0.33.0", "runtime": "stub\n", "results": [], "complete": false, "failure": {"case": "tenure-replay", "reason": "tenure_replay_fixtures: fixture names differ from the declaration"}, "ci": {"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}, "host": {"QUINT_HOST_RUN": null}}, "files": {"tenure-replay/": ""}, "cargo_started": false},
+    {"id": "drifted", "code": 1, "stdout": "Evidence: {dir}/out\n", "stderr": "quint-check: fresh_activates: fixture model, recipe or bounds drifted\n", "python_exception": "ValueError", "results": {"revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1", "dirty": [], "quint": "0.33.0", "runtime": "stub\n", "results": [], "complete": false, "failure": {"case": "tenure-replay", "reason": "fresh_activates: fixture model, recipe or bounds drifted"}, "ci": {"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}, "host": {"QUINT_HOST_RUN": null}}, "files": {"tenure-replay/": ""}, "cargo_started": false},
+    {"id": "malformed", "code": 1, "stdout": "Evidence: {dir}/out\n", "stderr": "quint-check: fresh_activates: fixture is malformed: '#meta'\n", "python_exception": "ValueError", "results": {"revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1", "dirty": [], "quint": "0.33.0", "runtime": "stub\n", "results": [], "complete": false, "failure": {"case": "tenure-replay", "reason": "fresh_activates: fixture is malformed: '#meta'"}, "ci": {"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}, "host": {"QUINT_HOST_RUN": null}}, "files": {"tenure-replay/": ""}, "cargo_started": false},
+    {"id": "short", "code": 1, "stdout": "Evidence: {dir}/out\n", "stderr": "quint-check: fresh_activates: fixture stopped before its final action\n", "python_exception": "ValueError", "results": {"revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1", "dirty": [], "quint": "0.33.0", "runtime": "stub\n", "results": [], "complete": false, "failure": {"case": "tenure-replay", "reason": "fresh_activates: fixture stopped before its final action"}, "ci": {"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}, "host": {"QUINT_HOST_RUN": null}}, "files": {"tenure-replay/": ""}, "cargo_started": false}
+  ]
+}

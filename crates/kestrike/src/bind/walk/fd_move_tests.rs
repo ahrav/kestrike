@@ -13,6 +13,12 @@ use std::sync::Mutex;
 use super::{Facts, Node, Os, Queue, SHARE, Status, TASK_LINKS, Walker, answer};
 
 const PID: u32 = 1 << 23;
+/// The process's second thread.
+const TID: u32 = PID + 1;
+/// The clock tick the walk began in.
+const BEGUN: u64 = 1_000;
+/// The clock tick the second thread started in, before the walk.
+const THREAD_STARTED: u64 = 900;
 const HELD: Node = Node::Device {
     block: true,
     major: 259,
@@ -55,10 +61,19 @@ enum Move {
     },
 }
 
-/// One single-threaded process whose table holds [`OTHER`] at each of
-/// `others` and [`HELD`] at one more descriptor, which the process moves as
-/// `moves` says. The table holds [`HELD`] at every instant. A move to one of
+/// One process whose leader's table holds [`OTHER`] at each of `others` and
+/// [`HELD`] at one more descriptor, which the process moves as `moves`
+/// says. The table holds [`HELD`] at every instant. A move to one of
 /// `others` replaces that descriptor, as `dup2` onto an open number does.
+///
+/// The process has a second thread, [`TID`], which started before the walk
+/// on a table of its own that holds nothing, and stays through the walk.
+/// While that thread remains, the recheck does not read the table under
+/// the process's ID again, so the walk reads the leader's table once, and
+/// a descriptor moved during that reading is reported only when the walk
+/// lists the table again within it. A process without such a thread has
+/// that table read a second time, which would report the moved descriptor
+/// whether or not the first reading listed the table again.
 struct Moving {
     moves: Move,
     others: Vec<u32>,
@@ -83,7 +98,7 @@ impl Moving {
         let facts = Facts {
             reports_count: true,
             kcmp: false,
-            begun: None,
+            begun: Some(BEGUN),
             walkers: 1,
         };
         let queue = Queue::<String>::default();
@@ -105,14 +120,16 @@ impl Os for Moving {
 
     fn status(&self, path: &CStr) -> io::Result<Status> {
         let path = path.to_str().unwrap();
-        let size = if path.ends_with("/fd") {
+        // The second thread's own table is empty, so the walk skips it
+        // unopened.
+        let size = if path.ends_with("/fd") && path != format!("{PID}/task/{TID}/fd") {
             self.others.len() + 1
         } else {
             0
         };
         Ok(Status {
             size: size as libc::off_t,
-            links: TASK_LINKS + 1,
+            links: TASK_LINKS + 2,
         })
     }
 
@@ -126,8 +143,10 @@ impl Os for Moving {
         _: &mut [u8],
         mut visit: impl FnMut(&CStr),
     ) -> io::Result<()> {
-        let mut names: Vec<u32> = if table.is_empty() || table.ends_with("/task") {
+        let mut names: Vec<u32> = if table.is_empty() {
             vec![PID]
+        } else if table.ends_with("/task") {
+            vec![PID, TID]
         } else {
             let mut listings = self.listings.lock().unwrap();
             *listings += 1;
@@ -178,8 +197,8 @@ impl Os for Moving {
         true
     }
 
-    fn started(&self, _: u32, _: u32) -> Option<u64> {
-        None
+    fn started(&self, _: u32, tid: u32) -> Option<u64> {
+        (tid == TID).then_some(THREAD_STARTED)
     }
 
     fn last_task(&self) -> Option<u32> {

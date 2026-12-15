@@ -27,6 +27,7 @@ use crate::failover::standbys::Need;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::LoadCause;
 
 use super::Input;
 
@@ -196,6 +197,15 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     }
 }
 
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
+/// `LoadCause::Saved`.
+pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
+    Twin {
+        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
+    }
+}
+
 pub(crate) fn enumeration_foreign() -> Twin<Enumeration> {
     Twin {
         fault: Enumeration::Foreign,
@@ -346,6 +356,11 @@ pub(crate) fn producer_missing() -> Twin<Members> {
 
 /// One shard past the standby target with no standby, and none.
 pub(crate) fn no_standby_past_target() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// One shard whose enrollment has stood past the zone loop's attach stuck bound, and none.
+pub(crate) fn enrolling_past_stuck_bound() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -668,7 +683,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 63] = [
+    let rows: [(&'static str, Build); 65] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -710,6 +725,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused", |row, f| {
             entries(span(row), |_, e| e.load_refusal = load_refused().pick(f))
+        }),
+        ("load_refused_clock", |row, f| {
+            entries(span(row), |_, e| {
+                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
+            })
         }),
         ("enumeration_foreign", |row, f| {
             entries(span(row), |_, e| {
@@ -1031,6 +1051,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 }
             })
         }),
+        ("enrolling_past_stuck_bound", |row, f| {
+            // Both histories hold one shard that reads enrolling; the clean twin's stands inside the bound.
+            let past = enrolling_past_stuck_bound().pick(f);
+            zones(span(row), |_, z| {
+                z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
+                z.enrolling_past = past;
+            })
+        }),
     ];
     rows.into_iter().collect()
 }
@@ -1067,6 +1095,7 @@ fn writer(host: Host, boot: u8) -> Writer {
     Writer {
         key: ReportKey::derive(&KEY),
         envelope: Envelope::new(WriterId { host, boot }, PERIOD),
+        carried: Vec::new(),
     }
 }
 

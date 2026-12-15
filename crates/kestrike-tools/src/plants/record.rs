@@ -10,7 +10,7 @@ use std::path::Path;
 use super::files::strerror;
 use super::git::{self, Done};
 use super::stop::Stop;
-use super::store::{SCORE, STORE};
+use super::store::STORE;
 use super::values::{argument, cause, count, keys, printable, profile_name, strings, text};
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
@@ -30,14 +30,20 @@ pub const FIELDS: [&str; 8] = [
     "expected",
     "miss_cause",
 ];
+/// The one field a record may hold beside [`FIELDS`]: the test target of `kestrike` that builds the
+/// proof, where that is another target than the library's.
+pub const TARGET: &str = "target";
+/// The helper's name for the library's test target, which a record without [`TARGET`] names.
+pub const LIBRARY: &str = "lib";
 /// The longest plant id whose proof logs, `plant-<id>.out` and `plant-<id>.err`, fit a file name of 255
 /// bytes, counted in code points.
 const ID_BOUND: usize = 255 - "plant-".len() - ".out".len();
 /// The `git apply --summary` lines that do more than change a file's contents.
 const ODD: [&str; 4] = ["rename ", "copy ", "mode change ", "delete mode "];
 
-/// A plant whose record holds the eight [`FIELDS`] with the values their rules take, in the record's
-/// order, and whose patch bytes equal the head commit's.
+/// A plant whose record holds the eight [`FIELDS`], and [`TARGET`] where its proof builds in another
+/// test target than the library's, with the values their rules take, in the record's order, and whose
+/// patch bytes equal the head commit's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plant {
     record: Object,
@@ -48,6 +54,12 @@ fn field<'a>(record: &'a Object, name: &str) -> &'a Value {
     record
         .get(name)
         .unwrap_or_else(|| panic!("a checked record holds {name}"))
+}
+
+fn fields(record: &Object) -> bool {
+    let held = record.get(TARGET).map(|_| TARGET);
+    let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
+    keys(record, &wanted)
 }
 
 fn string<'a>(record: &'a Object, name: &str) -> &'a Text {
@@ -83,7 +95,7 @@ impl Plant {
         }
     }
 
-    /// The fix: `pull_request`, a positive integer, and `commit`, text, in the record's order.
+    /// The fix: `commit`, text.
     pub fn fix(&self) -> &Object {
         match field(&self.record, "fix") {
             Value::Object(fix) => fix,
@@ -102,6 +114,17 @@ impl Plant {
     /// The proof's test id: UTF-8 text without NUL.
     pub fn proof(&self) -> &Text {
         string(&self.record, "proof")
+    }
+
+    /// The rerun the plant asks for: its proof's test target, [`LIBRARY`] where the record holds none,
+    /// and its proof.
+    pub fn rerun(&self) -> (Text, Text) {
+        let target = match self.record.get(TARGET) {
+            Some(Value::String(target)) => target.clone(),
+            Some(_) => panic!("a checked record's target is text"),
+            None => Text::from(LIBRARY),
+        };
+        (target, self.proof().clone())
     }
 
     pub fn expected(&self) -> Vec<&Text> {
@@ -188,15 +211,29 @@ fn files_and_record(
     Ok((data, patch_bytes, value))
 }
 
-/// The ten field rules in the order they are judged, each with the sentence its refusal states.
+/// `rules` returns the nine field checks in evaluation order and pairs each result with the sentence
+/// its refusal states.
+/// `target_name` holds for the name of a test target a record may hold: ASCII letters, digits, `_` and
+/// `-` behind a first letter or digit, so the helper reads the name as no option, and another name than
+/// [`LIBRARY`], which a record names by holding no target, so each target has one spelling.
+fn target_name(value: &Value) -> bool {
+    let Value::String(name) = value else {
+        return false;
+    };
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name != LIBRARY
+        && name.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
     let [fix, files, expected, miss] =
         ["fix", "files", "expected", "miss_cause"].map(|key| field(record, key));
     [
-        (
-            *name != SCORE,
-            format!("id is another name than {SCORE}, the path of the run's score"),
-        ),
         (
             name.len() <= ID_BOUND,
             format!(
@@ -214,10 +251,9 @@ fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
         ),
         (count(field(record, "row")), "row is a positive integer".to_owned()),
         (
-            matches!(fix, Value::Object(fix) if keys(fix, &["commit", "pull_request"])
-                && fix.get("pull_request").is_some_and(count)
+            matches!(fix, Value::Object(fix) if keys(fix, &["commit"])
                 && fix.get("commit").is_some_and(text)),
-            "fix holds a positive pull_request and a commit".to_owned(),
+            "fix holds a commit".to_owned(),
         ),
         (
             strings(files) && matches!(files, Value::Array(items) if !items.is_empty()),
@@ -230,6 +266,12 @@ fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
         (
             argument(field(record, "proof")),
             "proof holds no NUL and is UTF-8 text a process takes as an argument".to_owned(),
+        ),
+        (
+            record.get(TARGET).is_none_or(target_name),
+            "target names a test target in letters, digits, `_` and `-` behind a first letter or digit, \
+             and a proof of the library's target holds none"
+                .to_owned(),
         ),
         (
             strings(expected)
@@ -366,11 +408,15 @@ pub(super) fn load_plant(
     let (record_path, patch_path) = (directory.join("plant.json"), directory.join("plant.patch"));
     let (data, patch, value) = files_and_record(&name, &record_path, &patch_path)?;
     let record = match value {
-        Value::Object(record) if keys(&record, &FIELDS) => record,
+        Value::Object(record) if fields(&record) => record,
         _ => {
             return Err(rejected(
                 &name,
-                format!("plant.json holds exactly the fields {}", FIELDS.join(", ")),
+                format!(
+                    "plant.json holds exactly the fields {}, and {TARGET} where its proof builds in \
+                     another test target than the library's",
+                    FIELDS.join(", ")
+                ),
             ));
         }
     };
@@ -386,4 +432,43 @@ pub(super) fn load_plant(
         committed(env, top, head, &format!("{STORE}/{id}/{file}"), held)?;
     }
     Ok(Plant { record, patch })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{field, fields, files_and_record, rules};
+    use crate::json::{self, Value};
+    use crate::text::Text;
+
+    const ID: &str = "i6-later-tenure-epoch";
+
+    fn miss_cause(document: &str) -> Value {
+        let Ok(Value::Object(record)) = json::parse_unique(document) else {
+            panic!("a plant record is one JSON object with no repeated member");
+        };
+        assert!(fields(&record), "the record holds exactly its fields");
+        for (holds, rule) in rules(&Text::from(ID), &record) {
+            assert!(holds, "{rule}");
+        }
+        field(&record, "miss_cause").clone()
+    }
+
+    #[test]
+    fn the_stored_record_of_the_later_tenure_plant_holds_a_null_miss_cause() {
+        let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants");
+        let plant = store.join(ID);
+        let (record, patch) = (plant.join("plant.json"), plant.join("plant.patch"));
+        let Ok((stored, _, _)) = files_and_record(&Text::from(ID), &record, &patch) else {
+            panic!("the store's loader reads the stored record");
+        };
+        let stored = String::from_utf8(stored).expect("the loader read UTF-8");
+        assert_eq!(miss_cause(&stored), Value::Null);
+        let member = r#""miss_cause": null"#;
+        assert_eq!(stored.matches(member).count(), 1);
+        let property = r#""miss_cause": {"cause": "property", "evidence": "a sentence"}"#;
+        let changed = miss_cause(&stored.replace(member, property));
+        assert!(matches!(changed, Value::Object(_)), "{changed:?}");
+    }
 }

@@ -9,7 +9,7 @@ use crate::failover::records::{
     RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
-use crate::failover::takeover::tests::lineage;
+use crate::failover::takeover::tests::{b_host, b_pair, lineage};
 use crate::storage::gate_fixture::{ZeroClock, encode_report, limits};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store_tests::{client, record as shard_of, shard};
@@ -31,6 +31,8 @@ pub(crate) enum Plant {
     NoBeside,
     /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
     UnboundStep2,
+    /// The restart starts its device before step 1's record reads, and not again after them.
+    StartBeforeRecords,
 }
 
 thread_local! {
@@ -101,8 +103,8 @@ pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
 
 /// `seed` adds `shard`, its coverage pages, and `volume` to `store`, preserving existing records.
 pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
+    crate::storage::store_tests::seed_shard(store, shard);
     let mut seed = client(store);
-    seed.create_shard(shard).unwrap();
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 
@@ -165,7 +167,8 @@ pub(crate) enum Fault {
 pub(crate) struct Card {
     pub(crate) log: Vec<&'static str>,
     pub(crate) entries: Vec<Registrant>,
-    rtype: u8,
+    /// The reservation type byte of each Report: 2 for Exclusive Access, 0 for no reservation.
+    pub(crate) rtype: u8,
     exhid: Option<Exhid>,
     pub(crate) fault: Option<Fault>,
     /// The number of device commands that complete; every later command ends with no completion.
@@ -186,7 +189,13 @@ pub(crate) struct Card {
     pub(crate) after_register: Option<CardStep>,
     /// Runs once over the registrations after the lineage preempt completes.
     pub(crate) after_lineage: Option<CardStep>,
+    /// Runs over the bytes of each Report after its entries are encoded, so a row can carry a host ID or a key that
+    /// the identity codec refuses and no `Registrant` holds.
+    pub(crate) raw: Option<RawEdit>,
 }
+
+/// An edit of a Report's bytes.
+pub(crate) type RawEdit = fn(&mut [u8]);
 
 /// A step another actor takes inside a device command of the restart, over the card's registrations.
 pub(crate) type CardStep = Box<dyn FnOnce(&mut Vec<Registrant>)>;
@@ -208,6 +217,7 @@ impl Card {
             preempted: Vec::new(),
             after_register: None,
             after_lineage: None,
+            raw: None,
         }
     }
 
@@ -273,6 +283,9 @@ impl Device for Card {
             self.entries = shared.borrow().clone();
         }
         let mut bytes = encode_report(self.rtype, &self.entries);
+        if let Some(raw) = self.raw {
+            raw(&mut bytes);
+        }
         if matches!(self.fault, Some(Fault::ReportTruncated(nth)) if nth == reports) {
             bytes.pop();
         }
@@ -378,7 +391,8 @@ pub(crate) fn sample() -> Stored {
     Stored(Ok(local_record()))
 }
 
-fn bound(binding: Binding) -> LocalRecord {
+/// A local record that holds the sample record's pair under `binding`.
+pub(crate) fn bound(binding: Binding) -> LocalRecord {
     let pair = local_record().pair();
     LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap()
 }
@@ -606,10 +620,13 @@ fn local_rows() -> Vec<Case> {
             )
         },
         Case {
-            local: Ok(crate::failover::assignment_tests::other_record()),
+            local: Ok(bound(Binding {
+                volume: "vol-0fffffffffffffff0".into(),
+                ..local_record().binding().clone()
+            })),
             flip: Flip::None,
             ..case(
-                "local record bound to another volume",
+                "local record of this instance bound to another volume",
                 0,
                 Check::Local(Local::Binding),
             )
@@ -723,27 +740,33 @@ fn device_rows() -> Vec<Case> {
 
 type Edit = fn(&mut Vec<Registrant>);
 
-/// Each edit of a Report's registrants and the refusal it yields, `None` for `Check::Unheld`: a Report with nobody
-/// holding beside the own pair and recorded pairs only shows a registration that ended without a preempt, no volume
-/// loss, so it holds with no flip and the recovery hint (NO-HOLDER-HOLD), and every other edit keeps its refusal and
-/// its flip, nobody holding beside an unrecorded registrant included.
-const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
+/// Builds the volume record a row of `REGISTRANT_EDITS` runs over.
+type RowRecord = fn() -> VolumeRecord;
+
+/// Each edit of a Report's registrants, the volume record its row runs over and the refusal it yields, `None` for
+/// `Check::Unheld`: a Report with nobody holding beside the own pair and recorded pairs only shows a registration
+/// that ended without a preempt, no volume loss, so it holds with no flip and the recovery hint (NO-HOLDER-HOLD), and
+/// every other edit keeps its refusal and its flip, nobody holding beside an unrecorded registrant included.
+const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, RowRecord, Edit); 7] = [
     (
         "Report #1 without registration",
         "Report #2 without the own entry",
         None,
+        volume_record,
         |entries| entries.clear(),
     ),
     (
         "Report #1 own pair registered without holding",
         "Report #2 own entry without holding",
         None,
+        volume_record,
         |entries| entries[0].holder = false,
     ),
     (
         "Report #1 foreign holder",
         "Report #2 foreign holder",
         Some(NotSole::ForeignHolder),
+        volume_record,
         |entries| {
             entries[0].holder = false;
             entries.push(holder(foreign(), 2));
@@ -753,6 +776,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 foreign registrant",
         "Report #2 foreign registrant",
         Some(NotSole::ForeignRegistrant),
+        volume_record,
         |entries| {
             entries.push(Registrant {
                 holder: false,
@@ -764,6 +788,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 nobody holding beside an unrecorded registrant",
         "Report #2 nobody holding beside an unrecorded registrant",
         Some(NotSole::ForeignRegistrant),
+        volume_record,
         |entries| {
             entries[0].holder = false;
             entries.push(Registrant {
@@ -776,6 +801,7 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
         "Report #1 duplicate own record",
         "Report #2 duplicate own record",
         Some(NotSole::DuplicateOwnRecord),
+        volume_record,
         |entries| {
             entries.push(Registrant {
                 holder: false,
@@ -789,6 +815,23 @@ const REGISTRANT_EDITS: [(&str, &str, Option<NotSole>, Edit); 6] = [
             });
         },
     ),
+    // The record lists one of the two pairs and classes the other `Registration::Ended`, so its membership test
+    // admits both rows: the parse alone refuses the table, for one key under two host IDs.
+    (
+        "Report #1 two host IDs under an ended key",
+        "Report #2 two host IDs under an ended key",
+        Some(NotSole::ForeignRegistrant),
+        || with_ended_twin().0,
+        |entries| {
+            let (_, [late, twin]) = with_ended_twin();
+            for (pair, cntlid) in [(late, 2), (twin, 3)] {
+                entries.push(Registrant {
+                    holder: false,
+                    ..holder(pair, cntlid)
+                });
+            }
+        },
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -796,6 +839,27 @@ enum ReportStep {
     First,
     Second,
 }
+
+/// Each edit of a Report's bytes that leaves its second row outside the identity codec. The row follows the 64-byte
+/// header and the first row, so it starts at byte 128: its key is the little-endian `u64` at bytes 8 to 16 of the
+/// row, the incarnation in the low four bytes and the epoch in the high four, and its host ID is bytes 16 to 32.
+const OUTSIDE_THE_CODEC: [(&str, RawEdit); 5] = [
+    ("Report #1 all-zero host ID under an ended key", |bytes| {
+        bytes[144..160].fill(0)
+    }),
+    ("Report #1 key with epoch 0", |bytes| {
+        bytes[140..144].fill(0)
+    }),
+    ("Report #1 key with epoch 0xFFFF_FFFF", |bytes| {
+        bytes[140..144].fill(0xFF)
+    }),
+    ("Report #1 key with incarnation 0", |bytes| {
+        bytes[136..140].fill(0)
+    }),
+    ("Report #1 key with incarnation 0xFFFF_FFFF", |bytes| {
+        bytes[136..140].fill(0xFF)
+    }),
+];
 
 /// The row of `refusal` at the Report of `step`, with the step's command count, refusal and flip target: an observed
 /// refusal requests the flip, and an unreadable Report (DEVICE-FAILURE-HOLD) and a `None` refusal (`Check::Unheld`)
@@ -862,8 +926,37 @@ fn first_report_rows() -> Vec<Case> {
     });
     (raced.hook, raced.moved) = (Hook::Race, true);
     let mut rows = vec![rtype, stranger, twice, raced];
-    for (name, _, refusal, edit) in REGISTRANT_EDITS {
+    // A type NVMe defines other than Exclusive Access shows the reservation held under that type. The parse refuses
+    // it before it reads a row, so the own pair holding alone keeps the refusal and its flip.
+    for (name, rtype) in [
+        ("Report #1 rtype 1", 1),
+        ("Report #1 rtype 3", 3),
+        ("Report #1 rtype 4", 4),
+        ("Report #1 rtype 5", 5),
+        ("Report #1 rtype 6", 6),
+    ] {
+        let mut row = report_row(name, Some(NotSole::ReservationType), ReportStep::First);
+        row.card.rtype = rtype;
+        rows.push(row);
+    }
+    // A row outside the identity codec registers a foreign pair: the parse refuses the Report before any row is
+    // judged, so the refusal keeps its flip with the own pair holding. Each row starts as the late Register under an
+    // ended entry's key that `both_restart_reports_admit_a_registrant_under_an_ended_key` passes, alone under that
+    // key. With its host ID all zeros the row still stands under the ended key, so the parse alone refuses it.
+    for (name, raw) in OUTSIDE_THE_CODEC {
+        let mut row = report_row(name, Some(NotSole::ForeignRegistrant), ReportStep::First);
+        let (ended, late) = with_ended_late();
+        row.volume = ended;
+        row.card.entries.push(Registrant {
+            holder: false,
+            ..holder(late, 2)
+        });
+        row.card.raw = Some(raw);
+        rows.push(row);
+    }
+    for (name, _, refusal, volume, edit) in REGISTRANT_EDITS {
         let mut row = report_row(name, refusal, ReportStep::First);
+        row.volume = volume();
         edit(&mut row.card.entries);
         rows.push(row);
     }
@@ -905,6 +998,10 @@ fn bump_rows() -> Vec<Case> {
             true,
         ),
         bump("CAS unavailable", Arm::Unavailable, false),
+        Case {
+            check: Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+            ..bump("CAS not sent", Arm::Unsent, false)
+        },
         Case {
             hook: Hook::FailLog,
             flip: Flip::None,
@@ -978,8 +1075,9 @@ fn second_report_rows() -> Vec<Case> {
         truncated,
         unregistered,
     ];
-    for (_, name, refusal, edit) in REGISTRANT_EDITS {
+    for (_, name, refusal, volume, edit) in REGISTRANT_EDITS {
         let mut row = report_row(name, refusal, ReportStep::Second);
+        row.volume = volume();
         row.card.fault = Some(Fault::PreemptLeaves(edit));
         rows.push(row);
     }
@@ -1085,8 +1183,8 @@ fn refuses_every_row(
 }
 
 /// Each row's check refuses with its flip and recovery hint and no later device command. A Report with nobody
-/// holding beside the own pair and recorded pairs, the rtype-0, unregistered and own-not-holding rows at Report #1 and
-/// #2, refuses `Unheld` with no flip and the Report's tenure as the hint (NO-HOLDER-HOLD): such a Report shows a
+/// holding beside the own pair and recorded pairs, the rtype-0, unregistered and own-not-holding rows at Report #1 and Report #2,
+/// refuses `Unheld` with no flip and the Report's tenure as the hint (NO-HOLDER-HOLD): such a Report shows a
 /// registration that ended without a preempt, which host loss leaves and which is no evidence of volume loss. Every
 /// driver, device-step, unreadable-Report and bump row holds the same way (DEVICE-FAILURE-HOLD): a missing
 /// completion, a status, unparseable bytes or a store fault shows no volume loss. Only the rows on observed evidence
@@ -1143,6 +1241,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::RecordedHolder,
         Check::Unheld,
         Check::Fresh,
+        Check::Reach(crate::failover::records::Reach::Instance),
         Check::SuffixOnly,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
         Check::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
@@ -1232,6 +1331,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::Records(_)
             | Check::Deposed
             | Check::Fresh
+            | Check::Reach(_)
             | Check::SuffixOnly
             | Check::Local(_) => Class::Neither,
         };
@@ -2000,7 +2100,8 @@ fn an_enrolled_standby_registration_survives_the_restart() {
 /// unrecorded second registrant under the same bound still refuses with `Excess` and the flip. Under limits equal to
 /// `N_reg` the parser reads the one row above the bound, so the recorded standby beside the own holder refuses
 /// `Unobserved` with no flip as well (FULL-ABOVE-HOLDS), and a count two above the bound refuses `Excess` with the
-/// flip before the entries are read.
+/// flip before the entries are read: over three recorded pairs that account for three rows, the wider limits read
+/// the rows and refuse `Unobserved` with no flip, and limits equal to `N_reg` refuse `Excess` with the flip.
 #[test]
 fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() {
     let narrow = Restart {
@@ -2095,9 +2196,116 @@ fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() 
             Check::NotHolding(NotSole::Excess),
             Some(Target::of(&shard_record(4)))
         ),
+        "a count two above the bound requests the flip; these rows read Excess to a parser that lists them as well"
+    );
+    assert_eq!(card.log, FULL[..4]);
+    // Three recorded pairs account for three rows, so the parse that lists the rows refuses `Unobserved`.
+    let three = || {
+        let store = self::store(
+            shard_record(4),
+            lineage(&[(standby_host(), standby_pair()), (b_host(), b_pair())]),
+        );
+        let mut card = Card::new();
+        card.entries.extend([
+            Registrant {
+                holder: false,
+                ..holder(standby_pair(), 2)
+            },
+            Registrant {
+                holder: false,
+                ..holder(b_pair(), 3)
+            },
+        ]);
+        (store, card)
+    };
+    let (store, mut card) = three();
+    let refused = narrow
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Unobserved, None, Some(Target::of(&shard_record(4)))),
+        "limits above N_reg list the three rows, and the three recorded pairs account for them"
+    );
+    let (store, mut card) = three();
+    let refused = parsed
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::NotHolding(NotSole::Excess),
+            Some(Target::of(&shard_record(4))),
+            None
+        ),
         "a parser at N_reg refuses a count two above the bound before reading the entries"
     );
     assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4, "no bump");
+}
+
+/// A recorded pair listed on two controllers beside the own holder, one row above the bound: three rows over two
+/// recorded pairs under `N_reg = 2`. Under reservation limits equal to `N_reg`, as attach requires, the restart
+/// judges Report #1 under `N_reg + 1` (FULL-ABOVE-HOLDS): the count stands within that bound, where each row is
+/// judged by its pair alone, so the restart refuses `Unobserved` with no flip, the step-1 target as the recovery
+/// hint, no bump and no command after Report #1. Under limits wider than `N_reg` the Report stands over the bound
+/// and its count exceeds the recorded pairs, a comparison that assumes one controller per pair, so the restart
+/// refuses `Excess` with the flip. Under `N_reg = 3` the same rows stand within the bound, and the restart reaches
+/// its fencing boundary over them.
+#[test]
+fn a_recorded_pair_on_two_controllers_one_above_the_bound_holds_under_limits_at_the_bound() {
+    use crate::failover::bounds::Bounds;
+    use crate::storage::ReservationLimits;
+    let at = Target::of(&shard_record(4));
+    let two_controllers = || {
+        let mut card = Card::new();
+        card.entries.extend([2, 3].map(|cntlid| Registrant {
+            holder: false,
+            ..holder(standby_pair(), cntlid)
+        }));
+        card
+    };
+    let over = |n_reg, limits| Restart {
+        bounds: Bounds::new(n_reg, 1, u64::MAX, 100, 100, 0).unwrap(),
+        limits,
+        ..restart()
+    };
+    let at_the_bound = |n_reg| ReservationLimits::new(n_reg, 2, 100, 100).unwrap();
+    let rows: [(&str, ReservationLimits, Check, Option<Target>); 2] = [
+        (
+            "limits equal to N_reg",
+            at_the_bound(2),
+            Check::Unobserved,
+            None,
+        ),
+        (
+            "limits wider than N_reg",
+            limits(),
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+    ];
+    for (case, limits, check, flip) in rows {
+        let store = store(shard_record(4), with_standby());
+        let mut card = two_controllers();
+        let refused = over(2, limits)
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let hint = flip.is_none().then_some(at);
+        assert_eq!(
+            (&refused.check, refused.flip, refused.recovery),
+            (&check, flip, hint),
+            "{case}"
+        );
+        assert_eq!(card.log, FULL[..4], "{case}: no command after Report #1");
+        assert_eq!(shard_now(&store), shard_record(4), "{case}: no bump");
+    }
+    let store = store(shard_record(4), with_standby());
+    let mut card = two_controllers();
+    let served = over(3, at_the_bound(3)).run(&mut client(&store), &sample(), &mut card);
+    assert!(served.is_ok(), "within the bound: {:?}", served.err());
+    assert_eq!(card.log, FULL, "the self preempt and Report #2");
+    assert_eq!(shard_now(&store), shard_record(5), "the bump");
 }
 
 /// A standby in `peers` that attached before enrolling its pair lets the restart reach FB with only `own()` recorded;
@@ -2478,10 +2686,10 @@ fn the_reread_volume_record_passes_step_one_again() {
         assert_eq!(
             (&refused.check, refused.flip),
             (&check, flip),
-            "#2 {check:?}"
+            "Report 2 {check:?}"
         );
-        assert_eq!(card.log, FULL, "#2 {check:?}");
-        assert_eq!(shard_now(&store).attempts, 5, "#2 {check:?}");
+        assert_eq!(card.log, FULL, "Report 2 {check:?}");
+        assert_eq!(shard_now(&store).attempts, 5, "Report 2 {check:?}");
     }
 }
 
@@ -3115,6 +3323,83 @@ fn with_ended_late() -> (VolumeRecord, Pair) {
     (ended, late)
 }
 
+/// The record of `with_ended_late` with that entry's pair still listed, and two pairs under the entry's key: the
+/// listed pair and a second host ID.
+fn with_ended_twin() -> (VolumeRecord, [Pair; 2]) {
+    let (mut kept, late) = with_ended_late();
+    kept.pairs.push(RecordedPair {
+        host: Host::new(host().get() + 7).unwrap(),
+        pair: late,
+        attach: 2,
+    });
+    let twin = Pair {
+        exhid: Exhid::new([0x78; 16]).unwrap(),
+        ..late
+    };
+    (kept, [late, twin])
+}
+
+/// The parse alone refuses the table of `Report #1 two host IDs under an ended key`: the record lists one of its two
+/// pairs and classes the other `Registration::Ended`, and with either row alone beside the own holding the restart
+/// passes both Reports and bumps the tenure once.
+#[test]
+fn each_host_id_under_an_ended_key_alone_passes_the_restart() {
+    use crate::failover::records::Registration;
+    let (record, [late, twin]) = with_ended_twin();
+    assert_eq!(record.registrant(&late), Registration::Recorded);
+    assert_eq!(record.registrant(&twin), Registration::Ended);
+    for pair in [late, twin] {
+        let store = store(shard_record(4), record.clone());
+        let mut card = Card::new();
+        card.entries.push(Registrant {
+            holder: false,
+            ..holder(pair, 2)
+        });
+        restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .expect("one host ID under the ended key");
+        assert_eq!(card.log, FULL, "{pair:?}");
+        assert_eq!(shard_now(&store).attempts, 5, "{pair:?}");
+    }
+}
+
+/// Each row of `OUTSIDE_THE_CODEC` refuses for the identity value it names and for nothing else: the Report of the
+/// own pair holding beside the late Register under an ended key parses, and the same bytes behind each edit refuse
+/// the parse with that edit's identity error, an all-zero host ID, or the key's epoch or incarnation at 0 or at
+/// the reserved `0xFFFF_FFFF`.
+#[test]
+fn each_row_outside_the_codec_refuses_the_parse_with_its_identity_error() {
+    use crate::failover::identity::{Field, IdentityError};
+    use crate::storage::ReportError;
+    let (_, late) = with_ended_late();
+    let table = [
+        holder(own(), 1),
+        Registrant {
+            holder: false,
+            ..holder(late, 2)
+        },
+    ];
+    let errors = [
+        IdentityError::ExhidZero,
+        IdentityError::Zero(Field::Epoch),
+        IdentityError::Reserved(Field::Epoch),
+        IdentityError::Zero(Field::Incarnation),
+        IdentityError::Reserved(Field::Incarnation),
+    ];
+    for ((name, raw), error) in OUTSIDE_THE_CODEC.into_iter().zip(errors) {
+        let mut bytes = encode_report(2, &table);
+        let mut entries = table;
+        let parsed = parse_extended_report(&bytes, limits(), 0, &mut entries);
+        assert_eq!(parsed.map(|report| report.regctl), Ok(2), "{name}");
+        raw(&mut bytes);
+        assert_eq!(
+            parse_extended_report(&bytes, limits(), 0, &mut entries).err(),
+            Some(ReportError::Identity(error)),
+            "{name}"
+        );
+    }
+}
+
 /// NO-HOLDER-HOLD and the lineage arm at the restart beside a late Register under an ended key: nobody holding
 /// refuses Report #1 `Unheld` with no flip and no further device command, and a recorded pair of another host's live
 /// attach holding takes the lineage arm, which admits the late registrant beside it, bumps the tenure, preempts that
@@ -3383,6 +3668,70 @@ fn an_over_bound_restart_report_counts_a_late_register_under_an_ended_key() {
         assert_eq!((refused.check, refused.flip), (check, flip), "{second:?}");
         assert_eq!(card.log, FULL[..4]);
         assert_eq!(shard_now(&store).attempts, 4, "no bump");
+    }
+}
+
+/// The restart reads the row above its reservation limits only under limits within `N_reg`; the table is the own
+/// registration beside the recorded standby on two controllers, three rows over two recorded pairs. Under limits
+/// above `N_reg` the count refuses `Excess` with the flip before the rows are read: read as the own Register beside
+/// a full table, the Report counts the two standby rows against the two recorded pairs and refuses `Unobserved`
+/// with no flip. Under limits below `N_reg` the rows are read, so the own pair holding beside the recorded rows
+/// refuses `Unobserved` with no flip, where the plain parse refuses the count `Excess` with the flip. Each
+/// refusal issues no bump and no later device command.
+#[test]
+fn the_row_above_the_limits_is_read_only_under_limits_within_the_bound() {
+    let limits = crate::storage::ReservationLimits::new(2, 2, 100, 100).unwrap();
+    let below = crate::failover::bounds::Bounds::new(1, 1, u64::MAX, 100, 100, 0).unwrap();
+    let at = Target::of(&shard_record(4));
+    for (case, bounds, own_holds, check, flip) in [
+        (
+            "limits above the bound",
+            below,
+            false,
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+        (
+            "limits below the bound",
+            restart().bounds,
+            true,
+            Check::Unobserved,
+            None,
+        ),
+    ] {
+        assert_ne!(limits.registrants(), bounds.registrant_max(), "{case}");
+        let narrow = Restart {
+            bounds,
+            limits,
+            ..restart()
+        };
+        let store = store(shard_record(4), with_standby());
+        let mut card = Card::new();
+        card.entries = vec![
+            Registrant {
+                holder: own_holds,
+                ..holder(own(), 1)
+            },
+            Registrant {
+                holder: !own_holds,
+                ..holder(standby_pair(), 2)
+            },
+            Registrant {
+                holder: false,
+                ..holder(standby_pair(), 3)
+            },
+        ];
+        let refused = narrow
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let hint = flip.is_none().then_some(at);
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (check, flip, hint),
+            "{case}"
+        );
+        assert_eq!(card.log, FULL[..4], "{case}");
+        assert_eq!(shard_now(&store).attempts, 4, "{case}: no bump");
     }
 }
 

@@ -20,16 +20,14 @@
 //!   mismatch, which the oracle rejects under that rule.
 
 use super::oracle_custody_tests::{META, Watch, allocation, generated, held, lengths};
-use super::owner_fixture::{CHUNK_LEN, arena, publish, storage};
+use super::owner_fixture::{arena, publish, storage};
 use super::publish_tests::{install_seam, key, one_fingerprint};
 use super::record::HeaderMismatch;
-use super::strength_tests::outcome;
+use super::strength_tests::{PAYLOAD, judged, outcome};
 use super::volume::ReadStatus;
 use super::volume_fixture::{Device, device_byte, drive};
 use crate::index::Key;
-use crate::oracle::{
-    ActionKind, Geometry, KeyId, Label, Obligation, Recorder, SearchBudget, Verdict, check_within,
-};
+use crate::oracle::{ActionKind, KeyId, Label, Obligation, Verdict};
 
 /// The owner's key in the oracle's rows: the key the object is published under.
 const K: KeyId = KeyId(0);
@@ -37,16 +35,6 @@ const K: KeyId = KeyId(0);
 const J: KeyId = KeyId(1);
 /// The label of the one object.
 const A: Label = Label(1);
-
-/// Payload of the object: three chunk lengths plus 100 bytes, spanning four chunks.
-const PAYLOAD: usize = 3 * CHUNK_LEN as usize + 100;
-
-/// The record geometry the oracle judges deliveries under: the chunk length and the header of a four-chunk
-/// record.
-const RECORD: Geometry = Geometry {
-    chunk: CHUNK_LEN as usize,
-    header: 108 + (PAYLOAD.div_ceil(CHUNK_LEN as usize) + 1) * 4,
-};
 
 /// What one read through a looked-up lease showed.
 #[derive(Debug)]
@@ -83,7 +71,8 @@ fn read_damaged_object(stranger: bool) -> Result<Seen, &'static str> {
     let at = w.published((&storage, &device), &owner, (K, A), &payload);
     let locator = storage.live_pool().expect("a live pool").records()[at.0 as usize].locator();
     let start = device_byte(&storage, locator) as u64;
-    // The header ends at byte `RECORD.header`, below 512; the first chunk's payload covers the next 8,192.
+    // The header ends at record byte 128 (`strength_tests::RECORD.header`), below 512; the first chunk's payload is
+    // record bytes 128..8,192, so the damaged bytes 512..1,024 lie inside it.
     device.control.damage(start + 512, 512);
 
     let (object, requested) = if stranger { (other, J) } else { (owner, K) };
@@ -131,11 +120,7 @@ fn read_damaged_object(stranger: bool) -> Result<Seen, &'static str> {
             row.candidate_key = Some(K);
         }
     }
-    let verdict = check_within(
-        &Recorder::rebuilt(rows),
-        RECORD,
-        &mut SearchBudget::per_key(),
-    );
+    let verdict = judged(&rows);
     Ok(Seen {
         acquired_owner_object,
         status: delivered.status,

@@ -135,12 +135,10 @@ const JUDGED: &[Obligation] = &[Obligation::Resources, Obligation::History];
 /// The sibling judges the time alone: an outcome other than a publication ends its run unsuccessful.
 const SUPPLIED_JUDGED: &[Obligation] = &[Obligation::Resources];
 
-/// The obligation each judging step's mark judges: the unsupplied upload's outcome was one a deadline can
-/// give, and the supplied upload was decided inside its wait.
-pub(super) const CHECKS: [(&str, Obligation); 2] = [
-    (ENDED, Obligation::History),
-    (PUBLISHED, Obligation::Resources),
-];
+/// The obligation the mark of the supplied upload's judging step judges: the upload was decided inside its
+/// wait. The unsupplied upload's mark is `judge_deferred`'s, and `CHECKS` of `histories.rs` holds both of its
+/// obligations.
+pub(super) const CHECKS: [(&str, Obligation); 1] = [(PUBLISHED, Obligation::Resources)];
 
 pub(super) const DEFERRED_DEADLINES: [History; 3] = [
     control(

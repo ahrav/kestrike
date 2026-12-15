@@ -101,12 +101,21 @@ fn reachable(frames: &[HolderFrame]) -> Vec<HighWater> {
     }
 }
 
-/// From no route and from every route a sequence of frames reaches, Candidate, Bound, Conflict and Dark among
-/// them, a frame of any kind at any tenure leaves `(generation, epoch)` at or above the pair before it, and a
-/// Dark route that stays in its generation keeps its epoch.
+/// A frame of any kind at any tenure merged into no route gives its own `(generation, epoch)`. Merged into any
+/// route a sequence of frames reaches, Candidate, Bound, Conflict and Dark among them, it leaves
+/// `(generation, epoch)` at or above the pair before it, and a Dark route that stays in its generation keeps
+/// its epoch.
 #[test]
 fn no_merge_of_any_reachable_route_lowers_its_generation_and_epoch() {
     let frames = frames();
+    let first: Vec<HolderFrame> = frames
+        .iter()
+        .copied()
+        .filter(|frame| {
+            pair(HighWater::merge(None, *frame))
+                != (frame.tenure.generation.get(), frame.tenure.epoch.get())
+        })
+        .collect();
     let routes = reachable(&frames);
     let held = [
         routes.iter().any(|r| matches!(r, HighWater::Candidate(_))),
@@ -138,6 +147,10 @@ fn no_merge_of_any_reachable_route_lowers_its_generation_and_epoch() {
         routes.len(),
         72,
         "every route over the scenario's tenures is reached"
+    );
+    assert!(
+        first.is_empty(),
+        "a frame merged into no route gives its own (generation, epoch): {first:?}"
     );
     assert!(
         lowered.is_empty(),

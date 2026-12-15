@@ -55,15 +55,15 @@ pub(crate) struct Cause {
     pub(crate) account: Account,
 }
 
-/// The row of the `storage::device::sim` fault table, or the kind of its
-/// exclusion sentence, that a cause row accounts for.
+/// The row of the `storage::device::sim` fault table, or the excluded kind,
+/// that a cause row accounts for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Device {
     /// A link kind; the transmit return is the link's too.
     Link,
     /// The fault table row whose Kind cell reads this text.
     Table(&'static str),
-    /// A kind the exclusion sentence lists, as it writes it.
+    /// A kind that `storage::device::fidelity_tests` lists in `EXCLUDED`.
     Excluded(&'static str),
 }
 
@@ -88,7 +88,7 @@ const OPEN: &str = "no reason recorded; open for the owner";
 /// The reason of a kind the fault table tags lying.
 pub(crate) const LYING: &str = "a lying kind: the device reports success over bytes other than the command's, changes media with no command, posts a completion it did not produce, or answers a stop `Stopped` while it can still execute commands or deliver completions, and the cluster checker holds no damage record that would account for the loss";
 
-const LYING_SOURCE: &str = "#216, gap G3 of its Problem section and its out-of-scope entry on lying read corruption, which waits for a damage record that reaches the cluster checker; `net::world_tests::cluster::tests::every_drawn_device_fault_is_honest`";
+const LYING_SOURCE: &str = "honest-lying-tags-simulated, gap G3 of its Problem section and its out-of-scope entry on lying read corruption, which waits for a damage record that reaches the cluster checker; `net::world_tests::cluster::tests::every_drawn_device_fault_is_honest`";
 
 const FAULT_TABLE: &str = "the fault table of the `storage::device::sim` module documentation";
 
@@ -174,7 +174,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 33] = [
+pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -190,7 +190,7 @@ pub(crate) const CAUSES: [Cause; 33] = [
     drawn_row(
         "reordering",
         Device::Link,
-        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, whose flows take separate paths and queues",
+        "datagrams arrive in another order than they left: a peer's requests whose wire slots differ modulo the host's source-port count leave from different source ports, and so do consecutive stripes of one request's DATA fragments, whose flows take separate paths and queues",
         "the `native::burst` module documentation (source ports and flows); RFC 8085, UDP Usage Guidelines, section 3.3",
     ),
     drawn_row(
@@ -208,7 +208,7 @@ pub(crate) const CAUSES: [Cause; 33] = [
     drawn_row(
         "truncation",
         Device::Link,
-        "a datagram longer than the receive buffer it reaches: the datagram seam hands back its first `capacity` bytes flagged truncated, and the endpoint drops it. The ENA transport refuses such a frame and counts it dropped: as `Refused::Segments` in its descriptor check when it spans buffers, as `Refused::Length` in that check when its length exceeds the pool's data room, or as `Refused::Length` in its byte check when its length fields disagree with the frame, so a production endpoint meets the event as a lost datagram. Whether a drawn kind that only the seam's contract produces meets R14 of #297 is open for the owner",
+        "a datagram longer than the receive buffer it reaches: the datagram seam hands back its first `capacity` bytes flagged truncated, and the endpoint drops it. The ENA transport refuses such a frame and counts it dropped: as `Refused::Segments` in its descriptor check when it spans buffers, as `Refused::Length` in that check when its length exceeds the pool's data room, or as `Refused::Length` in its byte check when its length fields disagree with the frame, so a production endpoint meets the event as a lost datagram. Whether a drawn kind that only the seam's contract produces meets R14 of chaos-contract is open for the owner",
         "the `net::datagram` module documentation and `Received::truncated`; `native::wire::Refused`; the receive of `native::burst` (its descriptor and frame checks)",
     ),
     drawn_row(
@@ -233,25 +233,25 @@ pub(crate) const CAUSES: [Cause; 33] = [
         "write error",
         Device::Table(ERROR_STATUS),
         "the EBS volume completes a write with an NVMe error status, which `DeviceStatus::classify` reads as failed; on a range the persistence profile qualifies, the range then holds all old bytes or all new ones. The draw attaches it directly, and in place of a torn write the device refuses on a qualified range",
-        "the `storage::device::status` module documentation; the `storage::device::profile` module documentation (landing rule); #216, fault table row `Error status, no bytes`; NVM Express Base Specification, Status Code - Media and Data Integrity Error Values",
+        "the `storage::device::status` module documentation; the `storage::device::profile` module documentation (landing rule); honest-lying-tags-simulated, fault table row `Error status, no bytes`; NVM Express Base Specification, Status Code - Media and Data Integrity Error Values",
     ),
     drawn_row(
         "read error",
         Device::Table(ERROR_STATUS),
         "the EBS volume completes a read with an NVMe error status, such as an unrecovered read error, which `DeviceStatus::classify` reads as failed; a failure status leaves open which bytes moved, so a read that moved none is one of its outcomes",
-        "the `storage::device::status` module documentation; the `storage::device::sim` module documentation (a failure status leaves open which bytes moved); #216, fault table row `Error status, no bytes`; NVM Express Base Specification, Status Code - Media and Data Integrity Error Values",
+        "the `storage::device::status` module documentation; the `storage::device::sim` module documentation (a failure status leaves open which bytes moved); honest-lying-tags-simulated, fault table row `Error status, no bytes`; NVM Express Base Specification, Status Code - Media and Data Integrity Error Values",
     ),
     drawn_row(
         "torn write",
         Device::Table("Torn write"),
         "a write on a range the persistence profile does not qualify ends with an error status after part of its range reached media; the landing rule says it may leave arbitrary bytes there until a successful completion. The landing rule applies per child command and per the attached volume's profile: an EBS volume's atomic unit is 16,384 bytes, so on EBS a tear can fall on a write the profile leaves unqualified, such as an unaligned write or one longer than the unit. The cluster's devices carry the shared fixture's 4096-byte atomic unit, so the swarm also tears ranges an EBS profile can qualify, such as an aligned 8 KiB write, where an EBS volume leaves all old or all new bytes",
-        "the `storage::device::profile` module documentation (landing rule); the `atomic-unit` row of `storage::device::fidelity_tests`; `storage::volume_fixture::facts_for`; #216, fault table row `Torn write`",
+        "the `storage::device::profile` module documentation (landing rule); the `atomic-unit` row of `storage::device::fidelity_tests`; `storage::volume_fixture::facts_for`; honest-lying-tags-simulated, fault table row `Torn write`",
     ),
     drawn_row(
         "partial read",
         Device::Table("Partial read failure"),
         "a read ends with an error status after the device wrote part of its buffer: a completion reaches the caller once the device's access to the memory ended, and a failure status leaves open which bytes moved",
-        "the `storage::device::disk` module documentation; the `storage::device::sim` module documentation; #216, fault table row `Partial read failure`",
+        "the `storage::device::disk` module documentation; the `storage::device::sim` module documentation; honest-lying-tags-simulated, fault table row `Partial read failure`",
     ),
     undrawn(
         "loss burst",
@@ -275,7 +275,7 @@ pub(crate) const CAUSES: [Cause; 33] = [
         "short count",
         Device::Table("Short count"),
         "the production driver reports NVMe status, which has no short count",
-        "#216, plan question OQ4; the `short-transfer` row of `storage::device::fidelity_tests`",
+        "honest-lying-tags-simulated, plan question OQ4; the `short-transfer` row of `storage::device::fidelity_tests`",
     ),
     undrawn(
         "corrupt success",
@@ -306,25 +306,25 @@ pub(crate) const CAUSES: [Cause; 33] = [
         "submit refusal",
         Device::Table("Submit refusal"),
         "how the owner classes an injected invalid-range refusal was not traced",
-        "#216, out of scope: a drawn submit refusal in the swarm",
+        "honest-lying-tags-simulated, out of scope: a drawn submit refusal in the swarm",
     ),
     undrawn(
         "misaligned command",
         Device::Table("Misaligned command"),
         "a length that is no multiple of the block breaks the caller's `Disk` precondition, and the simulated device keeps its panic on it",
-        "#216, plan question OQ3; the `partial-sector-length` row of `storage::device::fidelity_tests`",
+        "honest-lying-tags-simulated, plan question OQ3; the `partial-sector-length` row of `storage::device::fidelity_tests`",
     ),
     undrawn(
         "dead device",
         Device::Table("Dead device"),
-        "#29 owns a dead device's composed custody claims, and the cluster world reports node lifecycle as an unavailable dimension",
-        "#216, out of scope: a dead device in a generated world; the `net::world_tests::cluster` module documentation",
+        "compose-recovery-checks-simulated owns a dead device's composed custody claims, and the cluster world reports node lifecycle as an unavailable dimension",
+        "honest-lying-tags-simulated, out of scope: a dead device in a generated world; the `net::world_tests::cluster` module documentation",
     ),
     undrawn(
         "sticky read-only",
         Device::Table("Sticky read-only"),
         "a 100% write error rate with sustained phases reaches the same production path",
-        "#216, plan question OQ2",
+        "honest-lying-tags-simulated, plan question OQ2",
     ),
     undrawn(
         "driver unwind",
@@ -351,22 +351,28 @@ pub(crate) const CAUSES: [Cause; 33] = [
         LYING_SOURCE,
     ),
     undrawn(
+        "power cut",
+        Device::Table("Power cut"),
+        "a power cut ends the device, and the cluster world runs no relaunch over the media a cut leaves; the simulated disk's device cases script each cut",
+        "the `storage::device::power_cut_tests` module; the fault table of the `storage::device::sim` module documentation",
+    ),
+    undrawn(
         "volatile-cache loss",
-        Device::Excluded("Volatile-cache loss"),
-        "outside the simulated device's fault contract; #60 lists it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #216, relation to open issues (#60)",
+        Device::Table("Power cut"),
+        LYING,
+        LYING_SOURCE,
     ),
     undrawn(
         "timeout callbacks",
         Device::Excluded("timeout callbacks"),
         "outside the simulated device's fault contract, which holds media faults: a timeout callback is a driver event",
-        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `storage::device::sim` module documentation",
+        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `EXCLUDED` kinds of `storage::device::fidelity_tests`",
     ),
     undrawn(
         "queue-pair failures",
         Device::Excluded("queue-pair failures"),
-        "outside the simulated device's fault contract; #60 asks fault profiles to document it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #221, relation to open issues (#60) and its fault-kinds row",
+        "outside the simulated device's fault contract; observed-evidence-model-correspondence asks fault profiles to document it as a gap of the simulated device",
+        "the `EXCLUDED` kinds of `storage::device::fidelity_tests`; pinned-table-simulated-device, relation to open issues and its fault-kinds row",
     ),
 ];
 
@@ -535,8 +541,7 @@ fn every_drawn_kind_has_a_production_cause() {
     }
 }
 
-/// The six lying kinds each keep a row of their own, marked not drawn for
-/// the lying reason and naming its fault table row.
+/// Each lying kind has its own cause row that names its fault table row and records lying as the reason for `Account::NotDrawn`.
 #[test]
 fn each_lying_kind_keeps_its_own_row() {
     let corrupt = Device::Table("Corrupt success; misdirected read or write");
@@ -556,6 +561,7 @@ fn each_lying_kind_keeps_its_own_row() {
             "unproduced completion or replayed write",
             Device::Table("Unproduced completion; replayed write"),
         ),
+        ("volatile-cache loss", Device::Table("Power cut")),
     ]);
     let lying: BTreeSet<(&str, Device)> = CAUSES
         .iter()

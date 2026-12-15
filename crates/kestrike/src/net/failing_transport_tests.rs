@@ -3,7 +3,9 @@
 //!
 //! The scenario opens one session per transport and polls once per `bootstrap_retry_us`, from the first send
 //! until two retry intervals past the last resend. The number of polls is fixed, so a client whose opening
-//! never ends still returns and the comparison of its turns judges it.
+//! never ends still returns and the comparison of its turns judges it. One microsecond before each of those
+//! polls after the first it polls once more: that poll sends nothing and leaves the state, the count and the
+//! deadline as the poll before it left them, so a resend and the opening's end each wait for the due time.
 
 use crate::storage::EngineBudget;
 
@@ -91,11 +93,15 @@ struct Turn {
     taken: u32,
     failed: Option<Option<i32>>,
     blocked: bool,
+    /// `Client::next_deadline_us` after the poll.
+    deadline_us: Option<u64>,
 }
 
-/// Opens one session over `link` and polls it `POLLS` times, one retry interval apart. Returns the state right
-/// after `Client::session` and what each poll left. The client and its pool are gone before the caller asserts.
-fn opening(link: Link) -> (SessionState, Vec<Turn>) {
+/// Opens one session over `link` and polls it `POLLS` times, one retry interval apart, and once more one
+/// microsecond before each of those polls after the first. Returns the state right after `Client::session`, what
+/// each poll on a retry interval left, and what each poll one microsecond early left. The client and its pool are
+/// gone before the caller asserts.
+fn opening(link: Link) -> (SessionState, Vec<Turn>, Vec<Turn>) {
     let pool = super::packet::test_pool(40, 8).unwrap();
     let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
     let memory = ClientMemory {
@@ -120,30 +126,41 @@ fn opening(link: Link) -> (SessionState, Vec<Turn>) {
     .unwrap();
     client.session(0);
     let opened = client.state();
-    let turns = (0..POLLS)
-        .map(|poll| {
-            let report = client.poll(poll * RETRY_US);
-            Turn {
-                state: client.state(),
-                counted: client.bootstrap_sent(),
-                taken: report.sent,
-                failed: report.failed,
-                blocked: report.blocked,
-            }
-        })
-        .collect();
-    (opened, turns)
+    let mut poll_at = |now_us: u64| {
+        let report = client.poll(now_us);
+        Turn {
+            state: client.state(),
+            counted: client.bootstrap_sent(),
+            taken: report.sent,
+            failed: report.failed,
+            blocked: report.blocked,
+            deadline_us: client.next_deadline_us(),
+        }
+    };
+    let (mut turns, mut early) = (Vec::new(), Vec::new());
+    for poll in 0..POLLS {
+        if poll >= 1 {
+            early.push(poll_at(poll * RETRY_US - 1));
+        }
+        turns.push(poll_at(poll * RETRY_US));
+    }
+    (opened, turns, early)
 }
 
-/// The turns the resend bound allows a transport: one send per retry interval while the opening has resends, each ending
-/// as `sending` says, then `Failed` with no further send.
-fn expected(sending: Turn) -> Vec<Turn> {
+/// The turns the resend bound allows a transport: one send per retry interval while the opening has resends, each
+/// leaving the state `Opening`, reporting `taken` and `failed` and naming the next retry interval as its deadline,
+/// then `Failed` with no further send and no deadline.
+fn expected(taken: u32, failed: Option<Option<i32>>) -> Vec<Turn> {
     (0..POLLS)
         .map(|poll| {
             if poll < SENDS {
                 Turn {
+                    state: SessionState::Opening,
                     counted: poll + 1,
-                    ..sending
+                    taken,
+                    failed,
+                    blocked: false,
+                    deadline_us: Some((poll + 1) * RETRY_US),
                 }
             } else {
                 Turn {
@@ -152,29 +169,44 @@ fn expected(sending: Turn) -> Vec<Turn> {
                     taken: 0,
                     failed: None,
                     blocked: false,
+                    deadline_us: None,
                 }
             }
         })
         .collect()
 }
 
+/// The turns of the polls one microsecond before each poll of `turns` after the first: each is the turn before it
+/// with nothing sent, since no timer is due before the deadline that turn named.
+fn expected_early(turns: &[Turn]) -> Vec<Turn> {
+    turns[..turns.len() - 1]
+        .iter()
+        .map(|turn| Turn {
+            taken: 0,
+            failed: None,
+            blocked: false,
+            ..*turn
+        })
+        .collect()
+}
+
 /// A transport that fails every send spends the opening's resends: each of the first send and the
-/// `bootstrap_attempts` resends reports the failure and leaves the state `Opening`, and the next poll one retry
-/// interval later ends the opening `Failed`.
+/// `bootstrap_attempts` resends reports the failure, leaves the state `Opening` and names the next retry interval
+/// as the deadline, and the next poll one retry interval later ends the opening `Failed`. A poll one microsecond
+/// before a retry interval sends nothing and ends nothing.
 #[test]
 fn a_failing_transport_spends_the_resends_and_ends_failed() {
-    let (opened, turns) = opening(Link::Failing);
+    let (opened, turns, early) = opening(Link::Failing);
     assert_eq!(opened, SessionState::Opening, "premise: the session opens");
+    let expected = expected(0, Some(Some(ERRNO)));
     assert_eq!(
-        turns,
-        expected(Turn {
-            state: SessionState::Opening,
-            counted: 0,
-            taken: 0,
-            failed: Some(Some(ERRNO)),
-            blocked: false,
-        }),
-        "each failed send spends one resend and reports the failure"
+        turns, expected,
+        "each failed send spends one resend, reports the failure and sets the next send one retry interval later"
+    );
+    assert_eq!(
+        early,
+        expected_early(&expected),
+        "a poll one microsecond before a due time sends nothing after a failed send and leaves the opening as it was"
     );
 }
 
@@ -182,17 +214,16 @@ fn a_failing_transport_spends_the_resends_and_ends_failed() {
 /// ends `Failed` after the same number of sends on the same schedule.
 #[test]
 fn an_absent_owner_ends_failed_after_the_same_sends() {
-    let (opened, turns) = opening(Link::Absent);
+    let (opened, turns, early) = opening(Link::Absent);
     assert_eq!(opened, SessionState::Opening, "premise: the session opens");
+    let expected = expected(1, None);
     assert_eq!(
-        turns,
-        expected(Turn {
-            state: SessionState::Opening,
-            counted: 0,
-            taken: 1,
-            failed: None,
-            blocked: false,
-        }),
+        turns, expected,
         "an absent owner ends the opening Failed once the resends are spent"
+    );
+    assert_eq!(
+        early,
+        expected_early(&expected),
+        "a poll one microsecond before a due time sends nothing and leaves the opening as it was"
     );
 }

@@ -5,17 +5,24 @@
 //! changes the process's own environment.
 //! [`REPOSITORY_VARIABLES`] names the variables that redirect Git to another repository.
 
-use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, OsStr};
+use std::collections::TryReserveError;
+use std::ffi::OsStr;
 use std::fmt;
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    fs::File,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::unix::process::ExitStatusExt,
+};
 
 use crate::environ::{Environ, first_of_each, remove, set};
+#[cfg(target_os = "linux")]
+use crate::process::Held;
 use crate::text::{Text, strip_str};
+use crate::tools::chaos_validate_contract::fallible;
 
 /// The variables that point Git at another repository, work tree, index or object store than the one the
 /// working directory names, in the order a refusal lists them.
@@ -42,7 +49,7 @@ const PATHSPEC_AND_DIFF_VARIABLES: [&str; 3] =
 /// `Display` writes the text a tool prints after its own name.
 #[derive(Debug)]
 pub enum GitError {
-    /// `Start` wraps an error from `Command::output` or `Command::spawn`, including a failure to launch Git:
+    /// Git did not start, or the wait for its output failed:
     /// `git: ` and the system's error.
     Start(io::Error),
     /// A batch read returns this error if a batch write fails with an error other than a closed pipe, the
@@ -101,39 +108,164 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
     environ
 }
 
-/// The search path of a program whose environment holds no `PATH`: the C library's default.
-const DEFAULT_PATH: &str = "/bin:/usr/bin";
-
-/// `command` prepares `program` to start in `environ`: the child's environment holds exactly the names
-/// of `environ`, each with its first value, the one [`crate::environ::get`] reads.
+/// `spawned` starts `program` in `environ` and returns its child: the child's environment starts
+/// as the names of `environ`, each with its first value, the one [`crate::environ::get`] reads,
+/// so a raw entry of this process's own block, such as one with an empty name, reaches no child.
+/// `spawned` calls `set` on the command ahead of its start. On Linux it calls `set` once on each
+/// candidate's command the search reaches, once where the search path gives no candidate, and
+/// never for an empty `program`; on another target it calls `set` once, and the C library then
+/// searches. `set` gives the command its arguments, streams, working directory and process group
+/// and may add, replace and remove variables; it leaves the command's `arg0` and the clearing of
+/// its environment as they are, and its `PATH` too where `program` is nonempty and holds no `/`.
+/// The library uses `fork` and `execvp` if `set` registers a `pre_exec` hook or sets a user ID,
+/// group ID, supplementary groups, or root directory.
 ///
-/// The start searches the child's `PATH` for a nonempty `program` without a `/`:
+/// On Linux the start is `process::spawned`: a nonempty `program` without a `/` is searched along
+/// the first `PATH` of `environ`, each candidate an entry joined with `program` and tried in the
+/// entries' order by one start of the standard library on a command named by that candidate's
+/// path, with `program` as `argv[0]`, and the kernel reads a relative or an empty entry against
+/// the working directory `set` gives the child. The library starts such a command through
+/// `posix_spawn`. Under
+/// a glibc below 2.28, below 2.29 with a working directory, with a working directory in a
+/// glibc linked statically by the `crt-static` target feature, and on a target whose
+/// `target_env` is neither `gnu` nor `musl`, `process::spawned` starts the command named by
+/// `program` behind the hook of `process::exec_last`, which tries the same candidates by
+/// `execve` after `fork`. The hook preserves the kernel's `ENOEXEC` error. On glibc,
+/// both `execvp` and the `posix_spawnp` of versions 2.24 through 2.27 pass a file
+/// the kernel refuses with `ENOEXEC` to `/bin/sh`. On the hook path the start calls `set` once,
+/// reports a pre-`execve` error once, including failure to enter the working directory, and
+/// returns an error where SIGCHLD is ignored. A candidate that is
+/// missing, is denied or is a script whose interpreter is missing passes the search on to the
+/// next entry, and the search ends at the first candidate the kernel refuses with `ENOEXEC`, as
+/// it refuses an executable text file with no `#!` line: the start fails with `Exec format
+/// error` and no shell runs the file. A `program` that holds a `/` is the one file the start
+/// attempts, and an empty one fails with `ENOENT`. Under musl the search is the same: the
+/// candidates of `process::candidates`, one start a candidate, along
+/// `/usr/local/bin:/bin:/usr/bin` for a child without `PATH`, and a start behind a tool's own
+/// hook tries the same candidates. Nothing was run under musl: these sentences are by the code
+/// and the C library's source.
 ///
-/// - If this process has exactly one `PATH` entry matching the child's, or both environments omit
-///   `PATH`, the standard library searches and starts `program`. On Linux its search ends at the first
-///   candidate the kernel refuses with `ENOEXEC`, as it refuses an executable text file with no `#!`
-///   line: the start fails with `Exec format error`.
-/// - Otherwise the command names the file [`resolved`] selects along the child's `PATH`, or along
-///   [`DEFAULT_PATH`] if the child has none, by a path with a `/`, and passes `program` as `argv[0]`.
-///   [`resolved`] interprets relative `PATH` entries against this process's working directory. On
-///   Linux the kernel's `ENOEXEC` for the selected file also fails the start with `Exec format error`.
+/// Under an ignored SIGCHLD or `SA_NOCLDWAIT`, where the library starts the command through
+/// `posix_spawn`, the start is made and a wait on the child then fails with `ECHILD`, which a
+/// caller can propagate. [`communicated`] represents `ECHILD` with `status` set to `None`.
 ///
-/// A caller's `pre_exec` hook moves the start to `execvp`, which in glibc hands a file the kernel refuses
-/// with `ENOEXEC` to `/bin/sh`.
-pub fn command(environ: &Environ, program: impl AsRef<OsStr>) -> Command {
-    let own: Environ = std::env::vars_os().collect();
-    prepared(environ, program.as_ref(), &own, || {
-        std::env::current_dir().ok()
-    })
+/// On a target other than Linux the standard library starts the command of `prepared` and
+/// searches the child's `PATH`. Where this process holds `PATH` once with the child's value, or
+/// both hold none, the command keeps this process's environment with the changes that turn it
+/// into `environ`, none of them to `PATH`, and stays eligible for `posix_spawn`; the child's
+/// block then starts as the names of `environ` while this process's environment stays as the
+/// call read it. Where the two values differ or this process holds `PATH` twice, a `program`
+/// that is empty or holds a `/` keeps the environment too, with `PATH` set or removed among
+/// the changes: a program with a `/` stays eligible for `posix_spawn`, and the library forks for
+/// an empty one. Any other program gets a cleared command there, and the library forks for a
+/// cleared command under a bare name. On Apple's systems the library also forks for a relative
+/// path with a working directory, whatever the environment. Behind a fork, under an ignored SIGCHLD or `SA_NOCLDWAIT`, the library's own
+/// wait for the child of a failed start fails, and the library panics. The `posix_spawnp` and `execvp` of Apple's C library hand a file
+/// the kernel refuses with `ENOEXEC` to `/bin/sh`.
+///
+/// # Errors
+///
+/// `spawned` returns the error of `set` and the error of the start. On Linux an empty `program`
+/// fails with `ENOENT` ahead of `set` and of each check below. `spawned` returns `InvalidInput`
+/// for a variable the command sets whose name holds `=` behind its first byte, whatever the
+/// program. On Linux it returns the other refusals of `process::spawned`. Two are `InvalidInput`,
+/// for a nonempty `program` without a `/`: a `PATH` that `set` changed, and a `PATH` entry of
+/// `PATH_MAX` bytes or more ahead of the last. On the hook path it returns an error of kind
+/// `Other` with the sentence `process::SIGCHLD_IGNORED` where SIGCHLD is ignored, and the errors
+/// of `process::exec_last`. On another target it returns `InvalidInput` for a `PATH` that `set`
+/// set or removed on a command that keeps this process's environment, for such a program. A
+/// caller reports each as it reports a failed start.
+pub fn spawned(
+    environ: &Environ,
+    program: impl AsRef<OsStr>,
+    mut set: impl FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    return crate::process::spawned(
+        program.as_ref(),
+        environ,
+        crate::process::Overlong::Refused,
+        &mut set,
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let own: Environ = std::env::vars_os().collect();
+        started(environ, program.as_ref(), &own, &mut set)
+    }
 }
 
-/// `prepared` calls `here` for the working directory only when it searches `PATH` itself.
-fn prepared(
+/// `started` starts the command of [`prepared`] for a process whose environment is `own`: it
+/// calls `set` on the command, checks the command by [`settled`] and starts it through the
+/// standard library.
+///
+/// # Errors
+///
+/// `started` returns the error of `set`, the refusals of [`settled`] and the error of the start,
+/// in that order, and starts nothing behind the first two.
+#[cfg(any(test, not(target_os = "linux")))]
+fn started(
     environ: &Environ,
     program: &OsStr,
     own: &Environ,
-    here: impl FnOnce() -> Option<PathBuf>,
-) -> Command {
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    let mut command = prepared(environ, program, own);
+    set(&mut command)?;
+    settled(&command)?;
+    command.spawn()
+}
+
+/// `settled` checks a command of [`prepared`] behind its settings.
+///
+/// # Errors
+///
+/// `settled` returns `InvalidInput` for a variable the command sets whose name holds `=` behind
+/// its first byte, and for a command that keeps the process's environment, with a nonempty
+/// program without a `/`, whose `PATH` the settings set or removed, which would move the
+/// library's start to `execvp`.
+#[cfg(any(test, not(target_os = "linux")))]
+fn settled(command: &Command) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let (mut kept, mut path) = (false, false);
+    for (name, value) in command.get_envs() {
+        match value {
+            None if name == REBUILT => kept = true,
+            Some(_) => crate::environ::named(name)?,
+            None => {}
+        }
+        path |= name == "PATH";
+    }
+    let program = command.get_program().as_bytes();
+    if kept && path && !program.is_empty() && !program.contains(&b'/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            crate::environ::PATH_CHANGED,
+        ));
+    }
+    Ok(())
+}
+
+/// A name no variable of this process holds, since the standard library's reading of the
+/// environment block ends a name at the first `=` behind its first byte. [`prepared`] removes it
+/// on a command that keeps this process's environment. The removal records a change, so the
+/// library builds the child's block from the variables it read and a raw entry of this process's
+/// block reaches no child.
+#[cfg(any(test, not(target_os = "linux")))]
+const REBUILT: &str = "==";
+
+/// `prepared` is the command a target other than Linux starts for `program` in `environ`, for a
+/// process whose environment is `own`. Where `own` holds `PATH` once with the value `environ`
+/// gives, or both hold none, the command keeps the process's environment and records the
+/// removals and sets that turn it into `environ`, none of them to `PATH`, so the library's start
+/// stays eligible for `posix_spawn`. Where the two values differ or `own` holds `PATH` twice, a
+/// `program` that is empty or holds a `/` keeps the environment too, and the recorded changes
+/// set or remove `PATH`; the library forks for an empty program with such a change. Any other
+/// program then gets a cleared command that holds the names of `environ`, each with its first
+/// value, and the library searches the child's `PATH`.
+#[cfg(any(test, not(target_os = "linux")))]
+fn prepared(environ: &Environ, program: &OsStr, own: &Environ) -> Command {
+    use std::collections::{HashMap, HashSet};
+    use std::os::unix::ffi::OsStrExt;
     let mut wanted: HashMap<&OsStr, &OsStr> = HashMap::new();
     for (name, value) in environ {
         wanted.entry(name).or_insert(value);
@@ -150,17 +282,13 @@ fn prepared(
     let path = OsStr::new("PATH");
     let searched = wanted.get(path) != current.get(path) || repeated.contains(path);
     let named = program.as_bytes().contains(&b'/') || program.is_empty();
-    let mut command = if searched && !named {
-        let along = wanted
-            .get(path)
-            .copied()
-            .unwrap_or(OsStr::new(DEFAULT_PATH));
-        let mut command = Command::new(resolved(program, along, here().as_deref()));
-        command.arg0(program);
-        command
-    } else {
-        Command::new(program)
-    };
+    let mut command = Command::new(program);
+    if searched && !named {
+        command.env_clear();
+        crate::environ::give(&mut command, environ);
+        return command;
+    }
+    command.env_remove(REBUILT);
     for name in current.keys() {
         if !wanted.contains_key(name) {
             command.env_remove(name);
@@ -176,62 +304,37 @@ fn prepared(
     command
 }
 
-/// `resolved` selects the path of the start attempt for `program` along `path`. A candidate is an entry
-/// of `path` joined with `program`; an empty entry names `here` and a relative one a directory under it,
-/// and with `here` unknown such a candidate stays relative. `resolved` selects the first file this
-/// process may execute. Otherwise it selects the first denied candidate: an entry of another kind, a
-/// file without execute permission, or a path whose directory denies the lookup. Otherwise it selects
-/// the first candidate. If the start attempt at the selected path fails, the system reports the error.
-fn resolved(program: &OsStr, path: &OsStr, here: Option<&Path>) -> PathBuf {
-    let mut denied = None;
-    let mut first = None;
-    for entry in std::env::split_paths(path) {
-        let from = match here {
-            Some(here) => here.join(entry),
-            None if entry.as_os_str().is_empty() => PathBuf::from("."),
-            None => entry,
-        };
-        let candidate = from.join(program);
-        match std::fs::metadata(&candidate) {
-            Ok(status) if status.is_file() && executable(&candidate) => return candidate,
-            Ok(_) => {
-                denied.get_or_insert_with(|| candidate.clone());
-            }
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                denied.get_or_insert_with(|| candidate.clone());
-            }
-            Err(_) => {}
+/// `git_spawned` is [`spawned`] for Git with `GIT_NO_REPLACE_OBJECTS=1`, set ahead of `set`.
+pub(crate) fn git_spawned(
+    environ: &Environ,
+    mut set: impl FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    spawned(environ, "git", |git| {
+        set(git.env("GIT_NO_REPLACE_OBJECTS", "1"))
+    })
+}
+
+/// `ran` runs `git args` in `environ` without the variables `without` names, with the null device
+/// as its standard input, and returns its exit status and both streams.
+fn ran<S: AsRef<OsStr>>(environ: &Environ, args: &[S], without: &[&str]) -> io::Result<Output> {
+    let started = git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in without {
+            git.env_remove(name);
         }
-        first.get_or_insert(candidate);
-    }
-    denied
-        .or(first)
-        .expect("a path splits into at least one entry")
-}
-
-/// `executable` holds if this process may execute the file at `path` by its effective user and groups,
-/// which the kernel checks at the start.
-fn executable(path: &Path) -> bool {
-    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes its other
-    // three arguments by value.
-    unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
-}
-
-/// `git_command` prepares Git to start in `environ` with `GIT_NO_REPLACE_OBJECTS=1`.
-pub(crate) fn git_command(environ: &Environ) -> Command {
-    let mut git = command(environ, "git");
-    git.env("GIT_NO_REPLACE_OBJECTS", "1");
-    git
+        Ok(())
+    });
+    collected(started?)
 }
 
 /// `git` returns the standard output of `git args` in `environ`. Git that does not start is
 /// [`GitError::Start`], a failed command is [`GitError::Failed`], and its [`GitError::NotUtf8`] holds the
 /// decoder's message verbatim.
 pub fn git<S: AsRef<OsStr>>(environ: &Environ, args: &[S]) -> Result<String, GitError> {
-    let output = captured(git_command(environ).args(args), args)?;
+    let output = captured(environ, args, &[])?;
     String::from_utf8(output).map_err(|error| GitError::NotUtf8(error.utf8_error().to_string()))
 }
 
@@ -239,12 +342,7 @@ pub fn git<S: AsRef<OsStr>>(environ: &Environ, args: &[S]) -> Result<String, Git
 /// `GIT_GLOB_PATHSPECS` and `GIT_DIFF_OPTS`. Git that does not start is [`GitError::Start`], a failed command
 /// is [`GitError::Failed`], and output that is not UTF-8 is [`GitError::NotUtf8`] after the command.
 pub fn git_text<S: AsRef<OsStr>>(environ: &Environ, args: &[S]) -> Result<String, GitError> {
-    let mut git = git_command(environ);
-    git.args(args);
-    for name in PATHSPEC_AND_DIFF_VARIABLES {
-        git.env_remove(name);
-    }
-    let output = captured(&mut git, args)?;
+    let output = captured(environ, args, &PATHSPEC_AND_DIFF_VARIABLES)?;
     String::from_utf8(output)
         .map_err(|error| GitError::NotUtf8(format!("{}: {}", label(args), error.utf8_error())))
 }
@@ -252,10 +350,7 @@ pub fn git_text<S: AsRef<OsStr>>(environ: &Environ, args: &[S]) -> Result<String
 /// `output` returns the exit status and both streams of `git args` in `environ`, whatever the status. Git
 /// that does not start is [`GitError::Start`].
 pub fn output<S: AsRef<OsStr>>(environ: &Environ, args: &[S]) -> Result<Output, GitError> {
-    git_command(environ)
-        .args(args)
-        .output()
-        .map_err(GitError::Start)
+    ran(environ, args, &[]).map_err(GitError::Start)
 }
 
 /// `merge_base` returns the output of `git merge-base one other` in `environ` with white space stripped at
@@ -331,13 +426,14 @@ fn batch(environ: &Environ, names: &[String]) -> Result<Vec<u8>, GitError> {
         )));
     }
     let input: String = names.iter().map(|name| format!("{name}\n")).collect();
-    let child = git_command(environ)
-        .args(["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(GitError::Start)?;
+    let started = git_spawned(environ, |git| {
+        git.args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    let child = started.map_err(GitError::Start)?;
     let output = fed(child, input.as_bytes()).map_err(GitError::Io)?;
     if !output.status.success() {
         return Err(failed(&["cat-file", "--batch"], &output.stderr));
@@ -363,10 +459,757 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
                 Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
                 _ => Ok(()),
             });
-        let output = child.wait_with_output();
+        let output = collected(child);
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct Communicated {
+    /// `None` where the wait failed with `ECHILD`, as it does where SIGCHLD is ignored: Python's
+    /// `subprocess` reads such a child's exit as 0.
+    pub(crate) status: Option<ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Uncommunicated {
+    /// A poll, a read, the kill or a wait failed.
+    Io(io::Error),
+    /// The allocator refused a reservation for the child's output; Python raises `MemoryError`
+    /// in this case.
+    Memory,
+}
+
+/// A `Reserve` callback runs the supplied reservation and returns whether that reservation
+/// succeeded.
+type Reserve<'a> = &'a mut dyn FnMut(&mut dyn FnMut() -> Result<(), TryReserveError>) -> bool;
+
+/// `Pieces` stores one buffer per read from a single stream, in read order.
+type Pieces = Vec<Vec<u8>>;
+
+/// `communicated` collects the standard output and the standard error of `child`, each to its
+/// end where it is piped, waits for the child and then joins each stream, as `Popen.communicate`
+/// does under `subprocess.run`. It opens the child's process descriptor by [`identified`] and
+/// closes a piped standard input unwritten. It polls both pipes with no timeout, reads a ready
+/// pipe once, up to 32,768 bytes, and keeps the bytes of each read in a buffer of their length,
+/// as the script keeps one `bytes` object for each read. Behind the wait it copies the buffers
+/// of each stream into one buffer of the stream's length. Each buffer of a read, each growth of a
+/// stream's list of buffers and each joined copy is a reservation that runs inside [`fallible`],
+/// so a reservation the allocator refuses returns to `communicated` in the chaos validator's
+/// binary too.
+///
+/// The caller is the one waiter of `child` from its spawn until `communicated` returns. Where
+/// SIGCHLD is ignored or has `SA_NOCLDWAIT` set when `child` exits, the kernel releases the
+/// child's id at its exit, and the caller must start no other child of this process from the
+/// spawn until `communicated` returns: the check of [`identified`] shows that a descriptor
+/// names a child of this process, and that child is `child` under this condition.
+///
+/// # Errors
+///
+/// `communicated` retries interrupted polls. If any other poll error, read error, or
+/// reservation failure occurs while reading the pipes, `communicated` calls [`stopped`] and
+/// returns that failure if [`stopped`] succeeds, or the cleanup error if [`stopped`] fails.
+/// `communicated` returns the error of the wait
+/// other than `ECHILD`, and [`Uncommunicated::Memory`] for a joined copy the allocator refuses
+/// behind the wait, where the child is reaped already.
+pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated> {
+    communicated_by(child, &mut |reservation| fallible(reservation).is_ok())
+}
+
+/// `communicated_by` behaves like [`communicated`] and passes each reservation to `reserve`.
+fn communicated_by(mut child: Child, reserve: Reserve<'_>) -> Result<Communicated, Uncommunicated> {
+    let identity = identified(&child);
+    drop(child.stdin.take());
+    let (out, err) = match gathered(&mut child, reserve) {
+        Ok(held) => held,
+        Err(failed) => {
+            stopped(&mut child, &identity).map_err(Uncommunicated::Io)?;
+            return Err(failed);
+        }
+    };
+    let status = ended(&mut child, &identity).map_err(Uncommunicated::Io)?;
+    let stdout = joined(&out, reserve)?;
+    let stderr = joined(&err, reserve)?;
+    Ok(Communicated {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `collected` reads the standard output and the standard error of `child` to their ends in one poll
+/// loop, then waits for `child`. A failed read kills `child` ahead of that wait. A wait status that is
+/// neither an exit nor a signal's end calls [`reaped`] before `child` is dropped.
+///
+/// # Errors
+///
+/// Either output pipe is missing, a pipe cannot be made nonblocking, a poll or a read fails, the
+/// kill behind a failed read fails, the wait fails, or [`reaped`] fails.
+#[cfg(target_os = "linux")]
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    drop(child.stdin.take());
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((out, err)) => drained_pipes([
+            File::from(OwnedFd::from(out)),
+            File::from(OwnedFd::from(err)),
+        ]),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    if status.code().is_none() && status.signal().is_none() {
+        reaped(&child)?;
+    }
+    let [stdout, stderr] = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `gathered` takes both output pipes from `child` and reads each to its end. It returns the
+/// buffers of each stream in the order of the reads.
+fn gathered(child: &mut Child, reserve: Reserve<'_>) -> Result<(Pieces, Pieces), Uncommunicated> {
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut chunk = [0_u8; 1 << 15];
+    while out.is_some() || err.is_some() {
+        let mut fds = [
+            out.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            err.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+        ]
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for
+        // the call's duration; an entry with a negative descriptor takes no part.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(Uncommunicated::Io(error));
+        }
+        if let Some(pipe) = out.as_mut().filter(|_| fds[0].revents != 0)
+            && took(pipe, &mut chunk, &mut stdout, reserve)?
+        {
+            out = None;
+        }
+        if let Some(pipe) = err.as_mut().filter(|_| fds[1].revents != 0)
+            && took(pipe, &mut chunk, &mut stderr, reserve)?
+        {
+            err = None;
+        }
+    }
+    Ok((stdout, stderr))
+}
+
+/// `took` reads `pipe` once into `chunk`, copies the bytes into a buffer of their length and
+/// appends that buffer to `held`. It returns `Ok(true)` at the pipe's end; a read that a signal
+/// interrupts takes no bytes.
+fn took(
+    pipe: &mut dyn Read,
+    chunk: &mut [u8],
+    held: &mut Pieces,
+    reserve: Reserve<'_>,
+) -> Result<bool, Uncommunicated> {
+    match pipe.read(chunk) {
+        Ok(0) => Ok(true),
+        Ok(count) => {
+            let mut piece = Vec::new();
+            if !reserve(&mut || piece.try_reserve_exact(count))
+                || !reserve(&mut || held.try_reserve(1))
+            {
+                return Err(Uncommunicated::Memory);
+            }
+            piece.extend_from_slice(&chunk[..count]);
+            held.push(piece);
+            Ok(false)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(error) => Err(Uncommunicated::Io(error)),
+    }
+}
+
+/// `joined` copies `pieces` in order into one buffer of their summed length, as the script's
+/// `b''.join` makes one `bytes` object of a stream's chunks. `pieces` stays held across the
+/// copy.
+fn joined(pieces: &[Vec<u8>], reserve: Reserve<'_>) -> Result<Vec<u8>, Uncommunicated> {
+    let mut total = 0_usize;
+    for piece in pieces {
+        total = total
+            .checked_add(piece.len())
+            .ok_or(Uncommunicated::Memory)?;
+    }
+    let mut whole = Vec::new();
+    if !reserve(&mut || whole.try_reserve_exact(total)) {
+        return Err(Uncommunicated::Memory);
+    }
+    for piece in pieces {
+        whole.extend_from_slice(piece);
+    }
+    Ok(whole)
+}
+
+/// How [`communicated_by`] names its child for a signal and a wait.
+enum Identity {
+    /// The descriptor identifies the process that `waitid` recognized as a child of this
+    /// process, regardless of which process the child's id names later.
+    #[cfg(target_os = "linux")]
+    Held(OwnedFd),
+    /// `pidfd_open` returned `ESRCH`, or the subsequent `waitid` returned `ECHILD`.
+    #[cfg(target_os = "linux")]
+    Gone,
+    /// The caller identifies the child by its process id.
+    Unheld,
+}
+
+/// `identified` opens a process descriptor on the id of `child` and asks `waitid` through the
+/// descriptor, with `WNOHANG` and `WNOWAIT`, whether it names a child of this process. The
+/// caller passes a child it spawned and has not waited for, and is the one waiter of `child`.
+/// Under an action of SIGCHLD that keeps an ended child for a wait, the id names `child` at the
+/// open. Under an ignored SIGCHLD or `SA_NOCLDWAIT` the kernel reaps `child` at its end and can
+/// give the id to another process: an open that fails with `ESRCH` and a `waitid` that fails with
+/// `ECHILD` give [`Identity::Gone`]. A descriptor that passes the check names a child of this
+/// process, which is `child` where this process started no other child since the spawn. Every
+/// other failure, as on a kernel without `pidfd_open`, gives [`Identity::Unheld`].
+#[cfg(target_os = "linux")]
+fn identified(child: &Child) -> Identity {
+    named(child.id(), crate::process::pidfd)
+}
+
+/// `named` is [`identified`] for the process id `pid`, with `open` as the call that opens the
+/// process descriptor. If `open` returns descriptor 0, `named` preserves it and returns
+/// [`Identity::Unheld`]: this process holds its standard input there, so a call that returns 0
+/// returned the existing standard input descriptor.
+#[cfg(target_os = "linux")]
+fn named(pid: u32, open: impl FnOnce(u32) -> io::Result<OwnedFd>) -> Identity {
+    use std::os::fd::IntoRawFd as _;
+
+    let held = match open(pid) {
+        Ok(held) if held.as_raw_fd() == 0 => {
+            let _ = held.into_raw_fd();
+            return Identity::Unheld;
+        }
+        Ok(held) => held,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Identity::Gone,
+        Err(_) => return Identity::Unheld,
+    };
+    match awaited(&held, libc::WNOHANG) {
+        Ok(Held::Gone) => Identity::Gone,
+        Ok(Held::Running | Held::Ended(_)) => Identity::Held(held),
+        Err(_) => Identity::Unheld,
+    }
+}
+
+/// On non-Linux targets, `identified` returns [`Identity::Unheld`] so the caller identifies the
+/// child by its process id.
+#[cfg(not(target_os = "linux"))]
+fn identified(_child: &Child) -> Identity {
+    Identity::Unheld
+}
+
+/// `awaited` asks `process::answered` for the process `descriptor` names, with `WEXITED`,
+/// `WNOWAIT` and `wait`, and asks again where a signal interrupts the call. `WNOWAIT` leaves an
+/// ended child for a later wait. With `WNOHANG` as `wait` the answer comes at once. With
+/// `wait == 0`, `awaited` returns once the child has an end or a ptrace stop to report.
+/// [`Held::Gone`] is `ECHILD`: the process is not a child of the caller, which includes a child
+/// the kernel reaped at its exit.
+///
+/// # Errors
+///
+/// `awaited` returns the error of `waitid` other than `EINTR` and `ECHILD`.
+#[cfg(target_os = "linux")]
+fn awaited(descriptor: &OwnedFd, wait: libc::c_int) -> io::Result<Held> {
+    let id = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
+    loop {
+        match crate::process::answered(libc::P_PIDFD, id, wait) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// `unkept` reads the action of SIGCHLD and returns whether the kernel reaps a child of this
+/// process automatically at exit: the action specifies `SIG_IGN` or carries `SA_NOCLDWAIT`.
+fn unkept() -> io::Result<bool> {
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action makes `sigaction` only write the current disposition into
+    // `found`, writable storage for one `sigaction` that outlives the call.
+    let status = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), found.as_mut_ptr()) };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let read = found.as_ptr();
+    // SAFETY: `read` points at the storage the call filled, and the handler and the flags are
+    // integers the call wrote.
+    let (handler, flags) = unsafe {
+        (
+            (&raw const (*read).sa_sigaction).read(),
+            (&raw const (*read).sa_flags).read(),
+        )
+    };
+    Ok(handler == libc::SIG_IGN || flags & libc::SA_NOCLDWAIT != 0)
+}
+
+/// `ended` waits for `child` to exit and reaps it. It returns the child's status, or `None`
+/// where a wait fails with `ECHILD`, as under an ignored SIGCHLD, where Python's `subprocess`
+/// reads the exit as 0. Under [`Identity::Held`] it first waits through the descriptor with
+/// `WNOWAIT`: when the descriptor wait succeeds, the child retains its id until `child.wait()`
+/// reaps it. Under [`Identity::Gone`], `ended` returns `Ok(None)` immediately. The caller must
+/// be the sole waiter for `child`.
+///
+/// # Errors
+///
+/// `awaited` retries interrupted `waitid` calls. `ended` propagates errors that `awaited` or
+/// `child.wait()` returns, except `ECHILD`, which yields `Ok(None)`.
+fn ended(child: &mut Child, identity: &Identity) -> io::Result<Option<ExitStatus>> {
+    let gone = |error: &io::Error| error.raw_os_error() == Some(libc::ECHILD);
+    match identity {
+        #[cfg(target_os = "linux")]
+        Identity::Held(descriptor) => {
+            if awaited(descriptor, 0)? == Held::Gone {
+                return Ok(None);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Identity::Gone => return Ok(None),
+        Identity::Unheld => {}
+    }
+    match child.wait() {
+        Ok(status) => Ok(Some(status)),
+        Err(error) if gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `stopped` attempts to terminate `child` after a communication error, as `subprocess.run`
+/// kills a child whose `communicate` raised and waits for it. Under [`Identity::Held`] it asks
+/// the descriptor first: it calls [`ended`] directly for an ended child, and sends a
+/// running child SIGKILL through the descriptor by `process::killed_through` and reaps it by
+/// [`ended`]. If `process::killed_through` returns `ESRCH`, `stopped` returns `Ok(())`. After
+/// another send error, `stopped` checks the descriptor again. If the check reports
+/// `Held::Ended`, `stopped` calls [`ended`] and propagates any reaping error. If cleanup yields
+/// no reaping error, `stopped` returns the send error. Under [`Identity::Gone`], `stopped`
+/// returns `Ok(())` immediately.
+/// Under [`Identity::Unheld`], `stopped` calls [`kept`] first, so that from then on the kernel
+/// keeps an ended child for a wait whatever the action of SIGCHLD was, then [`stopped_by_id`],
+/// which kills a running child by its id and reaps it, and then [`restored`], which puts the
+/// replaced action back. While the default action stands, another child of this process that
+/// ends stays for a wait of the process. The caller must be the sole waiter for `child`.
+///
+/// # Errors
+///
+/// `stopped` returns the error of [`kept`], of [`stopped_by_id`] and of [`restored`], in that
+/// order, of the signal through a descriptor other than `ESRCH`, and of [`ended`].
+fn stopped(child: &mut Child, identity: &Identity) -> io::Result<()> {
+    match identity {
+        #[cfg(target_os = "linux")]
+        Identity::Held(descriptor) => stopped_through(child, identity, descriptor),
+        #[cfg(target_os = "linux")]
+        Identity::Gone => Ok(()),
+        Identity::Unheld => {
+            let replaced = kept()?;
+            let stop = stopped_by_id(child);
+            stop.and(restored(replaced))
+        }
+    }
+}
+
+/// `stopped_through` is [`stopped`] under [`Identity::Held`], with `descriptor` as the
+/// descriptor `identity` holds.
+#[cfg(target_os = "linux")]
+fn stopped_through(child: &mut Child, identity: &Identity, descriptor: &OwnedFd) -> io::Result<()> {
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    match awaited(descriptor, libc::WNOHANG)? {
+        Held::Gone => return Ok(()),
+        Held::Ended(_) => {}
+        Held::Running => match crate::process::killed_through(descriptor) {
+            Ok(()) => {}
+            Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+            Err(error) => {
+                if matches!(awaited(descriptor, libc::WNOHANG), Ok(Held::Ended(_))) {
+                    ended(child, identity)?;
+                }
+                return Err(error);
+            }
+        },
+    }
+    ended(child, identity).map(drop)
+}
+
+/// `stopped_by_id` stops `child` by its process id. The caller calls [`kept`] first, so the
+/// kernel keeps an ended child for a wait. Where `child.try_wait()` returns `Ok(None)`, the
+/// PID still identifies `child` when `child.kill()` attempts SIGKILL. On success,
+/// `stopped_by_id` calls [`ended`]; on `ESRCH`, it returns `Ok(())`. `child.try_wait()` reaps
+/// a child that exited after [`kept`] and returns `ECHILD` for a child the kernel already
+/// reaped.
+///
+/// # Errors
+///
+/// `stopped_by_id` returns the error of `child.try_wait()` other than `ECHILD`, of the signal
+/// other than `ESRCH`, and of [`ended`].
+fn stopped_by_id(child: &mut Child) -> io::Result<()> {
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match child.kill() {
+        Ok(()) => {}
+        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    ended(child, &Identity::Unheld).map(drop)
+}
+
+/// `kept` installs `SIG_DFL` for SIGCHLD when [`unkept`] returns `true` and returns the action
+/// it replaced; otherwise it preserves the existing action and returns `None`. Under
+/// `SIG_DFL` the kernel keeps an ended child of this process for a wait. The caller passes the
+/// result to [`restored`].
+///
+/// # Errors
+///
+/// `kept` returns the error of [`unkept`] and of `sigaction`.
+fn kept() -> io::Result<Option<libc::sigaction>> {
+    if !unkept()? {
+        return Ok(None);
+    }
+    // SAFETY: all-zero bytes are a valid `sigaction`, whose handler is `SIG_DFL`.
+    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
+    default.sa_sigaction = libc::SIG_DFL;
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: `sigemptyset` writes the mask of `default`, a live local. `sigaction` reads
+    // `default`, whose `SIG_DFL` handler selects the kernel's default disposition, and writes
+    // the replaced action into `found`, writable storage for one `sigaction`.
+    let set = unsafe {
+        libc::sigemptyset(&raw mut default.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &raw const default, found.as_mut_ptr())
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful call filled `found`.
+    Ok(Some(unsafe { found.assume_init() }))
+}
+
+/// `restored` installs the action of SIGCHLD that [`kept`] replaced, and does nothing for
+/// `None`.
+///
+/// # Errors
+///
+/// `restored` returns the error of `sigaction`.
+fn restored(replaced: Option<libc::sigaction>) -> io::Result<()> {
+    let Some(action) = replaced else {
+        return Ok(());
+    };
+    // SAFETY: `action` is the action a call of `sigaction` reported for SIGCHLD in this
+    // process, so installing it again restores a handler the process already ran under.
+    if unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `collected` drops the standard input handle of `child`, reads its standard output on a thread of
+/// its own and its standard error on the calling thread, each to its end, then waits for `child`. A
+/// failed read kills `child` ahead of that wait.
+///
+/// # Errors
+///
+/// Either output pipe is missing, the reader thread cannot start, a read fails, the kill behind a
+/// failed read fails, or the wait fails.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    use std::io::Read as _;
+    drop(child.stdin.take());
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((mut out, mut err)) => std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                out.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let mut errors = Vec::new();
+            let errored = err.read_to_end(&mut errors).map(|_| errors);
+            if errored.is_err() {
+                child.kill()?;
+            }
+            let outed = reader.and_then(|handle| handle.join().expect("the reader thread returns"));
+            Ok::<_, io::Error>((outed, errored))
+        })
+        .and_then(|(outed, errored)| Ok((outed?, errored?))),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    let (stdout, stderr) = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `drained_pipes` reads both `pipes` to their ends in one poll loop and returns each one's bytes. A
+/// read returning `Interrupted` or `WouldBlock` leaves its pipe open for another poll; `Ok(0)`
+/// closes it.
+///
+/// # Errors
+///
+/// A pipe cannot be made nonblocking, a poll or a read fails, or a buffer cannot reserve room for the
+/// bytes read, which reports [`io::ErrorKind::OutOfMemory`].
+#[cfg(target_os = "linux")]
+fn drained_pipes(pipes: [File; 2]) -> io::Result<[Vec<u8>; 2]> {
+    let mut pipes = pipes.map(Some);
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    let mut chunk = Vec::new();
+    reserved(&mut chunk, 1 << 16)?;
+    chunk.resize(1 << 16, 0);
+    while pipes.iter().any(Option::is_some) {
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        if polled(&mut fds, -1)?.is_none() {
+            continue;
+        }
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            let Some(file) = pipe.as_mut().filter(|_| fd.revents != 0) else {
+                continue;
+            };
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => {
+                    reserved(bytes, count)?;
+                    bytes.extend_from_slice(&chunk[..count]);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(held)
+}
+
+#[cfg(target_os = "linux")]
+fn reserved(bytes: &mut Vec<u8>, more: usize) -> io::Result<()> {
+    bytes
+        .try_reserve(more)
+        .map_err(|error| io::Error::new(io::ErrorKind::OutOfMemory, error))
+}
+
+/// `drained` reads the standard output and the standard error of `child`, started with both piped,
+/// and returns the status that `look` or the last wait gives with each stream's bytes. The caller
+/// passes [`Child::try_wait`] as `look`.
+///
+/// Each turn calls `look` while no status is known; an `ECHILD` from `look` marks the status lost,
+/// and no later turn calls `look`. The turn then polls the pipes still open, with a timeout of 50
+/// milliseconds while the status is pending and of zero once the status is known or lost, and reads
+/// each ready pipe once, up to 65,536 bytes; a read of no bytes closes that pipe, and a read that a
+/// signal interrupts or that finds the pipe empty takes no bytes and leaves it open. A poll that a
+/// signal interrupts ends the turn; the next turn calls `look` only while the status is pending, then
+/// polls again. Once the status is known or lost, the first turn that finds no pipe ready ends the
+/// read, whatever process still holds a pipe open. Where both pipes close while the status is pending,
+/// one [`Child::wait`] reads it, and an `ECHILD` from that wait marks it lost. The status is `None`
+/// where it is lost. The function takes both pipes from `child` and closes them on return. `drained`
+/// can run indefinitely: 50 milliseconds bounds one poll, and the final wait can block indefinitely.
+/// The returned vectors hold every byte read from both pipes.
+/// Where `look` or the wait reports a status that is neither an exit nor a signal's end, `drained`
+/// calls [`reaped`] and returns its error or that status with the bytes already read.
+/// The caller is the one waiter of `child` from its spawn until `drained` returns, and such a status
+/// from `look` is the report of a wait on `child` that left it unreaped.
+///
+/// # Errors
+///
+/// If either output pipe is missing, `drained` returns `InvalidInput` and leaves `child.stdout` and
+/// `child.stderr` unchanged. `drained` propagates other errors from `look`, the wait, `fcntl`,
+/// `poll`, or a read. On error, the caller terminates and reaps a child that still runs; after a look
+/// returned `ECHILD`, the child's pid can name another process, and the caller sends it no signal.
+/// The returned error is the same whether or not `look` returned `ECHILD` earlier, so a caller that
+/// sends a signal on error records that `ECHILD` in the `look` it passes.
+#[cfg(target_os = "linux")]
+pub(crate) fn drained(
+    child: &mut Child,
+    look: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+) -> io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
+    if child.stdout.is_none() || child.stderr.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        ));
+    }
+    let mut pipes = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+        child
+            .stderr
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe))),
+    ];
+    for pipe in pipes.iter().flatten() {
+        nonblocking(pipe.as_fd())?;
+    }
+    let mut held = [Vec::new(), Vec::new()];
+    // `None` while the status is pending, `Some(None)` once it is lost, `Some(Some(status))` once known.
+    let mut settled: Option<Option<ExitStatus>> = None;
+    let mut chunk = vec![0; 1 << 16];
+    let unended = |status: ExitStatus| status.code().is_none() && status.signal().is_none();
+    while pipes.iter().any(Option::is_some) {
+        if settled.is_none() {
+            match look(child) {
+                Ok(None) => {}
+                Ok(Some(status)) if unended(status) => {
+                    reaped(child)?;
+                    settled = Some(Some(status));
+                    break;
+                }
+                Ok(Some(status)) => settled = Some(Some(status)),
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => settled = Some(None),
+                Err(error) => return Err(error),
+            }
+        }
+        let mut fds = pipes.each_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let Some(found) = polled(&mut fds, if settled.is_some() { 0 } else { 50 })? else {
+            continue;
+        };
+        for ((pipe, fd), bytes) in pipes.iter_mut().zip(&fds).zip(&mut held) {
+            if fd.revents == 0 {
+                continue;
+            }
+            let Some(file) = pipe.as_mut() else {
+                continue;
+            };
+            match file.read(&mut chunk) {
+                Ok(0) => *pipe = None,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if found == 0 && settled.is_some() {
+            break;
+        }
+    }
+    let status = match settled {
+        Some(status) => status,
+        None => match child.wait() {
+            Ok(waited) if unended(waited) => {
+                reaped(child)?;
+                Some(waited)
+            }
+            Ok(waited) => Some(waited),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => None,
+            Err(error) => return Err(error),
+        },
+    };
+    let [stdout, stderr] = held;
+    Ok((status, stdout, stderr))
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd` and keeps its other status
+/// flags.
+#[cfg(target_os = "linux")]
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_GETFL` reads no third argument.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open for the borrow's lifetime, and `F_SETFL` reads its third argument as an
+    // `int` of status flags.
+    let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if set == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `polled` calls `poll` once on the two entries of `fds` with `timeout` in milliseconds and returns
+/// the count of entries whose `revents` it set, or `None` where a signal interrupts the call. An entry
+/// whose descriptor is negative takes no part.
+#[cfg(target_os = "linux")]
+fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Option<usize>> {
+    // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for the
+    // call's duration.
+    let found = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+    if let Ok(found) = usize::try_from(found) {
+        return Ok(Some(found));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        return Ok(None);
+    }
+    Err(error)
+}
+
+/// `reaped` sends SIGKILL to `child`'s process id, then calls `waitpid` on that id until it reports an
+/// exit or a signal's end, retries it on `EINTR`, and returns `Ok(())` on `ECHILD`. An `ESRCH` from the
+/// kill returns `Ok(())` with no wait.
+#[cfg(target_os = "linux")]
+fn reaped(child: &Child) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    // SAFETY: `kill` reads two integers and no memory. `drained` and `collected` call `reaped` only
+    // behind a wait of `child` that reported a status other than an exit or a signal's end, and each
+    // caller is the one waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
+    if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        if unsafe { libc::waitpid(pid, &raw mut status, 0) } == -1 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ECHILD) => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            return Ok(());
+        }
+    }
 }
 
 /// `batch_texts` reads the reply of [`blob_texts`] for `specs`: a blob's text, and an empty text for a missing
@@ -477,12 +1320,16 @@ pub(crate) fn is_object_id(name: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn captured<S: AsRef<OsStr>>(command: &mut Command, args: &[S]) -> Result<Vec<u8>, GitError> {
+fn captured<S: AsRef<OsStr>>(
+    environ: &Environ,
+    args: &[S],
+    without: &[&str],
+) -> Result<Vec<u8>, GitError> {
     let Output {
         status,
         stdout,
         stderr,
-    } = command.output().map_err(GitError::Start)?;
+    } = ran(environ, args, without).map_err(GitError::Start)?;
     if status.success() {
         Ok(stdout)
     } else {

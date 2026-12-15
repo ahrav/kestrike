@@ -10,6 +10,7 @@ publish = false
 # The tests' TLS server presents a certificate that no trust anchor signs.
 # rustls is the release ureq resolves, with features ureq already enables.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
+kept-threads = { path = "../kept-threads", features = ["test-support"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 # The TLS stack is rustls with the ring provider and the bundled webpki-roots
@@ -24,6 +25,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 hmac = "=0.13.0"
 kestrike = { path = "../kestrike" }
+kept-threads = { path = "../kept-threads" }
 serde_json = "1.0.140"
 sha2 = "0.11.0"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }

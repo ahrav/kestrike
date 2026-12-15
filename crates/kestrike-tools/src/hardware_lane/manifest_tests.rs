@@ -6,9 +6,12 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use super::read_manifest_closing;
+use crate::fixtures::close;
 use crate::hardware_lane::shape::Fault;
 use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
 use crate::heap;
@@ -411,6 +414,30 @@ fn an_absent_path_and_a_directory_give_the_system_error() {
     }
 }
 
+/// The directory opens, but reading it fails.
+#[test]
+fn a_failed_close_gives_its_system_error_in_place_of_the_read_s_outcome() {
+    let closing = |fails: bool| {
+        let injected = fails.then(|| io::Error::from_raw_os_error(libc::EIO));
+        move |file: fs::File| close(file).and(injected.map_or(Ok(()), Err))
+    };
+    let scratch = Scratch::new("hardware-lane");
+    let file = written(&scratch, "minimal.json", MINIMAL);
+    let read = read_manifest_closing(&file, closing(false));
+    assert_eq!(read.unwrap(), Object::new());
+    for (path, fails, code) in [
+        (&file, true, libc::EIO),
+        (&scratch.0, false, libc::EISDIR),
+        (&scratch.0, true, libc::EIO),
+    ] {
+        let row = format!("{}, a failing close: {fails}", path.display());
+        let Err(Error::System(error)) = read_manifest_closing(path, closing(fails)) else {
+            panic!("a system error: {row}")
+        };
+        assert_eq!(error.raw_os_error(), Some(code), "{row}");
+    }
+}
+
 const NESTED: &[u8] = br#"{"version": 1, "platforms": {"h": {"machine": "x86_64", "supported": false, "owner": "o"}}, "profiles": {"p": {"platforms": {"h": "runs"}, "retries": 0, "roles": {"r": {"cases": [{"id": "a", "expected": 1, "inputs": [], "deadline": 60, "grace": true, "witnesses": [], "restoration": "none", "closes_on_sigterm": false}]}}}}}"#;
 
 /// The reader's refusals at the limits it reads: a check inside a profile, a version nested 999 lists deep
@@ -718,5 +745,45 @@ fn a_field_of_many_members_is_refused_as_one_of_ten_is_and_the_check_builds_noth
     assert!(
         bytes > BUILT,
         "an object of {OBJECT} as a case: the check asked the allocator for {bytes} bytes"
+    );
+}
+
+#[test]
+fn a_profile_with_two_kill_roles_is_refused_and_one_kill_role_passes() {
+    let read = fs::read_to_string(manifest_path(&top())).expect("the committed manifest is read");
+    let mut document = json::parse(&read).expect("the committed manifest is JSON");
+    check_manifest(&document).expect("the profile's one kill role passes");
+    let profile = "host-pair-two-owners-sigkill";
+    let path: Vec<Value> = ["profiles", profile, "roles"]
+        .into_iter()
+        .map(|key| Value::String(Text::from(key)))
+        .collect();
+    let mut roles = &mut document;
+    for key in &path {
+        roles = step(roles, key);
+    }
+    let Value::Object(roles) = roles else {
+        panic!("the roles are an object")
+    };
+    let kill = roles
+        .get("owner-a")
+        .and_then(|role| match role {
+            Value::Object(role) => role.get("kill").cloned(),
+            _ => None,
+        })
+        .expect("owner-a declares kill");
+    let Some(Value::Object(second)) = roles.get_mut("owner-b") else {
+        panic!("owner-b is a role")
+    };
+    second.insert("kill", kill);
+    let Err(Error::Refused(sentence)) = check_manifest(&document) else {
+        panic!("two kill roles pass")
+    };
+    assert_eq!(
+        sentence,
+        Text::from(format!(
+            "malformed hardware manifest: profile {profile} kills the roles ['owner-a', \
+             'owner-b'], which would share the episode's one kill marker"
+        ))
     );
 }

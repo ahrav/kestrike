@@ -21,13 +21,13 @@
 //! step); its assertion says `premise`. The judgment is the property's and says `HOST-LOSS-KEEPS-VOLUME`.
 //! Each test records every run first and asserts afterwards, so a failure ends in the test's own result line.
 
-use super::assignment_tests::{other_record, record as local_record};
+use super::assignment_tests::record as local_record;
 use super::evidence::{NotSole, Pair, Registrant};
 use super::identity::Exhid;
 use super::record::{Binding, LocalRecord};
 use super::records::{RecordedPair, ShardRecord, VolumeRecord};
 use super::restart::tests::{
-    FULL, Stored, own, restart, shard_now, shard_record, standby_pair, store, volume_id,
+    FULL, Stored, bound, own, restart, shard_now, shard_record, standby_pair, store, volume_id,
     volume_record, with_standby,
 };
 use super::restart::{Check, Device, Driver, Failed, Local, Refused};
@@ -175,18 +175,20 @@ fn torn() -> Local {
     )
 }
 
+/// The sample record's pair under a binding of the same instance to another volume.
+fn another_volume() -> LocalRecord {
+    bound(Binding {
+        volume: "vol-0fffffffffffffff0".into(),
+        ..local_record().binding().clone()
+    })
+}
+
 /// The sample record's pair under a binding to another instance of the same volume.
 fn another_instance() -> LocalRecord {
-    let pair = local_record().pair();
-    LocalRecord::fresh(
-        Binding {
-            instance: "i-0fffffffffffffff0".into(),
-            ..local_record().binding().clone()
-        },
-        pair.key,
-        || Some(pair.exhid.bytes()),
-    )
-    .expect("the sample pair's host ID is valid")
+    bound(Binding {
+        instance: "i-0fffffffffffffff0".into(),
+        ..local_record().binding().clone()
+    })
 }
 
 /// The volume record with no pair enrolled for this host's live attach.
@@ -351,7 +353,7 @@ fn a_step_two_local_fault_refuses_with_no_flip() {
         (
             "local record bound to another volume",
             volume_record(),
-            Ok(other_record()),
+            Ok(another_volume()),
             Local::Binding,
         ),
         (

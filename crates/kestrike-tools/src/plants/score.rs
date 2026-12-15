@@ -1,6 +1,6 @@
 //! The score of a run: the head commit, the sentence `K of N plants at commit HEAD`, a tally of the
 //! results in the order they first occur, the plants that are not live, the run's settings and each
-//! plant's entry; its bytes as the store holds them, the lines the run prints and its exit code.
+//! plant's entry; its bytes as the run writes them, the lines the run prints and its exit code.
 //!
 //! `N` counts the caught and the missed plants. The bytes are [`json::indented_in_order`] and one final
 //! newline.
@@ -58,7 +58,7 @@ pub fn score(head: &str, entries: &[Finished], settings: Object) -> Object {
     score
 }
 
-/// `bytes` is the score as the store holds it.
+/// `bytes` is the score as the run writes it.
 pub fn bytes(score: &Object) -> String {
     let mut written = json::indented_in_order(&Value::Object(score.clone()));
     written.push('\n');

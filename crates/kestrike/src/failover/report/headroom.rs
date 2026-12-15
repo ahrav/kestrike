@@ -148,6 +148,9 @@ pub struct HeadroomInputs {
     /// The volumes the host holds attached, spares counted ([`attached`]), and the instance's attachment slots. The
     /// producer counts in `unbound` every attached volume outside the owner bind mappings, an attachment whose
     /// standby never enrolled included, so the gauge counts an attachment from the time it exists until its detach.
+    /// The producer takes this count for each seal after the boot's previous seal. The zone loop reads a
+    /// replacement's attachment as counted in the second report of one boot that lists its volume, and relies on
+    /// that order (ATTACH-DEBT in `failover::zone_loop::plan`).
     pub attached: Option<u64>,
     pub attachment_slots: Option<NonZeroU64>,
     /// The owner-process roles in use, owned shards plus standby roles, and `host_roles_max`.
@@ -221,7 +224,7 @@ fn slots(used: Option<u64>, limit: Option<NonZeroU64>) -> Gauge {
 
 /// `attached` counts the host's owner bind mappings that record an NVMe controller and adds `unbound`, the attached
 /// volumes outside the owner bind mappings, such as spares. `attached` returns `None` if any `mappings` item or
-/// `unbound` is `None`, or if two mappings record the same volume, which [`sort_distinct`] finds among the recorded
+/// `unbound` is `None`, or if two mappings record the same volume, which `sort_distinct` finds among the recorded
 /// volume names.
 pub fn attached<'a>(
     mappings: impl IntoIterator<Item = Option<&'a Mappings>>,
@@ -273,7 +276,7 @@ pub fn producer_missing(fresh: impl IntoIterator<Item = bool>) -> Members {
 
 /// The sum of the recovery I/O peaks of the owners whose attach built a share, of twice the host share's bytes per
 /// interval. One `Gauge::Unavailable` peak makes the aggregate unavailable, and so does a share that
-/// [`HostShare::part`] refuses.
+/// `HostShare::part` refuses.
 pub fn host_recovery_io(peaks: impl IntoIterator<Item = Gauge>, share: HostShare) -> Gauge {
     if share.part(0).is_none() {
         return Gauge::Unavailable;

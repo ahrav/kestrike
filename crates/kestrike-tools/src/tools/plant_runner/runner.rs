@@ -1,11 +1,15 @@
-//! The tool's entry: the checks, the run with its signal handlers, the cleanup and the score.
+//! The runner checks inputs, runs the selected plants with signal handlers, cleans up, and writes the
+//! score. A leading `judge` selects the lane's judgment of a run's score, and a leading `roots` the
+//! roots Cargo names for a crate's test targets.
 //!
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
 //! the signal and no score, and one recorded once the write has begun changes nothing. A progress line
 //! and the line of a failure after the cleanup wait for room on standard error with the signal record
-//! read; the work line and the cleanup's lines are plain writes.
+//! read; the work line and the cleanup's lines are plain writes. The run catches SIGXFSZ from its start
+//! with the handler of [`crate::stream::catch_file_size_signal`], so a write past the soft file size
+//! limit returns `EFBIG` and each Git child starts with the signal at its default action.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -14,8 +18,8 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, RawFd};
 use std::path::Path;
 
 use crate::plants::{
-    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, prepare, progress,
-    publish, said, score, umask,
+    Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, judge_lane,
+    prepare, progress, publish, said, score, target_roots, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
@@ -65,19 +69,31 @@ impl Write for Stream {
     }
 }
 
-/// `run` runs the plants the checks select, from the invoking directory's checkout.
+/// `run` runs the plants the checks select, from the invoking directory's checkout. A first argument
+/// `judge` selects the lane's judgment; `roots` selects the roots of a crate's test targets. Each
+/// takes the arguments behind it.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let env = std::env::vars_os().collect();
     let (mut out, mut err) = (
         Stream::of(libc::STDOUT_FILENO),
         Stream::of(libc::STDERR_FILENO),
     );
-    if let Err(error) = crate::process::ignore_file_size_signal() {
+    if let Err(error) = crate::stream::catch_file_size_signal() {
         let _ = said(
             &mut err,
             &text!("plant-runner: SIGXFSZ: ", error.to_string()),
         );
         return 4;
+    }
+    if let Some((word, rest)) = args.split_first()
+        && word == "judge"
+    {
+        return judge_lane(rest, env, std::env::current_dir(), &mut out, &mut err);
+    }
+    if let Some((word, rest)) = args.split_first()
+        && word == "roots"
+    {
+        return target_roots(rest, &env, &mut out, &mut err);
     }
     let inputs = match prepare(args, env, std::env::current_dir()) {
         Outcome::Run(inputs) => inputs,

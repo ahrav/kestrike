@@ -115,18 +115,23 @@ fn custody_permission_change_during_controller_run_is_held() {
 #[test]
 fn real_lane_marker_holds_an_exit_zero_controller() {
     let case = Case::new("real-lane-marker");
-    let lane = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/hardware-lane.py");
     let custody = case.root.join("custody");
     fs::create_dir(&custody).unwrap();
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).unwrap();
-    let output = Command::new("python3")
-        .args(["-c", "import runpy, sys; runpy.run_path(sys.argv[1])['write_custody_marker'](sys.argv[2], 'killed-fixture', pgid=None, episode='fixture', profile='profile', role='owner', case='fixture', custody='operator containment pending')"])
-        .arg(lane).arg(&custody).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let record = kestrike_tools::json::parse(
+        r#"{"pgid": null, "episode": "fixture", "profile": "profile", "role": "owner", "case": "fixture", "custody": "operator containment pending"}"#,
+    )
+    .unwrap();
+    let kestrike_tools::json::Value::Object(record) = record else {
+        panic!("the record is an object")
+    };
+    kestrike_tools::hardware_host::write_custody_marker(
+        &custody,
+        "killed-fixture",
+        &record,
+        Path::new(kestrike_tools::hardware_host::BOOT_ID),
+    )
+    .unwrap();
     let marker = custody.join("killed-fixture.json");
     let bytes = fs::read(&marker).unwrap();
     let record: Value = serde_json::from_slice(&bytes).unwrap();
@@ -223,38 +228,6 @@ fn dispose_refuses_zero_completed_and_absent_runs() {
         assert!(!case.dir(number).join("disposition").exists());
     }
     assert_eq!(case.report()["hardware"][0]["disposed"], false);
-}
-
-#[test]
-fn fleet_manifest_raises_soft_limit_and_refuses_the_hard_limit() {
-    for hard in [65536, 4096] {
-        let case = Case::new(&format!("fleet-limit-{hard}"));
-        let manifest = case.root.join("fleet.json");
-        let mut bytes = br#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#.to_vec();
-        bytes.resize(8192, b' ');
-        fs::write(&manifest, &bytes).unwrap();
-        let base = case.command();
-        let output = Command::new("python3")
-            .args(["-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (4096, int(sys.argv[1]))); os.execv(sys.argv[2], sys.argv[2:])"])
-            .arg(hard.to_string()).arg(base.get_program()).args(base.get_args()).arg("--fleet").arg(&manifest)
-            .env_remove("KESTRIKE_HARDWARE_ROLES").output().unwrap();
-        if hard == 65536 {
-            assert_eq!(result(&output, 0)["class"], "completed");
-            assert_eq!(
-                fs::read(case.dir(1).join("admitted-manifest")).unwrap(),
-                bytes
-            );
-        } else {
-            assert_eq!(
-                output.status.code(),
-                Some(2),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stderr).contains("file-size limit"));
-            assert!(!case.dir(1).exists());
-        }
-    }
 }
 
 #[test]

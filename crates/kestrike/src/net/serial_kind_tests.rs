@@ -34,8 +34,8 @@ const SERIAL_KINDS: [Kind; 6] = [
 ];
 /// The PUT kinds whose allocation field the property leaves free.
 const FREE_KINDS: [Kind; 2] = [Kind::PutError, Kind::PutCancel];
-/// Nonzero allocations: the least, the one `put_frame` writes, and the greatest.
-const NONZERO: [u64; 3] = [1, 5, u64::MAX];
+/// Nonzero allocations: the least, the one `put_frame` writes, one bit in the second lowest byte, one in the fifth and one in the highest, and the greatest.
+const NONZERO: [u64; 6] = [1, 5, 1 << 8, 1 << 32, 1 << 63, u64::MAX];
 
 /// What `parse`, the ordered checks and the branch-light path make of one datagram.
 type Reading = (

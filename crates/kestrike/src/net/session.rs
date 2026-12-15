@@ -250,7 +250,7 @@ impl Sessions {
     }
 
     /// A table for `role` with boot `nonce` and this end's `caps`, charging [`charge`](Self::charge) bytes.
-    /// `nonce` is a nonzero nonce from [`nonce_from`](super::auth::nonce_from), and `caps` lie within `1..=65536` slots and `1..=4096` fragments.
+    /// `nonce` is a nonzero nonce from `nonce_from`, and `caps` lie within `1..=65536` slots and `1..=4096` fragments.
     ///
     /// # Errors
     ///

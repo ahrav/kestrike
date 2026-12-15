@@ -6,13 +6,13 @@
 //! its configured linger after the request's deadline or end. The documentation of `Status::UnknownOutcome`
 //! states the answer after it: the owner holds no evidence of the outcome and starts no work.
 //!
-//! One upload over the PUT scene begins with a wait of `SHORT_MS` and reaches a terminal well before that
-//! deadline: either its one fragment publishes and the owner sends the PUT RESULT, or a CANCEL ends it with
-//! `Cancelled`. The client then resends one frame of the upload three times: the PREPARE of the published
-//! upload, the CANCEL of the cancelled one. The first resend follows the terminal at once. The second waits
-//! until the deadline has passed and half the linger with it, which is still inside the window. The third
-//! waits until the window has passed. Each resend is a new frame under the session's next sequence number
-//! with the same request, key, serial and lengths.
+//! One upload over the PUT scene begins with a wait of `SHORT_MS`. In `episode` it reaches a terminal well
+//! before that deadline: either its one fragment publishes and the owner sends the PUT RESULT, or a CANCEL
+//! ends it with `Cancelled`. The client then resends one frame of the upload three times: the PREPARE of the
+//! published upload, the CANCEL of the cancelled one. The first resend follows the terminal at once. The
+//! second waits until the deadline has passed and half the linger with it, which is still inside the window.
+//! The third waits until the window has passed. Each resend is a new frame under the session's next sequence
+//! number with the same request, key, serial and lengths.
 //!
 //! The scene's clock is its turn count: the owner polls at `turn * TURN_US`. Each episode records the turn
 //! before and after each step, so the window's bounds are computed from what the scene did: the window ends
@@ -22,8 +22,15 @@
 //! The controls run the same steps and the same waits over an upload whose wait is `LONG_MS`: the third
 //! resend is then still inside the window, and it draws the terminal.
 //!
-//! Each test computes what the owner did into a plain value inside `episode`, which drops the scene before
-//! it returns, and asserts last.
+//! The overdue episode covers the other bound of the window, the end. Its upload begins with a wait of
+//! `SHORT_MS` and gets no further frame, and the owner is not polled again until the deadline and the linger
+//! after the deadline have both passed. The owner's next poll ends the upload `TimedOut`, so the window lasts
+//! the linger after that poll and not after the deadline. The PREPARE is then resent at once, at the last turn
+//! of the linger after the end, and one turn later, when the linger has run out. The first two draw `TimedOut`
+//! again; the third draws one `UnknownOutcome`. None of the three admits a request or submits a write.
+//!
+//! Each test computes what the owner did into a plain value inside `episode` or `overdue_episode`, which
+//! drops the scene before it returns, and asserts last.
 
 use super::frame::{Header, Kind, Status};
 use super::geometry::FRAGMENT_LEN;
@@ -110,9 +117,16 @@ fn replies(scene: &mut Scene<'_, '_>) -> (Vec<Reply>, Vec<u64>) {
 
 /// Sends `header` from peer 1, gives the owner `ANSWER_TURNS` turns, and reads what it answered.
 fn resend(scene: &mut Scene<'_, '_>, header: &Header, serial: u64) -> Resend {
+    resend_within(scene, header, serial, ANSWER_TURNS)
+}
+
+/// Sends `header` from peer 1, gives the owner `turns` turns, and reads what it answered. The owner's poll of
+/// the turn the frame is sent in takes the frame, so with one turn the owner looks the request up at
+/// `sent_turn` and at no later turn.
+fn resend_within(scene: &mut Scene<'_, '_>, header: &Header, serial: u64, turns: u64) -> Resend {
     let sent_turn = scene.turn;
     scene.inject(1, header);
-    scene.turns(ANSWER_TURNS);
+    scene.turns(turns);
     let (replies, results) = replies(scene);
     Resend {
         sent_turn,
@@ -328,4 +342,145 @@ fn a_prepare_resent_at_the_same_turns_inside_a_longer_window_draws_the_result_ea
 fn a_cancel_resent_at_the_same_turns_inside_a_longer_window_draws_cancelled_each_time() {
     let seen = episode(Terminal::Cancelled, LONG_MS);
     every_resend_inside_the_window_replays(&seen, (Kind::PutError, Some(Status::Cancelled)));
+}
+
+/// What an upload showed whose deadline ended it at a poll that came after the deadline and the linger after it.
+#[derive(Debug)]
+struct Overdue {
+    /// The scene's turn once the BEGIN's answer had been read; the deadline is at most `SHORT_MS` after it.
+    begun_turn: u64,
+    /// The turn of the owner's first poll after the wait, which ended the upload.
+    ended_turn: u64,
+    /// The PUT frames the owner sent to end the upload.
+    terminal: Vec<Reply>,
+    /// Live requests after the terminal.
+    live: u32,
+    /// Device writes submitted so far, after the terminal.
+    writes: u64,
+    /// The resend that follows the terminal at once.
+    prompt: Resend,
+    /// The resend sent and answered at the last turn of the linger after the end.
+    lingering: Resend,
+    /// The resend sent at the first turn after the linger after the end.
+    late: Resend,
+}
+
+/// Begins an upload that waits `SHORT_MS` and sends it nothing more. The owner is not polled again until the
+/// deadline and the linger after the deadline have both passed, and its next poll ends the upload `TimedOut`.
+/// The PREPARE of the upload is then resent three times: at once, at the last turn before the linger after
+/// that poll runs out, and at the turn it runs out. The second resend gets one turn, so the owner looks it up
+/// at that last turn alone.
+fn overdue_episode() -> Overdue {
+    let linger_turns = OWNER.serve.linger_us / TURN_US;
+    let short_turns = u64::from(SHORT_MS) * 1_000 / TURN_US;
+    let mut seen = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let begin = scene.frame(1, Kind::PutBegin, at, 5, |header| {
+            header.remaining_ms = SHORT_MS
+        });
+        let serial = scene.one(1, &begin).allocation;
+        let begun_turn = scene.turn;
+        // The owner's clock is the scene's turn, so the turns added here pass with no poll.
+        scene.turn += short_turns + linger_turns + 100;
+        let ended_turn = scene.turn;
+        scene.turns(ANSWER_TURNS);
+        let terminal = replies(&mut scene).0;
+        let live = scene.live();
+        let writes = scene.owner.volume_report().writes_submitted;
+        let again = |scene: &mut Scene<'_, '_>| {
+            scene.frame(
+                1,
+                Kind::PutPrepare,
+                at,
+                5,
+                prepare(serial, FRAGMENT_LEN, 60_000),
+            )
+        };
+        let header = again(&mut scene);
+        let prompt = resend(&mut scene, &header, serial);
+        // The retained terminal expires the linger after the poll that ended the upload: the poll one turn
+        // before that is the last that still holds it.
+        let expiry_turn = ended_turn + linger_turns;
+        scene.turns((expiry_turn - 1).saturating_sub(scene.turn));
+        let header = again(&mut scene);
+        let lingering = resend_within(&mut scene, &header, serial, 1);
+        let header = again(&mut scene);
+        let late = resend(&mut scene, &header, serial);
+        seen = Some(Overdue {
+            begun_turn,
+            ended_turn,
+            terminal,
+            live,
+            writes,
+            prompt,
+            lingering,
+            late,
+        });
+    });
+    seen.expect("the scene ran the episode")
+}
+
+/// An upload that ends after its deadline keeps its terminal for the linger after its end, not after its
+/// deadline. The upload times out at a poll that comes after the deadline and the linger after the deadline,
+/// so a window counted from the deadline is over before the terminal exists. The PREPARE resent at once and at
+/// the last turn of the linger after the end draws `TimedOut` again; resent one turn later, when that linger
+/// has passed, it draws one `UnknownOutcome`. No resend admits a request or submits a device write.
+#[test]
+fn an_upload_timed_out_after_its_deadline_replays_its_terminal_for_the_linger_after_its_end() {
+    let seen = overdue_episode();
+    let linger_turns = OWNER.serve.linger_us / TURN_US;
+    let short_turns = u64::from(SHORT_MS) * 1_000 / TURN_US;
+    let timed_out = (Kind::PutError, Some(Status::TimedOut));
+    assert_eq!(
+        (seen.terminal.as_slice(), seen.live),
+        ([timed_out].as_slice(), 0),
+        "premise: the deadline ended the upload with one PUT ERROR TimedOut: {seen:?}"
+    );
+    assert!(
+        seen.ended_turn > seen.begun_turn + short_turns + linger_turns,
+        "premise: the upload ended after its deadline and the linger after the deadline: {seen:?}"
+    );
+    let expiry_turn = seen.ended_turn + linger_turns;
+    assert_eq!(
+        (
+            seen.lingering.sent_turn,
+            seen.lingering.read_turn,
+            seen.late.sent_turn
+        ),
+        (expiry_turn - 1, expiry_turn, expiry_turn),
+        "premise: the second resend left at the last turn of the linger after the end and had that one turn, and the third left at the turn the linger ran out: {seen:?}"
+    );
+    for (resend, when) in [
+        (&seen.prompt, "at once"),
+        (
+            &seen.lingering,
+            "at the last turn of the linger after the end",
+        ),
+    ] {
+        assert_eq!(
+            resend.replies,
+            [timed_out],
+            "the PREPARE resent {when} draws the terminal again: {seen:?}"
+        );
+    }
+    assert_eq!(
+        seen.late.replies,
+        [(Kind::PutError, Some(Status::UnknownOutcome))],
+        "the PREPARE resent after the linger after the end draws one PUT ERROR UnknownOutcome: {seen:?}"
+    );
+    for (resend, when) in [
+        (&seen.prompt, "at once"),
+        (
+            &seen.lingering,
+            "at the last turn of the linger after the end",
+        ),
+        (&seen.late, "after the linger after the end"),
+    ] {
+        assert_eq!(
+            (resend.live, resend.writes),
+            (0, seen.writes),
+            "the PREPARE resent {when} admits no request and writes nothing: {seen:?}"
+        );
+    }
 }

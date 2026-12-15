@@ -71,7 +71,7 @@ pub struct EbsStatistics {
 pub enum StatisticsError {
     /// The page opens with this value in place of the EBS magic.
     Magic(u32),
-    /// A histogram names this many bins, above [`HISTOGRAM_BINS`].
+    /// A histogram names this many bins, above `HISTOGRAM_BINS`.
     Bins(u64),
 }
 

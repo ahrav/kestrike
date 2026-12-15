@@ -1,9 +1,8 @@
 //! Record rules use these patterns to match names, tickets, commit IDs, and source text.
 //!
 //! Each [`Pattern`] matches a whole text. A word character is a code point of
-//! [`python::WORD`](crate::python::WORD), which includes letters, numbers and `_`; decimal digits
-//! qualify only if Unicode assigned them by version 13.0. [`PATHED`] uses ASCII rules for byte word
-//! boundaries and whitespace.
+//! [`python::WORD`](crate::python::WORD): a letter, a number or `_` that Unicode had assigned by
+//! version 13.0. [`PATHED`] uses ASCII rules for byte word boundaries and whitespace.
 
 use std::sync::LazyLock;
 
@@ -37,7 +36,8 @@ impl BytesPattern {
 
 static COMMIT_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{40}\z"));
 
-static TICKET_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A#[1-9][0-9]*\z"));
+static OWNER_TEXT: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z"));
 
 static SNAKE_TEXT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z"));
@@ -73,8 +73,9 @@ fn declaration(text: &str) -> bool {
 /// `COMMIT` matches exactly 40 lowercase ASCII hexadecimal digits.
 pub const COMMIT: Pattern = Pattern(|text| COMMIT_TEXT.is_match(text));
 
-/// `TICKET` matches `#` and an ASCII decimal number whose first digit is 1 to 9.
-pub const TICKET: Pattern = Pattern(|text| TICKET_TEXT.is_match(text));
+/// `OWNER` matches words of lowercase ASCII letters and digits joined by single hyphens, starting
+/// with a letter: the name of the work that owns a source.
+pub const OWNER: Pattern = Pattern(|text| OWNER_TEXT.is_match(text));
 
 /// `SNAKE` matches words of lowercase ASCII letters and digits joined by single underscores, starting
 /// with a letter.

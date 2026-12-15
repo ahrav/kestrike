@@ -141,7 +141,7 @@ fn class(tick: &Tick, class: Class) -> u32 {
 }
 
 fn row(run: &Run) -> (ShardState, Option<Blocker>) {
-    let row = run.tick.survey.status.shards[0];
+    let row = run.tick.survey.status().shards[0];
     (row.state, row.blocker)
 }
 
@@ -156,7 +156,7 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
     assert_eq!(row(&fault), unreachable);
     assert_eq!(fault.tick.part.hosts.verdicts, [4, 2, 0, 0]);
     assert!(!fault.tick.part.flags.warm_up);
-    let steps = &fault.tick.survey.plan.steps;
+    let steps = &fault.tick.survey.plan().steps;
     assert!(steps.is_empty(), "{steps:?}");
     assert!(!fault.wrote, "the blocker writes no store key");
     let clean = stop(&[2], &[], &[]);
@@ -360,7 +360,7 @@ fn a_live_owner_with_no_entry_for_the_shard_reads_protected_with_no_blocker() {
             last = Some(fixture.zone.tick(directory, &mut fixture.world, now_us));
         }
         let tick = last.unwrap();
-        let row = tick.survey.status.shards[0];
+        let row = tick.survey.status().shards[0];
         assert_eq!(
             (row.state, row.blocker),
             (ShardState::Protected, None),
@@ -385,7 +385,7 @@ fn a_failed_instance_listing_reads_the_standby_unknown_ahead_of_the_quorum_premi
         fixture.listing = Some(listing);
     };
     let row = |tick: &Tick| {
-        let row = tick.survey.status.shards[0];
+        let row = tick.survey.status().shards[0];
         (row.state, row.blocker)
     };
     for (lost, complete) in [

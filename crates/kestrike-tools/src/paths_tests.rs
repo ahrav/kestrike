@@ -1,31 +1,127 @@
 //! `resolve` keeps a missing component as written, follows relative and absolute link targets, leaves a
 //! link loop and what follows it unresolved, and refuses a final path that loops and links nested past
 //! `DEPTH`.
+//! The byte entries key a link in progress by the path's bytes and the spelled entries by the path's
+//! text.
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
-    DEPTH, Leaves, Outside, confined, plain, reached, realpath, resolve, single, within,
+    DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
+    resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
 };
+use crate::text::Text;
+
+const MAIN_THREAD_STACK: usize = 8 << 20;
+
+pub(crate) const SMALL_STACK: usize = 256 << 10;
+
+pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
+    on_stack(MAIN_THREAD_STACK, body);
+}
+
+/// `on_stack` runs `body` on a thread of `bytes` bytes of stack that carries the calling thread's
+/// name, and resumes a panic of `body` on the caller.
+pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
+    let mut builder = std::thread::Builder::new().stack_size(bytes);
+    if let Some(name) = std::thread::current().name() {
+        builder = builder.name(name.to_owned());
+    }
+    builder
+        .spawn(body)
+        .expect("the thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
 
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
+/// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
+/// `ENAMETOOLONG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
+
+/// `root_id` returns the id under which this process reads the initial user namespace's root: the
+/// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
+/// In a user namespace that maps this user alone, the directories of root read as the overflow id,
+/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
+/// ID but still flags group- or other-writable members that lack the sticky bit.
+fn root_id() -> u32 {
+    fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
+}
+
+/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
+/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
+/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
+/// group and others rename their own entries alone.
+fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
+    let shared =
+        shared_directories_for(parent, uid).expect("the lineage of the temporary directory reads");
+    shared.into_iter().find(|member| {
+        let status = fs::metadata(member).expect("a member of the lineage reads");
+        let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
+        ![uid, root, 0].contains(&status.uid()) || open
+    })
+}
+
 impl Scratch {
+    /// `new` makes the directory in the canonical temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
+    /// account that renames the scratch directory's entry, or one above it, chooses what a case then
+    /// writes and reads by name. `new` panics if the canonical temporary directory path contains `:`,
+    /// which splits a `PATH` entry.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir()
             .canonicalize()
             .expect("the temporary directory resolves");
+        if let Some(member) = exposed(&parent, real_uid(), root_id()) {
+            panic!(
+                "the temporary directory {} lies in {}, which another account owns or which group or \
+                 others can write without the sticky bit; set TMPDIR to a private directory, one \
+                 that you own and only you can write",
+                parent.display(),
+                member.display()
+            );
+        }
+        if std::env::join_paths([&parent]).is_err() {
+            panic!(
+                "the temporary directory {} holds ':', which splits a PATH value into two entries; \
+                 set TMPDIR to a directory whose path holds no ':'",
+                parent.display()
+            );
+        }
         Self::under(&parent, label)
     }
 
+    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
+    /// passes a directory in which only this user and root rename entries.
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
@@ -34,7 +130,7 @@ impl Scratch {
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match DirBuilder::new().mode(0o700).create(&path) {
+            match private_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", path.display()),
@@ -46,6 +142,58 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
+/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
+/// bits that the umask cleared from the mode `mkdir` took.
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    made_private(path, owner_only)
+}
+
+/// A directory's default ACL filters each new entry's requested mode in place of the umask.
+/// With the list removed from `path`, the umask filters the mode of each entry made there.
+///
+/// # Panics
+///
+/// `clear_default_list` panics if `path` contains a NUL byte or if `lremovexattr` returns an
+/// error other than `ENODATA` or `ENOTSUP`.
+#[cfg(target_os = "linux")]
+pub(crate) fn clear_default_list(path: &Path) {
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", path.display());
+}
+
+/// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
+/// which removes an empty directory only.
+fn made_private(path: &Path, restrict: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    restrict(path).inspect_err(|_| {
+        let _ = fs::remove_dir(path);
+    })
+}
+
+fn owner_only(path: &Path) -> io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
+    let changed = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if changed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -120,7 +268,7 @@ fn a_link_loop_stays_unresolved_unless_the_final_path_loops() {
         let error = resolve(&at(looping)).expect_err("a looping final path is refused");
         assert_eq!(
             error.to_string(),
-            format!("symlink loop from {}", at(named).display()),
+            format!("symlink loop from {}", Text::from_os(at(named).as_os_str())),
             "{looping}"
         );
     }
@@ -157,24 +305,49 @@ fn a_walk_reads_every_component_up_to_a_link_that_leads_back_to_itself() {
     assert!(super::walks_whole(b"").expect("the empty path is walked"));
 }
 
+/// The walk takes a component whose lookup fails as a name that is no link and reads on: behind a
+/// component of 256 bytes, which the lookup refuses as a name too long, a `..` leaves it, the path
+/// that follows is read whole, and a link whose target leads back to itself still ends the walk.
+#[test]
+fn a_walk_reads_on_behind_a_component_whose_lookup_fails() {
+    let scratch = tree();
+    let long = "n".repeat(256);
+    let refused = fs::symlink_metadata(scratch.0.join(&long)).expect_err("the name is too long");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENAMETOOLONG));
+    let whole = |rest: &str| {
+        let mut path = scratch.0.as_os_str().as_bytes().to_vec();
+        path.extend_from_slice(format!("/{long}{rest}").as_bytes());
+        super::walks_whole(&path).expect("the path is walked")
+    };
+    for rest in ["", "/x", "/../real", "/../link/new"] {
+        assert!(whole(rest), "{rest}");
+    }
+    for rest in ["/../loop", "/../loop/x", "/../loop/x\0y/.."] {
+        assert!(!whole(rest), "{rest:?}");
+    }
+}
+
 #[test]
 fn links_nested_past_the_depth_are_refused() {
-    let scratch = Scratch::new("paths-depth");
-    let base = &scratch.0;
-    for at in 0..=DEPTH {
-        symlink(format!("l{}", at + 1), base.join(format!("l{at}"))).expect("the link is made");
-    }
-    assert_eq!(
-        resolve(&base.join("l1")).expect("a chain of DEPTH links resolves"),
-        base.join(format!("l{}", DEPTH + 1))
-    );
-    let error = resolve(&base.join("l0")).expect_err("a chain past DEPTH is refused");
-    assert!(
-        error
-            .to_string()
-            .starts_with(&format!("links nest more than {DEPTH} deep at ")),
-        "{error}"
-    );
+    assert_eq!(DEPTH, 993);
+    on_stack(SMALL_STACK, || {
+        let scratch = Scratch::new("paths-depth");
+        let base = &scratch.0;
+        for at in 0..=DEPTH {
+            symlink(format!("l{}", at + 1), base.join(format!("l{at}"))).expect("the link is made");
+        }
+        assert_eq!(
+            resolve(&base.join("l1")).expect("a chain of DEPTH links resolves"),
+            base.join(format!("l{}", DEPTH + 1))
+        );
+        let error = resolve(&base.join("l0")).expect_err("a chain past DEPTH is refused");
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("links nest more than {DEPTH} deep at ")),
+            "{error}"
+        );
+    });
 }
 
 /// `realpath` reads the components after a link loop as written, so a repeated separator there starts the
@@ -195,6 +368,13 @@ fn realpath_reads_the_components_after_a_loop_as_written() {
     for (rest, expected) in rows {
         let found = realpath(&at(rest)).expect("the path resolves");
         assert_eq!(found.as_os_str(), expected.as_os_str(), "{rest:?}");
+        let text = Text::from_os(at(rest).as_os_str());
+        let found = realpath_spelled(&text).expect("the text resolves");
+        assert_eq!(
+            found.as_os_str(),
+            expected.as_os_str(),
+            "{rest:?} as a text"
+        );
     }
 }
 
@@ -473,4 +653,603 @@ fn pure_bytes_holds_the_rules_of_pure() {
         assert_eq!(pure(path), expected, "{path:?}");
     }
     assert_eq!(pure_bytes(b"x/\xff/./y"), b"x/\xff/y");
+}
+
+/// `spelled_tree` holds `F/é`, a link to `é/..`, `J/é`, a link to `é/down`, `R/é`, a link to the
+/// directory `R/t`, the directory `dé` with `dé/loop`, a link to itself, and `lf\xff`, a link to
+/// itself whose name is one byte outside UTF-8.
+fn spelled_tree() -> Scratch {
+    let scratch = Scratch::new("paths-spelled");
+    let base = &scratch.0;
+    for directory in ["F", "J", "R", "R/t", "dé"] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(base.join(directory))
+            .expect("the directory is made");
+    }
+    symlink("é/..", base.join("F/é")).expect("the link is made");
+    symlink("é/down", base.join("J/é")).expect("the link is made");
+    symlink("t", base.join("R/é")).expect("the link is made");
+    symlink("loop", base.join("dé/loop")).expect("the link is made");
+    let off = OsStr::from_bytes(b"lf\xff");
+    symlink(off, base.join(off)).expect("the link is made");
+    scratch
+}
+
+/// `escaped` is `rest` under `base` with each `é` written as the two surrogate escapes of its UTF-8
+/// bytes. The result encodes to the same bytes as `decoded(base, rest)` and differs from that text
+/// exactly when `rest` contains `é`.
+fn escaped(base: &Path, rest: &str) -> Text {
+    let mut text = Text::from_os(base.as_os_str());
+    for code in rest.chars() {
+        let codes: &[u32] = if code == 'é' {
+            &[0xdcc3, 0xdca9]
+        } else {
+            &[u32::from(code)]
+        };
+        for &code in codes {
+            text.push_code_point(code).expect("a code point of a text");
+        }
+    }
+    text
+}
+
+fn decoded(base: &Path, rest: &str) -> Text {
+    let mut text = Text::from_os(base.as_os_str());
+    text.push_str(rest);
+    text
+}
+
+/// A walk that keys by bytes meets a link in progress at its first return, whichever text spelled the
+/// path: the escaped and the decoded text of each row encode to the one path the byte entries take.
+#[test]
+fn the_byte_entries_stop_at_the_first_return_to_a_link_in_progress() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    for (rest, expected) in [
+        ("/F/é/file", "F/file"),
+        ("/J/é/../../out", "J/out"),
+        ("/J/é/../../../out", "out"),
+        ("/R/é/../é/x", "R/t/x"),
+    ] {
+        let bytes = decoded(base, rest).to_os().expect("the text has bytes");
+        assert_eq!(escaped(base, rest).to_os().as_ref(), Some(&bytes), "{rest}");
+        let path = Path::new(&bytes);
+        assert_eq!(
+            resolve(path).expect("resolves"),
+            base.join(expected),
+            "{rest}"
+        );
+        assert_eq!(
+            realpath(path).expect("walks"),
+            base.join(expected),
+            "{rest}"
+        );
+        assert_eq!(
+            super::walks_whole(bytes.as_bytes()).expect("walks"),
+            rest.starts_with("/R/"),
+            "{rest}"
+        );
+    }
+}
+
+/// A walk that keys by the path's text follows a link's target again where the path spelled the
+/// link by escapes and the target names it decoded, since the two texts are two keys. Each row holds
+/// the decoded spelling's result and the escaped spelling's, which are those of
+/// `pathlib.Path(path).resolve()` on Python 3.9.25; a link that resolves gives both spellings one
+/// result. `resolve_spelled` drops an empty component behind a link loop before it walks, and
+/// `realpath_spelled` reads the same text as written, where that component starts the path again at
+/// the root.
+#[test]
+fn the_spelled_entries_key_a_link_in_progress_by_the_text_that_reached_it() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let looping = format!(
+        "symlink loop from {}/J/é/out",
+        Text::from_os(base.as_os_str())
+    );
+    let rows = [
+        ("/F/é/file", Ok("F/file"), Ok("file"), false),
+        ("/J/é/../../out", Ok("J/out"), Err(looping.as_str()), false),
+        ("/J/é/../../../out", Ok("out"), Ok("J/out"), false),
+        ("/R/é/../é/x", Ok("R/t/x"), Ok("R/t/x"), true),
+    ];
+    for (rest, plain_result, escaped_result, whole) in rows {
+        for (text, expected) in [
+            (decoded(base, rest), plain_result),
+            (escaped(base, rest), escaped_result),
+        ] {
+            let found = resolve_spelled(&text).map_err(|error| error.to_string());
+            let expected = expected.map(|path| base.join(path)).map_err(str::to_owned);
+            assert_eq!(found, expected, "{text}");
+            assert_eq!(
+                super::walks_whole_spelled(&text).expect("walks"),
+                whole,
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(
+        realpath_spelled(&escaped(base, "/J/é/../../out")).expect("walks"),
+        base.join("J/é/out"),
+        "the walk's result without the final lookup"
+    );
+    assert_eq!(
+        realpath_spelled(&decoded(base, "/J/é/../../out")).expect("walks"),
+        base.join("J/out")
+    );
+    assert_ne!(rows[0].1, rows[0].2, "the two spellings differ in a row");
+
+    let doubled = decoded(base, "/dé/loop//../y");
+    assert_eq!(
+        resolve_spelled(&doubled).expect("resolves"),
+        base.join("dé/y")
+    );
+    assert_eq!(
+        realpath_spelled(&doubled).expect("walks").as_os_str(),
+        OsStr::new("/y")
+    );
+    let single = decoded(base, "/dé/loop/../y");
+    assert_eq!(realpath_spelled(&single).expect("walks"), base.join("dé/y"));
+}
+
+/// The loop error of `resolve` writes a byte outside UTF-8 as its escape, and the loop error of
+/// `resolve_spelled` writes the final path as the walk spelled it: a directory the text spells by
+/// escapes stays escaped, where `resolve` of the same bytes writes the decoded name.
+#[test]
+fn a_loop_error_names_the_path_by_its_text() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let shown = Text::from_os(base.as_os_str());
+    let off = base.join(OsStr::from_bytes(b"lf\xff"));
+    assert!(off.to_str().is_none(), "the name is outside UTF-8");
+    let named = format!("symlink loop from {shown}/lf\\udcff");
+    let error = resolve(&off).expect_err("the link loops");
+    assert_eq!(error.to_string(), named);
+    let error = resolve_spelled(&Text::from_os(off.as_os_str())).expect_err("the link loops");
+    assert_eq!(error.to_string(), named);
+
+    let bytes = decoded(base, "/dé/loop")
+        .to_os()
+        .expect("the text has bytes");
+    let error = resolve(Path::new(&bytes)).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/dé/loop")
+    );
+    let error = resolve_spelled(&decoded(base, "/dé/loop")).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/dé/loop")
+    );
+    let error = resolve_spelled(&escaped(base, "/dé/loop")).expect_err("the link loops");
+    assert_eq!(
+        error.to_string(),
+        format!("symlink loop from {shown}/d\\udcc3\\udca9/loop")
+    );
+}
+
+/// `resolve_spelled_text` returns the whole path with the escapes of a regular file's name intact,
+/// and `resolve_spelled` returns the path of the bytes those escapes encode.
+#[test]
+fn the_spelled_text_keeps_the_escapes_of_a_component_that_is_no_link() {
+    let scratch = Scratch::new("paths-spelled-text");
+    let base = &scratch.0;
+    fs::File::create_new(base.join("é")).expect("the file is made");
+    let text = escaped(base, "/é");
+    assert_ne!(text, decoded(base, "/é"), "the two spellings differ");
+    assert_eq!(resolve_spelled_text(&text).expect("resolves"), text);
+    assert_eq!(resolve_spelled(&text).expect("resolves"), base.join("é"));
+}
+
+/// A text with a surrogate outside U+DC80 to U+DCFF has no bytes: each spelled entry returns an
+/// `InvalidInput` error where the walk inspects such a component or the result holds one, and
+/// `walks_whole_spelled` returns `Ok(false)` if the walk stops before reaching that component. A
+/// surrogate in a component the walk leaves unread behind a link loop, which parent steps then
+/// remove, leaves `resolve_spelled` and `realpath_spelled` able to return the remaining path. The
+/// spelled entries treat NUL as part of the component: `..` removes the whole component, including
+/// the NUL, a component that survives keeps its NUL in the returned bytes, and the walk skips a link
+/// whose name matches only the bytes before the NUL.
+#[test]
+fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
+    let scratch = spelled_tree();
+    let base = &scratch.0;
+    let lone = |rest: &str, tail: &str| {
+        let mut text = decoded(base, rest);
+        text.push_code_point(0xd800)
+            .expect("a code point of a text");
+        text.push_str(tail);
+        text
+    };
+    let refused = |found: io::Result<PathBuf>| {
+        let error = found.expect_err("the text has no bytes");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the path holds a surrogate that names no file"
+        );
+    };
+    for text in [lone("/a", ""), lone("/a", "/../b"), lone("/dé/loop/a", "")] {
+        assert!(text.to_os().is_none(), "{text}");
+        refused(resolve_spelled(&text));
+        refused(realpath_spelled(&text));
+    }
+    let inspected = super::walks_whole_spelled(&lone("/a", "/b")).expect_err("no bytes");
+    assert_eq!(inspected.kind(), io::ErrorKind::InvalidInput);
+    assert!(!super::walks_whole_spelled(&lone("/dé/loop/a", "")).expect("the walk stops ahead"));
+    let removed = lone("/dé/loop/a", "/../../../x");
+    assert!(removed.to_os().is_none(), "{removed}");
+    assert_eq!(
+        resolve_spelled(&removed).expect("the surrogate is unread and removed"),
+        base.join("x")
+    );
+    assert_eq!(
+        realpath_spelled(&removed).expect("the surrogate is unread and removed"),
+        base.join("x")
+    );
+
+    let nul = decoded(base, "/x\0/../y");
+    assert_eq!(realpath_spelled(&nul).expect("walks"), base.join("y"));
+    assert_eq!(resolve_spelled(&nul).expect("resolves"), base.join("y"));
+    assert!(super::walks_whole_spelled(&nul).expect("walks"));
+
+    let behind_a_link = decoded(base, "/dé/loop\0/child");
+    let kept = base.join(OsStr::from_bytes(b"d\xc3\xa9/loop\0/child"));
+    for found in [
+        resolve_spelled(&behind_a_link),
+        realpath_spelled(&behind_a_link),
+    ] {
+        let found = found.expect("the name with a NUL is no link");
+        assert_eq!(found.as_os_str().as_bytes(), kept.as_os_str().as_bytes());
+    }
+    assert!(super::walks_whole_spelled(&behind_a_link).expect("walks"));
+    assert!(!super::walks_whole_spelled(&decoded(base, "/dé/loop/child")).expect("walks"));
+}
+
+/// `in_directory` runs `call` on a thread whose working directory is `directory`, which leaves the
+/// test process's own working directory as it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+                // its own working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+                std::env::set_current_dir(directory).expect("the thread enters its directory");
+                call()
+            })
+            .join()
+            .expect("the thread's call returns")
+    })
+}
+
+/// A relative text starts at the working directory, which a spelled walk decodes as it decodes a
+/// link's target. Every resolved path retains the working directory's `0xFF` byte, including paths
+/// that traverse the relative link `hop`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relative_text_starts_at_the_working_directory_as_its_bytes_decode() {
+    let scratch = Scratch::new("paths-relative");
+    let here = scratch.0.join(OsStr::from_bytes(b"w\xff"));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&here)
+        .expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(here.join("real"))
+        .expect("the directory is made");
+    symlink("real", here.join("hop")).expect("the link is made");
+    in_directory(&here, || {
+        assert_eq!(resolve_spelled(&Text::new()).expect("resolves"), here);
+        for (text, expected) in [
+            ("hop/x", "real/x"),
+            ("hop/../y", "y"),
+            ("absent/./z", "absent/z"),
+        ] {
+            let expected = here.join(expected);
+            let found = resolve_spelled(&Text::from(text)).expect("resolves");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+            let found = realpath_spelled(&Text::from(text)).expect("walks");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+            let found = resolve(Path::new(text)).expect("resolves");
+            assert_eq!(
+                found.as_os_str().as_bytes(),
+                expected.as_os_str().as_bytes()
+            );
+        }
+        assert!(super::walks_whole_spelled(&Text::from("hop/x")).expect("walks"));
+    });
+}
+
+/// A ring of [`DEPTH`] links starts at `é` and returns to it by that name. A walk that starts at the
+/// decoded name meets its own key at the ring's end and stops there. A walk that starts at the escaped
+/// spelling holds another key for the first link, so the ring's end is one link deeper than [`DEPTH`]
+/// and the walk refuses it; the refusal names the bytes of the lookup, a byte outside UTF-8 as one
+/// U+FFFD. The byte entry stops at the ring's end for the bytes of both spellings.
+#[test]
+fn a_ring_of_the_depth_ends_at_its_first_key_or_one_link_deeper_by_the_spelling_of_its_start() {
+    on_stack(SMALL_STACK, || {
+        let scratch = Scratch::new("paths-ring");
+        let ring = scratch.0.join(OsStr::from_bytes(b"r\xff"));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&ring)
+            .expect("the directory is made");
+        symlink("l1", ring.join("é")).expect("the link is made");
+        for at in 1..DEPTH - 1 {
+            symlink(format!("l{}", at + 1), ring.join(format!("l{at}"))).expect("the link is made");
+        }
+        symlink("é", ring.join(format!("l{}", DEPTH - 1))).expect("the link is made");
+        let (plain, spelled) = (decoded(&ring, "/é"), escaped(&ring, "/é"));
+        let bytes = plain.to_os().expect("the text has bytes");
+        assert_eq!(spelled.to_os().as_ref(), Some(&bytes));
+
+        assert!(!super::walks_whole(bytes.as_bytes()).expect("the byte walk stops at its key"));
+        assert!(!super::walks_whole_spelled(&plain).expect("the walk stops at its key"));
+        let nested = format!(
+            "links nest more than {DEPTH} deep at {}",
+            ring.join("é").display()
+        );
+        assert!(nested.contains("/r\u{fffd}/é"), "{nested}");
+        let error = super::walks_whole_spelled(&spelled).expect_err("one link past the depth");
+        assert_eq!(error.to_string(), nested);
+        let error = resolve_spelled(&spelled).expect_err("one link past the depth");
+        assert_eq!(error.to_string(), nested);
+        let error = resolve_spelled(&plain).expect_err("the ring loops");
+        assert_eq!(
+            error.to_string(),
+            format!("symlink loop from {}/é", Text::from_os(ring.as_os_str()))
+        );
+    });
+}
+
+#[test]
+fn the_bytes_of_a_text_read_back_as_that_text_and_other_bytes_as_none() {
+    let codes = [
+        0x2f, 0x61, 0xe9, 0x20ac, 0x1f600, 0xd800, 0xdbff, 0xdc80, 0xdcff, 0xdfff, 0xd7ff, 0xe000,
+        0, 0x10ffff,
+    ];
+    let text = Text::from_code_points(codes).expect("code points of a text");
+    assert_eq!(super::text_of(text.as_bytes()), Some(text.clone()));
+    assert_eq!(super::text_of(b""), Some(Text::new()));
+    for code in codes {
+        let one = Text::from_code_points([code]).expect("a code point of a text");
+        assert_eq!(super::text_of(one.as_bytes()), Some(one), "{code:x}");
+    }
+    for malformed in [
+        &b"\x80"[..],
+        b"\xff",
+        b"a\xed",
+        b"a\xed\xa0",
+        b"\xed\xa0\x41",
+        b"\xed\x41\x80",
+        b"\xc3",
+        b"\xf4\x90\x80\x80",
+    ] {
+        assert_eq!(super::text_of(malformed), None, "{malformed:?}");
+    }
+}
+
+const ROLE: &str = "KESTRIKE_PATHS_SCRATCH_ROLE";
+const ROLE_FILTER: &str = "paths::tests::role_that_makes_a_scratch";
+
+/// Each row starts the role with `TMPDIR` on a directory of the row's mode inside a scratch
+/// directory. For a refused mode, the role panics before `mkdir` and advises setting `TMPDIR` to a
+/// private directory, so the directory stays empty. For an unprivileged owner at mode 0502, `mkdir`
+/// fails, so a `mkdir` ahead of the check would panic with another text. For an admitted mode, the
+/// role leaves the file `made`, which names the scratch it made there.
+#[test]
+fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
+    for (mode, refused) in [
+        (0o777, true),
+        (0o770, true),
+        (0o702, true),
+        (0o502, true),
+        (0o1777, false),
+        (0o700, false),
+    ] {
+        let scratch = Scratch::new("paths-parent");
+        let parent = scratch.0.join("tmp");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .expect("the directory is made");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+            .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+            .env(ROLE, &parent)
+            .env("TMPDIR", &parent)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the role starts");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if refused {
+            let sentence = format!(
+                "the temporary directory {0} lies in {0}, which another account owns or which \
+                 group or others can write without the sticky bit; set TMPDIR to a private \
+                 directory, one that you own and only you can write",
+                parent.display()
+            );
+            assert!(!output.status.success(), "{mode:o}: {printed}");
+            assert!(printed.contains(&sentence), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), Vec::<String>::new(), "{mode:o}");
+        } else {
+            assert!(output.status.success(), "{mode:o}: {printed}");
+            assert_eq!(names_in(&parent), ["made"], "{mode:o}");
+            let made = fs::read_to_string(parent.join("made")).expect("the role's note reads");
+            assert!(
+                made.starts_with("kestrike-tools-paths-role-"),
+                "{mode:o}: {made}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_mkdir() {
+    let scratch = Scratch::new("paths-separator");
+    let parent = scratch.0.join("prefix:suffix");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the directory is made");
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(["--exact", ROLE_FILTER, "--test-threads=1"])
+        .env(ROLE, &parent)
+        .env("TMPDIR", &parent)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sentence = format!(
+        "the temporary directory {} holds ':', which splits a PATH value into two entries; set \
+         TMPDIR to a directory whose path holds no ':'",
+        parent.display()
+    );
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains(&sentence), "{printed}");
+    assert_eq!(names_in(&parent), Vec::<String>::new());
+}
+
+#[test]
+fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left() {
+    let scratch = Scratch::new("paths-private");
+    let path = scratch.0.join("made");
+    let refused = made_private(&path, |made| {
+        assert!(made.is_dir(), "the mode step runs behind the mkdir");
+        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+    });
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTSUP))
+    );
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    private_dir(&path).expect("the name is free");
+    let mode = fs::metadata(&path).expect("the directory reads").mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    fs::File::create_new(path.join("kept")).expect("an entry under the taken name");
+    let taken = made_private(&path, |_| panic!("a taken name gets no mode step"));
+    assert_eq!(
+        taken.map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(names_in(&path), ["kept"]);
+}
+
+#[test]
+fn role_that_makes_a_scratch() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", ROLE_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(parent) = std::env::var_os(ROLE) else {
+        return;
+    };
+    let scratch = Scratch::new("paths-role");
+    assert_eq!(scratch.0.parent(), Some(Path::new(&parent)));
+    let name = scratch.0.file_name().expect("a scratch has a name");
+    fs::File::create_new(Path::new(&parent).join("made"))
+        .and_then(|mut made| made.write_all(name.as_bytes()))
+        .expect("the note is written");
+}
+
+/// The directory is this user's. Where this user is not 0, the directory is exposed for another
+/// user at mode 1777 and at mode 0700, unless the root id reads as its owner's, as the directories
+/// of root read as the overflow id in a user namespace that maps one user alone.
+#[test]
+fn a_sticky_directory_of_another_account_is_refused() {
+    let scratch = Scratch::new("paths-owner");
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let (uid, root) = (real_uid(), root_id());
+    let other = uid + 1;
+    let first = |uid: u32, root: u32| exposed(&scratch.0, uid, root) == Some(scratch.0.clone());
+    assert_eq!(exposed(&scratch.0, uid, root), None);
+    assert_eq!(first(other, other), uid != 0);
+    assert!(!first(other, uid));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    assert!(first(other, uid));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(exposed(&scratch.0, uid, root), None);
+    assert_eq!(first(other, other), uid != 0);
+    assert!(!first(other, uid));
+}
+
+#[test]
+fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
+    let scratch = Scratch::new("paths-naming");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let plain = scratch.0.join("missing/name");
+    assert_eq!(
+        resolve_naming(&plain, DEPTH).map_err(|(_, link)| link),
+        resolve(&plain).map_err(|_| None)
+    );
+    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
+    let (looped, link) = resolve_naming(&scratch.0.join("loop/x"), DEPTH).expect_err("a loop");
+    let end = top.join("loop/x");
+    assert_eq!(
+        (looped.raw_os_error(), link.as_deref()),
+        (None, Some(end.as_os_str().as_bytes()))
+    );
+}
+
+#[test]
+fn the_limit_counts_the_links_under_resolution_and_frees_a_link_at_its_end() {
+    let scratch = tree();
+    let base = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let behind = resolve_naming(&base.join("link/../down/x"), 1).map_err(|(error, _)| error);
+    assert_eq!(behind.expect("two links in turn"), base.join("real/deep/x"));
+    let (nested, _) = resolve_naming(&base.join("real/up/x"), 1).expect_err("a link in a link");
+    let inner = nested.get_ref().expect("a nesting error");
+    assert!(inner.is::<super::Nested>(), "{nested}");
+    let within = resolve_naming(&base.join("real/up/x"), 2).map_err(|(error, _)| error);
+    assert_eq!(within.expect("two nested links"), base.join("real/x"));
+}
+
+/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect the
+/// process with PID 1. The test runs its assertions when `lstat` identifies the symlink and
+/// `readlink` fails with `EACCES`, and prints that it skipped elsewhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_error() {
+    let unreadable = Path::new("/proc/1/cwd");
+    let link = fs::symlink_metadata(unreadable).is_ok_and(|status| status.is_symlink());
+    let denied = match fs::read_link(unreadable) {
+        Err(denied) if link && denied.raw_os_error() == Some(libc::EACCES) => denied,
+        _ => {
+            println!("skipped: /proc/1/cwd is no link this user is denied");
+            return;
+        }
+    };
+    let scratch = Scratch::new("paths-unread");
+    symlink(unreadable, scratch.0.join("through")).expect("a link to the link");
+    for path in [
+        unreadable.to_owned(),
+        unreadable.join("below"),
+        scratch.0.join("through/below"),
+    ] {
+        let plain = resolve(&path).expect_err("the link is unread");
+        assert_eq!(plain.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert!(plain.get_ref().is_none(), "{path:?}");
+        let (error, link) = resolve_naming(&path, DEPTH).expect_err("the link is unread");
+        assert_eq!(error.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert_eq!(link.as_deref(), Some(&b"/proc/1/cwd"[..]), "{path:?}");
+    }
 }

@@ -2,7 +2,8 @@
 //! lane replaced by stand-ins, and readers of the report the run leaves.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Debug;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -10,13 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::genmc::read_source;
+use kestrike_tools::genmc::read_decoded;
+use kestrike_tools::git::REPOSITORY_VARIABLES;
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::orderings::check::CATALOG;
 use kestrike_tools::orderings::sources::loom_site;
 use kestrike_tools::plants::{Creation, Staging, publish_staged};
 
-use super::standins::{suffixed, wrapper};
+use super::standins::{recorded, suffixed, wrapper};
 use super::{BINARY, Scratch, top};
 use crate::restart::shell_word;
 
@@ -59,7 +61,7 @@ pub fn depart_tests() -> Vec<String> {
 
 pub fn run_site() -> (String, usize) {
     let top = top();
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     loom_site(&run_tests()[0], RUN_FAILURE, &top, &read)
         .expect("the model source stands in the checkout")
         .expect("the failure has one site")
@@ -233,16 +235,23 @@ pub const GIT_SETTINGS: [&str; 8] = [
     "core.hooksPath=/dev/null",
 ];
 
-/// `git` runs Git in `repo` with [`GIT_SETTINGS`] and `args`, fails the case where it exits nonzero and
-/// returns its standard output.
-pub fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(GIT_SETTINGS)
-        .args(args)
-        .output()
-        .expect("git starts");
+/// `own_git` configures `command` so Git skips the system file and reads an
+/// empty global file, and removes each variable of [`REPOSITORY_VARIABLES`]. The command inherits
+/// the rest of the environment, `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` included, and Git
+/// reads the configuration file of the repository it runs in.
+pub fn own_git(command: &mut Command) -> &mut Command {
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+}
+
+pub fn git<S: AsRef<OsStr> + Debug>(repo: &Path, args: &[S]) -> String {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).args(GIT_SETTINGS).args(args);
+    let output = own_git(&mut command).output().expect("git starts");
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).expect("UTF-8")
 }
@@ -254,12 +263,10 @@ pub fn head_bytes(repo: &Path, name: &str) -> Vec<u8> {
         listed.starts_with("100644 ") || listed.starts_with("100755 "),
         "{name} is a regular file at HEAD: {listed}"
     );
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["show", &format!("HEAD:{name}")])
-        .output()
-        .expect("git starts");
+    let mut show = Command::new("git");
+    show.arg("-C").arg(repo);
+    show.args(["show", &format!("HEAD:{name}")]);
+    let output = own_git(&mut show).output().expect("git starts");
     assert!(output.status.success(), "git show {name}: {output:?}");
     output.stdout
 }
@@ -432,12 +439,9 @@ impl Fixture {
     ) -> Self {
         let top = top();
         let repo = base.join("repo");
-        let cloned = Command::new("git")
-            .args(["clone", "-q", "--shared"])
-            .arg(&top)
-            .arg(&repo)
-            .status()
-            .expect("git starts");
+        let mut clone = Command::new("git");
+        clone.args(["clone", "-q", "--shared"]).arg(&top).arg(&repo);
+        let cloned = own_git(&mut clone).status().expect("git starts");
         assert!(cloned.success());
         prepare(&repo);
         let changed = git(&top, &["diff", "--name-only", "-z", "HEAD"]);
@@ -532,6 +536,7 @@ impl Fixture {
             ".env",
             ".sleeping",
             ".stopped",
+            ".holding",
             ".failed",
         ] {
             let _ = fs::remove_file(suffixed(&self.plan, suffix));
@@ -540,7 +545,14 @@ impl Fixture {
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_default());
         let mut command = Command::new(BINARY);
-        command
+        // The command clears inherited variables that the `cargo` stand-in records, so the fixture
+        // defaults and `env` overrides control the recorded environment.
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(recorded) {
+                command.env_remove(&name);
+            }
+        }
+        own_git(&mut command)
             .arg(&self.repo)
             .args(["weaken-orderings", "run", "--work"])
             .arg(work)
@@ -617,7 +629,22 @@ impl Fixture {
     }
 
     pub fn start_into(&self, rows: &[&str], work: &Path, plan: Value, stdout: Stdio) -> Running {
-        let mut command = self.command(rows, work, Some(&plan), &[]);
+        self.started(rows, work, plan, &[], stdout)
+    }
+
+    pub fn start_under(&self, rows: &[&str], work: &Path, plan: Value, env: &[Setting]) -> Running {
+        self.started(rows, work, plan, env, Stdio::null())
+    }
+
+    fn started(
+        &self,
+        rows: &[&str],
+        work: &Path,
+        plan: Value,
+        env: &[Setting],
+        stdout: Stdio,
+    ) -> Running {
+        let mut command = self.command(rows, work, Some(&plan), env);
         let stderr = fs::File::create(suffixed(&self.plan, ".stderr")).expect("made");
         let child = command
             .stdin(Stdio::null())
@@ -716,24 +743,7 @@ pub fn replace_entry(repo: &Path, name: &str, bytes: &[u8]) {
     publish_staged(&target, bytes, staging).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// `executable` writes the stand-in at `path` through a child, the one process that holds the file open
-/// for writing, so no fork of this process holds a descriptor that would make its `execve` fail with
-/// `ETXTBSY`.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `staged` lists the files under `directory` whose name ends in `.weaken`.
 pub fn staged(directory: &Path) -> Vec<PathBuf> {

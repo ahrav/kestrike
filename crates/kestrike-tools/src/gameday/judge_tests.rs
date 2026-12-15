@@ -1671,6 +1671,11 @@ fn partial_collections() -> Vec<Judgment> {
     let late_blockers = collected_from("blockers.jsonl", 140);
     let (busy, flooded) = (flood(0.0, 400, "base"), flood(190.0, 100, "flood"));
     let clipped = span("blockers.jsonl", "to", 200);
+    let unnamed_first_version = |ev: &mut Fixture| {
+        update(&mut ev.records("s1")[0], &[("standby", text("h3"))]);
+        ev.records("s1").remove(1);
+    };
+    let records_from_140 = span("records/s1.jsonl", "from", 140);
     vec![
         judgment(
             "a third attempt with every version collected",
@@ -1705,9 +1710,9 @@ fn partial_collections() -> Vec<Judgment> {
         judgment(
             "a later hit on h4 whose earlier hit precedes the witness collection's late start",
             &[&later_hit_on_h4, &late_witness],
-            COMPLETED_DISPROVEN,
-            &["witness-first-hit", "no-origin-before-hit"],
+            COMPLETED_INCONCLUSIVE,
             &[],
+            &["witness-first-hit", "no-origin-before-hit"],
         ),
         judgment(
             "a busy baseline collected whole",
@@ -1747,9 +1752,37 @@ fn partial_collections() -> Vec<Judgment> {
         judgment(
             "a blocker inside the drain that precedes the blockers' late start",
             &[&unenrolled, &s1_blocker, &late_blockers],
-            COMPLETED_DISPROVEN,
-            &["standby-again"],
+            COMPLETED_INCONCLUSIVE,
             &[],
+            &["standby-again"],
+        ),
+        judgment(
+            "a blocker before the blockers' late start under a reach unmet before a shown stop",
+            &[
+                &stands_by_for_none,
+                &unenrolled,
+                &s1_blocker,
+                &late_blockers,
+            ],
+            UNMET_INCONCLUSIVE,
+            &[],
+            &UNGRADED,
+        ),
+        judgment(
+            "a third attempt behind an unnamed version that precedes the records' late start",
+            &[&third_attempt, &unnamed_first_version, &records_from_140],
+            ("HALTED", "DISPROVEN"),
+            &["one-owner-per-tenure"],
+            &[
+                "takeover",
+                "others-keep-owner",
+                "no-generation-change",
+                "standby-again",
+                "origin-load",
+                "witness-first-hit",
+                "no-origin-before-hit",
+                "changes-hands-once",
+            ],
         ),
     ]
 }
@@ -1768,7 +1801,9 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
             "[190, 220) holds 101 origin requests in 30 s against the baseline's 102 in 100 s";
         let unowned =
             "h2 activates s1 at generation 7 epoch 4, but no version names it owner at attempts 2";
-        let first_hit = "img/k1 is first hit at 300 on h4 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a, not on h2 with 2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a";
+        let late_witness = "the collection of witness.jsonl spans [141, 400], short of [100, 400)";
+        let late_blockers =
+            "the collection of blockers.jsonl spans [140, 400], short of [100, 400)";
         let (load, standby) = (guardrail("origin-load"), guardrail("standby-again"));
         assert_eq!(
             detail(
@@ -1784,9 +1819,9 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 ),
                 "witness-first-hit"
             ),
-            [first_hit]
+            [late_witness]
         );
-        let both = "held on 9 rules; disproven: witness-first-hit, no-origin-before-hit";
+        let both = "held on 9 rules; unobserved: witness-first-hit, no-origin-before-hit";
         assert_eq!(
             *field(
                 of(
@@ -1803,7 +1838,7 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 ),
                 "no-origin-before-hit"
             ),
-            ["img/k1 is requested from the origin at 150, before its first hit"]
+            [late_witness]
         );
         assert_eq!(
             detail(of("a busy baseline collected from 75"), "origin-load"),
@@ -1850,14 +1885,24 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 of("a blocker inside the drain that precedes the blockers' late start"),
                 "standby-again"
             ),
-            [absent]
+            [late_blockers]
         );
+        let unmet =
+            "a blocker before the blockers' late start under a reach unmet before a shown stop";
+        assert_eq!(detail(of(unmet), "standby-again"), [UNMET, absent.as_str()]);
+        assert_eq!(
+            named(of(unmet), "standby-again"),
+            (text("unobserved"), text(standby), Value::Bool(true))
+        );
+        let admitted =
+            "a third attempt behind an unnamed version that precedes the records' late start";
+        assert_eq!(detail(of(admitted), "one-owner-per-tenure"), [unowned]);
         assert_eq!(
             named(
                 of("a blocker inside the drain that precedes the blockers' late start"),
                 "standby-again"
             ),
-            (text("disproven"), text(standby), Value::Bool(true))
+            (text("unobserved"), Value::Null, Value::Bool(false))
         );
     }
 }

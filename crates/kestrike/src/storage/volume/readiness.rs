@@ -67,7 +67,7 @@ impl<P: Platform> Storage<P> {
 
     /// The caller holds no pool gate: the call waits for it.
     ///
-    /// `withdraw` handles health loss or serving-authority withdrawal: one compare-and-swap moves the readiness to `Withheld`, then the call passes the pool gate once, so every fill reservation that read `Live` under the gate completed before it returns and every later one refuses. Granted leases keep their rights, no count changes and no in-flight fill is cancelled.
+    /// `withdraw` handles health loss or serving-authority withdrawal: one compare-and-swap moves the readiness to `Withheld`, then the call passes the pool gate once. The pass orders the reads of the word made under that gate, those of a fill reservation, a builder promise and each placement among them, and those alone: every pool-gate hold that read `Live` ended before `withdraw` returns, and every later one refuses. A shard gate's holds run outside that order: the shard hold of a placement completed in an earlier call reads the word under its shard gate, and a one-extent fill's shard hold leaves the word unread after its reservation's pool-gate read, so a shard hold that read `Live` before the compare-and-swap, and a one-extent fill past its pool-gate read, can complete, its place claim included, after `withdraw` returns. Granted leases keep their rights, no count changes and no in-flight fill is cancelled.
     /// `withdraw` returns the word's state after the gate pass, so a close that lands while the call waits reads `Closed`.
     ///
     /// Calling `withdraw` before the attach makes the volume start `Withheld`.

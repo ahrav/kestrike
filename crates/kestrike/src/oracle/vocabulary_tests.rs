@@ -16,7 +16,7 @@ use super::ids::{
     ResourceKind, SessionId, Subject, Tenure,
 };
 use super::obligation::Obligation;
-use super::outcome::{Failure, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
+use super::outcome::{Failure, LoadCause, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
 use super::row::{Field, Report, ReportKind, ReportState, Row};
 use super::tenure::Place;
 use super::verdict::{Activations, Inconclusive, Verdict, Violation};
@@ -94,6 +94,7 @@ fn fill_field(row: &mut Row, field: Field, history: &mut History) {
         Field::Cut => row.cut = Some(CutId(1)),
         Field::CapturedUnits => row.captured_units = Some((0, 1)),
         Field::DamagedUnit => row.damaged_unit = Some(0),
+        Field::LoadCause => row.load_cause = Some(LoadCause::Saved),
     }
 }
 
@@ -132,6 +133,7 @@ fn clear_field(row: &mut Row, field: Field) {
         Field::Cut => row.cut = None,
         Field::CapturedUnits => row.captured_units = None,
         Field::DamagedUnit => row.damaged_unit = None,
+        Field::LoadCause => row.load_cause = None,
     }
 }
 
@@ -480,6 +482,17 @@ fn abstract_persistence_rows_are_the_only_abstract_facts() {
     }
 }
 
+/// A cut record is recovery evidence: a complete row of the kind is
+/// admitted, and the same row as live evidence is malformed by its
+/// evidence.
+#[test]
+fn a_live_cut_record_is_malformed_by_its_evidence() {
+    let mut record = complete(1, ActionKind::CutRecorded, &mut History::new());
+    assert_eq!(record.malformed_field(), None);
+    record.evidence = Evidence::Live;
+    assert_eq!(record.malformed_field(), Some(Field::Evidence));
+}
+
 #[test]
 fn abstract_rows_stay_out_of_the_live_summary() {
     let mut history = History::new();
@@ -755,7 +768,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 35] = [
+    let expected: [(ActionKind, &[Field]); 37] = [
         (
             ActionKind::Fill,
             &[
@@ -926,6 +939,17 @@ fn required_fields_match_the_vocabulary_table() {
             ],
         ),
         (ActionKind::Damaged, &[Response, Episode]),
+        (ActionKind::CutRecorded, &[Field::Cut, Response, Episode]),
+        (
+            ActionKind::Dropped,
+            &[
+                Field::Cut,
+                Field::Tenure,
+                Field::LoadCause,
+                Response,
+                Episode,
+            ],
+        ),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -977,6 +1001,8 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Restore => 32,
         ActionKind::Captured => 33,
         ActionKind::Damaged => 34,
+        ActionKind::CutRecorded => 35,
+        ActionKind::Dropped => 36,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,
@@ -1882,13 +1908,17 @@ fn tenure_order_fields_admit_only_where_they_carry_meaning() {
         row
     };
     type Edit = fn(&mut Row);
-    let cases: [(Edit, Field); 6] = [
+    let cases: [(Edit, Field); 7] = [
         (|row| row.tenure = None, Field::Tenure),
         (|row| row.acceptance = None, Field::Acceptance),
         (|row| row.version = Some(1), Field::Version),
         (|row| row.covers = Some(Cover::All), Field::Covers),
         (|row| row.cut = Some(CutId(1)), Field::Cut),
         (|row| row.damaged_unit = Some(0), Field::DamagedUnit),
+        (
+            |row| row.load_cause = Some(LoadCause::Saved),
+            Field::LoadCause,
+        ),
     ];
     for (edit, field) in cases {
         assert_eq!(lookup(edit).malformed_field(), Some(field), "{field:?}");

@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+head -c 2000000 /dev/zero | tr '\000' w >&2; cat >/dev/null; printf '"WANT" 1\n'

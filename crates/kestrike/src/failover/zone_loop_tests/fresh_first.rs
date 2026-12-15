@@ -18,7 +18,7 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{
     After, Cell, Faults, Hook, Loop, Site, census_of, hosts_of, keeps_volume, order_breaks, owner,
-    shard,
+    shard, take_over,
 };
 use super::config::config_of;
 use super::directory::instance;
@@ -71,11 +71,11 @@ fn designated_under(bounds: ZoneBounds) -> Cell {
 }
 
 fn plan_of(survey: &Survey, number: u32) -> (ShardState, Option<Blocker>) {
-    state_of(&survey.plan, number)
+    state_of(survey.plan(), number)
 }
 
 fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
-    let view = survey.observation.zone.as_ref().unwrap();
+    let view = survey.observation().zone.as_ref().unwrap();
     let found = view.hosts.iter().find(|held| held.entry.host == host);
     found.map_or(HostEvidence::Unknown, |held| held.verdict)
 }
@@ -131,33 +131,16 @@ fn lose_and_wait(cell: &mut Cell, hosts: &[Host]) {
     act(cell, &survey);
 }
 
-/// Shard 4's named standby takes it over, and the census entry names the new owner at the earlier target.
-fn take_over(cell: &Cell) -> Host {
-    let mut client = owner(cell.store());
-    let read = client
-        .read::<ShardRecord>(Key::Shard(shard(TAKEN)))
-        .unwrap();
-    let successor = read.value().standby.unwrap();
-    client
-        .take_over(&read, Target::of(read.value()), successor)
-        .unwrap();
-    let record = cell.shard(TAKEN);
-    let entry = census_of(cell.store()).unwrap().slot(shard(TAKEN)).unwrap();
-    assert_eq!((record.owner, record.standby), (successor, None));
-    assert!(entry.host == successor && entry.target != Target::of(&record));
-    successor
-}
-
 fn reserves(survey: &Survey, number: u32) -> bool {
     let reserve =
         |step: &Step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(number));
-    survey.plan.steps.iter().any(reserve)
+    survey.plan().steps.iter().any(reserve)
 }
 
 fn releases(survey: &Survey, number: u32) -> bool {
     let release =
         |step: &Step| matches!(step, Step::Release { shard: at, .. } if *at == shard(number));
-    survey.plan.steps.iter().any(release)
+    survey.plan().steps.iter().any(release)
 }
 
 /// The verdict of the first outcome whose step `wanted` selects.
@@ -187,12 +170,12 @@ fn withheld(survey: &Survey) -> bool {
 
 /// Whether the plan releases any census entry.
 fn plans_release(survey: &Survey) -> bool {
-    (survey.plan.steps.iter()).any(|step| matches!(step, Step::Release { .. }))
+    (survey.plan().steps.iter()).any(|step| matches!(step, Step::Release { .. }))
 }
 
 /// The census entry of shard `number` that `survey` read.
 fn observed_slot(survey: &Survey, number: u32) -> Option<crate::failover::standbys::Entry> {
-    let view = survey.observation.zone.as_ref().ok()?;
+    let view = survey.observation().zone.as_ref().ok()?;
     view.census.as_ref().ok()?.slot(shard(number))
 }
 
@@ -306,7 +289,7 @@ fn a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry() {
         &mut cell,
         &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
     );
-    let successor = take_over(&cell);
+    let successor = take_over(&cell, TAKEN);
     let counted = before(&cell);
     let before = cell.snapshot();
     let mut withholds = 0;
@@ -334,7 +317,7 @@ fn a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry() {
         &mut control,
         &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
     );
-    take_over(&control);
+    take_over(&control, TAKEN);
     let before = control.snapshot();
     let (mut withholds, mut reserved) = (0, 0);
     for _ in 0..140 {
@@ -398,7 +381,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
             "{:?}",
             plan_of(&survey, OUTSIDE)
         );
-        assert!(!plans_release(&survey), "{:?}", survey.plan.steps);
+        assert!(!plans_release(&survey), "{:?}", survey.plan().steps);
     }
     assert_eq!(census_of(cell.store()), Some(census.clone()));
     assert_eq!(cell.shard(OUTSIDE).standby, None);
@@ -413,7 +396,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
     let entry = census.slot(shard(1)).unwrap();
     assert!(first.standby == Some(entry.host) && entry.target != Target::of(&first));
     let mut survey = cell.survey();
-    survey.plan.steps.clear();
+    survey.edit().plan.steps.clear();
     let planted = [
         Step::Reserve {
             shard: shard(1),
@@ -431,7 +414,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
             target: Target::of(&cell.shard(OUTSIDE)),
         },
     ];
-    survey.plan.steps.extend(planted);
+    survey.edit().plan.steps.extend(planted);
     let outcomes = cell.actuate(&survey);
     let verdict = |step: Step| {
         outcomes
@@ -477,13 +460,13 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
         observed_slot(&first, bare).map(|slot| slot.host),
         Some(lost)
     );
-    assert!(reserves(&first, bare), "{:?}", first.plan.steps);
+    assert!(reserves(&first, bare), "{:?}", first.plan().steps);
     assert!(
         census_full(&first, OUTSIDE),
         "{:?}",
         plan_of(&first, OUTSIDE)
     );
-    assert!(!plans_release(&first), "{:?}", first.plan.steps);
+    assert!(!plans_release(&first), "{:?}", first.plan().steps);
     act(&mut cell, &first);
     let mut replaced = false;
     for _ in 0..80 {
@@ -493,7 +476,7 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
             "{:?}",
             plan_of(&survey, OUTSIDE)
         );
-        assert!(!plans_release(&survey), "{:?}", survey.plan.steps);
+        assert!(!plans_release(&survey), "{:?}", survey.plan().steps);
         replaced = cell.shard(bare).standby.is_some_and(|host| host != lost);
         if replaced {
             break;
@@ -513,7 +496,7 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
 fn a_standby_contender_leaves_a_taken_over_shard_its_slot() {
     let mut cell = designated_but_outside();
     lose_and_wait(&mut cell, &[owner_of(TAKEN, HOSTS)]);
-    let successor = take_over(&cell);
+    let successor = take_over(&cell, TAKEN);
     for _ in 0..80 {
         let (survey, _) = cell.tick();
         assert!(!withheld(&survey));
@@ -539,7 +522,7 @@ fn a_standby_contender_leaves_a_taken_over_shard_its_slot() {
 fn a_fresh_need_after_an_admitted_re_reservation_stays_refused() {
     let mut cell = designated_but_outside();
     lose_and_wait(&mut cell, &[owner_of(TAKEN, HOSTS)]);
-    take_over(&cell);
+    take_over(&cell, TAKEN);
     let mut admitted = false;
     for _ in 0..60 {
         let (survey, _) = cell.tick();
@@ -555,7 +538,7 @@ fn a_fresh_need_after_an_admitted_re_reservation_stays_refused() {
     let first = first_lost(&mut cell, &[owner_of(OUTSIDE, HOSTS)], idle);
     assert_eq!(cell.shard(TAKEN).standby, None);
     assert_eq!(observed_slot(&first, TAKEN), Some(entry));
-    assert!(!withheld(&first), "{:?}", first.plan.steps);
+    assert!(!withheld(&first), "{:?}", first.plan().steps);
     assert!(
         census_full(&first, OUTSIDE),
         "{:?}",
@@ -686,7 +669,7 @@ fn two_loops_racing_a_re_reservation_against_a_release_end_as_the_winning_write_
     ] {
         let (mut cell, second) = two_loops();
         lose_under_both(&mut cell, &second, &[owner_of(TAKEN, HOSTS)]);
-        let successor = take_over(&cell);
+        let successor = take_over(&cell, TAKEN);
         let outside = owner_of(OUTSIDE, HOSTS);
         cell.lose(outside.get());
         let mut race = None;
@@ -711,7 +694,7 @@ fn two_loops_racing_a_re_reservation_against_a_release_end_as_the_winning_write_
             reserves(&lagging, TAKEN) && plan_of(&lagging, OUTSIDE) == unread,
             "{order:?}"
         );
-        assert!(withheld(&current), "{order:?}: {:?}", current.plan.steps);
+        assert!(withheld(&current), "{order:?}: {:?}", current.plan().steps);
         let released = |outcomes: &[Outcome]| {
             verdict_where(outcomes, |step| matches!(step, Step::Release { .. }))
         };
@@ -810,11 +793,8 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
             &second,
             &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
         );
-        let successor = take_over(&cell);
-        let mut faults = cell.faults.borrow_mut();
-        faults.effects = 0;
-        faults.sites.clear();
-        drop(faults);
+        let successor = take_over(&cell, TAKEN);
+        cell.faults.borrow_mut().sites.clear();
         let counted = before(&cell);
         (cell, second, successor, counted)
     };
@@ -826,7 +806,7 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
         for _ in 0..ticks {
             done.extend(tick_after_restart(cell, second).1);
             if cell.restarts >= restarts && cell.shard(OUTSIDE).standby.is_some() {
-                effects = Some(cell.faults.borrow().effects);
+                effects = Some(cell.faults.borrow().effects());
                 break;
             }
         }
@@ -904,6 +884,9 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
             if result.is_ok() && (!cell.breaks.is_empty() || !cell.fixture.world.breaks.is_empty())
             {
                 result = Err(format!("{:?} {:?}", cell.breaks, cell.fixture.world.breaks));
+            }
+            if result.is_ok() && !cell.fixture.early.borrow().is_empty() {
+                result = Err(format!("{:?}", cell.fixture.early.borrow()));
             }
             if let Err(why) = result {
                 failures.push(format!("effect {at} ({site:?}) under {arm:?}: {why}"));

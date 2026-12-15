@@ -1020,6 +1020,9 @@ pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
     if let Some(cluster) = super::cluster::named(name, root) {
         return Some(cluster);
     }
+    if let Some(fleet) = super::fleet::named(name, root) {
+        return Some(fleet);
+    }
     if let Some(history) = super::histories::named(name, root) {
         return Some(history);
     }
@@ -1386,7 +1389,7 @@ impl Admitted<'_> {
     pub(crate) fn cluster(&self) -> Option<&'static super::cluster::Shape> {
         match self.scenario.1.world {
             WorldKind::Cluster(shape) => Some(shape),
-            WorldKind::Mixed | WorldKind::Recovery(_) => None,
+            WorldKind::Mixed | WorldKind::Recovery(_) | WorldKind::Fleet(_) => None,
         }
     }
 
@@ -1520,6 +1523,7 @@ fn sites_of(scenario: &Scenario) -> Vec<crate::sim::choice::Site> {
     match scenario.1.world {
         WorldKind::Recovery(_) => super::recovery::sites().to_vec(),
         WorldKind::Cluster(_) => super::cluster::sites(),
+        WorldKind::Fleet(_) => super::fleet::sites().to_vec(),
         WorldKind::Mixed => super::sites_for(&scenario.1),
     }
 }
@@ -1537,7 +1541,7 @@ fn held(scenario: &Scenario) -> [(&'static str, u64); HELD.len()] {
     ];
     let (attempts, source) = match plan.world {
         WorldKind::Cluster(shape) => (shape.upload_attempts(), shape.source_bytes()),
-        WorldKind::Mixed | WorldKind::Recovery(_) => (
+        WorldKind::Mixed | WorldKind::Recovery(_) | WorldKind::Fleet(_) => (
             u64::from(plan.puts + plan.retries),
             u64::from(plan.source_bytes),
         ),
@@ -1577,9 +1581,9 @@ pub(super) fn scenario(manifest: &Manifest) -> Result<Scenario, Refusal> {
     if manifest.scenario == "base" {
         return Ok(base);
     }
-    // Cluster runs derive their operations from their shape, so only the
-    // base scenario is admissible.
-    if matches!(base.1.world, WorldKind::Cluster(_)) {
+    // Cluster runs derive their operations from their shape and fleet runs
+    // from their scenario, so only the base scenario is admissible.
+    if matches!(base.1.world, WorldKind::Cluster(_) | WorldKind::Fleet(_)) {
         return Err(Refusal::Scenario);
     }
     let edit = super::replay::Edit::decode(&manifest.scenario).ok_or(Refusal::Scenario)?;
@@ -1623,7 +1627,7 @@ pub(super) fn run_stopping<W: Write, S: Stops<W>>(
 
 /// What [`run_settled`] returns: the closed recorder, how the controller
 /// ended, the chooser's finish, the stream, and what a mixed run settled
-/// to; a recovery or cluster run settles to nothing.
+/// to; a recovery, cluster or fleet run settles to nothing.
 pub(super) type Settled<W, S> = (
     Closed<W>,
     End,
@@ -1681,6 +1685,16 @@ pub(super) fn run_settled<W: Write, S: Stops<W>>(
                 .topology
                 .map(|topology| super::cluster::coverage_event(topology, &ran.reached));
             (ran.report, ran.draws, judged, None, composed)
+        }
+        WorldKind::Fleet(shape) => {
+            let ran = super::fleet::run(chooser, &profile, shape, limits, &mut streamed);
+            let judged = super::fleet::judge(&ran);
+            settled = ran
+                .failure
+                .as_ref()
+                .filter(|failure| !violates(failure))
+                .map(failure_event);
+            (ran.report, ran.draws, judged, None, None)
         }
         WorldKind::Recovery(recovery) => {
             let bounds = super::recovery::Bounds {

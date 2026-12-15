@@ -25,7 +25,7 @@
 //! dropped. `judge` requires every residual to read zero. The retired bytes of the dropped reservations and the pool's
 //! waste are printed beside the residuals. [`witness`], [`residuals`] and
 //! [`persisted`] format the three lines each hardware case prints and the package profiles declare, in the shapes
-//! `scripts/recovery-packages.py` parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
+//! the tools crate's `recovery_packages` library parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
 //! line, which the formatters and the package judge's tests both read.
 
 use std::time::{Duration, Instant};
@@ -40,8 +40,8 @@ use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
-use super::super::super::recovery::session_at;
-use super::super::super::store_tests::{record, shard};
+use super::super::super::recovery::{Session, session_at};
+use super::super::super::store_tests::record;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     BUFFER, MEDIA, ample_io, attach_under, close_and_release, device_byte, fenced, open_stepping,
@@ -134,6 +134,10 @@ pub(crate) trait Rig<'a> {
 
     /// Runs the device and then the volume once, collecting the volume's read events in `out`.
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>);
+
+    fn read_failure(&self) -> Option<String> {
+        None
+    }
 
     /// The package's fault, which ends tenure one's incarnation after its checkpoint `captured` is written; its index
     /// ends with its storage. A rig whose fault ends the process does not return.
@@ -275,7 +279,7 @@ pub(crate) struct Retained {
 /// the checkpoint, and hands the live volume to the rig's fault.
 pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -> Captured {
     let storage = storage(1);
-    let session = authority.session().get();
+    let (tenure, session) = (authority.session().shard(), authority.session().get());
     let mut volume = rig.attach(&storage, authority);
     let mut out = Vec::with_capacity(16);
     open(rig, &mut volume, &mut out);
@@ -292,14 +296,14 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
         usize::from(OBJECTS),
         "the pass captures every object"
     );
-    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
     let checkpoint = Checkpoint {
-        shard: shard(),
+        shard: tenure,
         session,
         capture: CAPTURE,
     };
     let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -359,6 +363,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
     };
     if let Some(coverage) = &coverage {
         let record = ShardRecord {
+            shard: authority.session().shard(),
             generation: ShardGeneration::new(generation).unwrap(),
             checkpoint: Some(captured.named),
             cut: 0,
@@ -465,6 +470,76 @@ pub(crate) fn after<'a, R: Rig<'a>>(
     drop((held_fill, reader, out));
     rig.close(volume);
     retained
+}
+
+/// A harness outside the volume module can supply a [`WarmSource`] built from its own `ShardRecord` for attachment;
+/// the volume module controls access to `ServingAuthority::warm`.
+pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
+}
+
+pub(crate) fn install_run() -> usize {
+    super::INSTALL_RUN
+}
+
+/// The second tenure uses the first tenure's checkpoint as its warm source. The tuple holds the fullest lane's
+/// pending entries before one install tick, the slots that tick makes resident, the entries pending after it, and
+/// whether the load is then at its publication stage.
+pub(crate) fn install_tick() -> (usize, usize, usize, bool) {
+    let arena = arena_on(TestPlatform::heap(4096));
+    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+    let captured = before(&mut rig, ServingAuthority::fixture_under(session_at(3, 2)));
+    let mut authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let storage = storage(1);
+    let record = ShardRecord {
+        generation: ShardGeneration::new(authority.session().generation().get()).unwrap(),
+        checkpoint: Some(captured.named),
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record()
+    };
+    let coverage = fenced(&[key(COVERED)]);
+    let source = WarmSource::new(&record, layout(), authority.session(), &coverage);
+    authority.warm = source.map(Box::new);
+    let mut volume = rig.attach(&storage, authority);
+    let mut out = Vec::with_capacity(16);
+    let at = |volume: &RigVolume<'_, '_, _>, stage| super::tests::stage(volume) == Some(stage);
+    wait(Simulated::PATIENCE, "the install stage", || {
+        if !at(&volume, super::Stage::Install) {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+        }
+        at(&volume, super::Stage::Install).then_some(())
+    });
+    let pending = |volume: &RigVolume<'_, '_, _>| -> Vec<usize> {
+        let warm = volume.metadata.warm.as_ref().expect("a staged warm load");
+        let entries = |lane| {
+            let runs = super::lane_runs(&warm.converted, &warm.merges[lane], warm.split, lane);
+            runs.iter().map(|run| run.len()).sum()
+        };
+        (0..warm.split.lanes).map(entries).collect()
+    };
+    let lane = pending(&volume).into_iter().max().unwrap_or(0);
+    let resident = super::tests::resident(&storage);
+    volume.warm_step();
+    let installed = super::tests::resident(&storage) - resident;
+    let left = pending(&volume).into_iter().sum();
+    let publishing = at(&volume, super::Stage::Publish);
+    drop(out);
+    rig.close(volume);
+    (lane, installed, left, publishing)
+}
+
+/// The bytes an attach charges for the arrays that the storage's read operations alone size: the read records, the
+/// ready set and the waiting set. Every attach of a storage with `read_ops` read operations charges at least this
+/// sum, so a harness outside the volume module bounds an attach's charge from below by that count alone.
+pub(crate) fn read_arrays(read_ops: u32) -> usize {
+    use super::super::read::ReadRecord;
+    use super::super::ready::{SlotSet, WaitingSet};
+    crate::records::Records::<ReadRecord<'_>>::metadata_bytes(read_ops)
+        .saturating_add(SlotSet::metadata_bytes(read_ops))
+        .saturating_add(WaitingSet::metadata_bytes(read_ops))
 }
 
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
@@ -822,14 +897,28 @@ impl<'a> Rig<'a> for Simulated<'a> {
 /// record on the medium between the tenures when it names one. Tenure one serves under session `(3, 2)`, tenure
 /// two under `(3, 3)`.
 fn cycle(fault: Fault, treatment: Treatment, damage: Option<Damage>) -> (Captured, Retained) {
+    cycle_under(
+        (session_at(3, 2), session_at(3, 3)),
+        fault,
+        treatment,
+        damage,
+    )
+}
+
+fn cycle_under(
+    (first, second): (Session, Session),
+    fault: Fault,
+    treatment: Treatment,
+    damage: Option<Damage>,
+) -> (Captured, Retained) {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, fault);
     rig.damage = damage;
-    let captured = before(&mut rig, ServingAuthority::fixture_under(session_at(3, 2)));
+    let captured = before(&mut rig, ServingAuthority::fixture_under(first));
     assert_eq!(Captured::parse(&captured.line()), Some(captured));
     let retained = after(
         &mut rig,
-        ServingAuthority::fixture_under(session_at(3, 3)),
+        ServingAuthority::fixture_under(second),
         captured,
         treatment,
     );
@@ -912,6 +1001,18 @@ fn a_controller_reset_keeps_the_retained_set_over_the_simulated_device_uncredite
 #[test]
 fn a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited() {
     let (captured, retained) = cycle(Fault::ProcessDeath, Treatment::Warm, None);
+    assert_retained(&captured, &retained);
+}
+
+/// The first tenure stages checkpoint units on its attached shard (shard 1), and the second loads them warm.
+#[test]
+fn the_cycle_under_a_shard_other_than_the_fixture_shard_keeps_the_retained_set() {
+    use super::super::super::recovery::session_on;
+    let soak = crate::net::ownership::Shard::new(1).unwrap();
+    let sessions = (session_on(soak, 3, 2), session_on(soak, 3, 3));
+    let (captured, retained) = super::sim_tests::inline(|| {
+        cycle_under(sessions, Fault::ControllerReset, Treatment::Warm, None)
+    });
     assert_retained(&captured, &retained);
 }
 

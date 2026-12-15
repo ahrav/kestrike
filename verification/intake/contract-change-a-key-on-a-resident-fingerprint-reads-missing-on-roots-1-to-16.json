@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16",
+  "kind": "contract-change",
+  "changed": "verification/obligations.json gains the record a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16 of the job long-run, whose test is the worker case boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16, and verification/plants/ gains the plant i1-header-key. The record's invariant states that on every root the count's one rise stands at or after the turn that issued the read, and that the keys-apart run reports no first failure, ends Done and passes its audit. No existing invariant, rule text, model or item that a row of verification/models/links.json cites changes, and no line a production build compiles changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16",
+    "reason": "Its invariant states the new contract: on each of roots 1 to 16 of the boundary-collision scenario, the GET of a key nothing was published under, issued after the upload's publication was collected and hashed to the resident object's fingerprint, ends Missing with no byte, the owner's false-positive count goes from 0 to 1 and stays there, and the run reports no first failure, ends Done and passes its audit; root 1 with the keys hashed apart ends Missing with no false positive. On every root the count's one rise stands at or after the turn that issued the read, and the keys-apart run reports no first failure, ends Done and passes its audit. The record's limits name the plant i1-header-key, which breaks the clause \"published for the requested key\" of the hit invariant and which the case fails by the rule a hit of a version no linearized fill published."
+  }
+}

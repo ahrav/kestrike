@@ -8,14 +8,19 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kestrike::failover::records::{CoveragePage, Host, Namespace, ShardRecord, VolumeId};
+use kestrike::failover::evidence::Pair;
+use kestrike::failover::identity::Exhid;
+use kestrike::failover::records::{
+    CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace, Reach, Record,
+    RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+};
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use kestrike::storage::store::{
-    Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, Refusal, Regression, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, RecordClass, Refusal, Regression, Store,
+    StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use serde_json::{Value, json};
 
@@ -113,6 +118,9 @@ fn record() -> ShardRecord {
         namespace: Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap(),
         ancestry: Default::default(),
         standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
@@ -1706,13 +1714,104 @@ fn every_scripted_fault_sends_at_most_one_request_and_maps_to_its_fault() {
                         _ => Err(Fault::Transport),
                     }
                 }
-                Expect::Lost(..) => Err(Fault::Transport),
+                Expect::Lost(Stage::Credentials | Stage::Connect, _) => Err(Fault::Unsent),
+                Expect::Lost(Stage::Exchange, _) => Err(Fault::Transport),
             };
             assert_eq!(outcome, expected, "{} write={write}", fault.name);
             assert_eq!(sends.get(), 1, "{}: one send", fault.name);
         }
         assert_eq!(settled(&scripted), Ok(()), "write={write}");
     }
+}
+
+/// A `Stage::Connect` fault ends the call before the service receives `PutItem`.
+/// A `Stage::Exchange` fault stays `Unknown` (UNKNOWN-MAY-COMMIT).
+#[test]
+fn a_put_item_that_ends_at_connect_reads_not_sent_and_one_lost_in_the_exchange_reads_unknown() {
+    let deadline = Duration::from_millis(500);
+    let lost: Vec<Scripted> = faults(deadline)
+        .into_iter()
+        .filter(|fault| matches!(fault.expect, Expect::Lost(..)))
+        .collect();
+    let page = RecordClass::Page;
+    let mut stages = Vec::new();
+    for fault in &lost {
+        let Expect::Lost(stage, _) = fault.expect else {
+            unreachable!("the filter keeps the lost sends")
+        };
+        let wire = if fault.tls {
+            Https::new()
+        } else {
+            Https::plain()
+        };
+        let table = table_at(wire, &fault.host, deadline);
+        let mut client = StoreClient::open(Dynamo(table), Log::default()).unwrap();
+        let (error, refused, unknown) = match stage {
+            Stage::Connect => (StoreError::Refused(Refusal::Unsent), 1, 0),
+            Stage::Exchange => (StoreError::Unknown, 0, 1),
+            Stage::Credentials => unreachable!("{}: the role holds credentials", fault.name),
+        };
+        let created = client.create_shard(ShardRecord {
+            namespace: Namespace::new([0x5a; 16]).unwrap(),
+            ..record()
+        });
+        assert_eq!(created.map(drop), Err(error), "{}", fault.name);
+        let tally = client.outcomes();
+        let counts = (
+            tally.get(page, Tallied::Refused),
+            tally.get(page, Tallied::Unknown),
+        );
+        assert_eq!(counts, (refused, unknown), "{}", fault.name);
+        stages.push(stage);
+    }
+    assert!(stages.contains(&Stage::Connect) && stages.contains(&Stage::Exchange));
+    assert_eq!(
+        settled(&lost),
+        Ok(()),
+        "each row's connections and complete request heads"
+    );
+}
+
+/// When refresh fails and the client lacks valid cached credentials, `PutItem` ends at `Stage::Credentials`,
+/// before `Wire::send`.
+#[test]
+fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
+    let metadata = metadata(Arc::new(Mutex::new(Credentials::Fail)));
+    let unwarmed = || {
+        let wire = Counting::new(FakeTable::new());
+        let sends = Rc::clone(&wire.sends);
+        let client = crate::loopback::client(
+            wire,
+            "fake".to_owned(),
+            metadata.address,
+            Manual::at(origin()),
+            DEADLINE,
+        );
+        let table = Table {
+            client,
+            name: NAME.to_owned(),
+            namespace: Namespace::new([0x5a; 16]).unwrap(),
+            nonce: NONCE,
+            writes: 0,
+        };
+        (table, sends)
+    };
+    let create = Write::Create(Vec::new());
+    let (mut table, sends) = unwarmed();
+    let fault = table.client.send(&crate::loopback::call()).unwrap_err();
+    assert_eq!(fault.stage, Stage::Credentials);
+    assert_eq!(table.write("shard#7", &create), Err(Fault::Unsent));
+    assert_eq!(table.get("shard#7"), Err(Fault::Unsent));
+    assert_eq!(sends.get(), 0, "the wire sent nothing");
+    let (table, sends) = unwarmed();
+    let mut store = Dynamo(table);
+    let key = Key::Shard(shard());
+    assert_eq!(
+        store.write(&key, &create),
+        Outcome::NotCommitted(Refusal::Unsent)
+    );
+    assert_eq!(store.read(&key), Err(Unavailable));
+    assert_eq!(sends.get(), 0, "the wire sent nothing");
 }
 
 #[test]
@@ -1780,4 +1879,112 @@ fn a_throttling_reply_to_a_read_returns_as_soon_as_it_is_parsed() {
 fn a_table_over_the_production_transport_is_send() {
     fn send<T: Send>() {}
     send::<Table<Https>>();
+}
+
+/// An exchange that passes every call to `inner` and compares the bytes of each volume item a read returns with the
+/// bytes of the read before: `same` counts the reads that returned equal bytes, `other` the first read and each
+/// read that returned other bytes, and `last` holds the bytes of the last read.
+struct Compared<X> {
+    inner: X,
+    seen: Rc<RefCell<VolumeReads>>,
+}
+
+#[derive(Default)]
+struct VolumeReads {
+    same: u32,
+    other: u32,
+    last: Vec<u8>,
+}
+
+impl<X: Exchange> Exchange for Compared<X> {
+    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let item = self.inner.get(key)?;
+        if let (true, Some(item)) = (key.starts_with("volume#"), &item) {
+            let mut seen = self.seen.borrow_mut();
+            let same = seen.same + seen.other > 0 && seen.last == item.value;
+            seen.same += u32::from(same);
+            seen.other += u32::from(!same);
+            seen.last.clone_from(&item.value);
+        }
+        Ok(item)
+    }
+
+    fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+/// VOLUME-MEMO over the production table: a volume record that names its shard, stored through the production
+/// `Table` and read through `Client::read_volume`, reads the stored record at the stored version at every read,
+/// equal to a decode of the bytes the table returned for that read. The table returns equal bytes for each read
+/// that no write preceded and for the read behind a second client's rewrite of the equal record, whose encoder
+/// writes the one encoding again, and other bytes for the first read and the read behind an enrollment: 4 reads
+/// of equal bytes and 2 of other bytes.
+#[test]
+fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_changes_its_value() {
+    let fake = seeded();
+    let key = Key::Volume(record().active);
+    let owner = record().owner;
+    let mut unenrolled = VolumeRecord {
+        volume: record().active,
+        state: VolumeState::Active,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout: Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        },
+        next: 0,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: Vec::new(),
+        shard: Some(shard()),
+    };
+    let attach = unenrolled.push(EventKind::Attach, owner, ERA).unwrap();
+    let mut enrolled = unenrolled.clone();
+    enrolled.pairs.push(RecordedPair {
+        host: owner,
+        pair: Pair {
+            exhid: Exhid::new([9; 16]).unwrap(),
+            key: attachment_key(attach).unwrap(),
+        },
+        attach,
+    });
+    let mut writer = over(&fake);
+    let mut written = writer.create(key, unenrolled.clone()).unwrap();
+    let seen = Rc::new(RefCell::new(VolumeReads::default()));
+    let compared = Compared {
+        inner: opened(&fake),
+        seen: Rc::clone(&seen),
+    };
+    let mut reader = StoreClient::open(Dynamo(compared), Log::default()).unwrap();
+    let mut reads = |count: usize, stored: &VolumeRecord, version: Version| {
+        for _ in 0..count {
+            let read = reader.read_volume(record().active).unwrap();
+            assert_eq!((read.value(), read.version()), (stored, version));
+            assert_eq!(
+                VolumeRecord::decode(&seen.borrow().last).as_ref(),
+                Ok(stored)
+            );
+        }
+        (seen.borrow().same, seen.borrow().other)
+    };
+    assert_eq!(reads(3, &unenrolled, written.version()), (2, 1));
+    written = writer.replace(&written, enrolled.clone()).unwrap();
+    assert_eq!(reads(2, &enrolled, written.version()), (3, 2));
+    written = writer.replace(&written, enrolled.clone()).unwrap();
+    assert_eq!(
+        reads(1, &enrolled, written.version()),
+        (4, 2),
+        "a rewrite of the equal record stores equal bytes at a later version"
+    );
+    assert_eq!(written.version().get(), 3);
 }

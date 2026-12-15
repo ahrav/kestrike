@@ -218,7 +218,10 @@ fn each_table_defect_is_named() {
     let named = |row: Row, text: &str| {
         assert_eq!(
             check(&[row]),
-            [format!("row 0 (issue #225, pin {}): {text}", row.pin)],
+            [format!(
+                "row 0 (issue #{}, pin {}): {text}",
+                row.issue, row.pin
+            )],
         );
     };
     named(
@@ -375,10 +378,16 @@ fn each_table_defect_is_named() {
     assert_eq!(
         check(&[ROW, shared]),
         [
-            "row 0 (issue #225, pin h1-get-stale): row 1 also explains obligation 2 under \
-             this rule in h1-get",
-            "row 1 (issue #226, pin h1-get-stale): row 0 also explains obligation 2 under \
-             this rule in h1-get",
+            format!(
+                "row 0 (issue #{}, pin h1-get-stale): row 1 also explains obligation 2 under \
+                 this rule in h1-get",
+                ROW.issue
+            ),
+            format!(
+                "row 1 (issue #{}, pin h1-get-stale): row 0 also explains obligation 2 under \
+                 this rule in h1-get",
+                shared.issue
+            ),
         ]
     );
 }

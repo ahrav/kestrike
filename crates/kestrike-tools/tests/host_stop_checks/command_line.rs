@@ -3,9 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{
@@ -47,10 +45,7 @@ impl Standin {
         let bin = scratch.0.join("bin");
         fs::create_dir(&bin).expect("bin is made");
         fs::create_dir(scratch.0.join("empty")).expect("empty is made");
-        let program = bin.join(AWS);
-        fs::write(&program, PROGRAM).expect("the stand-in is written");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-        ready(&program);
+        crate::restart::executable(&bin.join(AWS), PROGRAM);
         Self { scratch, bin }
     }
 
@@ -106,27 +101,6 @@ fn called(
         env,
     };
     reply(&mut System, &mut record, &call)
-}
-
-/// `ready` starts the new stand-in until its start no longer fails with `ETXTBSY`, which a fork of
-/// another test thread gives while it holds the file's descriptor open for writing until its `exec`.
-fn ready(program: &Path) {
-    let start = Instant::now();
-    loop {
-        let started = Command::new(program)
-            .env_clear()
-            .env("FAKE_AWS_MODE", "none")
-            .env("FAKE_AWS_STARTED", "/dev/null")
-            .status();
-        match started {
-            Ok(status) => return assert!(status.success(), "{status}"),
-            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
-                assert!(start.elapsed() < Duration::from_secs(30), "{error}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => panic!("{}: {error}", program.display()),
-        }
-    }
 }
 
 fn text(reply: &Object, key: &str) -> String {

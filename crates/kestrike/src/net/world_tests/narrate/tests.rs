@@ -2694,3 +2694,15 @@ fn each_settlement_record_opens_the_settlement() {
         }
     }
 }
+
+/// A fleet profile's bundle narrates under the fleet world. The catalog lists the profile, so the narrative does
+/// not call it a profile outside the catalog.
+#[test]
+fn a_fleet_bundle_narrates_under_the_fleet_world() {
+    let profile = "fleet-standby-across-flip";
+    let narrated = narrate(profile, &recorded(profile, 3), &[], &here());
+    assert_eq!(narrated.code, 0, "{}", narrated.err);
+    let text = narrated.text.unwrap();
+    assert!(text.contains("the fleet world"), "{text}");
+    assert!(!text.contains("a profile outside this catalog"), "{text}");
+}

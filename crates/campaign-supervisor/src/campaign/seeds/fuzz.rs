@@ -53,10 +53,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::pen::{self, Limits, Pen};
-use super::{Error, archived, claim, end, fit, held, invalid, outside_archive};
+use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_archive};
+use crate::archive::Program;
 use crate::record::{Provenance, Text};
 use crate::store::cgroup::Root;
-use crate::store::{open_host, present_host, regular_files, remove_tree, rename_host};
+use crate::store::{open_host, present_host, regular_files, remove_tree};
 
 mod intake;
 
@@ -210,7 +211,7 @@ struct Controls {
 /// The archived worker as a run starts it.
 struct Worker {
     /// The archived executable and the variables the approved command sets.
-    program: OsString,
+    program: Program,
     environment: Vec<(OsString, Option<OsString>)>,
     /// This executable, whose `gate` subcommand starts each worker once it
     /// is in its pen.
@@ -350,6 +351,7 @@ struct Session<'a> {
     /// The failed workers, and the next replacement's directory number.
     failed: AtomicU64,
     next: AtomicU64,
+    run: OnceLock<crate::store::NewDir>,
 }
 
 /// Accepts a root and an archive path whose bytes are all in
@@ -381,38 +383,591 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Leaves `root` holding `corpus/` alone of the corpus directories. A
-/// kill between the swap's two renames leaves `corpus.old` in place of
-/// `corpus/`, and it is renamed back; a kill after both leaves
-/// `corpus.old` beside `corpus/`, and it is removed, as is the
-/// `corpus.new` a merge or a cut swap left. A new root gets an empty
-/// `corpus/`. The removals run only after `create_dirs` succeeds for it.
-fn recovered(root: &Path) -> io::Result<()> {
-    let (corpus, old) = (root.join("corpus"), root.join("corpus.old"));
-    if !present_host(&corpus)? && present_host(&old)? {
-        rename_host(&old, &corpus)?;
-    }
-    crate::store::create_dirs(&corpus)?;
-    remove_tree(&root.join("corpus.new"))?;
-    remove_tree(&old)
+/// `PENDING` names the file under a fuzz root that holds a [`Swap`].
+const PENDING: &str = "corpus.swap";
+
+/// The record [`PENDING`] holds, by the inodes of the directories it
+/// names. `Earlier` is the record of an earlier build, which names the
+/// merged directory and leaves the replaced corpus unrecorded. `Kept`
+/// names the directory that stays at `corpus` while a start or a swap
+/// removes the other corpus directories, and the one it removes at
+/// `corpus.old`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    Full { merged: u64, original: u64 },
+    Merged(u64),
+    Original(u64),
+    Earlier(u64),
+    Kept { kept: u64, backup: Option<Backup> },
 }
 
-/// Replaces `corpus/` under `root` with `corpus.new`. The swap syncs the
-/// filesystem that holds `corpus.new` before either rename, so the merged
-/// files are durable before a rename publishes them, and retains
-/// `corpus.old` until the sync of the root directory after both renames
-/// succeeds.
-fn swapped(root: &Path) -> io::Result<()> {
-    let (corpus, old, new) = (
-        root.join("corpus"),
-        root.join("corpus.old"),
-        root.join("corpus.new"),
-    );
-    crate::store::sync_filesystem_host(&new)?;
-    rename_host(&corpus, &old)?;
-    rename_host(&new, &corpus)?;
-    crate::store::sync_parent(&corpus)?;
-    remove_tree(&old)
+/// The inode of the directory a [`Swap::Kept`] record names at
+/// `corpus.old`, in one of the two states of that directory's removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backup {
+    Filled(u64),
+    Emptied(u64),
+}
+
+impl Backup {
+    fn inode(self) -> u64 {
+        match self {
+            Self::Filled(inode) | Self::Emptied(inode) => inode,
+        }
+    }
+}
+
+impl Swap {
+    fn text(self) -> String {
+        match self {
+            Self::Full { merged, original } => format!("merged {merged}\noriginal {original}\n"),
+            Self::Merged(merged) => format!("merged {merged}\n"),
+            Self::Original(original) => format!("original {original}\n"),
+            Self::Earlier(merged) => format!("{merged}\n"),
+            Self::Kept { kept, backup: None } => format!("kept {kept}\n"),
+            Self::Kept {
+                kept,
+                backup: Some(Backup::Filled(backup)),
+            } => format!("kept {kept}\nbackup {backup}\n"),
+            Self::Kept {
+                kept,
+                backup: Some(Backup::Emptied(backup)),
+            } => format!("kept {kept}\nemptied {backup}\n"),
+        }
+    }
+
+    /// `parsed` reads the lines `merged <inode>` and `original <inode>`,
+    /// either line alone, `kept <inode>` with or without a line
+    /// `backup <inode>` or `emptied <inode>`, `<inode>` alone and
+    /// `<device> <inode>`, each line ended by one newline. The last two
+    /// forms give `Earlier`. Each number must match its parsed `u64`'s
+    /// `to_string()` output.
+    fn parsed(text: &str) -> Option<Self> {
+        let number = |field: &str| {
+            let number = field.parse::<u64>().ok()?;
+            (number.to_string() == field).then_some(number)
+        };
+        let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
+        Some(match lines.as_slice() {
+            [first, second] => match first.split_once(' ')? {
+                ("merged", merged) => {
+                    let merged = number(merged)?;
+                    let original = number(second.strip_prefix("original ")?)?;
+                    if merged == original {
+                        return None;
+                    }
+                    Self::Full { merged, original }
+                }
+                ("kept", kept) => Self::Kept {
+                    kept: number(kept)?,
+                    backup: Some(match second.split_once(' ')? {
+                        ("backup", backup) => Backup::Filled(number(backup)?),
+                        ("emptied", backup) => Backup::Emptied(number(backup)?),
+                        _ => return None,
+                    }),
+                },
+                _ => return None,
+            },
+            [line] => match line.split_once(' ') {
+                Some(("merged", merged)) => Self::Merged(number(merged)?),
+                Some(("kept", kept)) => Self::Kept {
+                    kept: number(kept)?,
+                    backup: None,
+                },
+                Some(("original", original)) => Self::Original(number(original)?),
+                Some((device, inode)) => {
+                    number(device)?;
+                    Self::Earlier(number(inode)?)
+                }
+                None => Self::Earlier(number(line)?),
+            },
+            _ => return None,
+        })
+    }
+
+    /// Whether the record names the directories of inode `here` at
+    /// `corpus` and `there` at `corpus.old`. Beside the merged corpus,
+    /// `Earlier` alone admits a directory at `corpus.old` that the
+    /// record leaves unnamed.
+    fn names(self, here: Option<u64>, there: Option<u64>) -> bool {
+        match (self, here, there) {
+            (Self::Full { merged, original }, Some(here), Some(there)) => {
+                merged == here && original == there
+            }
+            (Self::Full { merged, original }, Some(here), None) => {
+                merged == here || original == here
+            }
+            (Self::Full { original, .. } | Self::Original(original), None, Some(there)) => {
+                original == there
+            }
+            (Self::Merged(named) | Self::Original(named), Some(here), None) => named == here,
+            (Self::Earlier(merged), Some(here), _) => merged == here,
+            (Self::Kept { kept, backup }, Some(here), there) => {
+                kept == here && (there.is_none() || there == backup.map(Backup::inode))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn entry(text: &str) -> crate::store::Name {
+    crate::store::Name::new(text).expect("a corpus entry's name is a store name")
+}
+
+fn foreign(name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{name} names another directory than the one the run made for its merge"),
+    )
+}
+
+/// # Errors
+///
+/// `unmoved` returns `InvalidData` when the presence or identity of the
+/// directory at `name` differs from `read`.
+fn unmoved(
+    root: &crate::store::HeldDir,
+    name: &crate::store::Name,
+    read: Option<(u64, u64)>,
+) -> io::Result<()> {
+    if root.directory(name)?.map(|found| found.identity()) == read {
+        return Ok(());
+    }
+    let reason = format!("{} changed behind its read", name.as_str());
+    Err(io::Error::new(io::ErrorKind::InvalidData, reason))
+}
+
+/// # Errors
+///
+/// `pending` returns `InvalidData` for a record that [`Swap::parsed`]
+/// refuses.
+fn pending(root: &crate::store::HeldDir) -> io::Result<Option<Swap>> {
+    let bytes = match root.read(&entry(PENDING), 64) {
+        Ok(None) => return Ok(None),
+        Ok(Some(bytes)) => bytes,
+        Err(crate::store::Unreadable::Io(error)) => return Err(error),
+        Err(unreadable) => {
+            let reason = format!("{PENDING}: {unreadable}");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+    };
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(Swap::parsed)
+        .map(Some)
+        .ok_or_else(|| {
+            let reason = format!("{PENDING} holds no directory inode");
+            io::Error::new(io::ErrorKind::InvalidData, reason)
+        })
+}
+
+/// Syncing `root` makes removal of [`PENDING`] durable.
+fn settled(root: &crate::store::HeldDir) -> io::Result<()> {
+    root.remove(&entry(PENDING))?;
+    root.sync()
+}
+
+/// `settled_behind` removes [`PENDING`] only after `root.sync()` succeeds
+/// and both entries match their expected identities. `None` denotes a
+/// vacant name. `settled_behind` checks `corpus` last, so an identity
+/// mismatch at `corpus` keeps the record if it persists until that final
+/// check.
+fn settled_behind(
+    root: &crate::store::HeldDir,
+    corpus: Option<(u64, u64)>,
+    old: Option<(u64, u64)>,
+) -> io::Result<()> {
+    root.sync()?;
+    unmoved(root, &entry("corpus.old"), old)?;
+    unmoved(root, &entry("corpus"), corpus)?;
+    settled(root)
+}
+
+fn written(root: &crate::store::HeldDir, record: Swap) -> io::Result<()> {
+    root.replace(&entry(PENDING), record.text().as_bytes())
+}
+
+fn failed_as_well(first: &io::Error, failed: &str, later: &io::Error) -> io::Error {
+    let reason = format!("{first}; {failed} failed as well: {later}");
+    io::Error::new(first.kind(), reason)
+}
+
+/// `beside` returns `first` when the record write `pin` succeeded. If the
+/// write failed, `beside` preserves `first.kind()` and reports both
+/// errors.
+fn beside(first: io::Error, pin: io::Result<()>) -> io::Error {
+    match pin {
+        Ok(()) => first,
+        Err(unwritten) => failed_as_well(&first, &format!("the write of {PENDING}"), &unwritten),
+    }
+}
+
+fn rolled(first: io::Error, pin: io::Result<()>, later: io::Result<()>) -> io::Error {
+    match (pin, later) {
+        (Ok(()), Err(late)) => late,
+        (pin, Ok(())) => beside(first, pin),
+        (pin, Err(late)) => {
+            failed_as_well(&beside(first, pin), "a later step of the rollback", &late)
+        }
+    }
+}
+
+fn pinned(root: &crate::store::HeldDir, recorded: Option<Swap>, kept: Swap) -> io::Result<()> {
+    match recorded {
+        None | Some(Swap::Full { .. }) => written(root, kept),
+        Some(_) => Ok(()),
+    }
+}
+
+fn unbacked(
+    root: &crate::store::HeldDir,
+    kept: u64,
+    backup: &crate::store::SubDir,
+    emptied: bool,
+) -> io::Result<()> {
+    let old = entry("corpus.old");
+    if !emptied {
+        if !root.empty_dir(&old, backup)? {
+            return Ok(());
+        }
+        let owed = Some(Backup::Emptied(backup.identity().1));
+        written(root, Swap::Kept { kept, backup: owed })?;
+    }
+    root.remove_empty(&old, backup)
+        .map_err(|refused| match refused.kind() {
+            io::ErrorKind::DirectoryNotEmpty => {
+                let reason = "corpus.old holds an entry behind its emptying: it is kept";
+                io::Error::new(io::ErrorKind::InvalidData, reason)
+            }
+            _ => refused,
+        })
+}
+
+/// On success, `root` contains `corpus/`. When [`PENDING`] exists,
+/// recovery checks the observed directory inodes against the swap
+/// record.
+///
+/// # Errors
+///
+/// Recovery returns `InvalidData` and keeps every directory and the
+/// record when the observed directories differ from the recorded ones,
+/// and when the record is `Merged` or `Earlier` and a directory stands
+/// at `corpus.new`.
+/// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
+fn recovered(root: &Path) -> io::Result<()> {
+    let held = crate::store::HeldDir::open(root)?;
+    let (corpus, old, new) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
+    let unresolved = |state: &str| {
+        let reason = format!("{PENDING} stands and {state}: every corpus directory is kept");
+        io::Error::new(io::ErrorKind::InvalidData, reason)
+    };
+    let recorded = pending(&held)?;
+    let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
+    let stale = held.directory(&new)?;
+    let named = |dir: &Option<crate::store::SubDir>| dir.as_ref().map(|dir| dir.identity());
+    let inode = |dir: &Option<crate::store::SubDir>| named(dir).map(|(_, inode)| inode);
+    let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
+    let twice = |one: Option<u64>, other: Option<u64>| one.is_some() && one == other;
+    if twice(here, there) || twice(here, spare) || twice(there, spare) {
+        let found = match here {
+            Some(kept) => Some(Swap::Kept {
+                kept,
+                backup: there.filter(|there| *there != kept).map(Backup::Filled),
+            }),
+            None => there.map(Swap::Original),
+        };
+        let admitted = recorded.is_none_or(|swap| swap.names(here, there));
+        if let Some(found) = found.filter(|_| admitted) {
+            pinned(&held, recorded, found)?;
+        }
+        let reason = "two corpus names give one directory: every name is kept";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+    }
+    if let Some(Swap::Full { original, .. }) = recorded
+        && spare == Some(original)
+    {
+        return Err(unresolved("corpus.new gives the recorded original"));
+    }
+    if recorded.is_some_and(|swap| !swap.names(here, there)) {
+        return Err(unresolved(match (here, there) {
+            (None, None) => "the root holds no corpus",
+            _ => "the corpus directories are other directories than the recorded ones",
+        }));
+    }
+    // The names check confirms that `corpus` names the recorded merged
+    // directory.
+    if let Some(Swap::Merged(_) | Swap::Earlier(_)) = recorded
+        && spare.is_some()
+    {
+        return Err(unresolved(
+            "corpus.new holds a directory beside the recorded merged directory",
+        ));
+    }
+    let Some(kept) = current.as_ref().or(backup.as_ref()) else {
+        if let Some(spare) = spare {
+            pinned(&held, recorded, Swap::Original(spare))?;
+            let reason = "the root holds corpus.new and no corpus: corpus.new is kept";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        held.create_dir(&corpus)?;
+        return held.clear_staged(&entry(PENDING));
+    };
+    let (keeps, restored) = (kept.identity().1, current.is_none());
+    let removal = backup.as_ref().filter(|_| !restored);
+    let owed = removal.map(|removal| Backup::Emptied(removal.identity().1));
+    let emptied = owed.is_some()
+        && recorded
+            == Some(Swap::Kept {
+                kept: keeps,
+                backup: owed,
+            });
+    let cleanup = Swap::Kept {
+        kept: keeps,
+        backup: match emptied {
+            true => owed,
+            false => removal.map(|removal| Backup::Filled(removal.identity().1)),
+        },
+    };
+    let decided = match restored {
+        true => Swap::Original(keeps),
+        false => cleanup,
+    };
+    if let Err(unopened) = held.readable(kept) {
+        pinned(&held, recorded, decided)?;
+        return Err(unopened);
+    }
+    if restored {
+        pinned(&held, recorded, decided)?;
+        unmoved(&held, &old, Some(kept.identity()))?;
+        held.moved(&old, &corpus)?;
+        unmoved(&held, &corpus, Some(kept.identity()))?;
+    }
+    if recorded.is_some() || restored || removal.is_some() || stale.is_some() {
+        match recorded == Some(cleanup) {
+            true => held.sync()?,
+            false => written(&held, cleanup)?,
+        }
+        unmoved(&held, &corpus, Some(kept.identity()))?;
+        unmoved(&held, &old, removal.map(|removal| removal.identity()))?;
+        if let Some(stale) = &stale {
+            held.remove_dir(&new, stale)?;
+        }
+        if let Some(removal) = removal {
+            unmoved(&held, &corpus, Some(kept.identity()))?;
+            unbacked(&held, keeps, removal, emptied)?;
+        }
+        settled_behind(&held, Some(kept.identity()), None)?;
+    } else if let Err(moved) = unmoved(&held, &corpus, Some(kept.identity())) {
+        written(&held, Swap::Original(keeps))?;
+        return Err(moved);
+    }
+    held.clear_staged(&entry(PENDING))
+}
+
+/// Returns the directory at `corpus`, held open, when `corpus.new` gives
+/// `merged` and `corpus` another directory. Only a refused swap can cause
+/// `replaced` to write `corpus.swap`.
+///
+/// # Errors
+///
+/// - If `corpus.new` is absent or names a directory other than `merged`:
+///   `InvalidData` naming `corpus.new`. If the `corpus.new` lookup fails,
+///   `replaced` uses the lookup error as the refusal. `replaced` then
+///   reads `corpus` and attempts to record the merge if `corpus` names
+///   `merged`.
+/// - If both `corpus.new` and `corpus` name `merged`: `InvalidData`, and
+///   `replaced` attempts to record the merge.
+/// - If `corpus.new` names `merged` and `corpus` holds a non-directory
+///   entry, `replaced` refuses the swap and attempts to record the merge.
+/// - If `corpus.new` names `merged` and the read of `corpus` fails,
+///   `replaced` returns the read error.
+/// - If `corpus.new` names `merged` and `corpus` is absent: `NotFound`,
+///   and `replaced` attempts to record the merge.
+///
+/// Recording writes `merged <inode>` only where `corpus.swap` holds no
+/// record, and preserves existing records, including malformed records.
+/// A failed read of `corpus` at the first refusal, or of `corpus.swap`,
+/// leaves `corpus.swap` unchanged; the refusal retains its kind and
+/// includes the read error. If a write fails where `corpus` is absent,
+/// `replaced` returns the write error; at every other refusal, the
+/// refusal retains its kind and includes the write error.
+fn replaced(
+    held: &crate::store::HeldDir,
+    merged: &crate::store::NewDir,
+) -> io::Result<crate::store::SubDir> {
+    let (current, candidate) = (entry("corpus"), entry("corpus.new"));
+    let install = Some(merged.identity());
+    let named = |name| Ok::<_, io::Error>(held.directory(name)?.map(|dir| dir.identity()));
+    let unrecorded = |refused: &io::Error| match pending(held) {
+        Ok(standing) => Ok(standing.is_none()),
+        Err(unread) => Err(failed_as_well(
+            refused,
+            &format!("the read of {PENDING}"),
+            &unread,
+        )),
+    };
+    let merged_alone = Swap::Merged(merged.identity().1);
+    let with_record = |refused: io::Error| match unrecorded(&refused) {
+        Ok(true) => beside(refused, written(held, merged_alone)),
+        Ok(false) => refused,
+        Err(combined) => combined,
+    };
+    let offered = named(&candidate);
+    if !offered.as_ref().is_ok_and(|found| *found == install) {
+        let refused = offered.err().unwrap_or_else(|| foreign("corpus.new"));
+        return Err(match named(&current) {
+            Ok(found) if found == install => with_record(refused),
+            Ok(_) => refused,
+            Err(unread) => failed_as_well(&refused, "the read of corpus", &unread),
+        });
+    }
+    let original = match held.found(&current)? {
+        crate::store::Found::Vacant => None,
+        crate::store::Found::Directory(dir) => Some(dir),
+        crate::store::Found::Other => {
+            let refused = io::Error::new(io::ErrorKind::InvalidData, "corpus is no directory");
+            return Err(with_record(refused));
+        }
+    };
+    if original.as_ref().map(|dir| dir.identity()) == install {
+        let reason = "corpus gives the directory the run made for its merge";
+        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
+        return Err(with_record(refused));
+    }
+    let Some(original) = original else {
+        let reason = "the root holds no corpus for the swap to replace";
+        let refused = io::Error::new(io::ErrorKind::NotFound, reason);
+        if unrecorded(&refused)? {
+            written(held, merged_alone)?;
+        }
+        return Err(refused);
+    };
+    Ok(original)
+}
+
+fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
+    let (current, old, candidate) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
+    merged.sync_filesystem()?;
+    let held = crate::store::HeldDir::open(root)?;
+    let install = Some(merged.identity());
+    let named = |name| Ok::<_, io::Error>(held.directory(name)?.map(|dir| dir.identity()));
+    let original = replaced(&held, merged)?;
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: original.identity().1,
+    };
+    written(&held, record)?;
+    let stood = Some(original.identity());
+    let restored = Swap::Original(original.identity().1);
+    let left = |failed: io::Error| match named(&current) {
+        Ok(found) if found == stood => beside(failed, written(&held, restored)),
+        _ => failed,
+    };
+    unmoved(&held, &current, stood)?;
+    let offered = named(&candidate);
+    if !offered.as_ref().is_ok_and(|found| *found == install) {
+        let pin = written(&held, restored);
+        if offered.is_ok() && pin.is_ok() {
+            settled_behind(&held, stood, None)?;
+        }
+        let refused = offered.err().unwrap_or_else(|| foreign("corpus.new"));
+        return Err(beside(refused, pin));
+    }
+    held.moved(&current, &old).map_err(left)?;
+    unmoved(&held, &old, stood)?;
+    let install_moved = match named(&candidate) {
+        Ok(found) if found == install => held.moved(&candidate, &current),
+        Ok(_) => Err(foreign("corpus.new")),
+        Err(unread) => Err(unread),
+    };
+    if let Err(failed) = install_moved {
+        unmoved(&held, &old, stood)?;
+        if held.moved(&old, &current).is_err() {
+            return Err(left(failed));
+        }
+        let pin = written(&held, restored);
+        let later = unmoved(&held, &current, stood).and_then(|()| match &pin {
+            Ok(()) => settled_behind(&held, stood, None),
+            Err(_) => Ok(()),
+        });
+        return Err(rolled(failed, pin, later));
+    }
+    // The open handle keeps the inode of the directory read at `corpus`
+    // from reuse, so `found` names that directory alone through the
+    // exchange, the read of `corpus.old` and the move to `corpus.new`.
+    let installed = held.directory(&current)?;
+    let found = installed.as_ref().map(|dir| dir.identity());
+    if found == stood {
+        return Err(beside(foreign("corpus"), written(&held, restored)));
+    }
+    if found != install {
+        if found.is_none() {
+            let reason = "corpus is vacant behind the swap's second rename";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        unmoved(&held, &old, stood)?;
+        held.exchanged(&current, &old).map_err(left)?;
+        let pin = written(&held, restored);
+        let later = unmoved(&held, &current, stood)
+            .and_then(|()| unmoved(&held, &old, found))
+            .and_then(|()| match held.moved(&old, &candidate) {
+                Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => held.sync(),
+                Ok(()) if pin.is_ok() => settled_behind(&held, stood, None),
+                moved => moved,
+            });
+        return Err(rolled(foreign("corpus"), pin, later));
+    }
+    drop(installed);
+    let kept = merged.identity().1;
+    let backup = Some(Backup::Filled(original.identity().1));
+    written(&held, Swap::Kept { kept, backup })?;
+    unmoved(&held, &old, stood)?;
+    unmoved(&held, &current, install)?;
+    unbacked(&held, kept, &original, false)?;
+    settled_behind(&held, install, None)
+}
+
+/// `unfilled` counts the entries in the held output directory of a merge
+/// that exited 0. It returns the count when every entry is a regular file
+/// and at least one exists, and otherwise the cause that keeps the output
+/// from adoption.
+fn unfilled(merged: &crate::store::NewDir) -> io::Result<Result<u64, String>> {
+    Ok(match merged.regular_files()? {
+        Some(files) if files > 0 => Ok(files),
+        _ => Err("the merge left no regular file alone in corpus.new".to_owned()),
+    })
+}
+
+/// For an adopted merge, `adopted` reports the count read ahead of the
+/// swap, so the swap is the last step of an adoption that can fail. For
+/// an unadopted merge, it discards the merge's directory and reports the
+/// count of `corpus`.
+fn adopted(
+    root: &Path,
+    merged: &crate::store::NewDir,
+    counted: Result<u64, String>,
+) -> io::Result<(Option<String>, u64)> {
+    match counted {
+        Ok(files) => swapped(root, merged).map(|()| (None, files)),
+        Err(cause) => {
+            discarded(root, merged)?;
+            Ok((Some(cause), regular_files(&root.join("corpus"))?))
+        }
+    }
+}
+
+fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
+    let new = root.join("corpus.new");
+    if merged.named_by(&new)? {
+        return merged.remove(&new);
+    }
+    if !present_host(&new)? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "corpus.new names another directory than the one the run made for its merge",
+    ))
 }
 
 /// Keeps the [`RUNS_KEPT`] run directories under `runs` with the highest
@@ -591,10 +1146,10 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
         format!("-merge_control_file={}/merge.txt", root.display()).into(),
         "-help=1".into(),
     ];
-    let mut command = archived(worker.program.as_os_str(), &worker.environment);
+    let mut command = archived(&worker.program, &worker.environment);
     command.args(bounded(root, memory, libfuzzer));
     crate::sys::working_directory(&mut command, root);
-    crate::archive::output(&mut command, SEEDS_WAIT)
+    crate::archive::output(command, SEEDS_WAIT)
         .map(drop)
         .map_err(|failure| match failure {
             crate::archive::Unsuccessful::Ended(_) => Error::Rejected(format!(
@@ -661,10 +1216,19 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
         stop: OnceLock::new(),
         failed: AtomicU64::new(0),
         next: AtomicU64::new(plan.workers),
+        run: OnceLock::new(),
     })
 }
 
 impl Session<'_> {
+    fn made(&self, name: &str) -> Result<(), Error> {
+        let run = self.run.get();
+        let run = run.ok_or_else(|| Error::Held("the run has no directory".into()))?;
+        let entry = crate::store::Name::new(name)
+            .ok_or_else(|| Error::Held(format!("{name} is no file name")))?;
+        run.create_dir(&entry).map(drop).map_err(held)
+    }
+
     /// Files what a killed run left, with reruns in `pen` when one is
     /// given, then takes the run's number: stores the advanced number
     /// with this run and its build, creates the run's directory, prunes
@@ -688,15 +1252,18 @@ impl Session<'_> {
         store(&self.plan.root, record).map_err(held)?;
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
-        crate::store::create_dirs(&runs)
+        let run = crate::store::create_dirs(&runs)
             .and_then(|()| crate::store::create_dir(&self.directory))
-            .and_then(|()| pruned(&runs))
-            .and_then(|()| crate::store::create_dir(&seeds))
             .map_err(held)?;
-        let mut command = archived(self.worker.program.as_os_str(), &self.worker.environment);
+        if self.run.set(run).is_err() {
+            return Err(Error::Held("the run already has its directory".into()));
+        }
+        pruned(&runs).map_err(held)?;
+        self.made("seeds")?;
+        let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
         crate::sys::working_directory(&mut command, &self.directory);
-        crate::archive::output(&mut command, SEEDS_WAIT)
+        crate::archive::output(command, SEEDS_WAIT)
             .map_err(|failure| Error::Held(format!("the worker's seeds: {failure}")))?;
         self.started.store(seconds_now(), Ordering::Relaxed);
         Ok(())
@@ -764,11 +1331,9 @@ impl Session<'_> {
             return Ok(None);
         }
         let log = crate::store::create_host(&job.log).map_err(held)?;
-        let mut command = archived(self.worker.gate.as_os_str(), &self.worker.environment);
+        let (gate, worker) = (self.worker.gate.as_os_str(), &self.worker);
+        let mut command = gated(gate, &worker.program, &worker.environment);
         command
-            .arg("gate")
-            .arg("--")
-            .arg(&self.worker.program)
             .args(&job.arguments)
             .stdin(Stdio::piped())
             .stdout(log.try_clone().map_err(held)?)
@@ -776,8 +1341,7 @@ impl Session<'_> {
         // The directory of its output file exists and lies in the root.
         let directory = job.log.parent().unwrap_or(&self.plan.root);
         crate::sys::working_directory(&mut command, directory);
-        crate::sys::lead(&mut command);
-        let mut child = command.spawn().map_err(held)?;
+        let mut child = crate::sys::spawn_leader(command).map_err(held)?;
         if let Err(error) = pen.admit(&child) {
             end(&child);
             let _ = child.wait();
@@ -1069,7 +1633,7 @@ impl Session<'_> {
                 break;
             }
             let artifacts = self.directory.join(format!("w{number}"));
-            crate::store::create_dir(&artifacts).map_err(held)?;
+            self.made(&format!("w{number}"))?;
             let libfuzzer = [
                 format!("-max_total_time={seconds}").into(),
                 self.plan.root.join("corpus").into(),
@@ -1136,16 +1700,16 @@ impl Session<'_> {
     /// # Errors
     ///
     /// As [`Session::watched`], and a failed write, swap, removal or
-    /// listing under the root. A `corpus.new` listing error holds the run when its kind
-    /// differs from `io::ErrorKind::InvalidData`.
+    /// listing under the root. Any error counting the merge output holds
+    /// the run.
     fn merged(&self, cgroup: &Root) -> Result<Option<Merged>, Error> {
         let root = &self.plan.root;
         let new = root.join("corpus.new");
         let artifacts = self.directory.join("merge");
-        remove_tree(&new)
+        let merged = remove_tree(&new)
             .and_then(|()| crate::store::create_dir(&new))
-            .and_then(|()| crate::store::create_dir(&artifacts))
             .map_err(held)?;
+        self.made("merge")?;
         let libfuzzer = [
             "-merge=1".into(),
             format!("-merge_control_file={}/merge.txt", self.directory.display()).into(),
@@ -1170,30 +1734,19 @@ impl Session<'_> {
             Ok(Some(ended))
         })?;
         let Some(ended) = ended.into_iter().flatten().next() else {
-            remove_tree(&new).map_err(held)?;
+            discarded(root, &merged).map_err(held)?;
             return Ok(None);
         };
-        let cause = match (ended.killed, ended.status) {
-            _ if self.stop.get().is_some() => Some("a stop came during the merge".to_owned()),
-            (Some(bound), _) => Some(format!("the merge was killed at its {bound} bound")),
-            (None, None) => Some("the wait for the merge failed".to_owned()),
+        let counted = match (ended.killed, ended.status) {
+            _ if self.stop.get().is_some() => Err("a stop came during the merge".to_owned()),
+            (Some(bound), _) => Err(format!("the merge was killed at its {bound} bound")),
+            (None, None) => Err("the wait for the merge failed".to_owned()),
             (None, Some(status)) if !status.success() => {
-                Some(format!("the merge ended with {status}"))
+                Err(format!("the merge ended with {status}"))
             }
-            (None, Some(_)) => match regular_files(&new) {
-                Ok(files) if files > 0 => None,
-                Err(error) if error.kind() != io::ErrorKind::InvalidData => {
-                    return Err(held(error));
-                }
-                _ => Some("the merge left no regular file alone in corpus.new".to_owned()),
-            },
+            (None, Some(_)) => unfilled(&merged).map_err(held)?,
         };
-        match cause {
-            None => swapped(root),
-            Some(_) => remove_tree(&new),
-        }
-        .map_err(held)?;
-        let files = regular_files(&root.join("corpus")).map_err(held)?;
+        let (cause, files) = adopted(root, &merged, counted).map_err(held)?;
         let log = String::from_utf8_lossy(&tail(&job.log).unwrap_or_default()).into_owned();
         let attempts = log.lines().rev().find_map(|line| {
             let count = line.split_once("MERGE-OUTER: successful in ")?.1;
@@ -1310,17 +1863,19 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
     let (build, provenance) = (archive.pins().build, archive.record().provenance.clone());
     let approved = archive.verify().map_err(invalid)?;
     let template = approved.command();
-    // The worker starts from the archive's canonical path, which reaches
-    // the merge's shell line.
-    accepted(&plan.root, Path::new(template.get_program()))?;
+    // While the worker stands at its name, it reads the archive's
+    // canonical path as its own, and that path reaches the merge's shell
+    // line: the merge's inner processes start at it.
+    let executable = approved.executable();
+    accepted(&plan.root, &executable)?;
     let root = crate::store::canonical_host(&plan.root).map_err(held)?;
-    if Path::new(template.get_program()).starts_with(root) {
+    if executable.starts_with(root) {
         return Err(Error::Rejected(
             "the archive lies inside the fuzz root".into(),
         ));
     }
     let worker = Worker {
-        program: template.get_program().to_owned(),
+        program: approved.program(),
         environment: template
             .get_envs()
             .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))

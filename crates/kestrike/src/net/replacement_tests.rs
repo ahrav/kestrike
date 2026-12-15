@@ -369,10 +369,7 @@ fn a_replaced_peer_at_its_put_cap_reads_inside_its_reserve_while_its_old_put_dra
             assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
             scene.begin(1, request(2, 51), 6);
             let seen = reached.get();
-            assert!(
-                !begins_while_held || (seen.peer_put_cap && seen.full_share),
-                "{seen:?}"
-            );
+            assert!(seen.peer_put_cap && seen.full_share, "{seen:?}");
         });
     }
 }

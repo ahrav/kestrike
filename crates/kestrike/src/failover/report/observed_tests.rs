@@ -4,6 +4,7 @@ use super::*;
 use crate::failover::evidence::NotSole;
 use crate::failover::records::VolumeId;
 use crate::failover::report::VolumeEntry;
+use crate::failover::report::tests::known;
 use crate::net::ownership::Shard;
 use crate::storage::store::Tally;
 
@@ -113,7 +114,7 @@ fn the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds() {
     assert_eq!(
         backlog(2, Some(5_500)),
         Backlog {
-            blocks: Gauge::known(2, 4),
+            blocks: known(2, 4),
             flush_lag_us: Some(5),
         }
     );
@@ -129,7 +130,7 @@ fn the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds() {
     assert_eq!(
         backlog(1, None),
         Backlog {
-            blocks: Gauge::known(1, 4),
+            blocks: known(1, 4),
             flush_lag_us: None,
         },
         "a failed clock sample loses only the lag"
@@ -142,12 +143,12 @@ fn the_backlog_reads_blocks_of_the_bound_and_its_age_in_microseconds() {
 /// the gauge cannot read; an age of 0 reads 0 µs and an age the clock could not sample reads unavailable.
 #[test]
 fn a_known_empty_backlog_reads_no_positive_lag_and_encodes() {
-    for (limit, age_ns, lag) in [
-        (4, Some(1_999), None),
-        (4, Some(999), None),
-        (4, Some(0), Some(0)),
-        (4, None, None),
-        (0, Some(1_999), None),
+    for (limit, age_ns, lag, blocks) in [
+        (4, Some(1_999), None, known(0, 4)),
+        (4, Some(999), None, known(0, 4)),
+        (4, Some(0), Some(0), known(0, 4)),
+        (4, None, None, known(0, 4)),
+        (0, Some(1_999), None, Gauge::Unavailable),
     ] {
         let suffix = Backlog::from(SuffixBacklog {
             blocks: 0,
@@ -157,7 +158,7 @@ fn a_known_empty_backlog_reads_no_positive_lag_and_encodes() {
         assert_eq!(
             suffix,
             Backlog {
-                blocks: Gauge::known(0, limit),
+                blocks,
                 flush_lag_us: lag,
             },
             "an empty backlog of {limit} aged {age_ns:?} ns"

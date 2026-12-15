@@ -2,12 +2,14 @@
 //! requests the detach of an ended attach whose recorded pair is gone, marks the ended entry gone after two settled
 //! listings omit its instance, and requests the detach of a gone entry's instance that a listing shows again.
 //!
-//! - END-NAMED: when the reread of `Reconciler::end_attach` names the host owner or standby, `end` returns
+//! - END-NAMED: when the reread of `Reconciler::end_attach_bound` names the host owner or standby, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
 //!   steps wait for the next survey.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
-//!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The loop sends a
+//!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is
+//!   the surveyed entry's where it holds that entry's sequence number and its instance: the step's settle time
+//!   is kept by the surveyed instance, so a witness that binds another waits `Moved`. The loop sends a
 //!   repeat request at least `detach_settle_us` after its previous detach request for the same volume and instance,
 //!   an unknown reply included. A listing that holds an unreadable identifier and omits the instance gives
 //!   `Wait(Unlisted)`.
@@ -18,7 +20,10 @@
 //!   `actuate`), which follows the return however long the call ran. When this loop holds no request time for the
 //!   entry, `tick_us` after its first survey serves as the return: a call of an earlier run of the process that
 //!   began before that survey has returned or reached its deadline by then, so a restart preserves or postpones
-//!   the earliest release time. Each listing uses its survey's time.
+//!   the earliest release time. Each listing uses its survey's time. The step keeps a first listing, and writes,
+//!   only behind a listing of the volume read in the same call that omits the instance and parses whole: the
+//!   one an attach or detach step of the call read, or one the release reads itself. A failed read waits
+//!   `Unlisted`; a listing that shows the instance drops the kept listing and waits `Moved`.
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
@@ -30,13 +35,13 @@
 use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId};
+use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate, end_binds};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{Observation, ZoneView};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
@@ -66,6 +71,14 @@ pub(crate) struct Sent {
 /// The detach requests by volume and instance. [`ZoneLoop::actuate`] drops one once a survey falls
 /// `detach_settle_us` after its return, which is later than the last call the repeat spacing withholds.
 pub(crate) type Detached = BTreeMap<(VolumeId, InstanceId), Sent>;
+
+/// The shard and the `now_us` of the loop's last detach request for each volume and instance whose `Detach` step
+/// the plan holds, for each whose survey lists the shard and reads no records of it or no whole listing of
+/// the volume, and, for `detach_settle_us + attach_stuck_us` after the request, for each whose shard the
+/// directory omits (CALL-ROTATION in `zone_loop::actuate`). It outlasts the request's settle time, a listing
+/// that fails to read and each survey that omits the shard less than `attach_stuck_us` after that settle
+/// time, so a detach that is due again takes its turn by its last request.
+pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64)>;
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Drops each kept listing whose instance a listing row of its volume in `observation` shows, even a row that also
@@ -99,6 +112,39 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         fresh.entry(volume).or_default().extend(ids.iter().cloned());
     }
 
+    /// END-BINDS: the instance the end of `host`'s entry `seq` binds to it, `None` for an entry that binds its
+    /// own. An entry that binds none ends with the instance the directory lists for its host, in the row the
+    /// survey read. Across a chain of admitted directories, every row for a given host names the same instance
+    /// (ONE-IDENTITY in `zone_loop::directory`). Where the directory lists no entry for the host, or an attach or ended entry of
+    /// the surveyed record binds the instance it lists (`end_binds`), the end has no instance to bind. The plan
+    /// decides that from the same directory and record, plans no `End` for such an entry (`Zone::ends`) and names
+    /// its host in `Plan::refused` (`Zone::refused`). A step that is handed one all the same alarms `Binding` on
+    /// its `End` of the host and writes nothing, and the entry stays live as it was.
+    ///
+    /// # Errors
+    ///
+    /// The step's verdict where it binds nothing and ends nothing.
+    fn binding(
+        view: &ZoneView,
+        held: &VolumeRecord,
+        host: Host,
+        seq: u32,
+    ) -> Result<Option<InstanceId>, Verdict> {
+        if held
+            .event(seq)
+            .is_some_and(|event| event.instance.is_some())
+        {
+            return Ok(None);
+        }
+        let Some(row) = view.directory.host(host) else {
+            return Err(Verdict::Alarm(Reason::Binding));
+        };
+        if end_binds(held, host, row.instance).is_none() {
+            return Err(Verdict::Alarm(Reason::Binding));
+        }
+        Ok(Some(row.instance))
+    }
+
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,
@@ -113,7 +159,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        match self.reconciler.end_attach(gate, shard, volume, host, seq) {
+        let lookup = match Self::binding(tick.view, &records.active, host, seq) {
+            Ok(lookup) => lookup,
+            Err(verdict) => return (verdict, None),
+        };
+        let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
+        match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
                 tick.ended.insert((shard, host));
@@ -141,6 +192,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
+    /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
+    pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
+        let settle_us = self.bounds.config().detach_settle_us;
+        let last = self.detached.get(entry);
+        last.is_some_and(|last| now_us.saturating_sub(last.at_us) < settle_us)
+    }
+
     pub(super) fn detach(
         &mut self,
         tick: &mut Tick<'_>,
@@ -152,25 +211,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
-        let volume = records.record.active;
+        let record = records.record;
+        let volume = record.active;
         let Some((seq, event)) = records.active.latest(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let gone = event.kind == EventKind::Gone;
-        let settle_us = self.bounds.config().detach_settle_us;
-        let last = (event.instance).and_then(|instance| self.detached.get(&(volume, instance)));
-        if last.is_some_and(|last| tick.now_us.saturating_sub(last.at_us) < settle_us) {
+        let now_us = tick.now_us;
+        let settling = |instance| self.detach_settling(&(volume, instance), now_us);
+        if event.instance.is_some_and(settling) {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let (ended, relisted) = if gone {
-            match self.reconciler.relisted(volume, host) {
-                Ok(witness) if witness.seq() == seq => (None, Some(witness)),
+            match self.reconciler.relisted(&record, volume, host) {
+                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(volume, host) {
-                Ok(witness) if witness.seq() == seq => (Some(witness), None),
+            match self.reconciler.detachable(&record, volume, host) {
+                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
@@ -193,7 +254,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Ok(_) => return (Verdict::Advance, None),
         }
-        if !budget.spend_call() {
+        if !budget.spend_shared_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.detach(witness);
@@ -202,6 +263,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             returned_us: None,
         };
         self.detached.insert((volume, instance), sent);
+        (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
         if !gone {
             self.request(volume, seq, shard, tick.now_us);
         }
@@ -216,15 +278,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn release_attach(
         &mut self,
         gate: &StandbyGate,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
         budget: &mut Budget,
+        effects: &mut impl ControlPlane,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
         };
-        let volume = records.record.active;
+        let record = records.record;
+        let volume = record.active;
         let latest = records.active.latest(host);
         let bound = latest.and_then(|(seq, event)| Some((seq, event.instance?)));
         let Some((seq, instance)) = bound else {
@@ -250,6 +314,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if at < requested.saturating_add(settle_us) {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        if !tick.fresh.contains_key(&volume) {
+            match effects.attachments(&volume) {
+                Ok(read) => self.saw(&mut tick.fresh, volume, &read),
+                Err(Unlisted) => return (Verdict::Wait(Reason::Unlisted), None),
+            }
+        }
+        let fresh = tick.fresh.get(&volume).into_iter().flatten();
+        if fresh.clone().any(|id| id == instance.as_str()) {
+            return (Verdict::Wait(Reason::Moved), None);
+        }
+        if fresh.clone().any(|id| InstanceId::new(id).is_none()) {
+            return (Verdict::Wait(Reason::Unlisted), None);
+        }
         let Some(kept) = self.clean.get(&(volume, seq)) else {
             let kept = Kept {
                 shard,
@@ -263,7 +340,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if at.saturating_sub(kept.at) < settle_us {
             return (Verdict::Wait(Reason::Settling), None);
         }
-        let witness = match self.reconciler.detachable(volume, host) {
+        let witness = match self.reconciler.detachable(&record, volume, host) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
@@ -282,7 +359,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
-        let released = (self.reconciler).release_attach(gate, &witness, &listings, timing);
+        let released = (self.reconciler).release_attach(gate, &record, &witness, &listings, timing);
         match released {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));

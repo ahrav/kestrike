@@ -828,11 +828,7 @@ fn a_reservation_paused_after_its_open_read_is_refused_under_the_gate() {
         flag.store(true, Ordering::SeqCst);
     }
     let storage = storage(SLOTS, 1);
-    let before = storage.pool_report().unwrap().ledger;
-    let incarnations: Vec<_> = (0..SLOTS)
-        .map(|slot| storage.slot_state(super::SlotIndex(slot)))
-        .collect();
-    let (.., free_slots, free_runs) = tables(&storage);
+    let before = tables(&storage);
     INTERPOSE_AFTER_OPEN_READ.with(|hook| hook.set(Some(close)));
     let (outcome, _, counts) = observed(|| {
         let mut spent = WorkBudget::new(64);
@@ -844,18 +840,10 @@ fn a_reservation_paused_after_its_open_read_is_refused_under_the_gate() {
     assert_eq!(outcome.1.counters().coordination_attempts, 1);
     assert_eq!(outcome.1.counters().updates, 0);
     assert_eq!(counts.gate_taken, 1);
-    assert_eq!(storage.pool_report().unwrap().ledger, before);
     assert_eq!(
-        (0..SLOTS)
-            .map(|slot| storage.slot_state(super::SlotIndex(slot)))
-            .collect::<Vec<_>>(),
-        incarnations
-    );
-    let (.., free_slots_after, free_runs_after) = tables(&storage);
-    assert_eq!(
-        (free_slots_after, free_runs_after),
-        (free_slots, free_runs),
-        "the refused reservation changed the free-slot set or the free runs"
+        tables(&storage),
+        before,
+        "the refused reservation changed the ledger, a slot, the free-slot set or the free runs"
     );
 }
 

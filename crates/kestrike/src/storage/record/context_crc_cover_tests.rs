@@ -3,9 +3,12 @@
 //! payload.
 //!
 //! The encoder and the verifier share one function for this crc, so a test that reads the value back through
-//! `verify_header` alone cannot see a field the function leaves out. Each test here builds the covered bytes
-//! from its own inputs and takes their crc32c bit by bit (`fuzz_tests::crc32c`), then compares that with the
-//! `u32` the encoder stored at header offset 104.
+//! `verify_header` alone cannot see a field the function leaves out. The first test builds the covered bytes
+//! from its own inputs, takes their crc32c bit by bit (`fuzz_tests::crc32c`) and compares that with the `u32`
+//! the encoder stored at header offset 104. The second is the control without a fault: every shape verifies
+//! through `verify_header` at its own position. The third moves one byte of length from the body to the
+//! metadata, reseals the header crc, and requires `verify_header` to refuse at the context crc with `computed`
+//! equal to the bit-by-bit crc32c of the moved context and the payload, which differs from the stored value.
 
 use super::super::device::IO_UNIT;
 use super::super::geometry::EXTENT_PAYLOAD;

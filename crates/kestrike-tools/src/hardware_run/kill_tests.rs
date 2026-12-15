@@ -1,0 +1,598 @@
+//! Each case starts `/bin/sh` as the case's leader through [`Lane::supervise`]. The leader prints the
+//! readiness line and reads a line of the case's [`Cue`], a FIFO whose one writer is the test
+//! process, so the leader ends when the test gives the cue and when the test process ends. The
+//! custody directory, the boot identity and the observer directory stand in the case's scratch
+//! directory.
+
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::environ::Environ;
+use crate::hardware_host::{Observer, System};
+use crate::hardware_run::held::{Held, held};
+use crate::hardware_run::lane::tests::{BOOT, Place, entry, lane_in, role};
+use crate::hardware_run::{Case, Ended, Lane, Start, Supervised};
+use crate::json::{self, Object, Value};
+use crate::process::Interrupt;
+use crate::text::Text;
+
+pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+const KILLED: &str = "killed-e1.json";
+const SERVE: &str = r#"echo READY; read line < "$CUE"; exit 0"#;
+
+/// `Group` holds the process group of a case its test started. On drop, while this process holds the
+/// leader unreaped, the PID names that group: the group gets SIGKILL, which also ends a stopped
+/// member. `Group` polls `waitpid` for the leader until it reaps the leader, encounters an error, or
+/// reaches [`LIMIT`].
+pub(crate) struct Group(pub(crate) u32);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !matches!(held(self.0), Ok(Held::Running | Held::Ended(_))) {
+            return;
+        }
+        let group = libc::pid_t::try_from(self.0).expect("a pid fits pid_t");
+        // SAFETY: `killpg` takes two integers. `held` read the leader as an unreaped child of this
+        // process just now, so `group` names the group the test started.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let begun = Instant::now();
+        while begun.elapsed() < LIMIT {
+            let mut status = 0;
+            // SAFETY: `waitpid` writes only `status`, a live local; `group` is the PID of a child
+            // of this process that no other value waits on.
+            let reaped = unsafe { libc::waitpid(group, &mut status, libc::WNOHANG) };
+            if reaped != 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// `Cue` is a FIFO that this process holds open for reading and writing. A leader's read of a line
+/// from it returns the line that [`Cue::give`] writes, whether the write precedes or follows the
+/// leader's open, or reports EOF once the drop of the `Cue` or the end of this process closes the
+/// one writer.
+pub(crate) struct Cue {
+    pub(crate) path: PathBuf,
+    held: File,
+}
+
+impl Cue {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        fifo(&path);
+        let both = OpenOptions::new().read(true).write(true).open(&path);
+        Self {
+            path,
+            held: both.expect("the cue opens"),
+        }
+    }
+
+    /// `give` writes one line, which the FIFO keeps for a reader that opens it later.
+    pub(crate) fn give(&self) {
+        (&self.held).write_all(b"go\n").expect("the cue is given");
+    }
+}
+
+pub(crate) fn fifo(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).expect("a path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+pub(crate) fn shell(script: &str) -> Vec<OsString> {
+    ["/bin/sh", "-c", script].map(OsString::from).to_vec()
+}
+
+pub(crate) fn environ(cue: &Cue) -> Environ {
+    vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("CUE".into(), cue.path.clone().into_os_string()),
+    ]
+}
+
+pub(crate) fn declared(case: &str) -> Case {
+    let Value::Object(case) = json::parse(case).expect("a case is JSON") else {
+        panic!("a case is an object");
+    };
+    Case::new(&case).expect("the case is admitted")
+}
+
+fn the_case(grace: &str) -> Case {
+    declared(&format!(
+        r#"{{"id":"the::case","deadline":60,"grace":{grace},"closes_on_sigterm":false,"restoration":"none"}}"#
+    ))
+}
+
+pub(crate) fn parsed(text: &str) -> Object {
+    match json::parse(text) {
+        Ok(Value::Object(object)) => object,
+        other => panic!("{text:?} is a JSON object, not {other:?}"),
+    }
+}
+
+pub(crate) fn marker(place: &Place, name: &str) -> Object {
+    let path = place.custody.join(name);
+    parsed(&fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
+}
+
+/// `kinds` returns one text for each line of the observer log `<directory>/e1.jsonl`, in the log's
+/// order: the event's string `kind` if present, or the original line otherwise. `kinds` returns an
+/// empty vector if reading the log fails.
+pub(crate) fn kinds(directory: &Path) -> Vec<String> {
+    let log = fs::read_to_string(directory.join("e1.jsonl")).unwrap_or_default();
+    log.lines()
+        .map(|line| match json::parse(line) {
+            Ok(Value::Object(event)) => match event.get("kind") {
+                Some(Value::String(kind)) => kind.to_string(),
+                _ => line.to_owned(),
+            },
+            _ => line.to_owned(),
+        })
+        .collect()
+}
+
+pub(crate) fn text(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+pub(crate) fn member(object: &Object, name: &str) -> Value {
+    object.get(name).cloned().unwrap_or(Value::Null)
+}
+
+/// `until` polls `met` every 5 ms and panics with `what` where it does not hold within [`LIMIT`].
+pub(crate) fn until(what: &str, met: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !met() {
+        assert!(begun.elapsed() < LIMIT, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `Served` is a case at its kill point: the leader printed the readiness line and waits in its
+/// read of the cue, and `supervised.ended()` returned `Ok(Ended::Kill)`.
+struct Served {
+    case: Case,
+    entry: Object,
+    supervised: Supervised,
+    _group: Group,
+}
+
+fn served<'a>(lane: &mut Lane<'a, System>, place: &Place, cue: &Cue, grace: &str) -> Served {
+    let case = the_case(grace);
+    let mut entry = entry();
+    let (argv, environ) = (shell(SERVE), environ(cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let supervised = match lane.supervise(&case, &mut entry, &start) {
+        Ok(supervised) => supervised,
+        Err(error) => panic!("the case starts: {error}"),
+    };
+    let group = Group(supervised.pid());
+    match supervised.ended() {
+        Ok(Ended::Kill) => {}
+        other => panic!("the case reaches its kill point, not {other:?}"),
+    }
+    Served {
+        case,
+        entry,
+        supervised,
+        _group: group,
+    }
+}
+
+fn killing() -> crate::hardware_run::Role {
+    role("owner", r#"{"ready": "READY", "kill": 0}"#)
+}
+
+fn live<'a>(place: &Place, interrupt: &'a Interrupt) -> Lane<'a, System> {
+    let host = place.host(place.observer.as_os_str());
+    match Lane::new(&host, killing(), interrupt, System) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made over the live table: {error}"),
+    }
+}
+
+fn held_text(pid: u32) -> Text {
+    Text::from(format!(
+        "held: process group {pid} stopped until an operator contains it"
+    ))
+}
+
+fn kill_marker() -> Object {
+    parsed(&format!(
+        r#"{{"boot":"{BOOT}","case":"the::case",
+        "custody":"the killed owner's host awaits the deployment owner's containment",
+        "episode":"e1","pgid":null,"profile":"host-pair","role":"owner"}}"#
+    ))
+}
+
+#[test]
+fn a_kill_at_its_point_sends_sigkill_behind_the_marker_and_records_the_kill() {
+    let place = Place::new("kill-sent");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut served = served(&mut lane, &place, &cue, "20");
+    let pid = served.supervised.pid();
+    let (status, acted) = lane.kill(
+        &served.case,
+        &mut served.entry,
+        &mut served.supervised,
+        None,
+        30.0,
+    );
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, Some(-libc::SIGKILL));
+    let Some(Value::Object(killed)) = served.entry.get("killed") else {
+        panic!("the kill is recorded in {:?}", served.entry);
+    };
+    assert_eq!(member(killed, "kind"), text("killed"));
+    assert_eq!(member(killed, "case"), text("the::case"));
+    assert_eq!(kinds(&place.observer), ["ready", "killed"]);
+    assert_eq!(marker(&place, KILLED), kill_marker());
+    assert_eq!(place.markers(), [format!("{pid}.json"), KILLED.to_owned()]);
+    assert!(served.entry.get("stop").is_none() && served.entry.get("custody").is_none());
+    assert_eq!(lane.first_failure(), None);
+    let ended = lane.end(&mut served.supervised, &mut served.entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(lane.held().is_empty());
+    assert_eq!(held(pid).ok(), Some(Held::Gone), "the ending step reaps");
+}
+
+#[test]
+fn a_kill_marker_that_cannot_be_written_withholds_the_kill_and_closes_the_case() {
+    let place = Place::new("kill-unmarked");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut served = served(&mut lane, &place, &cue, "20");
+    let pid = served.supervised.pid();
+    let taken = place.custody.join(KILLED);
+    fs::create_dir_all(&taken).expect("a directory takes the marker's name");
+    let (status, acted) = lane.kill(
+        &served.case,
+        &mut served.entry,
+        &mut served.supervised,
+        None,
+        30.0,
+    );
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, None);
+    let failure = format!(
+        "the::case was not killed: its kill marker could not be written under {}: {} is no regular \
+         file, so no custody marker is written there",
+        place.custody.display(),
+        taken.display()
+    );
+    assert_eq!(lane.first_failure().map(ToString::to_string), Some(failure));
+    let entry = &served.entry;
+    let withheld = "kill withheld: its marker could not be written";
+    assert_eq!(member(entry, "stop"), text(withheld));
+    let unasked = "not requested: the case does not close on SIGTERM";
+    assert_eq!(member(entry, "grace"), text(unasked));
+    assert!(entry.get("killed").is_none(), "{entry:?}");
+    assert_eq!(kinds(&place.observer), ["ready"]);
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Running),
+        "the leader runs behind a withheld kill"
+    );
+    let ended = lane.end(&mut served.supervised, &mut served.entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(lane.held(), [(pid, held_text(pid))]);
+}
+
+/// What happens while the kill marker's write waits in its read of the boot identity.
+enum Meanwhile {
+    Nothing,
+    Signal,
+    GroupEnds,
+}
+
+struct Marked {
+    pid: u32,
+    status: Option<i32>,
+    entry: Object,
+    markers: Vec<String>,
+    kinds: Vec<String>,
+    held: Vec<(u32, Text)>,
+}
+
+/// `writer` opens `fifo` for writing once a reader holds it open, polling every 2 ms within
+/// [`LIMIT`].
+pub(crate) fn writer(fifo: &Path) -> File {
+    let begun = Instant::now();
+    loop {
+        let opened = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        match opened {
+            Ok(file) => return file,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && begun.elapsed() < LIMIT => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => panic!("the marker's write reads the boot identity: {error}"),
+        }
+    }
+}
+
+/// `at_the_marker` runs [`Lane::kill`] with the lane's boot identity at a FIFO. The kill marker's
+/// write blocks in its read of the identity, behind the kill's first read of the group, until a
+/// second thread has done `meanwhile` and written the identity.
+fn at_the_marker(label: &str, meanwhile: &Meanwhile) -> Marked {
+    let place = Place::new(label);
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut served = served(&mut lane, &place, &cue, "20");
+    let pid = served.supervised.pid();
+    let boot = place.scratch.0.join("boot-fifo");
+    fifo(&boot);
+    lane.boot.clone_from(&boot);
+    let (status, acted) = thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut identity = writer(&boot);
+            match meanwhile {
+                Meanwhile::Nothing => {}
+                Meanwhile::Signal => interrupt.record(libc::SIGTERM),
+                Meanwhile::GroupEnds => {
+                    cue.give();
+                    until("the leader ends on its cue", || {
+                        held(pid).ok() == Some(Held::Ended(0))
+                    });
+                }
+            }
+            let line = format!("{BOOT}\n");
+            identity.write_all(line.as_bytes()).expect("the identity");
+        });
+        lane.kill(
+            &served.case,
+            &mut served.entry,
+            &mut served.supervised,
+            None,
+            30.0,
+        )
+    });
+    assert!(acted.is_ok(), "{acted:?}");
+    lane.boot.clone_from(&place.boot);
+    let ended = lane.end(&mut served.supervised, &mut served.entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    Marked {
+        pid,
+        status,
+        entry: served.entry.clone(),
+        markers: place.markers(),
+        kinds: kinds(&place.observer),
+        held: lane.held().to_vec(),
+    }
+}
+
+/// The control arm of the two cases below: with nothing done during the marker's write, the group
+/// takes SIGKILL, the entry and the log record the kill and the marker stays.
+fn killed_at_the_marker(label: &str) {
+    let sent = at_the_marker(label, &Meanwhile::Nothing);
+    assert_eq!(sent.status, Some(-libc::SIGKILL));
+    assert!(sent.entry.get("killed").is_some(), "{:?}", sent.entry);
+    assert!(sent.entry.get("stop").is_none(), "{:?}", sent.entry);
+    assert_eq!(sent.kinds, ["ready", "killed"]);
+    assert_eq!(
+        sent.markers,
+        [format!("{}.json", sent.pid), KILLED.to_owned()]
+    );
+    assert!(sent.held.is_empty());
+}
+
+#[test]
+fn a_signal_recorded_during_the_marker_s_write_withholds_the_kill_and_removes_the_marker() {
+    killed_at_the_marker("kill-signal-control");
+    let withheld = at_the_marker("kill-signal", &Meanwhile::Signal);
+    assert_eq!(withheld.status, None);
+    assert_eq!(member(&withheld.entry, "stop"), text("lane signal 15"));
+    assert!(
+        withheld.entry.get("killed").is_none(),
+        "{:?}",
+        withheld.entry
+    );
+    assert_eq!(withheld.kinds, ["ready"]);
+    assert_eq!(withheld.markers, [format!("{}.json", withheld.pid)]);
+    assert_eq!(withheld.held, [(withheld.pid, held_text(withheld.pid))]);
+}
+
+#[test]
+fn a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_marker() {
+    killed_at_the_marker("kill-ended-control");
+    let ended = at_the_marker("kill-ended", &Meanwhile::GroupEnds);
+    assert_eq!(ended.status, Some(0), "the leader's own exit status stands");
+    assert!(ended.entry.get("killed").is_none(), "{:?}", ended.entry);
+    assert!(ended.entry.get("stop").is_none(), "{:?}", ended.entry);
+    assert_eq!(ended.kinds, ["ready"]);
+    assert_eq!(ended.markers, [format!("{}.json", ended.pid)]);
+    assert!(ended.held.is_empty());
+}
+
+#[test]
+fn a_group_that_ended_ahead_of_the_kill_gets_no_marker_and_no_sigkill() {
+    let place = Place::new("kill-gone");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut served = served(&mut lane, &place, &cue, "20");
+    let pid = served.supervised.pid();
+    cue.give();
+    until("the leader ends on its cue", || {
+        held(pid).ok() == Some(Held::Ended(0))
+    });
+    let (status, acted) = lane.kill(
+        &served.case,
+        &mut served.entry,
+        &mut served.supervised,
+        None,
+        30.0,
+    );
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, Some(0));
+    assert!(served.entry.get("killed").is_none(), "{:?}", served.entry);
+    assert_eq!(kinds(&place.observer), ["ready"]);
+    assert_eq!(place.markers(), [format!("{pid}.json")]);
+}
+
+/// `outlived` kills a case over the built process table, in which the row `other` of the leader's
+/// group stands in state `state` behind the SIGKILL, and returns the leader's PID, `other`, the
+/// entry, the lane's held rows and the group's marker.
+fn outlived(label: &str, state: &str) -> (u32, u32, Object, Vec<(u32, Text)>, Object) {
+    let place = Place::new(label);
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = lane_in(&place, killing(), &interrupt, System);
+    let mut served = served(&mut lane, &place, &cue, "0.2");
+    let pid = served.supervised.pid();
+    let other = pid + 1;
+    let row = place.proc.join(other.to_string());
+    fs::create_dir(&row).expect("the member's row is made");
+    let stat =
+        format!("{other} (member) {state} 1 {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0\n");
+    fs::write(row.join("stat"), stat).expect("the member's record is written");
+    let (status, acted) = lane.kill(
+        &served.case,
+        &mut served.entry,
+        &mut served.supervised,
+        None,
+        30.0,
+    );
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, Some(-libc::SIGKILL), "the leader took the SIGKILL");
+    assert!(served.entry.get("killed").is_some(), "{:?}", served.entry);
+    assert_eq!(marker(&place, KILLED), kill_marker());
+    let ended = lane.end(&mut served.supervised, &mut served.entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Ended(-libc::SIGKILL)),
+        "the ending step leaves the leader of a killed group unreaped"
+    );
+    let marked = marker(&place, &format!("{pid}.json"));
+    (
+        pid,
+        other,
+        served.entry.clone(),
+        lane.held().to_vec(),
+        marked,
+    )
+}
+
+#[test]
+fn a_killed_group_whose_member_lives_past_the_grace_is_left_with_its_marker() {
+    let (pid, other, entry, held, marked) = outlived("kill-outlived", "S");
+    let custody = format!(
+        "unknown: members [{other}] of process group {pid} alive 0.2 s after the SIGKILL of the \
+         role's kill point: the kill has not completed; the group is left for an operator"
+    );
+    assert_eq!(member(&entry, "custody"), text(&custody));
+    assert_eq!(held, [(pid, Text::from(custody.as_str()))]);
+    assert_eq!(member(&marked, "custody"), text(&custody));
+    let members = parsed(&format!(r#"{{"{other}": 777}}"#));
+    assert_eq!(member(&marked, "members"), Value::Object(members));
+}
+
+#[test]
+fn a_killed_group_of_unreaped_members_past_the_grace_is_left_with_its_marker() {
+    let (pid, _, entry, held, marked) = outlived("kill-unreaped", "Z");
+    let custody = format!(
+        "unknown: process group {pid} not reaped 0.2 s after the SIGKILL of the role's kill \
+         point: no member holds memory, and each awaits its parent's wait; the group is left \
+         for an operator"
+    );
+    assert_eq!(member(&entry, "custody"), text(&custody));
+    assert_eq!(held, [(pid, Text::from(custody.as_str()))]);
+    assert_eq!(member(&marked, "custody"), text(&custody));
+    assert_eq!(member(&marked, "members"), Value::Object(Object::new()));
+}
+
+#[test]
+fn a_group_left_killed_joins_the_held_rows_with_the_custody_its_marker_write_left() {
+    for taken in [false, true] {
+        let place = Place::new("kill-left");
+        let interrupt = Interrupt::new();
+        let mut lane = lane_in(&place, killing(), &interrupt, System);
+        let name = place.custody.join("4242.json");
+        if taken {
+            fs::create_dir_all(&name).expect("a directory takes the marker's name");
+        }
+        let mut entry = entry();
+        let left = lane.leave_killed(&mut entry, 4242, &Text::from("a reading"));
+        assert!(left.is_ok(), "{left:?}");
+        let mut custody = "unknown: a reading; the group is left for an operator".to_owned();
+        if taken {
+            custody.push_str(&format!(
+                "; its marker could not be written under {} ({} is no regular file, so no custody \
+                 marker is written there), so take this host offline",
+                place.custody.display(),
+                name.display()
+            ));
+        } else {
+            let marked = marker(&place, "4242.json");
+            assert_eq!(member(&marked, "custody"), text(&custody));
+            assert_eq!(member(&marked, "case"), text("the::case"));
+        }
+        assert_eq!(member(&entry, "custody"), text(&custody));
+        assert_eq!(lane.held(), [(4242, Text::from(custody.as_str()))]);
+    }
+}
+
+#[test]
+fn a_kill_the_log_cannot_record_stands_in_the_entry_and_fails_the_role() {
+    let place = Place::new("kill-unrecorded");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut served = served(&mut lane, &place, &cue, "20");
+    let file = place.scratch.0.join("file");
+    fs::write(&file, "").expect("the file is written");
+    lane.observer = Observer::new(
+        file.join("observer").as_os_str(),
+        OsStr::new("e1"),
+        Text::from("host-pair"),
+        Text::from("owner"),
+        Duration::from_secs(5),
+    );
+    let (status, acted) = lane.kill(
+        &served.case,
+        &mut served.entry,
+        &mut served.supervised,
+        None,
+        30.0,
+    );
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, Some(-libc::SIGKILL), "the SIGKILL was sent");
+    let made = "the observer log's directory cannot be made: ";
+    let Some(Value::Object(killed)) = served.entry.get("killed") else {
+        panic!("the entry records the kill: {:?}", served.entry);
+    };
+    let Some(Value::String(unrecorded)) = killed.get("unrecorded") else {
+        panic!("the kill is unrecorded: {killed:?}");
+    };
+    assert!(unrecorded.to_string().starts_with(made), "{unrecorded}");
+    assert_eq!(killed.len(), 1);
+    let failure = lane.first_failure().expect("a first failure").to_string();
+    assert_eq!(
+        failure,
+        format!("the::case could not record its kill: {unrecorded}")
+    );
+    assert_eq!(marker(&place, KILLED), kill_marker());
+    let ended = lane.end(&mut served.supervised, &mut served.entry);
+    assert!(ended.is_ok(), "{ended:?}");
+}

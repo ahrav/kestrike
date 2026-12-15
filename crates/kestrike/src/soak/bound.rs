@@ -1,18 +1,26 @@
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, OwnerLock};
+use super::store::Opened;
+use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
+use crate::bind::{
+    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::records::Reach;
+use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
+use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
-    BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EngineBudget,
+    BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
     FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released, SegmentV2,
     ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, TickConfig,
@@ -26,6 +34,10 @@ pub const SMOKE_BOUND: BoundConfig = BoundConfig {
     run: Duration::from_secs(120),
     allow_no_iommu: false,
 };
+
+pub fn allows_no_iommu(value: Result<String, std::env::VarError>) -> bool {
+    value.is_ok_and(|value| value == "1")
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct BoundConfig {
@@ -42,7 +54,7 @@ pub struct BoundConfig {
 /// The operator supplies every reservation-command and serving bound before
 /// the owner lock.
 #[derive(Debug, PartialEq, Eq)]
-enum OperatorInputError {
+pub(super) enum OperatorInputError {
     Missing(&'static str),
     Invalid(&'static str),
 }
@@ -57,21 +69,21 @@ impl std::fmt::Display for OperatorInputError {
 
 /// The Extended Report must fit one arena hugepage, which bounds
 /// `KESTRIKE_N_REG`.
-const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
+pub(super) const HUGEPAGE: HugepageSize = HugepageSize::TwoMiB;
 
-type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
+pub(super) type Read<'r> = &'r dyn Fn(&'static str) -> Result<String, OperatorInputError>;
 
-fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
+pub(super) fn number(read: Read<'_>, name: &'static str) -> Result<u64, OperatorInputError> {
     read(name)?
         .parse::<u64>()
         .map_err(|_| OperatorInputError::Invalid(name))
 }
 
-fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
+pub(super) fn count(read: Read<'_>, name: &'static str) -> Result<u32, OperatorInputError> {
     u32::try_from(number(read, name)?).map_err(|_| OperatorInputError::Invalid(name))
 }
 
-fn operator_reservations(
+pub(super) fn operator_reservations(
     read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
 ) -> Result<ReservationLimits, OperatorInputError> {
     let read: Read<'_> = &read;
@@ -90,7 +102,7 @@ fn operator_reservations(
             }
         })
     })?;
-    if limits.commands() != 2 {
+    if limits.commands() != COMMANDS {
         return Err(OperatorInputError::Invalid("KESTRIKE_N_RESV"));
     }
     if limits.report_bytes() as usize > HUGEPAGE.bytes() {
@@ -98,6 +110,8 @@ fn operator_reservations(
     }
     Ok(limits)
 }
+
+pub(super) const COMMANDS: u32 = 2;
 
 /// The serving bounds, in microseconds of the serving clock. They repeat
 /// `KESTRIKE_N_REG` and `KESTRIKE_T_REPORT`, the values attach requires
@@ -132,7 +146,7 @@ fn operator_serving(
     })
 }
 
-const SPDK: SpdkConfig = SpdkConfig {
+pub(super) const SPDK: SpdkConfig = SpdkConfig {
     queue_depth: 8,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
@@ -237,9 +251,18 @@ fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
 }
 
-fn current_cpu() -> Option<u32> {
-    let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-    let (_, after_name) = stat.rsplit_once(')')?;
+const STAT_BYTES: u64 = 4096;
+
+/// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
+/// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
+pub(super) fn current_cpu() -> Option<u32> {
+    cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
+}
+
+pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
+    let bytes = Host::bytes_within(stat, STAT_BYTES).ok()??;
+    let close = bytes.iter().rposition(|&byte| byte == b')')?;
+    let after_name = std::str::from_utf8(&bytes[close + 1..]).ok()?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
 
@@ -248,7 +271,15 @@ pub(super) fn arena<P: Platform>(
     budget: &mut EngineBudget,
     reservations: ReservationLimits,
 ) -> Result<BufferArena<P>, String> {
-    let pools = [
+    arena_with(platform, budget, Some(reservations))
+}
+
+pub(super) fn arena_with<P: Platform>(
+    platform: P,
+    budget: &mut EngineBudget,
+    reservations: Option<ReservationLimits>,
+) -> Result<BufferArena<P>, String> {
+    let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
             count: 16,
@@ -264,12 +295,12 @@ pub(super) fn arena<P: Platform>(
             count: 1,
             buffer_len: 16384,
         },
-        PoolSpec {
-            kind: PoolKind::Reservation,
-            count: reservations.commands(),
-            buffer_len: reservations.report_bytes().max(4096).next_power_of_two(),
-        },
     ];
+    pools.extend(reservations.map(|reservations| PoolSpec {
+        kind: PoolKind::Reservation,
+        count: reservations.commands(),
+        buffer_len: reservations.report_bytes().max(4096).next_power_of_two(),
+    }));
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
@@ -416,9 +447,8 @@ fn storage_indexed(
 /// `receipt` opens the receipt once this run holds the owner lock and its
 /// state directory passed the state-directory rule, given the locked state
 /// directory, so a run the lock refuses touches no file the running soak
-/// writes. Each run past the mappings check then bumps the shard
-/// record's attempt counter in the state directory's soak store, creating the
-/// store on a first run, so a run refused later still consumes one attempt.
+/// writes. The mappings check requires the driver to attach the recorded
+/// kind.
 ///
 /// The run opens its instance metadata session after the arena registration
 /// and before the attach, so an unreachable metadata service refuses the run
@@ -438,48 +468,29 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&Path) -> Result<W, String>,
-) -> Result<Option<SoakFailure>, String> {
-    let reservations = operator_reservations(|name| {
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+) -> Result<Option<(SoakFailure, Reach)>, String> {
+    let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
     })
     .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
-    let state = mappings.parent().ok_or("a state directory")?;
-    let mut lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
-    // The receipt's alias checks read the state directory, so its chain must be one only root or its owner changes.
-    lock.check_authority_directory().map_err(|error| {
-        format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
-        )
-    })?;
-    let receipt = receipt(lock.state_dir())?;
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    let (instance, boot) = Host::system()
-        .instance_and_boot()
-        .ok_or("instance and boot")?;
-    recorded
-        .check_current(&instance, &boot)
-        .map_err(|error| format!("mappings: {error:?}"))?;
-    let nvme = recorded
-        .nvme
-        .as_ref()
-        .ok_or("the mappings record no volume")?;
-    let session = super::store::session(&mut lock, &nvme.volume)?;
+    let mut lock = owner_lock(mappings)?;
+    let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
+    let Opened {
+        session,
+        mut client,
+        read,
+    } = opened;
+    let (mut records, limits) = composed(reach, &mut client, read, reservations);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
     let mut storage = storage(&config, &bound, core)?;
-    let arena = match arena(
-        LinuxPlatform,
-        &mut EngineBudget::new(usize::MAX),
-        reservations,
-    ) {
+    let arena = match arena_with(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits) {
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
     };
@@ -512,31 +523,216 @@ pub fn soak_bound<W: Write>(
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
     let disk = connect::attach_or_hold(&mut registration, |registration| {
-        SpdkDisk::<crate::storage::device::Spdk>::attach(
+        SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
             &Host::system(),
             &lock,
             &metadata,
             registration,
             SPDK,
-            reservations,
+            (limits, &nvme, claim),
         )
     })
-    .map_err(|error| format!("attach: {error:?}"))?;
-    let (outcome, watchdog) = drive(
+    .map_err(|error| format!("attach: {error}"))?;
+    let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,
         registration,
         disk,
         config,
-        (serving, session),
+        (serving, session, records.as_mut()),
         &bound,
         receipt,
     )?;
-    let finished = env
-        .finish(&watchdog)
-        .map_err(|error| format!("environment finish: {error:?}"))
-        .and_then(|()| release(arena));
-    conclude(outcome, finished)
+    let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
+    conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+pub(super) fn composed<'c>(
+    reach: Reach,
+    client: &'c mut super::store::SoakClient,
+    read: crate::host::recover::Enrollment,
+    reservations: Option<ReservationLimits>,
+) -> (Option<Renewal<'c>>, Option<ReservationLimits>) {
+    let records = (reach != Reach::Shared).then(|| {
+        let mut records = Renewal::new(client);
+        records.enroll(Some(read));
+        records
+    });
+    (records, reservations.filter(|_| reach == Reach::Shared))
+}
+
+pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
+
+/// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
+/// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
+/// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
+pub(super) fn receipted<W>(
+    host: &Host,
+    lock: &mut OwnerLock,
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+) -> Result<(W, StoreOpened), String> {
+    let read = lock
+        .mappings()
+        .map_err(|error| format!("mappings: {error:?}"));
+    if let Ok(Mappings {
+        nvme: Some(nvme), ..
+    }) = &read
+    {
+        super::policy::admitted(nvme, super::store::reach(nvme))
+            .map_err(|refused| refused.to_string())?;
+    }
+    let receipt = receipt(lock)?;
+    let Recorded { nvme, .. } = current(host, read?)?;
+    Ok((receipt, store_opened(host, lock, nvme)?))
+}
+
+pub(super) fn store_opened(
+    host: &Host,
+    lock: &mut OwnerLock,
+    nvme: NvmeBinding,
+) -> Result<StoreOpened, String> {
+    let reach = super::store::reach(&nvme);
+    super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
+    let claim = (reach != Reach::Shared)
+        .then(|| DeviceClaim::acquire(host, &nvme))
+        .transpose()
+        .map_err(|error| format!("attach: {error}"))?;
+    let opened = super::store::open(lock, &nvme)?;
+    Ok((nvme, reach, opened, claim))
+}
+
+pub(super) fn tenure(
+    serving: Bounds,
+    session: Session,
+    own: crate::failover::evidence::Pair,
+    clock: Box<dyn crate::storage::ServingClock>,
+    records: Option<&Renewal<'_>>,
+) -> ServingAuthority {
+    let machine = crate::failover::serving::Machine::gated(serving, &session, own);
+    let authority = ServingAuthority::new(serving, machine, clock, session);
+    match records.and_then(Renewal::enrolled) {
+        Some(read) => crate::host::recover::enrolled(authority, read),
+        None => authority,
+    }
+}
+
+pub(super) fn torn_down<E: std::fmt::Debug>(
+    watchdog: Watchdog,
+    finish: impl FnOnce(&Watchdog) -> Result<(), E>,
+    release: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let finished = finish(&watchdog).map_err(|error| format!("environment finish: {error:?}"));
+    drop(watchdog);
+    finished.and_then(|()| release())
+}
+
+/// Whether the last component of `mappings`, compared byte for byte, is `mappings`. A path that ends in `mappings/`
+/// or `mappings/.` fails the comparison.
+pub fn names_mappings(mappings: &Path) -> bool {
+    let bytes = mappings.as_os_str().as_bytes();
+    bytes == b"mappings" || bytes.ends_with(b"/mappings")
+}
+
+/// The returned lock guards the parent of `mappings`: a 0700 directory of the current user, outside `/run` and
+/// `/var/run`, whose ancestors only root or that user can write.
+///
+/// # Errors
+///
+/// `mappings` lacks a parent, `OwnerLock::acquire` fails, or the parent violates the directory requirements above.
+pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
+    owner_lock_on(&Host::system(), mappings)
+}
+
+pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, String> {
+    if !names_mappings(mappings) {
+        return Err(format!(
+            "a mappings path whose last component is `mappings`: {}",
+            mappings.display()
+        ));
+    }
+    let state = match mappings.parent().ok_or("a state directory")? {
+        current if current.as_os_str().is_empty() => Path::new("."),
+        state => state,
+    };
+    let named = state;
+    let refused = |error: &dyn std::fmt::Debug| {
+        format!(
+            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
+        )
+    };
+    let owner = std::fs::metadata("/proc/self")
+        .map_err(|error| refused(&error.kind()))?
+        .uid();
+    let proc_mounts = host
+        .proc_mounts()
+        .map_err(|error| format!("state directory: the mount table: {error}"))?;
+    let state = private_canonical_outside_proc(state, owner, &proc_mounts).map_err(|component| {
+        if component.starts_with("/proc") {
+            return format!(
+                "state directory: a path that reads no entry under /proc: {component:?}"
+            );
+        }
+        if proc_mounts
+            .iter()
+            .any(|mount| component.starts_with(mount))
+        {
+            return format!(
+                "state directory: a path that reads no entry of a proc file system: {component:?}"
+            );
+        }
+        match std::fs::canonicalize(state) {
+            Err(error) => format!("owner lock: {error}"),
+            Ok(_) => refused(&component),
+        }
+    })?;
+    authority_directory(&state).map_err(|error| refused(&error))?;
+    let lock = OwnerLock::acquire(&state)
+        .and_then(|lock| lock.reached_by(named))
+        .map_err(|error| format!("owner lock: {error}"))?;
+    lock.check_authority_directory()
+        .map_err(|error| refused(&error))?;
+    Ok(lock)
+}
+
+/// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
+/// the host's.
+pub(super) struct Recorded {
+    pub(super) instance: String,
+    pub(super) boot: String,
+    pub(super) nvme: NvmeBinding,
+}
+
+/// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
+///
+/// # Errors
+///
+/// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
+/// recorded value, or the mappings lack an NVMe binding.
+pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
+    let recorded = lock
+        .mappings()
+        .map_err(|error| format!("mappings: {error:?}"))?;
+    current(host, recorded)
+}
+
+/// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
+/// host's identifiers.
+///
+/// # Errors
+///
+/// The host cannot supply both identifiers, the instance or boot differs from the recorded value, or the mappings
+/// lack an NVMe binding.
+fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
+    let (instance, boot) = host.instance_and_boot().ok_or("instance and boot")?;
+    recorded
+        .check_current(&instance, &boot)
+        .map_err(|error| format!("mappings: {error:?}"))?;
+    let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
+    Ok(Recorded {
+        instance: recorded.instance,
+        boot: recorded.boot,
+        nvme,
+    })
 }
 
 /// Cleans up a startup that failed with `error` after the storage
@@ -567,7 +763,7 @@ pub(super) fn early_exit<P: Platform>(
 
 /// A backing the kernel kept mapped is an incomplete teardown, reported
 /// like a release the registrations blocked.
-fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> {
+pub(super) fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> {
     match arena.release() {
         Ok(Released::Complete) => Ok(()),
         Ok(Released::Retained(mapping)) => Err(format!("arena release retained {mapping:?}")),
@@ -576,6 +772,34 @@ fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> {
             blocked.registrations, blocked.held
         )),
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run takes the operator's serving bounds with its device, storage and configurations"
+)]
+#[cfg(test)]
+pub(super) fn drive<N: Native, P: Platform, W: Write>(
+    storage: &mut Storage<P>,
+    arena: &BufferArena<P>,
+    registration: ArenaRegistration<'_>,
+    disk: SpdkDisk<'_, N>,
+    config: SoakConfig,
+    (serving, session): (Bounds, Session),
+    bound: &BoundConfig,
+    receipt: W,
+) -> Result<(Outcome, Watchdog), String> {
+    let under = (serving, session, None);
+    drive_under(
+        storage,
+        arena,
+        registration,
+        disk,
+        config,
+        under,
+        bound,
+        receipt,
+    )
 }
 
 /// Every failure after the controller attached, a mapping, verification or
@@ -591,25 +815,28 @@ fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> {
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
-pub(super) fn drive<N: Native, P: Platform, W: Write>(
+fn drive_under<N: Native, P: Platform, W: Write>(
     storage: &mut Storage<P>,
     arena: &BufferArena<P>,
     mut registration: ArenaRegistration<'_>,
     mut disk: SpdkDisk<'_, N>,
     config: SoakConfig,
-    (serving, session): (Bounds, Session),
+    (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog), String> {
-    let machine = crate::failover::serving::Machine::gated(serving, &session, disk.own());
-    let authority = ServingAuthority::new(
-        serving,
-        machine,
-        Box::new(crate::storage::BootClock::default()),
-        session,
-    );
+    let clock = Box::new(crate::storage::BootClock::default());
+    let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
     let (outcome, disk) = match ready(&mut registration, &mut disk) {
-        Ok(()) => run(storage, arena, disk, config, authority, bound.run, receipt),
+        Ok(()) => run(
+            storage,
+            arena,
+            disk,
+            config,
+            (authority, records),
+            bound.run,
+            receipt,
+        ),
         Err(error) => (Err(error), disk),
     };
     let watchdog = stop(disk, registration, config.patience)?;
@@ -648,7 +875,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     arena: &BufferArena<P>,
     disk: SpdkDisk<'l, N>,
     config: SoakConfig,
-    authority: ServingAuthority,
+    (authority, records): (ServingAuthority, Option<&mut Renewal<'_>>),
     run: Duration,
     receipt: W,
 ) -> (Outcome, SpdkDisk<'l, N>) {
@@ -679,14 +906,34 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(volume) => volume,
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
-    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    let soak = Soak::new(storage, volume, reader, config, receipt);
+    let ended = soaked(soak, run, records);
+    let Closed::Drained(volume) = ended.closed else {
+        hold("the volume's stop stayed unproven")
+    };
+    let disk = match volume.release_driver() {
+        Ok((_proof, disk)) => disk,
+        Err(kept) => {
+            let _kept = kept;
+            hold("the quiesced volume kept its driver")
+        }
+    };
+    (Ok(ended.failure), disk)
+}
+
+/// Each step takes `records` when the handle holds the tenure's shard record.
+pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
+    mut soak: Soak<'s, 'a, P, D, W>,
+    run: Duration,
+    mut records: Option<&mut Renewal<'_>>,
+) -> Ended<'s, 'a, P, D, W> {
     // The first step runs before the deadline is read, so every accepted
     // run exercises the workload; the signal is read once per step, inside
     // the loop, so one that lands after the deadline ended the run leaves
     // the timed completion standing.
     let started = Instant::now();
     loop {
-        let _ = soak.step();
+        let _ = soak.step_with(records.as_deref_mut());
         if soak.failure().is_some() {
             break;
         }
@@ -702,18 +949,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
             break;
         }
     }
-    let ended = soak.close();
-    let Closed::Drained(volume) = ended.closed else {
-        hold("the volume's stop stayed unproven")
-    };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
-        Err(kept) => {
-            let _kept = kept;
-            hold("the quiesced volume kept its driver")
-        }
-    };
-    (Ok(ended.failure), disk)
+    soak.close()
 }
 
 pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String> {

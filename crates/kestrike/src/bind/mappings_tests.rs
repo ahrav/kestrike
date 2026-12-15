@@ -4,8 +4,9 @@ use std::fs;
 use std::num::NonZeroU32;
 
 use super::eni::{Eni, NetState};
-use super::fixture::Live;
+use super::fixture::{Live, in_own_working_directory};
 use super::host::serial_of;
+use super::kind::DeviceKind;
 use super::lock::OwnerLock;
 use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 use super::wc::{WcManifest, WcModule};
@@ -33,6 +34,9 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
             capacity: 64 << 30,
             original_driver: "nvme".into(),
             original_override: original_override.map(str::to_owned),
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
         }),
         eni: None,
     }
@@ -155,7 +159,7 @@ fn incomplete_sections_are_refused() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o777)
+    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o700)
 }
 
 #[test]
@@ -289,46 +293,37 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Serializes the tests that change the process's working directory, which
-/// every thread of the test binary shares.
-static CURRENT_DIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn the_owner_lock_of_an_empty_path_locks_the_current_directory() {
     // `Path::parent` of a bare `mappings` name is the empty path, which names
     // the current directory as the state directory.
-    let _cwd = CURRENT_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _live = Live::enter();
-    let dir = scratch("empty-lock");
-    sample(None).write(&dir.join("mappings")).unwrap();
-    std::env::set_current_dir(&dir).unwrap();
-    let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap());
-    std::env::set_current_dir(std::env::temp_dir()).unwrap();
-    let held = held.unwrap();
-    assert_eq!(held.mappings().unwrap(), sample(None));
-    assert_eq!(
-        OwnerLock::acquire(&dir).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    drop(held);
-    fs::remove_dir_all(dir).unwrap();
+    in_own_working_directory(|| {
+        let _live = Live::enter();
+        let dir = scratch("empty-lock");
+        sample(None).write(&dir.join("mappings")).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap()).unwrap();
+        assert_eq!(held.mappings().unwrap(), sample(None));
+        assert_eq!(
+            OwnerLock::acquire(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        fs::remove_dir_all(dir).unwrap();
+    });
 }
 
 #[test]
 fn a_bare_file_name_syncs_the_current_directory() {
-    let _cwd = CURRENT_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = scratch("bare-name");
-    std::env::set_current_dir(&dir).unwrap();
-    sample(None)
-        .write(std::path::Path::new("mappings"))
-        .unwrap();
-    assert_eq!(Mappings::read(&dir.join("mappings")).unwrap(), sample(None));
-    std::env::set_current_dir(std::env::temp_dir()).unwrap();
-    fs::remove_dir_all(dir).unwrap();
+    in_own_working_directory(|| {
+        let dir = scratch("bare-name");
+        std::env::set_current_dir(&dir).unwrap();
+        sample(None)
+            .write(std::path::Path::new("mappings"))
+            .unwrap();
+        assert_eq!(Mappings::read(&dir.join("mappings")).unwrap(), sample(None));
+        fs::remove_dir_all(dir).unwrap();
+    });
 }
 
 #[test]
@@ -402,7 +397,7 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
     let dir = scratch("over-the-bound");
     let path = dir.join("mappings");
     let mut file = fs::File::create(&path).unwrap();
-    file.write_all(b"format=3\n").unwrap();
+    file.write_all(b"format=4\n").unwrap();
     let line = b"nvme.bdf=0000:00:1f.0\n";
     let lines = usize::try_from(super::mappings::MAPPINGS_BYTES).unwrap() / line.len() + 1;
     for _ in 0..lines {
@@ -417,9 +412,10 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// The recorded MTU round-trips at 1500 and at 9001, and a file naming
-/// format 2 without the MTU, or format 4 with a key this format lacks,
-/// refuses as `Version`.
+/// The recorded MTU round-trips at 1500 and at 9001. `Mappings::read`
+/// returns `Version` for a file that declares `format=3` and omits the MTU,
+/// and for one that declares `format=5` and holds a key outside the
+/// reader's schema.
 #[test]
 fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
     let dir = scratch("mtu");
@@ -435,11 +431,11 @@ fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
         assert!(text.contains(&format!("eni.mtu={mtu}\n")), "{text}");
         assert_eq!(Mappings::read(&path).unwrap(), client);
         let previous = text
-            .replace("format=3\n", "format=2\n")
+            .replace("format=4\n", "format=3\n")
             .replace(&format!("eni.mtu={mtu}\n"), "");
         fs::write(&path, previous).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
-        let later = text.replace("format=3\n", "format=4\neni.later=1\n");
+        let later = text.replace("format=4\n", "format=5\neni.later=1\n");
         fs::write(&path, later).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
     }
@@ -542,4 +538,346 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     }
     fs::remove_dir_all(dir).unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
+/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
+/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
+/// stays.
+#[test]
+fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    type Plant = fn(&std::path::Path, &std::path::Path);
+    let rows: [(&str, Plant); 2] = [
+        ("another file", |staging, _| {
+            fs::write(staging, b"another writer's file").unwrap();
+        }),
+        ("a link to another file", |staging, other| {
+            std::os::unix::fs::symlink(other, staging).unwrap();
+        }),
+    ];
+    for (row, plant) in rows {
+        let dir = scratch("staging-replaced");
+        let (path, staging, other) = (
+            dir.join("record"),
+            dir.join("record.tmp"),
+            dir.join("other"),
+        );
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        fs::write(&other, b"another writer's file").unwrap();
+        let replace = (staging.clone(), other.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::FileSync {
+                    fs::remove_file(&replace.0).unwrap();
+                    plant(&replace.0, &replace.1);
+                }
+            }),
+        }));
+        let written = Mappings::write_bytes(&path, b"the written record");
+        let reached = SCRIPT.take().unwrap().reached;
+        let installed = fs::symlink_metadata(&path)
+            .map(|record| record.is_file())
+            .unwrap();
+        let record = fs::read(&path).unwrap();
+        let left = fs::read(&staging).ok();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            reached.last(),
+            Some(&(RecordStep::FileSync, None)),
+            "{row}: the write synced its file and reached no rename"
+        );
+        assert_eq!(
+            written.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidData),
+            "{row}"
+        );
+        assert!(installed, "{row}: the record is a regular file");
+        assert_eq!(record, b"the earlier record", "{row}");
+        assert_eq!(
+            left.as_deref(),
+            Some(&b"another writer's file"[..]),
+            "{row}"
+        );
+    }
+}
+
+/// Another entry takes the staging name behind the writer's match, as the rename is reached, and the rename
+/// installs it. The writer looks at the record's name behind the rename and refuses with the cause
+/// `Unconfirmed::Installed`: for a file of another inode that holds the written bytes, and for a link to the
+/// written file. The directory is synced all the same, and the installed entry stands at the record's name. A
+/// write whose staging name stays its own returns the handle of the installed entry.
+#[test]
+fn an_entry_that_takes_the_staging_name_behind_the_match_is_installed_and_the_write_refuses() {
+    use super::Unconfirmed;
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    use std::os::unix::fs::MetadataExt;
+    type Plant = fn(&std::path::Path, &std::path::Path);
+    let rows: [(&str, Option<Plant>); 3] = [
+        ("the writer's own file", None),
+        (
+            "another file with the written bytes",
+            Some(|staging, _| {
+                fs::remove_file(staging).unwrap();
+                fs::write(staging, b"the written record").unwrap();
+            }),
+        ),
+        (
+            "a link to the written file",
+            Some(|staging, kept| {
+                fs::rename(staging, kept).unwrap();
+                std::os::unix::fs::symlink(kept, staging).unwrap();
+            }),
+        ),
+    ];
+    for (row, plant) in rows {
+        let dir = scratch("staging-installed");
+        let (path, staging, kept) = (dir.join("record"), dir.join("record.tmp"), dir.join("kept"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let own = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, replace) = (std::rc::Rc::clone(&own), (staging.clone(), kept.clone()));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename {
+                    seen.set(fs::symlink_metadata(&replace.0).ok().map(|own| own.ino()));
+                    if let Some(plant) = plant {
+                        plant(&replace.0, &replace.1);
+                    }
+                }
+            }),
+        }));
+        let written = Mappings::write_kept(&path, b"the written record");
+        let reached: Vec<_> = SCRIPT
+            .take()
+            .unwrap()
+            .reached
+            .into_iter()
+            .map(|step| step.0)
+            .collect();
+        let installed = fs::symlink_metadata(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            reached[reached.len() - 3..],
+            [
+                RecordStep::Rename,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
+            "{row}: the directory is synced behind the rename"
+        );
+        assert_eq!(bytes, b"the written record", "{row}");
+        let Some(written_inode) = own.get() else {
+            panic!("{row}: the staging name held the writer's file as the rename was reached");
+        };
+        if plant.is_none() {
+            let handle = written.unwrap().metadata().unwrap().ino();
+            assert_eq!((installed.ino(), handle), (written_inode, written_inode));
+            continue;
+        }
+        let error = written.unwrap_err();
+        assert_eq!(
+            (Unconfirmed::of(&error), error.kind()),
+            (Some(Unconfirmed::Installed), std::io::ErrorKind::Other),
+            "{row}"
+        );
+        assert_ne!(
+            installed.ino(),
+            written_inode,
+            "{row}: the entry at the record's name is the planted one"
+        );
+        assert_eq!(
+            installed.is_symlink(),
+            row == "a link to the written file",
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directory_sync_s_error() {
+    use super::Unconfirmed;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for held in [false, true] {
+        for outcomes in [Vec::new(), vec![failed]] {
+            let dir = scratch("installed-sync");
+            let (path, replace) = (dir.join("record"), dir.join("record.tmp"));
+            Mappings::write_bytes(&path, b"the earlier record").unwrap();
+            let scripted = outcomes.first().map(|outcome| outcome.1);
+            SCRIPT.set(Some(Script {
+                outcomes,
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename {
+                        fs::remove_file(&replace).unwrap();
+                        fs::write(&replace, b"another writer's file").unwrap();
+                    }
+                }),
+            }));
+            let written = if held {
+                let directory = HeldDirectory::open(&dir).unwrap();
+                let name = std::ffi::OsStr::new("record");
+                Mappings::write_bytes_in(&directory, name, b"the written record")
+            } else {
+                Mappings::write_kept(&path, b"the written record").map(drop)
+            };
+            let reached = SCRIPT.take().unwrap().reached;
+            let bytes = fs::read(&path).ok();
+            fs::remove_dir_all(dir).unwrap();
+            let refusal = written
+                .err()
+                .map(|error| (Unconfirmed::of(&error), error.kind()));
+            seen.push((held, refusal, reached.last().copied(), bytes));
+            expected.push((
+                held,
+                Some((Some(Unconfirmed::Installed), std::io::ErrorKind::Other)),
+                Some((RecordStep::DirectorySync, scripted)),
+                Some(b"another writer's file".to_vec()),
+            ));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the held writer, (the typed cause, the kind), the last step with its scripted outcome, the bytes at the record's name)"
+    );
+}
+
+#[test]
+fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_unsynced_cause() {
+    use super::Unsynced;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let scripted = |step| {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::ENOSPC))],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let read = |error: &std::io::Error| (Unsynced::of(error), error.kind(), error.raw_os_error());
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (step, installed) in [
+        (RecordStep::Create, false),
+        (RecordStep::Write, false),
+        (RecordStep::FileSync, false),
+        (RecordStep::Rename, false),
+        (RecordStep::DirectoryOpen, true),
+        (RecordStep::DirectorySync, true),
+    ] {
+        let dir = scratch("unsynced");
+        let path = dir.join("record");
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        scripted(step);
+        let written = Mappings::write_kept(&path, b"the written record").map(drop);
+        let reached = SCRIPT.take().unwrap().reached;
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let error = written.unwrap_err();
+        let failed = Some(Scripted::Errno(libc::ENOSPC));
+        assert_eq!(reached.last(), Some(&(step, failed)), "{step:?}");
+        assert_eq!(error.to_string(), full.to_string(), "{step:?}");
+        seen.push((step, read(&error), bytes));
+        let (cause, bytes) = match installed {
+            true => ((true, full.kind(), None), &b"the written record"[..]),
+            false => (
+                (false, full.kind(), Some(libc::ENOSPC)),
+                &b"the earlier record"[..],
+            ),
+        };
+        expected.push((step, cause, bytes.to_vec()));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, (the unsynced cause, the kind, the errno), the bytes at the record's name)"
+    );
+
+    let dir = scratch("unsynced-held");
+    let directory = HeldDirectory::open(&dir).unwrap();
+    scripted(RecordStep::DirectorySync);
+    let written = Mappings::write_bytes_in(&directory, "record".as_ref(), b"the written record");
+    SCRIPT.take();
+    let bytes = fs::read(dir.join("record")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (read(&written.unwrap_err()), bytes),
+        (
+            (false, full.kind(), Some(libc::ENOSPC)),
+            b"the written record".to_vec()
+        ),
+        "the held writer's failed sync"
+    );
+}
+
+#[test]
+fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let mut seen = Vec::new();
+    for replaced in [false, true] {
+        let dir = scratch("staging-cleanup");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let at = staging.clone();
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if replaced && step == RecordStep::FileSync {
+                    fs::remove_file(&at).unwrap();
+                    fs::write(&at, b"another writer's file").unwrap();
+                }
+            }),
+        }));
+        let written = Mappings::write_bytes(&path, b"the written record");
+        SCRIPT.take();
+        let left = (fs::read(&staging).ok(), fs::read(&path).ok());
+        fs::remove_dir_all(dir).unwrap();
+        seen.push((
+            replaced,
+            written.map_err(|error| error.raw_os_error()),
+            left,
+        ));
+    }
+    let earlier = Some(b"the earlier record".to_vec());
+    assert_eq!(
+        seen,
+        [
+            (false, Err(Some(libc::EIO)), (None, earlier.clone())),
+            (
+                true,
+                Err(Some(libc::EIO)),
+                (Some(b"another writer's file".to_vec()), earlier)
+            ),
+        ],
+        "(the staging name replaced, the write, (the staging name's bytes, the record's bytes))"
+    );
+}
+
+#[test]
+fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
+    let dir = scratch("read-shortened");
+    let path = dir.join("record");
+    fs::write(&path, vec![b'x'; 100]).unwrap();
+    let whole = Mappings::read_bytes(&path, 4096, |_| true).map(|bytes| bytes.len());
+    let shortened = Mappings::read_bytes(&path, 4096, |meta| {
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(10).unwrap();
+        meta.len() == 100
+    });
+    let left = fs::metadata(&path).map(|meta| meta.len()).ok();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(whole.ok(), Some(100), "the control: an unchanged file");
+    assert_eq!(
+        (shortened.map_err(|error| error.kind()), left),
+        (Err(std::io::ErrorKind::InvalidData), Some(10))
+    );
 }

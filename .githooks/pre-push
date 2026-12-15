@@ -53,6 +53,8 @@ send() {
   return "$status"
 }
 
+# The tree of each pushed tip holds no Python, by the rule the pre-commit hook holds the index to.
+send | bash "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/tool.sh" no-python --pushed
 send | bash "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/tool.sh" pre-push-checks "${1-}"
 status=0
 hook_dir=$(git config --global --includes --path --get core.hooksPath) || status=$?

@@ -25,6 +25,7 @@ pub(super) struct Target {
     pub custody: Option<PathBuf>,
     pub custody_pin: Option<crate::store::HardwareCustody>,
     pub lane: PathBuf,
+    pub lane_given: bool,
     pub fis: PathBuf,
     pub roles: Option<String>,
     pub fleet: Option<Vec<u8>>,
@@ -50,7 +51,7 @@ fn argument(value: &str) -> Result<(), Error> {
 
 pub(super) fn quoted_lane(lane: &std::path::Path) -> Result<String, Error> {
     Ok(format!(
-        "python3 '{}'",
+        "bash '{}' hardware-lane",
         lane.to_str()
             .ok_or_else(|| Error::Rejected("lane path requires ASCII".into()))?
             .replace('\'', "'\\''")
@@ -74,14 +75,14 @@ fn document(path: &std::path::Path) -> Result<(Value, Vec<u8>), Error> {
 
 impl Target {
     pub fn parse(args: &Args) -> Result<Self, Error> {
-        let profile = args.required("--profile")?.to_owned();
-        let operator = args.values.contains_key("--operator");
         let fleet_path = args.values.get("--fleet");
-        if operator && fleet_path.is_some() {
+        if fleet_path.is_some() {
             return Err(Error::Rejected(
-                "operator and fleet select two controllers".into(),
+                "--fleet is refused: the hardware lane holds no fleet command".into(),
             ));
         }
+        let profile = args.required("--profile")?.to_owned();
+        let operator = args.values.contains_key("--operator");
         let kind = if operator {
             HardwareKind::Episode
         } else if fleet_path.is_some() {
@@ -256,8 +257,9 @@ impl Target {
                 ))
             },
             custody_pin: None,
-            lane: args.path("--lane", "scripts/hardware-lane.py")?,
-            fis: args.path("--fis", "scripts/fis-controller.py")?,
+            lane: args.path("--lane", "scripts/tool.sh")?,
+            lane_given: args.required("--lane").is_ok(),
+            fis: args.path("--fis", "scripts/tool.sh")?,
             roles,
             fleet,
             wall,

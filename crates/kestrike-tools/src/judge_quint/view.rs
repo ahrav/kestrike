@@ -1,0 +1,133 @@
+//! `NativeView` adapts case declarations and verdicts to receipt judgment.
+
+use std::path::{Path, PathBuf};
+
+use super::result::RunnerView;
+use crate::genmc::refusal::Error;
+use crate::json::{Integer, Object, Value};
+use crate::quint_check::{
+    Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
+    session, session_argv,
+};
+use crate::text::Text;
+
+pub(super) struct NativeView {
+    source: PathBuf,
+    loaded: Result<LoadedCases<'static>, Refusal>,
+    session: SessionModel,
+    constants: Value,
+}
+
+impl NativeView {
+    pub(super) fn load(top: &Path) -> Result<Self, Error> {
+        let source = top.join("quint");
+        let value = |refusal: crate::quint_check::Refusal| Error::Value(refusal.to_string());
+        let loaded = DISPATCH.load_cases(&source);
+        let session = match &loaded {
+            Ok(loaded) => {
+                let model = loaded
+                    .model("session")
+                    .ok_or_else(|| Error::Value("the load holds no session model".into()))?;
+                SessionModel::new(model).map_err(value)?
+            }
+            Err(_) => {
+                let model = read_model(&source.join("session.qnt")).map_err(value)?;
+                SessionModel::new(&model).map_err(value)?
+            }
+        };
+        let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
+        Ok(Self {
+            source,
+            loaded,
+            session,
+            constants,
+        })
+    }
+
+    pub(super) fn cases(&self) -> Result<&[Case], Error> {
+        Ok(self.listed()?.cases())
+    }
+
+    fn listed(&self) -> Result<&LoadedCases<'static>, Error> {
+        self.loaded
+            .as_ref()
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
+    pub(super) fn runner_constants(&self) -> &Value {
+        &self.constants
+    }
+}
+
+fn object<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Object {
+    let mut result = Object::new();
+    for (key, value) in pairs {
+        result.insert(key, Value::String(value.into()));
+    }
+    result
+}
+
+impl RunnerView for NativeView {
+    fn command(
+        &self,
+        case: &Case,
+        quint: &Path,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<Text>, Error> {
+        let words = self
+            .listed()?
+            .command(case, quint.as_os_str(), directory, port)
+            .map_err(|refusal| Error::Value(refusal.to_string()))?;
+        Ok(words.iter().map(|word| Text::from_os(word)).collect())
+    }
+
+    fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error> {
+        DISPATCH
+            .inputs(case, &self.source)
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
+    fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error> {
+        let status = Value::Integer(returncode.clone());
+        judge(&DISPATCH, case, log, &status, &self.session).map_err(|error| match error {
+            Refused::Mismatch(text) | Refused::Incomplete(text) => Error::Runtime(text),
+            Refused::Value(text) => Error::Value(text),
+            Refused::Key(text) => Error::Key(text),
+        })
+    }
+
+    fn constants(&self, case: &Case) -> Result<Object, Error> {
+        let settings = DISPATCH
+            .constants(case)
+            .map_err(|refusal| Error::Value(refusal.to_string()))?;
+        Ok(object(
+            settings
+                .entries()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        ))
+    }
+    fn replays(&self, case: &Case) -> Result<bool, Error> {
+        DISPATCH
+            .replay_steps(case)
+            .map(|steps| steps.is_some())
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
+    fn replay_traces(&self) -> u64 {
+        REPLAY_TRACES
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        self.session.actions().to_vec()
+    }
+
+    fn samples(&self) -> String {
+        session_argv::SAMPLES.into()
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        self.session.witnesses().to_vec()
+    }
+}

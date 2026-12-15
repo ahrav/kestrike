@@ -199,26 +199,6 @@ fn a_leg_process_that_unlocks_its_standard_input_releases_the_build_lock() {
     assert_eq!(read(&fx.state.join("unlocked-held")), "false");
 }
 
-/// Both legs stage the runner in one `scripts` directory of the temporary directory, so a file the
-/// base build leaves there is in the head leg's directory when the head builds.
-#[test]
-fn a_file_the_base_build_leaves_beside_the_runner_copy_reaches_the_head_leg() {
-    let fx = Fixture::new();
-    fx.plan(r#"{"base": {"stage": "left.txt"}}"#);
-    let done = fx.tool(&Call::default());
-    assert_eq!(done.code, 0, "{}", done.shown());
-    let staged: Vec<Vec<String>> = fx
-        .builds()
-        .iter()
-        .map(|build| super::support::texts(at(build, "staged")))
-        .collect();
-    let [base, head] = &staged[..] else {
-        panic!("two builds: {staged:?}");
-    };
-    assert!(!base.contains(&"left.txt".to_owned()), "{base:?}");
-    assert!(head.contains(&"left.txt".to_owned()), "{head:?}");
-}
-
 /// The test executable lists the requested test and reports the expected text from another test's
 /// failure; the real runner reads that as reproduced, and the run is proven.
 #[test]

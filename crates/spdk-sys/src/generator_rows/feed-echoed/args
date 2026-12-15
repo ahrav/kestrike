@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_.)$
+sh
+-c
+cat >&2; exit 1

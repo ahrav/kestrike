@@ -454,7 +454,10 @@ pub(super) enum Action {
     /// A valid ACK from the lane's client reporting receipt `base`,
     /// cumulative grant `grant` and receipt mask `mask`, whose bit `k` names
     /// fragment `base + 1 + k` as held; a nonzero mask names a hole, which
-    /// stands for a lost frame and spends a fault.
+    /// stands for a lost frame and spends a fault. A valid ACK repeats the
+    /// manifest, which the core learns from the read's first chunk; before
+    /// that chunk the core refuses the ACK, so the state admits a valid ACK
+    /// only after it, and the grant the driver tracks is one the core took.
     Ack(usize, u32, u32, u64),
     StaleAck(usize),
     Cancel(usize),
@@ -523,7 +526,8 @@ where
         };
         actions.push(Action::Duplicate(lane));
         let full = MANIFEST.count();
-        for base in live.acked..=live.sent.min(full) {
+        let bases = live.acked..=live.sent.min(full);
+        for base in bases.filter(|_| live.delivered > 0) {
             let above = live.sent.min(full).saturating_sub(base + 1);
             let masks = if node.budgets.faults > 0 {
                 1u64 << above

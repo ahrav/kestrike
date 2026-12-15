@@ -29,7 +29,7 @@ impl ReservationLimits {
     /// Validates `N_reg` in `1..=65535`, `N_resv >= 2`, and positive owner-clock deadlines.
     /// Each table retains `N_resv` buffers and slots. Report storage is `64 + 64 * (N_reg + 1)` bytes: the header,
     /// `N_reg` rows and one row above the bound, which holds the own Register beside a full table or another host's
-    /// registration above it ([`parse_above_bound`]).
+    /// registration above it (`parse_above_bound`).
     ///
     /// # Errors
     ///
@@ -89,9 +89,9 @@ impl ReservationLimits {
 /// own key as CRKEY: a Preempt-and-Abort names either the own key or the key of the holder a Report shows, a pair the
 /// volume record records for another host, live or ended, whose tenure the issuer's own acknowledged shard-record
 /// write superseded, the takeover's compare-and-swap or the bump of a restart the record names owner, directly or
-/// through earlier committed tenure writes, resolved by [`LineagePreempt::resolve`]; and a Preempt with no
+/// through earlier committed tenure writes, resolved by `LineagePreempt::resolve`; and a Preempt with no
 /// abort, from the record-named owner past its fencing boundary, names the key of an ended attach that a Report
-/// shows registered and not holding, resolved by [`EndedPreempt::resolve`] (ENDED-PREEMPT). While the own pair holds,
+/// shows registered and not holding, resolved by `EndedPreempt::resolve` (ENDED-PREEMPT). While the own pair holds,
 /// no form names another holder's key. The ended form names neither the own key nor a key that a recorded pair of a
 /// live attach carries; the lineage form names a recorded superseded holder, on a live attach or an ended entry.
 ///
@@ -207,7 +207,7 @@ impl SelfPreempt {
 
 /// The lineage Preempt-and-Abort of the takeover and of the same-host restart's lineage arm: the own pair,
 /// registered under its own key, preempting the registration of `preempted`, the key of the pair a Report showed as
-/// the one holder. Only [`LineagePreempt::resolve`] and [`LineagePreempt::resolve_counted`] build one, so every such
+/// the one holder. Only `LineagePreempt::resolve` and `LineagePreempt::resolve_counted` build one, so every such
 /// preempt names a key of the admitted set the caller passes: both callers pass the pairs the volume record records
 /// for the other hosts, on a live attach or an ended entry, whose tenures their own acknowledged shard-record write
 /// superseded. Each resolves over a census that admits the recorded pairs and the non-holding registrants under an
@@ -219,7 +219,7 @@ pub struct LineagePreempt {
     preempted: Key,
 }
 
-/// Why [`LineagePreempt::resolve`] refused to name a holder, in check order.
+/// Why `LineagePreempt::resolve` refused to name a holder, in check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HolderRefusal {
     /// The Report shows a reservation of another type, nobody holding, several holding pairs or an inconclusive
@@ -320,7 +320,7 @@ impl LineagePreempt {
 }
 
 /// The owner's ended-attach Preempt: the own pair, the one holder, removing the registration of `ended`, the key of
-/// an ended attach. Only [`EndedPreempt::resolve`] builds one (ENDED-PREEMPT). Its issuer is the serving owner past
+/// an ended attach. Only `EndedPreempt::resolve` builds one (ENDED-PREEMPT). Its issuer is the serving owner past
 /// its fencing boundary, on a poll whose verdict continues, against a Report and a volume record read after that
 /// Report; the issuer condition is the caller's precondition, and the constructor reads the Report and the record
 /// alone.
@@ -330,7 +330,7 @@ pub struct EndedPreempt {
     ended: Key,
 }
 
-/// Why [`EndedPreempt::resolve`] refused to name a key, in check order.
+/// Why `EndedPreempt::resolve` refused to name a key, in check order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedRefusal {
     /// The Report does not show the own pair as the sole holder of a type-2 reservation under a conclusive count:
@@ -534,12 +534,13 @@ impl ReportError {
     /// [`NotSole::ForeignRegistrant`]. A header count above the registrant bound, which is at least one, counts a
     /// second registrant: [`NotSole::Excess`]. A second record with the own host ID, or the own host ID under another
     /// key, is an alias of the own attachment: [`NotSole::DuplicateOwnRecord`]. A length, width or validation refusal
-    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access shows the reservation
-    /// held under that type: [`NotSole::ReservationType`]. A reserved type value is no observation of the
-    /// reservation: [`NotSole::Unreadable`].
+    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access (1, 3 to 6) shows the
+    /// reservation held under that type: [`NotSole::ReservationType`]. Every other type value is no observation of
+    /// the reservation, so it is no retirement evidence: a value NVMe reserves (7 to 255), and None (0) or Exclusive
+    /// Access (2), which the parser reads as a type and never refuses: [`NotSole::Unreadable`].
     pub fn refusal(self) -> NotSole {
         match self {
-            Self::ReservationType(1..=6) => NotSole::ReservationType,
+            Self::ReservationType(1 | 3..=6) => NotSole::ReservationType,
             Self::ReservationType(_) => NotSole::Unreadable,
             Self::DuplicateOwnHostId { .. } | Self::OwnHostIdKey => NotSole::DuplicateOwnRecord,
             Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,
@@ -661,13 +662,16 @@ pub(crate) enum AboveBound<'a> {
     Full(Report<'a>),
 }
 
-/// The Report one row above the bound for `own` ([`AboveBound`]).
+/// The Report one row above the bound for `own` ([`AboveBound`]). `entries` holds at least
+/// `limits.registrants() + 1` rows.
 ///
 /// # Errors
 ///
 /// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
 /// are neither state, a row that fails decoding included, so such a Report refuses as [`parse_extended_report`]
-/// refuses it.
+/// refuses it. `OutputShort` when the header counts `limits.registrants() + 1` rows, `bytes` holds them all and
+/// `entries` holds fewer: a short slice reads no row, so it stays the caller's error, which
+/// [`ReportError::refusal`] reads as no observation of the table.
 pub(crate) fn parse_above_bound<'a>(
     bytes: &[u8],
     limits: ReservationLimits,
@@ -681,8 +685,10 @@ pub(crate) fn parse_above_bound<'a>(
     if regctl != bound + 1 {
         return refused(regctl);
     }
-    let Ok(report) = parse_rows(bytes, regctl, 0, entries) else {
-        return refused(regctl);
+    let report = match parse_rows(bytes, regctl, 0, entries) {
+        Ok(report) => report,
+        Err(ReportError::OutputShort) => return Err(ReportError::OutputShort),
+        Err(_) => return refused(regctl),
     };
     let (rtype, submitted_at) = (report.rtype, report.submitted_at);
     let mut own_rows = report

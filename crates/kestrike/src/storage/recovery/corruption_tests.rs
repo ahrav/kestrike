@@ -103,6 +103,8 @@ labels! {
         MetadataFailed => OUTSIDE,
         Collided => OUTSIDE,
         Unloadable(_) => OUTSIDE,
+        OtherDevice => "root-other-device",
+        BlankDevice => "root-blank-device",
     }
 }
 
@@ -180,6 +182,7 @@ labels! {
         StaleWrite => "attach-stale-write",
         Unreadable => "attach-unreadable",
         Unrestorable => "attach-unrestorable",
+        OtherEncoding => "attach-other-encoding",
     }
 }
 
@@ -897,12 +900,20 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../volume/bootstrap_tests.rs"),
     ),
     (
+        "volume::label_tests",
+        include_str!("../volume/label_tests.rs"),
+    ),
+    (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
     ),
     (
         "volume::warm::tests",
         include_str!("../volume/warm_tests.rs"),
+    ),
+    (
+        "volume::warm_encoding_tests",
+        include_str!("../volume/warm_encoding_tests.rs"),
     ),
 ];
 

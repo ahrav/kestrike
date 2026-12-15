@@ -1,6 +1,6 @@
 //! The host-side records of a hardware campaign: the observer log of an episode, the host reservation,
 //! the custody markers that quarantine the host, and the identity of a launch. The FIS controller
-//! starts `scripts/hardware-lane.py`, which writes the same log and markers.
+//! starts the hardware lane, which writes the same log and markers.
 //!
 //! - [`Observer::append`] writes one JSON object and a line feed behind the log's last byte under an
 //!   exclusive `flock`, so the event stands on a line of its own where the log is empty or ends at a
@@ -27,11 +27,17 @@
 //!   child started with the reservation, a descendant that inherited the reservation descriptor, or
 //!   another thread of the caller.
 //! - [`held_custody`] removes a marker only when it names another boot, or a group none of whose
-//!   processes reads as holding memory: a zombie or a dead task counts as ended, a thread group
-//!   leader whose other threads run included, and a `stat` record that cannot be read counts as no
-//!   process.
+//!   processes reads as holding memory: a process counts as ended once its leader and each task
+//!   listed under its `task` directory read as a zombie or a dead task, and a `stat` record that
+//!   cannot be read counts as no process.
 //!   When the marker records members and no recorded member survives, [`held_custody`] removes the
 //!   marker if the live group leader's PID and start time match no recorded pair.
+//! - [`write_custody_marker`] writes one marker in place at its name and refuses an entry there that
+//!   is no regular file; the caller serializes it with the marker reads of the same reservation.
+//!   [`unmark_custody`] and [`unmark_sentinel`] attempt to remove a marker by its name.
+//! - [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and reports custody of the group
+//!   from the last walk of the process table it is given; a group that the walk shows gone gets no
+//!   marker and no row.
 //!
 //! The locks are `flock` locks of an open file description, which exclude each other across processes and
 //! threads on a local filesystem; where a filesystem emulates `flock` with POSIX record locks, as NFS
@@ -60,20 +66,36 @@
 
 mod clock;
 mod custody;
+mod facts;
 mod launch;
+mod marker;
 mod observer;
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod probe;
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod registry;
 mod reservation;
 mod start;
+mod stop;
 #[cfg(test)]
 #[path = "within_tests.rs"]
 mod within;
 
 pub use clock::{Clocks, System};
-pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody};
-pub use launch::{RevisionError, git_revision, mappings_facts};
+pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
+pub(crate) use custody::{group_census, holds_memory, is_pid_name, pid, stat_fields};
+pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
+pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
+pub use marker::{
+    MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
+};
 pub(crate) use observer::past;
 pub use observer::{EventError, NODE, Observer, ObserverError, POLL};
 pub use reservation::{Reservation, reserve_host};
+pub(crate) use stop::send;
+pub use stop::{
+    Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
+    stop_proved, stopped,
+};

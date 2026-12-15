@@ -10,13 +10,17 @@
 //!
 //! - `the_parser_takes_exactly_the_listed_statuses_of_every_kind`: the status bytes are overwritten in the
 //!   datagram and the header crc recomputed, so `parse` sees a frame whose status alone changed. A listed
-//!   status parses to a header that carries it; any other is refused at the status field of that kind.
+//!   status parses to a header that carries it; any other is refused at the status field of that kind. The
+//!   ordered checks (`checked`) give the same result, and the branch-light check (`canonical`) names the kind
+//!   exactly for a listed status.
 //! - `the_encoder_takes_exactly_the_listed_statuses_of_every_kind`: the parsed base header with the status
 //!   set goes through `encode`. A listed status encodes to the bytes the parser test builds; any other is
 //!   refused at the status field of that kind and no byte of the output is written.
 //! - `every_number_past_the_listed_statuses_is_refused_for_every_kind`: every number from 29 through
 //!   `u16::MAX`, none of which the table lists for any kind, goes through both steps above on every base:
-//!   `parse` and `encode` each refuse it at the status field of the base's kind.
+//!   `parse` and `encode` each refuse it at the status field of the base's kind. The test keeps one buffer
+//!   for each kind and recomputes its header crc with the frame code's crc; at the first and the last status
+//!   the buffer must equal the base with that status under the bitwise crc.
 //!
 //! The tests hold no fixture with a destructor. The first two collect every disagreement into a list and
 //! assert once, after the last frame, that the list is empty. The third checks on every frame that the table
@@ -25,11 +29,15 @@
 
 use super::datagram::HEADER_LEN;
 use super::frame::tests::vectors;
-use super::frame::{Field, FrameError, Header, Kind, encode, parse};
+use super::frame::{Field, FrameError, Header, Kind, canonical, checked, encode, parse};
 use super::frame_tests::{crc, reseal};
 
 /// Where the header holds the status, big-endian.
 const STATUS_AT: usize = 120;
+/// Where the header holds its crc, big-endian.
+const HEADER_CRC_AT: usize = 160;
+/// The header bytes the header crc covers, with the crc field zero.
+const CRC_COVERED: usize = 176;
 
 /// The statuses the first two tests try: every listed status, zero, the first unlisted number and the largest.
 fn statuses() -> impl Iterator<Item = u16> {
@@ -95,13 +103,21 @@ fn the_parser_takes_exactly_the_listed_statuses_of_every_kind() {
             tried += 1;
             let bytes = with_status(&base, status);
             let got = parse(crc(), &bytes, false).map(|frame| frame.header());
+            let ordered = checked(crc(), &bytes, false).map(|frame| frame.header());
+            let (head, body) = bytes
+                .split_first_chunk::<HEADER_LEN>()
+                .expect("premise: a vector holds a whole header");
+            let fast = canonical(head, body);
             let want = if listed(kind as u8, status) {
                 Ok(Header { status, ..header })
             } else {
                 Err(status_refused(kind))
             };
-            if got != want {
-                wrong.push(format!("{kind:?} with status {status}: parse gave {got:?}"));
+            if got != want || ordered != want || fast != listed(kind as u8, status).then_some(kind)
+            {
+                wrong.push(format!(
+                    "{kind:?} with status {status}: parse gave {got:?}, the ordered checks {ordered:?}, the branch-light check {fast:?}"
+                ));
             }
         }
     }
@@ -150,20 +166,36 @@ fn the_encoder_takes_exactly_the_listed_statuses_of_every_kind() {
 #[test]
 fn every_number_past_the_listed_statuses_is_refused_for_every_kind() {
     const UNWRITTEN: [u8; HEADER_LEN] = [0x5A; HEADER_LEN];
+    let crc = crc();
+    // Writes `status` into `frame` and recomputes its header crc with the frame code's crc.
+    let restatus = |frame: &mut [u8], status: u16| {
+        frame[STATUS_AT..STATUS_AT + 2].copy_from_slice(&status.to_be_bytes());
+        frame[HEADER_CRC_AT..HEADER_CRC_AT + 4].fill(0);
+        let sealed = crc.checksum(&frame[..CRC_COVERED]);
+        frame[HEADER_CRC_AT..HEADER_CRC_AT + 4].copy_from_slice(&sealed.to_be_bytes());
+    };
     let mut wrong = Vec::new();
     let (mut tried, mut failures) = (0u32, 0u32);
     for (kind, header, base) in bases() {
         let body = &base[HEADER_LEN..];
+        // One buffer holds the kind's frame through the sweep.
+        let mut bytes = base.clone();
         for status in 29..=u16::MAX {
             assert!(
                 !listed(kind as u8, status),
                 "premise: the table lists no status from 29 on"
             );
             tried += 1;
-            let parsed =
-                parse(crc(), &with_status(&base, status), false).map(|frame| frame.header());
+            restatus(&mut bytes, status);
+            if status == 29 || status == u16::MAX {
+                assert!(
+                    bytes == with_status(&base, status),
+                    "premise: the reused frame of {kind:?} at status {status} is the base with that status under the bitwise header crc"
+                );
+            }
+            let parsed = parse(crc, &bytes, false).map(|frame| frame.header());
             let mut out = UNWRITTEN;
-            let encoded = encode(crc(), &Header { status, ..header }, [body, &[]], &mut out);
+            let encoded = encode(crc, &Header { status, ..header }, [body, &[]], &mut out);
             let refused = status_refused(kind);
             if parsed != Err(refused) || encoded != Err(refused) || out != UNWRITTEN {
                 failures += 1;

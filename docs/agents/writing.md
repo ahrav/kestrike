@@ -8,7 +8,9 @@ nouns, and plain words. Remove filler, hype, stock phrases, fake friendliness,
 and statements about the act of explaining. Use headings and lists only when
 they improve scanning. State missing evidence instead of inventing certainty.
 Preserve quoted text, code, commands, paths, identifiers, logs, diffs, and JSON
-exactly. [The comment rules](comments.md) govern source comments.
+exactly. A quotation written into a tracked file follows
+[the tracker rule](comments.md#tracker-references) for a tracker reference it
+holds. [The comment rules](comments.md) govern source comments.
 
 ## Agent instructions
 
@@ -25,22 +27,28 @@ Read the [review policy](../../REVIEW.md) before a code review.
 
 ## Enforcement
 
-`.github/workflows/agent-checks.yml` rejects comment-lint override markers,
-runs the review-workflow contract tests, runs
-the hook's Rust cases in its workspace suite, and
-checks that every link,
+`.github/workflows/agent-checks.yml` rejects comment-lint override markers
+and runs, in its workspace suite, the hook's Rust cases and the
+review-workflow contract cases, which also check that every link,
 anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
-`docs/agents/` resolves in a clean clone. Run the same checks locally:
+`docs/agents/` resolves in a clean clone.
+`.github/workflows/tracker-references.yml`, a workflow of one job on a
+GitHub-hosted runner that starts on pull requests and on pushes to `main`,
+rejects tracker references in the head's tree. Run the same checks locally:
 
 ```sh
 bash scripts/forbid-comment-markers.sh
+bash scripts/tool.sh tracker-references --commit HEAD
 cargo test -p kestrike-tools --test tools -- agent_hooks:: pre_push_checks::
-python3 scripts/test-review-workflow.py
+cargo test -p kestrike-tools --test tools -- review_workflow::
 ```
 
 `git config --local core.hooksPath .githooks` enables the tracked hooks. The
-pre-commit hook runs the marker check on staged additions; the pre-push hook
-runs [the pre-push checks](ci.md#pre-push-checks) through the tool
+pre-commit hook runs the marker check on staged additions, then the tool
+`tracker-references` on each file the index changes, and then holds the whole
+index to [the no-Python rule](tools.md#the-no-python-rule); the pre-push hook holds
+each pushed tip to that rule, runs
+[the pre-push checks](ci.md#pre-push-checks) through the tool
 `pre-push-checks`, then a configured global
 pre-push hook. Inspect existing hooks before
 changing the hook path and keep their checks. Workstation steering hooks review

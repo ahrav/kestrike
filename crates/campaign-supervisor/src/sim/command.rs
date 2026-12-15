@@ -15,8 +15,7 @@ use crate::exit::Sim;
 use crate::protocol::{Listing, Run, Summary};
 use crate::record::{Artifact, BOUND, Digest, Summarized, Text, Worker};
 use crate::store::{
-    self, Creation, Name, Store, Unreadable, create_dir, create_dirs, new_path, open_host,
-    read_host, remove_dir,
+    self, Creation, Name, Store, Unreadable, create_dirs, open_host, read_host, vacant_entry,
 };
 
 /// The watchdog of a manifest that names none.
@@ -339,9 +338,9 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
     })?;
     // The command prints the directory's absolute path as JSON text, so the
     // path must be UTF-8.
-    let made = create_dirs(&options.artifacts).and_then(|()| new_path(&named));
-    let dir = match made {
-        Ok(dir) => dir,
+    let made = create_dirs(&options.artifacts).and_then(|()| vacant_entry(&named));
+    let vacant = match made {
+        Ok(vacant) => vacant,
         Err(error) => {
             let reason = format!(
                 "the artifact directory {} is refused: {error}",
@@ -354,10 +353,11 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
             return Err(Stop(class, reason));
         }
     };
+    let dir = vacant.path();
     if dir.to_str().is_none() {
         return Err(rejected("the artifact path must be UTF-8"));
     }
-    store::ancestors(&dir).map_err(|error| {
+    store::ancestors(dir).map_err(|error| {
         let class = if matches!(error, store::Error::Refused(_)) {
             Sim::Rejected
         } else {
@@ -365,7 +365,7 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
         };
         Stop(class, format!("the artifact path is refused: {error}"))
     })?;
-    create_dir(&dir).map_err(|error| {
+    let made = vacant.create_dir().map_err(|error| {
         let class = if error.kind() == io::ErrorKind::AlreadyExists {
             Sim::Rejected
         } else {
@@ -376,20 +376,17 @@ fn open(options: &Options) -> Result<(Name, Store), Stop> {
             format!("creating the artifact directory failed: {error}"),
         )
     })?;
-    let store = match Store::open(&dir) {
+    let store = match Store::open_as(dir, made.identity()) {
         Ok(store) => store,
         Err(error) => {
-            // A refusal precedes the store's first write, so the directory
-            // is still empty.
-            let removed = remove_dir(&dir);
-            let class = match (&error, &removed) {
-                (store::Error::Refused(_), Ok(())) => Sim::Rejected,
+            let class = match error {
+                store::Error::Refused(_) => Sim::Rejected,
                 _ => Sim::Incomplete,
             };
-            let mut reason = format!("the artifact directory: {error}");
-            if let Err(error) = removed {
-                reason.push_str(&format!("; removing the directory failed: {error}"));
-            }
+            let reason = format!(
+                "the artifact directory {} stays in place: {error}",
+                dir.display()
+            );
             return Err(Stop(class, reason));
         }
     };

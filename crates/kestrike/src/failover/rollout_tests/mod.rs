@@ -1,27 +1,35 @@
 //! Table tests of the deploy gate over a fixture zone of four hosts in two colors.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::failover::arbiter::Partition;
 use crate::failover::records::Host;
-use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
     BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, RecordedRole,
-    Recovery, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
+    Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, instance_of_host};
 use crate::failover::standbys::tests::shard_record;
 use crate::failover::standbys::{Need, Zone};
 use crate::failover::zone_loop::directory::{Color, Placement};
+use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+mod baseline;
+mod changed;
 mod gate;
+mod host_move;
 mod rules;
+mod unknown_build;
+
+pub(crate) use self::gate::{admitted_pairs, solo, tick};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
@@ -39,17 +47,60 @@ pub(crate) enum Plant {
     ColorOnBasic,
     /// The canary releases its release's next action on basic evidence.
     CanaryOnBasic,
+    /// Every color after a release's first reads done, whatever the shards of its hosts hold.
+    LaterColorDone,
+    /// `grade` reads an admitted action healthy with full evidence once the record names its serving host owner
+    /// above the admitted attempt count, the host's report unread.
+    HealthyAtBump,
+    /// A zone host with no fresh report naming its build holds no wave and no restart's delivery.
+    BuildUnread,
+    /// The build inputs of a finished release refuse no handoff and latch no halt.
+    FinishedBuildsUnread,
+    /// The admission checks pass every volume of a shard the view omits, by a report or by the volume listing.
+    OmittedUnread,
+    /// The admission checks pass every host the volume listing leaves attached to a volume of a shard the view
+    /// omits, where the host's own report lists none.
+    ListingUnread,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether `plant` is armed, read by a branch that then returns the planted verdict in place of its rule's.
+/// `differs` tells whether the rule's own verdict is another than the planted one. It runs only for an armed plant,
+/// with the plant put aside, so it may call the rule itself. An armed plant whose rule's verdict differs sets
+/// [`changed`].
+pub(super) fn replaces(plant: Plant, differs: impl FnOnce() -> bool) -> bool {
+    if !planted(plant) {
+        return false;
+    }
+    PLANTED.with(|cell| cell.set(None));
+    let differs = differs();
+    PLANTED.with(|cell| cell.set(Some(plant)));
+    if differs {
+        CHANGED.with(|cell| cell.set(true));
+    }
+    true
+}
+
+/// Whether a planted branch returned another verdict than its rule on this thread since [`with_plant`] last armed a
+/// plant. The reading covers the plants whose branches call [`replaces`]: `BothInFlight`, `UnrestartedIsHealthy`,
+/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone`, `HealthyAtBump`,
+/// `OmittedUnread` and `ListingUnread`. It stays false under `TimeoutFreesSlot`, `ColdOnMismatch`,
+/// `MissingReportIsHealthy`, `BuildUnread` and `FinishedBuildsUnread`.
+pub(crate) fn changed() -> bool {
+    CHANGED.with(Cell::get)
+}
+
+/// Runs `f` with `plant` armed on this thread, and clears [`changed`] first.
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
+    CHANGED.with(|cell| cell.set(false));
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = f();
     PLANTED.with(|cell| cell.set(None));
@@ -94,7 +145,48 @@ pub(crate) struct World {
     pub(crate) unread: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
+    /// Hosts still report volumes for these shards when the directory omits them from the view.
+    pub(crate) omitted: Vec<Shard>,
+    /// What the tick's volume listing reads of [`World::rows`]; `None` is a failed listing.
+    pub(crate) relist: Relist,
+    /// Hosts the directory retired: the view lists none of them, and the observation carries their reports.
+    pub(crate) retired: Vec<Host>,
+    /// Shards whose owner's report holds no entry of them, as the report of a restarted owner process can.
+    pub(crate) unreported: Vec<Shard>,
     reports: Vec<HostReport>,
+    listed: Option<Vec<ListedVolume>>,
+}
+
+pub(crate) type Relist = fn(Vec<ListedVolume>) -> Option<Vec<ListedVolume>>;
+
+pub(crate) fn volume(name: &str) -> VolumeId {
+    VolumeId::new(name).unwrap()
+}
+
+/// The volume of [`sixth`].
+pub(crate) const SIXTH: &str = "vol-06";
+
+/// A record of shard 6 on a volume of its own; the fixture's other records share one volume.
+pub(crate) fn sixth(owner: u64, standby: u64) -> ShardRecord {
+    ShardRecord {
+        active: volume(SIXTH),
+        ..shard_record(6, owner, Some(standby))
+    }
+}
+
+/// The listing with no row of [`SIXTH`].
+pub(crate) fn rowless(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    rows.retain(|row| row.volume != volume(SIXTH));
+    Some(rows)
+}
+
+/// The listing with host 1 detached from [`SIXTH`].
+pub(crate) fn owner_alone(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    let detached = instance_of_host(host(1));
+    for row in rows.iter_mut().filter(|row| row.volume == volume(SIXTH)) {
+        row.attachments.retain(|id| id != detached.as_str());
+    }
+    Some(rows)
 }
 
 pub(crate) fn placed(partition: u32, color: Color) -> Placement {
@@ -160,6 +252,7 @@ impl World {
             inputs: Inputs {
                 store: true,
                 control_plane: true,
+                inventory: true,
                 ..Inputs::default()
             },
             unenrolled: Vec::new(),
@@ -168,7 +261,12 @@ impl World {
             unnamed: Vec::new(),
             unread: Vec::new(),
             departed: Vec::new(),
+            omitted: Vec::new(),
+            relist: Some,
+            retired: Vec::new(),
+            unreported: Vec::new(),
             reports: Vec::new(),
+            listed: None,
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
             world.put(shard_record(number, owner, Some(standby)));
@@ -195,6 +293,7 @@ impl World {
         };
         let owned = (self.records.values())
             .filter(|record| record.owner == number)
+            .filter(|record| !self.unreported.contains(&record.shard))
             .map(|record| self.entries[&record.shard]);
         let standing = (self.records.values())
             .filter(|record| record.standby == Some(number))
@@ -225,21 +324,49 @@ impl World {
         }
     }
 
+    /// One listing row per active volume of the records, a shard the view omits included, attached to the
+    /// instance of each owner and each named standby of a record on that volume.
+    pub(crate) fn rows(&self) -> Vec<ListedVolume> {
+        let mut holders: BTreeMap<VolumeId, BTreeSet<Host>> = BTreeMap::new();
+        for record in self.records.values() {
+            let hosts = holders.entry(record.active).or_default();
+            hosts.insert(record.owner);
+            hosts.extend(record.standby);
+        }
+        let row = |(volume, hosts): (VolumeId, BTreeSet<Host>)| ListedVolume {
+            volume,
+            condition: VolumeCondition {
+                state: ListedVolumeState::InUse,
+                status: VolumeStatus::Ok,
+            },
+            attachments: (hosts.into_iter())
+                .map(|host| instance_of_host(host).as_str().to_owned())
+                .collect(),
+            units: 1,
+            layout: None,
+        };
+        holders.into_iter().map(row).collect()
+    }
+
     pub(crate) fn observation(&mut self) -> Observation<'_> {
         let reported: Vec<Host> = (self.hosts.iter())
             .filter(|(_, hosted)| hosted.reported)
             .map(|(&number, _)| number)
             .collect();
         self.reports = reported.iter().map(|&number| self.report(number)).collect();
+        self.listed = (self.relist)(self.rows());
         let hosts = (self.hosts.iter())
+            .filter(|(number, _)| !self.retired.contains(number))
             .map(|(&number, hosted)| HostFact {
                 host: number,
+                instance: instance_of_host(number),
                 placement: hosted.placement,
                 report: (self.reports.iter()).find(|report| report.writer.host == number),
                 fresh: hosted.fresh,
             })
             .collect();
         let shards = (self.records.values())
+            .filter(|record| !self.omitted.contains(&record.shard))
             .map(|record| {
                 let (state, blocker) = self.states[&record.shard];
                 ShardFact {
@@ -256,23 +383,28 @@ impl World {
             zone: ZONE,
             hosts,
             shards,
+            volumes: self.listed.as_deref(),
+            retired: (self.reports.iter())
+                .filter(|report| self.retired.contains(&report.writer.host))
+                .collect(),
             inputs: self.inputs,
         }
     }
 
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
-    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it.
+    /// the exit exited, writes the transfer's tenure, and its target's own bump one above it, where the target's
+    /// entry reports the completed lineage recovery of that bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
-        let (serving, bumps) = match action.kind {
-            ActionKind::Restart { .. } => (action.host, 1),
+        let (serving, bumps, kind) = match action.kind {
+            ActionKind::Restart { .. } => (action.host, 1, None),
             ActionKind::Transfer { target } => {
                 let mut left = self.entries[&at];
                 left.role = None;
                 left.serving = None;
                 left.exit = exit(action.id, ExitStatus::Exited);
                 self.departed.push((action.host, left));
-                (target, 2)
+                (target, 2, Some(RecoveryKind::Lineage))
             }
         };
         let record = self.records.get_mut(&at).unwrap();
@@ -284,7 +416,9 @@ impl World {
             ..NamedCheckpoint::default()
         });
         let record = *record;
-        self.entries.insert(at, serving_entry(&record));
+        let mut entry = serving_entry(&record);
+        entry.recovery.kind = kind;
+        self.entries.insert(at, entry);
         self.renew(serving);
     }
 
@@ -336,7 +470,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], 0).unwrap();
+    gate.rebuild([], [], 0).unwrap();
     gate
 }
 

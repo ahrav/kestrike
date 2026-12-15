@@ -23,11 +23,13 @@
 //! Premises, each ending the run unsuccessful under its name when it does not form: the named GET is live
 //! on its wire slot when the snapshot is taken, and the concurrent GET is live at the owner when the check
 //! runs. After the check both reads are released and each GET must end `Complete` with version A's exact
-//! bytes, which shows the named GET was still the owner's to finish.
+//! bytes, which shows the named GET was still the owner's to finish. The two read steps and their marks are
+//! those of the s3-d-19 histories in `histories/cohorts.rs`.
 
 use super::cohorts::{
-    Counters, MOVED_MORE, concurrent_decided, counted_only, counters, forge, get_sent, learn_get,
-    live_at_owner, read_exact, s19_concurrent_get, s19_counted,
+    Counters, MOVED_MORE, S19_CONCURRENT_READ, S19_READ, concurrent_decided, counted_only,
+    counters, forge, get_sent, learn_get, live_at_owner, s19_concurrent_get, s19_concurrent_read,
+    s19_counted, s19_read,
 };
 use super::*;
 
@@ -44,14 +46,10 @@ const BESIDE: &str = "the concurrent GET was live at the check";
 const COUNTER_ONLY: &str = "only the wrong-operation counter moved";
 const UNCHANGED: &str = "the counter and the named slot stayed as they were";
 const READS_RELEASED: &str = "old read released";
-const NAMED_READ: &str = "the named GET read its exact version";
-const CONCURRENT_READ: &str = "the concurrent GET read its exact version";
 
-pub(super) const CHECKS: [(&str, Obligation); 4] = [
+pub(super) const CHECKS: [(&str, Obligation); 2] = [
     (COUNTER_ONLY, Obligation::Contain),
     (UNCHANGED, Obligation::Contain),
-    (NAMED_READ, Obligation::Bytes),
-    (CONCURRENT_READ, Obligation::Bytes),
 ];
 
 fn learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -158,34 +156,6 @@ fn check_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     judge_named(world, after, 0, UNCHANGED)
 }
 
-fn exact(world: &mut Mixed<'_, '_, '_>, client: usize) -> bool {
-    world.read(client);
-    let get = world.gets[client].as_ref().expect("the client's GET");
-    read_exact(get.outcome, &get.bytes, &version_a())
-}
-
-fn named_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !exact(world, 1) {
-        return fail(
-            world,
-            Obligation::Bytes,
-            "a GET a PUT frame named ended other than with its exact version",
-        );
-    }
-    mark(world, NAMED_READ)
-}
-
-fn concurrent_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !exact(world, 0) {
-        return fail(
-            world,
-            Obligation::Bytes,
-            "the concurrent GET ended other than with its exact version",
-        );
-    }
-    mark(world, CONCURRENT_READ)
-}
-
 const NAMING: [Step; 13] = [
     step("arm", always, arm),
     step("named-get", active_get, old_get),
@@ -196,8 +166,8 @@ const NAMING: [Step; 13] = [
     step("counted", s19_counted, mark_counted),
     step("check", always, check_counter_only),
     step("release-reads", always, release_reads),
-    step("named-read", old_decided, named_read),
-    step("concurrent-read", concurrent_decided, concurrent_read),
+    step("named-read", old_decided, s19_read),
+    step("concurrent-read", concurrent_decided, s19_concurrent_read),
     step("release-nic", always, release_nic),
     JUDGE,
 ];
@@ -233,8 +203,8 @@ const NAMING_WITNESSES: &[&str] = &[
     BESIDE,
     COUNTER_ONLY,
     READS_RELEASED,
-    NAMED_READ,
-    CONCURRENT_READ,
+    S19_READ,
+    S19_CONCURRENT_READ,
 ];
 
 const QUIET_WITNESSES: &[&str] = &[
@@ -246,8 +216,8 @@ const QUIET_WITNESSES: &[&str] = &[
     BESIDE,
     UNCHANGED,
     READS_RELEASED,
-    NAMED_READ,
-    CONCURRENT_READ,
+    S19_READ,
+    S19_CONCURRENT_READ,
 ];
 
 const NAMING_PREMISE: &[&str] = &[NAMED_LIVE, INJECTED, COUNTED];

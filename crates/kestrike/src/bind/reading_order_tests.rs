@@ -161,7 +161,7 @@ fn one_check_reads_the_symbol_table_once() {
 fn a_built_in_layout_driver_refuses_before_a_later_reading_does() {
     const COVERED: &str = "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /proc/4242 tmpfs rw 0 0\n";
     let fixture = Fixture::new(4096);
-    fixture.file("proc/self/mounts", COVERED);
+    fixture.mounts(COVERED);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("processes")),

@@ -1,0 +1,3691 @@
+{
+  "family": "pool",
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/pool_check.py": "55a6486bfebdf0112eb7645adbaeb58d62a18017",
+      "quint/pool.qnt": "6ca1fdeaccc8bd211bf3fb8f8910e4a51bd450a8"
+    }
+  },
+  "quint": "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n    printf '%s\n' 0.33.0\n    exit 0\nfi\nfor word do printf 'arg=%s\n' \"$word\"; done\nprobe=\"${0%/*}/logs/${PWD##*/}\"\ncat \"$probe.log\" >&2\nread -r code < \"$probe.exit\"\nexit \"$code\"\n",
+  "git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf \"%s\\n\" 7592e8ab22ec6810fe3fce64e2ad1d23224842c1;;\nstatus) :;;\n*) exit 99;;\nesac\n",
+  "names": [
+    "pool-typecheck",
+    "pool-safety",
+    "pool-reach-witnessAcquired",
+    "pool-reach-witnessExhausted",
+    "pool-reach-witnessPosted",
+    "pool-reach-witnessPostExhausted",
+    "pool-reach-witnessDropFreed",
+    "pool-reach-witnessDropHeld",
+    "pool-reach-witnessDropRetired",
+    "pool-reach-witnessLent",
+    "pool-reach-witnessUnlentToApp",
+    "pool-reach-witnessUnlentFreed",
+    "pool-reach-witnessGiven",
+    "pool-reach-witnessHandoff",
+    "pool-reach-witnessMatched",
+    "pool-reach-witnessLastReturnFreed",
+    "pool-reach-witnessReturnKeepsCount",
+    "pool-reach-witnessMismatched",
+    "pool-reach-witnessOlderIncarnation",
+    "pool-reach-witnessViewed",
+    "pool-reach-witnessViewRefused",
+    "pool-reach-witnessStored",
+    "pool-reach-witnessRestored",
+    "pool-reach-witnessDetached",
+    "pool-reach-witnessDiscarded",
+    "pool-reach-witnessCompleted",
+    "pool-reach-witnessUnposted",
+    "pool-run-heldThroughDrop",
+    "pool-run-heldThroughDrop-reached",
+    "pool-run-olderIncarnation",
+    "pool-run-olderIncarnation-reached",
+    "pool-run-retire",
+    "pool-run-retire-reached",
+    "pool-run-quarantine",
+    "pool-run-quarantine-reached",
+    "pool-run-posting",
+    "pool-run-posting-reached",
+    "pool-mutant-drop-frees-held",
+    "pool-mutant-return-ignores-incarnation",
+    "pool-mutant-view-ignores-references",
+    "pool-mutant-free-loses-buffer",
+    "pool-mutant-free-keeps-incarnation"
+  ],
+  "logs": {
+    "pool-typecheck": [
+      0,
+      ""
+    ],
+    "pool-safety": [
+      0,
+      "Model checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+    ],
+    "pool-reach-witnessAcquired": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessExhausted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n790 states generated, 257 distinct states found, 213 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessPosted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n582 states generated, 373 distinct states found, 344 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessPostExhausted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n105 states generated, 81 distinct states found, 61 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessDropFreed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n77 states generated, 62 distinct states found, 44 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessDropHeld": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n651 states generated, 397 distinct states found, 357 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessDropRetired": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n1674270 states generated, 153383 distinct states found, 84684 states left on queue.\nThe depth of the complete state graph search is 12.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessLent": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n85 states generated, 69 distinct states found, 51 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessUnlentToApp": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n1520 states generated, 806 distinct states found, 735 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessUnlentFreed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n9349 states generated, 2770 distinct states found, 2407 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessGiven": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n115 states generated, 92 distinct states found, 73 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessHandoff": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n101 states generated, 83 distinct states found, 65 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessMatched": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n1065 states generated, 597 distinct states found, 543 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessLastReturnFreed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n1904 states generated, 954 distinct states found, 870 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessReturnKeepsCount": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n8009 states generated, 2383 distinct states found, 2069 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessMismatched": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n90 states generated, 75 distinct states found, 59 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessOlderIncarnation": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n34491 states generated, 6077 distinct states found, 4751 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessViewed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n133 states generated, 108 distinct states found, 89 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessViewRefused": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n818 states generated, 438 distinct states found, 393 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessStored": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n141 states generated, 115 distinct states found, 96 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessRestored": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2081 states generated, 982 distinct states found, 890 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessDetached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2060 states generated, 1011 distinct states found, 918 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessDiscarded": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n17569 states generated, 4134 distinct states found, 3445 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessCompleted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n1342 states generated, 640 distinct states found, 580 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-reach-witnessUnposted": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3384 states generated, 1171 distinct states found, 1037 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "pool-run-heldThroughDrop": [
+      0,
+      "Model checking completed. No error has been found.\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[ok] No violation found.\n"
+    ],
+    "pool-run-heldThroughDrop-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "pool-run-olderIncarnation": [
+      0,
+      "Model checking completed. No error has been found.\n10 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[ok] No violation found.\n"
+    ],
+    "pool-run-olderIncarnation-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n10 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "pool-run-retire": [
+      0,
+      "Model checking completed. No error has been found.\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[ok] No violation found.\n"
+    ],
+    "pool-run-retire-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "pool-run-quarantine": [
+      0,
+      "Model checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n"
+    ],
+    "pool-run-quarantine-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "pool-run-posting": [
+      0,
+      "Model checking completed. No error has been found.\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[ok] No violation found.\n"
+    ],
+    "pool-run-posting-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "pool-mutant-drop-frees-held": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+    ],
+    "pool-mutant-return-ignores-incarnation": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n"
+    ],
+    "pool-mutant-view-ignores-references": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+    ],
+    "pool-mutant-free-loses-buffer": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3 states generated, 3 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.\n[violation] Found an issue.\n"
+    ],
+    "pool-mutant-free-keeps-incarnation": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-pool-typecheck",
+      "names": [
+        "pool-typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-typecheck\nPASS pool-typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-typecheck",
+            "command": [
+              "typecheck",
+              "pool.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "11"
+            },
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-typecheck/": "",
+        "pool-typecheck/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-typecheck/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-typecheck/quint.log": "arg=typecheck\narg=pool.qnt\n",
+        "pool-typecheck/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-safety",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\nPASS pool-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              6419541,
+              468583,
+              0
+            ],
+            "depth": 12,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessAcquired",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\nPASS pool-reach-witnessAcquired\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessAcquired",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessAcquired/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              2,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessExhausted",
+      "names": [
+        "pool-reach-witnessExhausted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessExhausted\nPASS pool-reach-witnessExhausted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessExhausted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessExhausted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              790,
+              257,
+              213
+            ],
+            "depth": 5,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "72b4b623699fa2d806b83e0bd88dccac4781aee62f8280968991a21db103e9ca"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessExhausted/": "",
+        "pool-reach-witnessExhausted/case.qnt": "72b4b623699fa2d806b83e0bd88dccac4781aee62f8280968991a21db103e9ca",
+        "pool-reach-witnessExhausted/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessExhausted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessExhausted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n790 states generated, 257 distinct states found, 213 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "pool-reach-witnessExhausted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessPosted",
+      "names": [
+        "pool-reach-witnessPosted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessPosted\nPASS pool-reach-witnessPosted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessPosted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessPosted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              582,
+              373,
+              344
+            ],
+            "depth": 7,
+            "trace": 2,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "a364b847600319e55160dd82bcc5792e87eb1128a9ade8b97d7898af368431e8"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessPosted/": "",
+        "pool-reach-witnessPosted/case.qnt": "a364b847600319e55160dd82bcc5792e87eb1128a9ade8b97d7898af368431e8",
+        "pool-reach-witnessPosted/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessPosted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessPosted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n582 states generated, 373 distinct states found, 344 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessPosted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessPostExhausted",
+      "names": [
+        "pool-reach-witnessPostExhausted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessPostExhausted\nPASS pool-reach-witnessPostExhausted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessPostExhausted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessPostExhausted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              105,
+              81,
+              61
+            ],
+            "depth": 7,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "5344975c7f86fe55e4cc490fb5a985d6854bd488671a87e9805e227cc5581252"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessPostExhausted/": "",
+        "pool-reach-witnessPostExhausted/case.qnt": "5344975c7f86fe55e4cc490fb5a985d6854bd488671a87e9805e227cc5581252",
+        "pool-reach-witnessPostExhausted/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessPostExhausted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessPostExhausted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n105 states generated, 81 distinct states found, 61 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessPostExhausted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessDropFreed",
+      "names": [
+        "pool-reach-witnessDropFreed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessDropFreed\nPASS pool-reach-witnessDropFreed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessDropFreed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessDropFreed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              77,
+              62,
+              44
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "8c6447fa78f533d8a7a838bec0a64694ca4b043f919142f7ab83214b17ac498e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessDropFreed/": "",
+        "pool-reach-witnessDropFreed/case.qnt": "8c6447fa78f533d8a7a838bec0a64694ca4b043f919142f7ab83214b17ac498e",
+        "pool-reach-witnessDropFreed/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessDropFreed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessDropFreed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n77 states generated, 62 distinct states found, 44 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessDropFreed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessDropHeld",
+      "names": [
+        "pool-reach-witnessDropHeld"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessDropHeld\nPASS pool-reach-witnessDropHeld\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessDropHeld",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessDropHeld/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              651,
+              397,
+              357
+            ],
+            "depth": 6,
+            "trace": 6,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "63bf91254bd60786d11a75958f801d925dbf7b78c628087b67b709129f840144"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessDropHeld/": "",
+        "pool-reach-witnessDropHeld/case.qnt": "63bf91254bd60786d11a75958f801d925dbf7b78c628087b67b709129f840144",
+        "pool-reach-witnessDropHeld/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessDropHeld/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessDropHeld/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n651 states generated, 397 distinct states found, 357 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessDropHeld/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessDropRetired",
+      "names": [
+        "pool-reach-witnessDropRetired"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessDropRetired\nPASS pool-reach-witnessDropRetired\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessDropRetired",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessDropRetired/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              1674270,
+              153383,
+              84684
+            ],
+            "depth": 12,
+            "trace": 9,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "9ab6427cd8383f0d83729446e56eb5b50606e9b4af41c60654a476999c9002f8"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessDropRetired/": "",
+        "pool-reach-witnessDropRetired/case.qnt": "9ab6427cd8383f0d83729446e56eb5b50606e9b4af41c60654a476999c9002f8",
+        "pool-reach-witnessDropRetired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessDropRetired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessDropRetired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n1674270 states generated, 153383 distinct states found, 84684 states left on queue.\nThe depth of the complete state graph search is 12.\n[violation] Found an issue.\n",
+        "pool-reach-witnessDropRetired/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessLent",
+      "names": [
+        "pool-reach-witnessLent"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessLent\nPASS pool-reach-witnessLent\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessLent",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessLent/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              85,
+              69,
+              51
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "8345b85a86f6532a47070f334801857fb3b81cf0ef1d842d8c11570870fa4a76"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessLent/": "",
+        "pool-reach-witnessLent/case.qnt": "8345b85a86f6532a47070f334801857fb3b81cf0ef1d842d8c11570870fa4a76",
+        "pool-reach-witnessLent/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessLent/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessLent/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n85 states generated, 69 distinct states found, 51 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessLent/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessUnlentToApp",
+      "names": [
+        "pool-reach-witnessUnlentToApp"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessUnlentToApp\nPASS pool-reach-witnessUnlentToApp\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessUnlentToApp",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessUnlentToApp/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              1520,
+              806,
+              735
+            ],
+            "depth": 6,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "4d1ed5fd2c0cfd097ecf56f5a18da9bf29c39c04494057732413ceabd7a93ec2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessUnlentToApp/": "",
+        "pool-reach-witnessUnlentToApp/case.qnt": "4d1ed5fd2c0cfd097ecf56f5a18da9bf29c39c04494057732413ceabd7a93ec2",
+        "pool-reach-witnessUnlentToApp/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessUnlentToApp/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessUnlentToApp/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n1520 states generated, 806 distinct states found, 735 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessUnlentToApp/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessUnlentFreed",
+      "names": [
+        "pool-reach-witnessUnlentFreed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessUnlentFreed\nPASS pool-reach-witnessUnlentFreed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessUnlentFreed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessUnlentFreed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              9349,
+              2770,
+              2407
+            ],
+            "depth": 7,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "28399e26f6fd550a3a77991353ab644889985104be02c41b30569ea59180fcc3"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessUnlentFreed/": "",
+        "pool-reach-witnessUnlentFreed/case.qnt": "28399e26f6fd550a3a77991353ab644889985104be02c41b30569ea59180fcc3",
+        "pool-reach-witnessUnlentFreed/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessUnlentFreed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessUnlentFreed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n9349 states generated, 2770 distinct states found, 2407 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessUnlentFreed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessGiven",
+      "names": [
+        "pool-reach-witnessGiven"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessGiven\nPASS pool-reach-witnessGiven\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessGiven",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessGiven/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              115,
+              92,
+              73
+            ],
+            "depth": 7,
+            "trace": 3,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "c524f2dd43c18fe21cc3b4155064584b9a5aa2200c713c231c9d1084c40c6620"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessGiven/": "",
+        "pool-reach-witnessGiven/case.qnt": "c524f2dd43c18fe21cc3b4155064584b9a5aa2200c713c231c9d1084c40c6620",
+        "pool-reach-witnessGiven/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessGiven/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessGiven/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n115 states generated, 92 distinct states found, 73 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessGiven/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessHandoff",
+      "names": [
+        "pool-reach-witnessHandoff"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessHandoff\nPASS pool-reach-witnessHandoff\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessHandoff",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessHandoff/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              101,
+              83,
+              65
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "f3ba64cdf925efe3f9ca58d6147233e14d519003edea8c49662f24f97323f34a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessHandoff/": "",
+        "pool-reach-witnessHandoff/case.qnt": "f3ba64cdf925efe3f9ca58d6147233e14d519003edea8c49662f24f97323f34a",
+        "pool-reach-witnessHandoff/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessHandoff/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessHandoff/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n101 states generated, 83 distinct states found, 65 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessHandoff/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessMatched",
+      "names": [
+        "pool-reach-witnessMatched"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessMatched\nPASS pool-reach-witnessMatched\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessMatched",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessMatched/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              1065,
+              597,
+              543
+            ],
+            "depth": 6,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "7e7e2d5448f91f69be82f23d51062993abae037e6ee512541784b2b58516e523"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessMatched/": "",
+        "pool-reach-witnessMatched/case.qnt": "7e7e2d5448f91f69be82f23d51062993abae037e6ee512541784b2b58516e523",
+        "pool-reach-witnessMatched/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessMatched/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessMatched/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n1065 states generated, 597 distinct states found, 543 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessMatched/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessLastReturnFreed",
+      "names": [
+        "pool-reach-witnessLastReturnFreed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessLastReturnFreed\nPASS pool-reach-witnessLastReturnFreed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessLastReturnFreed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessLastReturnFreed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              1904,
+              954,
+              870
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "7cbed0dcef103095acaabd6ffa1560433b61f139f9620b5d8ba2be991379ff01"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessLastReturnFreed/": "",
+        "pool-reach-witnessLastReturnFreed/case.qnt": "7cbed0dcef103095acaabd6ffa1560433b61f139f9620b5d8ba2be991379ff01",
+        "pool-reach-witnessLastReturnFreed/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessLastReturnFreed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessLastReturnFreed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n1904 states generated, 954 distinct states found, 870 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessLastReturnFreed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessReturnKeepsCount",
+      "names": [
+        "pool-reach-witnessReturnKeepsCount"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessReturnKeepsCount\nPASS pool-reach-witnessReturnKeepsCount\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessReturnKeepsCount",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessReturnKeepsCount/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              8009,
+              2383,
+              2069
+            ],
+            "depth": 7,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "ddd08ac0ba197b8486f226f956a3309e7b4a9118f2026c66e429451e022134f4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessReturnKeepsCount/": "",
+        "pool-reach-witnessReturnKeepsCount/case.qnt": "ddd08ac0ba197b8486f226f956a3309e7b4a9118f2026c66e429451e022134f4",
+        "pool-reach-witnessReturnKeepsCount/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessReturnKeepsCount/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessReturnKeepsCount/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n8009 states generated, 2383 distinct states found, 2069 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessReturnKeepsCount/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessMismatched",
+      "names": [
+        "pool-reach-witnessMismatched"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessMismatched\nPASS pool-reach-witnessMismatched\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessMismatched",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessMismatched/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              90,
+              75,
+              59
+            ],
+            "depth": 6,
+            "trace": 2,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "455d27b2dfc756c7da4431589e2c491ff9048769086ee2384f49f0aacfa8dc1f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessMismatched/": "",
+        "pool-reach-witnessMismatched/case.qnt": "455d27b2dfc756c7da4431589e2c491ff9048769086ee2384f49f0aacfa8dc1f",
+        "pool-reach-witnessMismatched/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessMismatched/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessMismatched/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n90 states generated, 75 distinct states found, 59 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessMismatched/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessOlderIncarnation",
+      "names": [
+        "pool-reach-witnessOlderIncarnation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessOlderIncarnation\nPASS pool-reach-witnessOlderIncarnation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessOlderIncarnation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessOlderIncarnation/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              34491,
+              6077,
+              4751
+            ],
+            "depth": 8,
+            "trace": 7,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "98b431f630098dadab23f436cadcad27c6f7078fffb7267fe5c37e4cdc4e2f0d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessOlderIncarnation/": "",
+        "pool-reach-witnessOlderIncarnation/case.qnt": "98b431f630098dadab23f436cadcad27c6f7078fffb7267fe5c37e4cdc4e2f0d",
+        "pool-reach-witnessOlderIncarnation/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessOlderIncarnation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessOlderIncarnation/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n34491 states generated, 6077 distinct states found, 4751 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "pool-reach-witnessOlderIncarnation/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessViewed",
+      "names": [
+        "pool-reach-witnessViewed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessViewed\nPASS pool-reach-witnessViewed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessViewed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessViewed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              133,
+              108,
+              89
+            ],
+            "depth": 5,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "10a1be4d5a407664a1f58f19eba10b5991e6adca10b5db76c2cfae5e6591cddc"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessViewed/": "",
+        "pool-reach-witnessViewed/case.qnt": "10a1be4d5a407664a1f58f19eba10b5991e6adca10b5db76c2cfae5e6591cddc",
+        "pool-reach-witnessViewed/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessViewed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessViewed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n133 states generated, 108 distinct states found, 89 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "pool-reach-witnessViewed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessViewRefused",
+      "names": [
+        "pool-reach-witnessViewRefused"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessViewRefused\nPASS pool-reach-witnessViewRefused\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessViewRefused",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessViewRefused/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              818,
+              438,
+              393
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "1437ceb5f2aa6d9a1794182a321854a9ed0361a88776f1418cbb17e87894ddb8"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessViewRefused/": "",
+        "pool-reach-witnessViewRefused/case.qnt": "1437ceb5f2aa6d9a1794182a321854a9ed0361a88776f1418cbb17e87894ddb8",
+        "pool-reach-witnessViewRefused/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessViewRefused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessViewRefused/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n818 states generated, 438 distinct states found, 393 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessViewRefused/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessStored",
+      "names": [
+        "pool-reach-witnessStored"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessStored\nPASS pool-reach-witnessStored\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessStored",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessStored/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              141,
+              115,
+              96
+            ],
+            "depth": 6,
+            "trace": 3,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "9280905427bf317fc74b066163eb615e112a3cb8aae40d33b1dad781aa392e5e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessStored/": "",
+        "pool-reach-witnessStored/case.qnt": "9280905427bf317fc74b066163eb615e112a3cb8aae40d33b1dad781aa392e5e",
+        "pool-reach-witnessStored/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessStored/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessStored/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n141 states generated, 115 distinct states found, 96 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessStored/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessRestored",
+      "names": [
+        "pool-reach-witnessRestored"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessRestored\nPASS pool-reach-witnessRestored\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessRestored",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessRestored/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              2081,
+              982,
+              890
+            ],
+            "depth": 6,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "c3d27884c50f431479de9c4f9efbc0a0593b044284cb4a4635ee0ca48a7b65d3"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessRestored/": "",
+        "pool-reach-witnessRestored/case.qnt": "c3d27884c50f431479de9c4f9efbc0a0593b044284cb4a4635ee0ca48a7b65d3",
+        "pool-reach-witnessRestored/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessRestored/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessRestored/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2081 states generated, 982 distinct states found, 890 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessRestored/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessDetached",
+      "names": [
+        "pool-reach-witnessDetached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessDetached\nPASS pool-reach-witnessDetached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessDetached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessDetached/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              2060,
+              1011,
+              918
+            ],
+            "depth": 7,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "c000e2e5727aac9aa5efa9b0316e61dcf3a9a1a095d9796e32c36d1663683428"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessDetached/": "",
+        "pool-reach-witnessDetached/case.qnt": "c000e2e5727aac9aa5efa9b0316e61dcf3a9a1a095d9796e32c36d1663683428",
+        "pool-reach-witnessDetached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessDetached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessDetached/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2060 states generated, 1011 distinct states found, 918 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessDetached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessDiscarded",
+      "names": [
+        "pool-reach-witnessDiscarded"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessDiscarded\nPASS pool-reach-witnessDiscarded\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessDiscarded",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessDiscarded/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              17569,
+              4134,
+              3445
+            ],
+            "depth": 7,
+            "trace": 5,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "18e13ccd73ee2b3c6125572b672f4a762225c0df977b6772d6bb604319c8562e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessDiscarded/": "",
+        "pool-reach-witnessDiscarded/case.qnt": "18e13ccd73ee2b3c6125572b672f4a762225c0df977b6772d6bb604319c8562e",
+        "pool-reach-witnessDiscarded/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessDiscarded/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessDiscarded/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n17569 states generated, 4134 distinct states found, 3445 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "pool-reach-witnessDiscarded/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessCompleted",
+      "names": [
+        "pool-reach-witnessCompleted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessCompleted\nPASS pool-reach-witnessCompleted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessCompleted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessCompleted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              1342,
+              640,
+              580
+            ],
+            "depth": 6,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "6585327cc804f5b7fa0e90b6bfd3ef54a1ccc6cf88a1e3958d998d8c1523b949"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessCompleted/": "",
+        "pool-reach-witnessCompleted/case.qnt": "6585327cc804f5b7fa0e90b6bfd3ef54a1ccc6cf88a1e3958d998d8c1523b949",
+        "pool-reach-witnessCompleted/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessCompleted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessCompleted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n1342 states generated, 640 distinct states found, 580 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-reach-witnessCompleted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-reach-witnessUnposted",
+      "names": [
+        "pool-reach-witnessUnposted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessUnposted\nPASS pool-reach-witnessUnposted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-reach-witnessUnposted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-reach-witnessUnposted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "11"
+            },
+            "states": [
+              3384,
+              1171,
+              1037
+            ],
+            "depth": 8,
+            "trace": 3,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "9a0a0ca088d1384db6fcf806ad62639baae487713deea62e43ee350099512864"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessUnposted/": "",
+        "pool-reach-witnessUnposted/case.qnt": "9a0a0ca088d1384db6fcf806ad62639baae487713deea62e43ee350099512864",
+        "pool-reach-witnessUnposted/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessUnposted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessUnposted/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3384 states generated, 1171 distinct states found, 1037 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "pool-reach-witnessUnposted/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-heldThroughDrop",
+      "names": [
+        "pool-run-heldThroughDrop"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-heldThroughDrop\nPASS pool-run-heldThroughDrop\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-heldThroughDrop",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-heldThroughDrop/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              9,
+              9,
+              0
+            ],
+            "depth": 9,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "c872201e7bf807bee3873632c667479d7534b1ca073790edd3b0647214367143"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-heldThroughDrop/": "",
+        "pool-run-heldThroughDrop/case.qnt": "c872201e7bf807bee3873632c667479d7534b1ca073790edd3b0647214367143",
+        "pool-run-heldThroughDrop/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-heldThroughDrop/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-heldThroughDrop/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[ok] No violation found.\n",
+        "pool-run-heldThroughDrop/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-heldThroughDrop-reached",
+      "names": [
+        "pool-run-heldThroughDrop-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-heldThroughDrop-reached\nPASS pool-run-heldThroughDrop-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-heldThroughDrop-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-heldThroughDrop-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              9,
+              9,
+              0
+            ],
+            "depth": 9,
+            "trace": 9,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "9afd3d2ca6884047d170944219559fa1d5f7f0772ba61ac6ed8dabb07e5c15f7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-heldThroughDrop-reached/": "",
+        "pool-run-heldThroughDrop-reached/case.qnt": "9afd3d2ca6884047d170944219559fa1d5f7f0772ba61ac6ed8dabb07e5c15f7",
+        "pool-run-heldThroughDrop-reached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-heldThroughDrop-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-heldThroughDrop-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "pool-run-heldThroughDrop-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-olderIncarnation",
+      "names": [
+        "pool-run-olderIncarnation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-olderIncarnation\nPASS pool-run-olderIncarnation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-olderIncarnation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-olderIncarnation/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              10,
+              9,
+              0
+            ],
+            "depth": 9,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "48c8b896a9538a001a58d0ea681ef428b1b35c3ddac1ea249ea389f47a251f4c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-olderIncarnation/": "",
+        "pool-run-olderIncarnation/case.qnt": "48c8b896a9538a001a58d0ea681ef428b1b35c3ddac1ea249ea389f47a251f4c",
+        "pool-run-olderIncarnation/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-olderIncarnation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-olderIncarnation/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n10 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[ok] No violation found.\n",
+        "pool-run-olderIncarnation/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-olderIncarnation-reached",
+      "names": [
+        "pool-run-olderIncarnation-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-olderIncarnation-reached\nPASS pool-run-olderIncarnation-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-olderIncarnation-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-olderIncarnation-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              10,
+              9,
+              0
+            ],
+            "depth": 9,
+            "trace": 9,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "1ae9c025de5851581297dba94cd4880ad26952cef1e001a403e48b6d670f089a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-olderIncarnation-reached/": "",
+        "pool-run-olderIncarnation-reached/case.qnt": "1ae9c025de5851581297dba94cd4880ad26952cef1e001a403e48b6d670f089a",
+        "pool-run-olderIncarnation-reached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-olderIncarnation-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-olderIncarnation-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n10 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "pool-run-olderIncarnation-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-retire",
+      "names": [
+        "pool-run-retire"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-retire\nPASS pool-run-retire\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-retire",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-retire/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "9"
+            },
+            "states": [
+              10,
+              10,
+              0
+            ],
+            "depth": 10,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "c8201f1bb849cf0ec3aea5b53826e880323adbacf68b2a46f5fc9f23826034d1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-retire/": "",
+        "pool-run-retire/case.qnt": "c8201f1bb849cf0ec3aea5b53826e880323adbacf68b2a46f5fc9f23826034d1",
+        "pool-run-retire/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-retire/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-retire/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[ok] No violation found.\n",
+        "pool-run-retire/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-retire-reached",
+      "names": [
+        "pool-run-retire-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-retire-reached\nPASS pool-run-retire-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-retire-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-retire-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "9"
+            },
+            "states": [
+              10,
+              10,
+              0
+            ],
+            "depth": 10,
+            "trace": 10,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "e504d66645c562f02409d1ee1075b144cce506ad86365d101eae0b5ded1c27d5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-retire-reached/": "",
+        "pool-run-retire-reached/case.qnt": "e504d66645c562f02409d1ee1075b144cce506ad86365d101eae0b5ded1c27d5",
+        "pool-run-retire-reached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-retire-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-retire-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n10 states generated, 10 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "pool-run-retire-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-quarantine",
+      "names": [
+        "pool-run-quarantine"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-quarantine\nPASS pool-run-quarantine\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-quarantine",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-quarantine/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "662e36b08e9df0b947ea97f43fe618ea035bf71d443890231543271e2a8ff10a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-quarantine/": "",
+        "pool-run-quarantine/case.qnt": "662e36b08e9df0b947ea97f43fe618ea035bf71d443890231543271e2a8ff10a",
+        "pool-run-quarantine/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-quarantine/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-quarantine/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n",
+        "pool-run-quarantine/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-quarantine-reached",
+      "names": [
+        "pool-run-quarantine-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-quarantine-reached\nPASS pool-run-quarantine-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-quarantine-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-quarantine-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "trace": 6,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "5db55ea65a89944c7b2e574f10d1123d0ddfcafbc2876d196ba184b9ed749024"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-quarantine-reached/": "",
+        "pool-run-quarantine-reached/case.qnt": "5db55ea65a89944c7b2e574f10d1123d0ddfcafbc2876d196ba184b9ed749024",
+        "pool-run-quarantine-reached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-quarantine-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-quarantine-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "pool-run-quarantine-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-posting",
+      "names": [
+        "pool-run-posting"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-posting\nPASS pool-run-posting\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-posting",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-posting/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              8,
+              8,
+              0
+            ],
+            "depth": 8,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "5d4399d95d894c31666c360bfdbb4f9a5bfd8255afbb02607f64597148e74f02"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-posting/": "",
+        "pool-run-posting/case.qnt": "5d4399d95d894c31666c360bfdbb4f9a5bfd8255afbb02607f64597148e74f02",
+        "pool-run-posting/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-posting/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-posting/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[ok] No violation found.\n",
+        "pool-run-posting/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-run-posting-reached",
+      "names": [
+        "pool-run-posting-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-posting-reached\nPASS pool-run-posting-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-run-posting-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-run-posting-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              8,
+              8,
+              0
+            ],
+            "depth": 8,
+            "trace": 8,
+            "inputs": {
+              "pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+              "case.qnt": "455f10851a9acee84431c4602b64123acf78a2ae4494ef773366a5bca1accf51"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-posting-reached/": "",
+        "pool-run-posting-reached/case.qnt": "455f10851a9acee84431c4602b64123acf78a2ae4494ef773366a5bca1accf51",
+        "pool-run-posting-reached/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-posting-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-posting-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "pool-run-posting-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-mutant-drop-frees-held",
+      "names": [
+        "pool-mutant-drop-frees-held"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-drop-frees-held\nPASS pool-mutant-drop-frees-held\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-mutant-drop-frees-held",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-mutant-drop-frees-held/tlc.json",
+              "--invariant",
+              "HeldStaysOffStack",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              4,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "28d4f8e02105244ef95a3ec789a9188588d4c2d3a39561d760657ea5fcdb5925",
+              "case.qnt": "2689a17378f5f49b1231a88565b9b21e28affa68911d2a81ab82cf45f8d019e2"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-drop-frees-held/": "",
+        "pool-mutant-drop-frees-held/case.qnt": "2689a17378f5f49b1231a88565b9b21e28affa68911d2a81ab82cf45f8d019e2",
+        "pool-mutant-drop-frees-held/pool.qnt": "28d4f8e02105244ef95a3ec789a9188588d4c2d3a39561d760657ea5fcdb5925",
+        "pool-mutant-drop-frees-held/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-drop-frees-held/tlc.json\narg=--invariant\narg=HeldStaysOffStack\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "pool-mutant-drop-frees-held/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-mutant-return-ignores-incarnation",
+      "names": [
+        "pool-mutant-return-ignores-incarnation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-return-ignores-incarnation\nPASS pool-mutant-return-ignores-incarnation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-mutant-return-ignores-incarnation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-mutant-return-ignores-incarnation/tlc.json",
+              "--invariant",
+              "ReferencesCounted",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              8,
+              8,
+              0
+            ],
+            "depth": 8,
+            "trace": 8,
+            "inputs": {
+              "pool.qnt": "f652ae8df6b966b76b75e3c163b7e05dbac17e2693f0a14c11d5c516e59d8fa1",
+              "case.qnt": "e4e9bd441f2be1706c8334e420737dfe9966d70c07c35c11928b8f9fcda0533e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-return-ignores-incarnation/": "",
+        "pool-mutant-return-ignores-incarnation/case.qnt": "e4e9bd441f2be1706c8334e420737dfe9966d70c07c35c11928b8f9fcda0533e",
+        "pool-mutant-return-ignores-incarnation/pool.qnt": "f652ae8df6b966b76b75e3c163b7e05dbac17e2693f0a14c11d5c516e59d8fa1",
+        "pool-mutant-return-ignores-incarnation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-return-ignores-incarnation/tlc.json\narg=--invariant\narg=ReferencesCounted\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\n8 states generated, 8 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 8.\n[violation] Found an issue.\n",
+        "pool-mutant-return-ignores-incarnation/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-mutant-view-ignores-references",
+      "names": [
+        "pool-mutant-view-ignores-references"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-view-ignores-references\nPASS pool-mutant-view-ignores-references\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-mutant-view-ignores-references",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-mutant-view-ignores-references/tlc.json",
+              "--invariant",
+              "NoMutableViewWhileHeld",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              4,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "9a86a1c51316fd9032d29441d45f2a54573eab01e584893b8b50c4543971a8b3",
+              "case.qnt": "139b4011408b6251136a0494033dd52ca4df458a544df152a3caeee7aad7e7bd"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-view-ignores-references/": "",
+        "pool-mutant-view-ignores-references/case.qnt": "139b4011408b6251136a0494033dd52ca4df458a544df152a3caeee7aad7e7bd",
+        "pool-mutant-view-ignores-references/pool.qnt": "9a86a1c51316fd9032d29441d45f2a54573eab01e584893b8b50c4543971a8b3",
+        "pool-mutant-view-ignores-references/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-view-ignores-references/tlc.json\narg=--invariant\narg=NoMutableViewWhileHeld\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "pool-mutant-view-ignores-references/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-mutant-free-loses-buffer",
+      "names": [
+        "pool-mutant-free-loses-buffer"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-free-loses-buffer\nPASS pool-mutant-free-loses-buffer\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-mutant-free-loses-buffer",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-mutant-free-loses-buffer/tlc.json",
+              "--invariant",
+              "Partition",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "2"
+            },
+            "states": [
+              3,
+              3,
+              0
+            ],
+            "depth": 3,
+            "trace": 3,
+            "inputs": {
+              "pool.qnt": "02bd8c8a7ee6bc1e734bb61536c73fbc781be3a7b5eecc2dc1acc6155c2b7077",
+              "case.qnt": "95831d7298044041e93fe8eebb5b495aad5cb6e464dcfda1fb6ba22e94b49a20"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-free-loses-buffer/": "",
+        "pool-mutant-free-loses-buffer/case.qnt": "95831d7298044041e93fe8eebb5b495aad5cb6e464dcfda1fb6ba22e94b49a20",
+        "pool-mutant-free-loses-buffer/pool.qnt": "02bd8c8a7ee6bc1e734bb61536c73fbc781be3a7b5eecc2dc1acc6155c2b7077",
+        "pool-mutant-free-loses-buffer/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-free-loses-buffer/tlc.json\narg=--invariant\narg=Partition\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n3 states generated, 3 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.\n[violation] Found an issue.\n",
+        "pool-mutant-free-loses-buffer/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-pool-mutant-free-keeps-incarnation",
+      "names": [
+        "pool-mutant-free-keeps-incarnation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-free-keeps-incarnation\nPASS pool-mutant-free-keeps-incarnation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "pool-mutant-free-keeps-incarnation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "poolCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/pool-mutant-free-keeps-incarnation/tlc.json",
+              "--invariant",
+              "IncarnationIssuedOnce",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              4,
+              4,
+              0
+            ],
+            "depth": 4,
+            "trace": 4,
+            "inputs": {
+              "pool.qnt": "c7a513ad7a9382b86fac4f8727888803c1607111ba8f6824f6f27cfe56d13a92",
+              "case.qnt": "0daa0f1c5abcc989b79d8a8173a290a949d0ecd457f30d4d980e685c52d92472"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-free-keeps-incarnation/": "",
+        "pool-mutant-free-keeps-incarnation/case.qnt": "0daa0f1c5abcc989b79d8a8173a290a949d0ecd457f30d4d980e685c52d92472",
+        "pool-mutant-free-keeps-incarnation/pool.qnt": "c7a513ad7a9382b86fac4f8727888803c1607111ba8f6824f6f27cfe56d13a92",
+        "pool-mutant-free-keeps-incarnation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-free-keeps-incarnation/tlc.json\narg=--invariant\narg=IncarnationIssuedOnce\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "pool-mutant-free-keeps-incarnation/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "pool-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-typecheck\n",
+      "stderr": "quint-check: pool-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-typecheck",
+          "reason": "pool-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-typecheck/": "",
+        "pool-typecheck/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-typecheck/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-typecheck/quint.log": "arg=typecheck\narg=pool.qnt\n\nerror\n",
+        "pool-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "\nerror\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: expected a completed check without violation (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: expected a completed check without violation (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Model checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "unordered-violation",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\n",
+      "stderr": "quint-check: pool-reach-witnessAcquired: the violation's trace holds 2 states labelled ['0', '2'], not states 1 to N in order\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-reach-witnessAcquired",
+          "reason": "pool-reach-witnessAcquired: the violation's trace holds 2 states labelled ['0', '2'], not states 1 to N in order"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "short-search",
+      "names": [
+        "pool-run-heldThroughDrop"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-run-heldThroughDrop\n",
+      "stderr": "quint-check: pool-run-heldThroughDrop: recipe stopped before its final action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-run-heldThroughDrop",
+          "reason": "pool-run-heldThroughDrop: recipe stopped before its final action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-run-heldThroughDrop/": "",
+        "pool-run-heldThroughDrop/case.qnt": "c872201e7bf807bee3873632c667479d7534b1ca073790edd3b0647214367143",
+        "pool-run-heldThroughDrop/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-run-heldThroughDrop/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-run-heldThroughDrop/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n",
+        "pool-run-heldThroughDrop/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n9 states generated, 9 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "typecheck-status",
+      "names": [
+        "pool-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-typecheck\n",
+      "stderr": "quint-check: pool-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-typecheck",
+          "reason": "pool-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-typecheck/": "",
+        "pool-typecheck/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-typecheck/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-typecheck/quint.log": "arg=typecheck\narg=pool.qnt\n",
+        "pool-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        ""
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "incomplete",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 124,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: incomplete command exit 124"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        124,
+        "Model checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+      ],
+      "python_exception": null
+    },
+    {
+      "id": "pass-marker",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] unread.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "pass-terminal",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\nError: Other terminal.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n6419541 states generated, 468583 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-status",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\n",
+      "stderr": "quint-check: pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-reach-witnessAcquired",
+          "reason": "pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-marker",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\n",
+      "stderr": "quint-check: pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-reach-witnessAcquired",
+          "reason": "pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] unread.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-terminal",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\n",
+      "stderr": "quint-check: pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-reach-witnessAcquired",
+          "reason": "pool-reach-witnessAcquired: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\nError: Other terminal.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "missing-states",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "zero-states",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "queued",
+      "names": [
+        "pool-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-safety\n",
+      "stderr": "quint-check: pool-safety: the search stopped with 1 states left on its queue\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-safety",
+          "reason": "pool-safety: the search stopped with 1 states left on its queue"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-safety/": "",
+        "pool-safety/case.qnt": "3f08089a4bc355945e95e123971692358349013fc4efb4acbe1bf81b7c6195f4",
+        "pool-safety/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n",
+        "pool-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 12.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "initial-violation",
+      "names": [
+        "pool-reach-witnessAcquired"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-reach-witnessAcquired\n",
+      "stderr": "quint-check: pool-reach-witnessAcquired: the violation holds in the initial state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-reach-witnessAcquired",
+          "reason": "pool-reach-witnessAcquired: the violation holds in the initial state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-reach-witnessAcquired/": "",
+        "pool-reach-witnessAcquired/case.qnt": "5e12f1dc298a2596616ceae8b3778193d729e4d02076cb715fd89f0c6980f7ee",
+        "pool-reach-witnessAcquired/pool.qnt": "0d5fc5dc6b4d47bbd5aea713eed2dbdc1568df3f4be5668446aa6a81f340dfc6",
+        "pool-reach-witnessAcquired/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-reach-witnessAcquired/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "pool-reach-witnessAcquired/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "mutant-recipe-end",
+      "names": [
+        "pool-mutant-drop-frees-held"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  pool-mutant-drop-frees-held\n",
+      "stderr": "quint-check: pool-mutant-drop-frees-held: the violation's trace holds 3 states, not states 1 to 4 in order, which end at its recipe's last action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "pool-mutant-drop-frees-held",
+          "reason": "pool-mutant-drop-frees-held: the violation's trace holds 3 states, not states 1 to 4 in order, which end at its recipe's last action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "pool-mutant-drop-frees-held/": "",
+        "pool-mutant-drop-frees-held/case.qnt": "2689a17378f5f49b1231a88565b9b21e28affa68911d2a81ab82cf45f8d019e2",
+        "pool-mutant-drop-frees-held/pool.qnt": "28d4f8e02105244ef95a3ec789a9188588d4c2d3a39561d760657ea5fcdb5925",
+        "pool-mutant-drop-frees-held/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=poolCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/pool-mutant-drop-frees-held/tlc.json\narg=--invariant\narg=HeldStaysOffStack\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n",
+        "pool-mutant-drop-frees-held/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n4 states generated, 4 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 4.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    }
+  ]
+}

@@ -32,14 +32,15 @@ const UNIT: u32 = 0;
 const NEXT_UNIT: u32 = 1;
 
 /// The possibly-named set and a stage of five units that reserves [`SLOT`].
-fn reserved() -> (PossiblyNamed, StagedCheckpoint) {
-    let shard = crate::net::ownership::Shard::new(7).unwrap();
-    let mut possible = PossiblyNamed::new((shard, 2), test_layout(), None);
+fn reserved(
+    (shard, session): (crate::net::ownership::Shard, u64),
+) -> (PossiblyNamed, StagedCheckpoint) {
+    let mut possible = PossiblyNamed::new((shard, session), test_layout(), None);
     let stage = StagedCheckpoint::reserved_at(
         &mut possible,
         Checkpoint {
             shard,
-            session: 2,
+            session,
             capture: 2,
         },
         SLOT,
@@ -80,7 +81,7 @@ fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
     let buffers = arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let (possible, mut stage) = reserved();
+    let (possible, mut stage) = reserved(dev.pair());
     let operation = if read {
         Operation::Read
     } else {
@@ -237,7 +238,7 @@ fn closed_volume(outstanding: bool) -> Result<Closed, String> {
     let buffers = arena_maintaining(2, 4096);
     let mut dev = Device::new(&storage, &buffers);
     published(&storage, &mut dev, 1..=3);
-    let (possible, mut stage) = reserved();
+    let (possible, mut stage) = reserved(dev.pair());
     let before = submitted(&dev.control, Operation::Write).len();
     dev.volume
         .stage_unit_write(&possible, &mut stage, UNIT)

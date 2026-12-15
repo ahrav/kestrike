@@ -91,7 +91,7 @@ fn bound(
         observe: Box::new(|_| {}),
     }));
     let bind = binder.bind(&BindRequest {
-        volume: None,
+        device: None,
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,

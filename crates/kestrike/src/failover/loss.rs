@@ -4,8 +4,9 @@
 //! inputs of the takeover and restart paths, and this decision reads only volume health.
 //!
 //! - LOSS-NEEDS-EVIDENCE: [`decide`] returns [`Decision::Provision`] only for [`Health::Lost`] of the shard
-//!   record's active volume while no other volume of the AZ is impaired or lost; an available or impaired volume,
-//!   and evidence about any other volume, retain it.
+//!   record's active volume while no other volume of the AZ is impaired or lost, on a record of [`Reach::Shared`]
+//!   reach; an available or impaired volume, evidence about any other volume, and a record of `Instance` or
+//!   `Attached` reach retain it.
 //! - CORRELATED-HOLD: a loss beside another impaired or lost volume of the AZ, or at the last generation a session
 //!   activates, returns [`Decision::Hold`]. `Reconciler::replacement` latches an unreleased [`Receipt`] of that
 //!   replacement held at its [`Phase`], and a create step that reads a held receipt refuses before its provider call,
@@ -33,9 +34,12 @@
 //!   carries, all written before the create, and the volume the create returned, written after its provisioned volume
 //!   record. A reconciler that restarts reads the receipt: an issued attempt repeats the create under the same token
 //!   and layout, which a [`Provider`] answers with the volume that token created, and a receipt that records the volume
-//!   calls no provider and returns its volume record. A volume record of another value under the returned name refuses
-//!   with the receipt still issued, so every repeat refuses the same way. Two events raise the attempt and so the
-//!   token: a create refused for good with no volume made, [`CreateError::Failed`], and `Reconciler::abandon` after the
+//!   sends the provider no create and no settling read and returns its volume record, or, from
+//!   `Reconciler::create_replacement`, the refusal of [`Provider::admits`] for that record's layout. A volume record
+//!   of another value under the returned name refuses
+//!   with the receipt still issued, so a retry meets the same conflicting record. Three events raise the attempt
+//!   and so the token: a create refused for good, [`CreateError::Failed`], which made zero volumes; a settling read
+//!   that shows zero volumes under the issued token; and `Reconciler::abandon` after the
 //!   recorded volume is retired on the caller's evidence of its failure. The provider judges each token alone, so a
 //!   reconciler whose receipt read predates another's attempt raise still sends the earlier attempt's token; that
 //!   create makes no volume while the provider retains that token's outcome ([`Provider`]). A provider that forgets a
@@ -48,11 +52,35 @@
 //!   generation's receipt only over a receipt that is not issued, so the receipt keeps the token until the volume it
 //!   made is recorded.
 //!   A create over a receipt that records its volume returns `Stale` once the shard record holds its generation.
+//! - SETTLE-AFTER-REFUSAL: a receipt records a token's volume at most once, and every create the provider
+//!   receives carries a layout [`Provider::admits`] admits. An open receipt of a refused layout stays open
+//!   at its issue. For an issued receipt of a refused layout the create step calls
+//!   [`Provider::settle`], the provider's read of the volumes that carry the receipt's token. The step records
+//!   the one volume that read verifies through the writes a create's volume takes: the conditional create of
+//!   its provisioned record, then the exact-version receipt write of [`Phase::Created`], which
+//!   [`Receipt::succeeds`] admits once for an attempt. A complete read that shows zero volumes under the token
+//!   raises the attempt. The zone loop passes that answer on only after a second empty read of the attempt,
+//!   `create_settle_us` or more after the first. Two empty listings bound the delay of a listing; a create that
+//!   lands later still makes a volume. A volume that carries the earlier token afterwards stays outside every
+//!   receipt, as a stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
+//!   from the volume the token's create makes each return [`SettleError`] and leave the receipt issued.
+//! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
+//!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
+//!   `(g, owner, E)` under its committed label; `Stopped` or `Terminated` for the record's binding, on `Instance`
+//!   reach; and loss of the active volume on `Attached` reach when the judgement reads the volume lost on a complete
+//!   view whose streak of complete views is at least `loss_run`, the caller's unread-shard count is zero on that
+//!   tick, the judgement's count of other impaired or lost volumes is zero, and the judgement's `(g, owner, E)`
+//!   matches the record's.
 
+use std::marker::PhantomData;
+
+use crate::failover::flip::next_generation;
 use crate::failover::records::{
-    CodecError, Layout, Namespace, Reader, Record, ShardRecord, SuccessorRule, VOLUME, VolumeId,
-    head,
+    CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
 };
+use crate::failover::retire::Target;
+use crate::failover::zone_loop::evidence::InstanceState;
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The control plane's evidence about one volume.
@@ -86,21 +114,186 @@ pub enum Decision {
 
 /// The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,
 /// while `others` other volumes of the AZ are impaired or lost. A replacement names a generation of at most
-/// `2^32 - 2`, the last one a session activates.
+/// `2^32 - 2`, the last one a session activates. A record of `Instance` or `Attached` reach retains for every
+/// evidence.
 pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize) -> Decision {
-    if evidence != (record.active, Health::Lost) {
+    if record.reach != Reach::Shared || evidence != (record.active, Health::Lost) {
         return Decision::Retain;
     }
-    let request = ShardGeneration::new(record.generation.get() + 1)
-        .filter(|next| next.get() < u64::from(u32::MAX))
-        .map(|generation| Request {
-            namespace: record.namespace,
-            shard: record.shard,
-            generation,
-        });
-    match request {
+    match next(record) {
         Some(request) if others == 0 => Decision::Provision(request),
         request => Decision::Hold(request),
+    }
+}
+
+/// `next` returns the request for generation `g + 1` of `record` when `g + 1 <= 2^32 - 2`, the last generation a
+/// session activates, and `None` otherwise.
+fn next(record: &ShardRecord) -> Option<Request> {
+    next_generation(record).map(|generation| Request {
+        namespace: record.namespace,
+        shard: record.shard,
+        generation,
+    })
+}
+
+/// Loss evidence about the device of a single-reach shard. [`single_reach`] reads three forms: an open outcome
+/// with the shard record's label and the tenure of the bring-up that read the outcome; the control plane's state of
+/// one instance and execution incarnation; and the zone loop's judgement of one lost volume.
+///
+/// The external `compile_fail` doctests enforce the constructors' configuration boundary. `Evidence` is move-only
+/// and bound to its originating thread.
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn sent<T: Send>() {}
+/// sent::<Evidence>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::loss::Evidence;
+/// fn cloned<T: Clone>() {}
+/// cloned::<Evidence>();
+/// ```
+///
+/// ```
+/// # use kestrike::failover::loss::Evidence;
+/// let owner = Evidence::owner;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let opened = Evidence::opened;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let ended = Evidence::instance;
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::loss::Evidence;
+/// let lost = Evidence::volume;
+/// ```
+#[derive(Debug)]
+pub struct Evidence {
+    form: Form,
+    unsent: PhantomData<*const ()>,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(any(test, kani)), expect(dead_code))]
+enum Form {
+    Opened {
+        label: Option<Label>,
+        tenure: Target,
+    },
+    Instance {
+        binding: TenureBinding,
+        state: InstanceState,
+    },
+    Volume {
+        volume: VolumeId,
+        others: usize,
+        tenure: Target,
+    },
+}
+
+impl Evidence {
+    #[cfg(any(test, kani))]
+    fn of(form: Form) -> Self {
+        Self {
+            form,
+            unsent: PhantomData,
+        }
+    }
+
+    /// `label` is the shard record's label when the bring-up of `tenure` read `outcome`. `opened` accepts
+    /// `OtherDevice` and `BlankDevice`.
+    ///
+    /// Public visibility makes `#[cfg(any(test, kani))]` the access boundary for the external `compile_fail`
+    /// doctest on [`Evidence`]. Removing the attribute lets the constructor compile, which fails the doctest.
+    #[cfg(any(test, kani))]
+    pub fn opened(
+        outcome: crate::storage::MetadataOutcome,
+        label: Option<Label>,
+        tenure: Target,
+    ) -> Option<Self> {
+        use crate::storage::MetadataOutcome;
+        let foreign = matches!(
+            outcome,
+            MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+        );
+        foreign.then(|| Self::of(Form::Opened { label, tenure }))
+    }
+
+    /// `state` is the control plane's state of the instance and execution incarnation that `binding` names.
+    #[cfg(any(test, kani))]
+    pub fn instance(binding: TenureBinding, state: InstanceState) -> Self {
+        Self::of(Form::Instance { binding, state })
+    }
+
+    /// `records` describes one shard; `unread` counts unread shards on the same zone-loop tick.
+    #[cfg(any(test, kani))]
+    pub fn volume(
+        records: &crate::failover::zone_loop::observe::ShardRecords,
+        loss_ticks: u32,
+        unread: usize,
+    ) -> Option<Self> {
+        let judged = &records.judgement;
+        let run = crate::failover::zone_loop::evidence::loss_run(loss_ticks);
+        let complete = crate::failover::zone_loop::plan::complete_loss(judged, run);
+        (complete && unread == 0).then(|| {
+            Self::of(Form::Volume {
+                volume: records.record.active,
+                others: judged.others,
+                tenure: Target::of(&records.record),
+            })
+        })
+    }
+
+    pub fn owner(&self) -> Option<Host> {
+        match self.form {
+            Form::Opened { tenure, .. } => Some(tenure.owner),
+            Form::Instance { .. } | Form::Volume { .. } => None,
+        }
+    }
+}
+
+pub fn single_reach(record: &ShardRecord, evidence: &Evidence) -> Decision {
+    let lost = match (record.reach, evidence.form) {
+        (Reach::Instance | Reach::Attached, Form::Opened { label, tenure }) => {
+            let committed = label.is_some_and(|label| label.state == LabelState::Committed);
+            committed && record.label == label && Target::of(record) == tenure
+        }
+        (Reach::Instance, Form::Instance { binding, state }) => {
+            let ended = matches!(state, InstanceState::Stopped | InstanceState::Terminated);
+            #[cfg(test)]
+            let ended = ended
+                || (tests::planted(tests::Plant::ProvisionsOnStopping)
+                    && state == InstanceState::Stopping);
+            let bound = record.binding == Some(binding);
+            #[cfg(test)]
+            let bound = bound
+                || (tests::planted(tests::Plant::ComparesInstanceAlone)
+                    && record
+                        .binding
+                        .is_some_and(|held| held.instance == binding.instance));
+            ended && bound
+        }
+        (
+            Reach::Attached,
+            Form::Volume {
+                volume,
+                others,
+                tenure,
+            },
+        ) => volume == record.active && others == 0 && Target::of(record) == tenure,
+        _ => false,
+    };
+    match (lost, next(record)) {
+        (false, _) => Decision::Retain,
+        (true, Some(request)) => Decision::Provision(request),
+        (true, None) => Decision::Hold(None),
     }
 }
 
@@ -111,6 +304,20 @@ pub enum CreateError {
     Unknown,
     /// The create was refused for good and made no volume.
     Failed,
+}
+
+/// Why a provider's read of a token's volumes left the token unsettled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleError {
+    /// The read failed or its answer was incomplete, so the token's volumes stay unknown.
+    Unread,
+    /// A complete read showed several volumes that carry the token, or one that differs from the volume a create
+    /// under the token for the receipt's layout makes.
+    Ambiguous,
+    /// A complete read listed zero volumes under the token, and the caller holds no earlier such read of the
+    /// same attempt. The zone loop returns it for the first empty read and raises the attempt on a second one a
+    /// settle time later.
+    Unconfirmed,
 }
 
 /// The volume provider. A create under a token it has seen returns that token's volume, a volume that failed after
@@ -125,6 +332,27 @@ pub trait Provider {
     ///
     /// [`CreateError`].
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError>;
+
+    /// The provider checks `layout` against its configuration.
+    ///
+    /// # Errors
+    ///
+    /// The provider returns [`LayoutRefusal`] when it refuses `layout` under every token.
+    fn admits(&self, _layout: &Layout) -> Result<(), LayoutRefusal> {
+        Ok(())
+    }
+
+    /// Reads the volume that a create under `token` for `layout` made, through read requests alone
+    /// (SETTLE-AFTER-REFUSAL). `Ok(Some(volume))` is the one volume that carries `token`, verified as the volume
+    /// such a create makes. `Ok(None)` is a complete read in which zero volumes carry `token`. The create step
+    /// calls `settle` only for an issued token whose layout [`Provider::admits`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// [`SettleError`]. The default body returns [`SettleError::Unread`].
+    fn settle(&mut self, _token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        Err(SettleError::Unread)
+    }
 }
 
 pub(crate) const RECEIPT_VERSION: u16 = 1;

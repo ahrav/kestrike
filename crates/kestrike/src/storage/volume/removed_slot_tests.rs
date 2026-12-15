@@ -25,56 +25,27 @@ use std::sync::atomic::Ordering;
 use crate::failover::records::Suffix;
 use crate::index::ShardIndex;
 
+use super::super::Storage;
 use super::super::budget::WorkBudget;
-use super::super::checkpoint::SuffixLimits;
-use super::super::device::BufferArena;
-use super::super::device::sim::media;
 use super::super::publication_tests::{drain as serve, publish as fill};
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
-use super::super::session_at;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap};
-use super::super::{ServingAuthority, Storage};
+use super::super::volume_fixture::{Device, arena_with};
 use super::bootstrap_tests::tick;
-use super::warm_sim::{layout, storage};
-
-/// The limits of the owner's suffix simulation: a block seals at the next delta stage, and no record stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 0,
-    queue_blocks: 8,
-    oldest_ns: 1 << 40,
-    uncertified: 16,
-};
-
-/// The session of the tenure, the one the owner's suffix simulation attaches under.
-fn session() -> crate::storage::Session {
-    session_at(3, 3)
-}
-
-/// A cold tenure over fresh media, bootstrapped to `Live`, whose suffix never opened.
-fn cold<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a BufferArena<TestPlatform>,
-) -> Device<'s, 'a> {
-    let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session());
-    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
-    bootstrap(&mut volume, &control);
-    Device { volume, control }
-}
+use super::warm_sim::{SUFFIX_LIMITS, cold, layout, predecessor_session, storage};
 
 /// Opens `storage`'s suffix log under the tenure's session over `[0, 16)`, and returns whether admission opened.
 fn open(storage: &Storage<TestPlatform>) -> bool {
     let own = Suffix {
-        session: session().get(),
+        session: predecessor_session().get(),
         start: 0,
         certified: 0,
         end: 16,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (LIMITS, &layout()), own, 0));
+    let limits = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
     matches!(opened, Ok(true))
 }
 

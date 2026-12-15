@@ -8,7 +8,7 @@ use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::Request;
 use crate::storage::EngineBudget;
 
-use super::{GetOutcome, HELD_CHUNKS, Manifest};
+use super::{GetOutcome, Manifest};
 
 type Chunk = Box<[u8]>;
 
@@ -28,8 +28,7 @@ fn live() -> (Core<Chunk>, RequestId) {
     };
     core.read_started(id);
     assert_eq!(core.serve.windows, 1);
-    const { assert!(HELD_CHUNKS >= 2, "two checksum rows per request") };
-    assert!(rows(&core, id).len() >= 2);
+    assert!(rows(&core, id).len() >= 2, "two checksum rows per request");
     assert_eq!(core.retained(id), 0, "the first row is free");
     assert!(
         !core.serve.window_crcs.contains(&0xA5A5_0001)
@@ -41,7 +40,7 @@ fn live() -> (Core<Chunk>, RequestId) {
 
 /// The indexes of the checksum table that hold the rows of request `id`.
 fn rows(core: &Core<Chunk>, id: RequestId) -> Range<usize> {
-    let block = HELD_CHUNKS * core.serve.windows;
+    let block = core.serve.rows * core.serve.windows;
     let first = usize::from(id.slot()) * block;
     first..first + block
 }

@@ -1,4 +1,7 @@
 use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,12 +10,16 @@ use super::bound::{
     BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
     storage_config,
 };
-use super::{Closed, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::store::session;
+use super::store::tests::{remove, state};
+use super::{Closed, SMOKE, STORE_DIR, Soak, SoakConfig, SoakFailure};
+use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
 use crate::storage::device::{
-    ReservationLimits, scripted_attached, scripted_silent, scripted_silent_at,
+    ReservationLimits, SpdkAttachError, cell_cpus_of, scripted_attached, scripted_silent,
+    scripted_silent_at,
 };
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, storage_over,
@@ -515,6 +522,51 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     assert_eq!(limits.cpus, expected);
 }
 
+#[test]
+fn the_soak_s_recovery_cpus_equal_the_cell_rig_s_for_one_mask() {
+    let rules = |mask: CpuSet, owner: usize| {
+        let core = u32::try_from(owner).unwrap();
+        let soak = recovery(core).map(|limits| limits.cpus).ok();
+        let rig = cell_cpus_of(Ok(mask), Ok(core))
+            .map(|pair| pair.recovery())
+            .ok();
+        (soak, rig)
+    };
+    let compared = || {
+        let mask = CpuSet::current().unwrap();
+        let first = mask.cpus().next().expect("the thread may use a CPU");
+        let last = mask.cpus().last().unwrap();
+        let outside = (0..).find(|&cpu| !mask.contains(cpu)).unwrap();
+        for owner in [first, last, outside] {
+            let rest: Vec<usize> = mask.cpus().filter(|&cpu| cpu != owner).collect();
+            let held = (!rest.is_empty()).then(|| CpuSet::from_cpus(&rest).unwrap());
+            assert_eq!(
+                rules(mask, owner),
+                (held, held),
+                "the soak's set and the rig's, each against the CPUs of {mask:?} other than the owner's {owner}"
+            );
+        }
+        mask
+    };
+    compared();
+    let lowest = CpuSet::current().unwrap().cpus().next().unwrap();
+    let lone = CpuSet::from_cpus(&[lowest]).unwrap();
+    let alone = || {
+        lone.apply_current().unwrap();
+        (compared(), rules(lone, lowest))
+    };
+    let (one, refused) = std::thread::scope(|scope| scope.spawn(alone).join().unwrap());
+    assert_eq!(
+        one, lone,
+        "the comparison's thread may use CPU {lowest} alone"
+    );
+    assert_eq!(
+        refused,
+        (None, None),
+        "the soak's rule and the rig's each refuse a mask of the owner's CPU {lowest} alone"
+    );
+}
+
 /// What the scripted driver's quiesce saw just before it read the registers
 /// that prove its stop: the count of the storage's `Unmap` calls so far, and
 /// whether the controller was attached.
@@ -635,8 +687,15 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     )
 }
 
+/// The reservation bounds of the runs' scripted drivers, which `arena` also
+/// sizes its reservation pool for. The attach gate ends a Register left
+/// outstanding for more than the preempt timeout, which it counts in
+/// microseconds of the serving clock, and `drive` reads that clock from the
+/// host's boot time. No two readings differ by more than `u64::MAX`, so the
+/// deadline never ends the Register of a device that does not answer the
+/// gate, however long the host takes over a step of the run.
 fn reservation_limits() -> ReservationLimits {
-    ReservationLimits::new(3, 2, 10, 100).unwrap()
+    ReservationLimits::new(3, 2, 10, u64::MAX).unwrap()
 }
 
 /// Installs on the scripted driver the reservation limits and the attach
@@ -840,4 +899,675 @@ fn the_registration_is_still_held_when_the_controller_proves_its_stop() {
     );
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
+}
+
+pub(super) fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: "vol-0a".into(),
+        bdf: "0000:00:1f.0".into(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".into(),
+        original_override: None,
+        kind,
+        serial: serial.into(),
+        pci: (0x1d0f, device),
+    }
+}
+
+pub(in crate::soak) fn store_opened(
+    host: &crate::bind::Host,
+    lock: &mut OwnerLock,
+) -> Result<super::bound::StoreOpened, String> {
+    let super::bound::Recorded { nvme, .. } = super::bound::recorded(host, lock)?;
+    super::bound::store_opened(host, lock, nvme)
+}
+
+/// The name and bytes of each file in the state directory's soak store, in
+/// name order; `None` while the store directory is absent.
+///
+/// # Panics
+///
+/// `store_files` panics if the store path names a symlink or another
+/// non-directory entry, or if reading the metadata of an existing path, the
+/// listing or a file fails.
+pub(super) fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
+    let dir = state.join(STORE_DIR);
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", dir.display()),
+        Ok(meta) => assert!(meta.is_dir(), "{} is no directory", dir.display()),
+    }
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+#[test]
+fn the_store_listing_reads_none_for_an_absent_store_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let state = state("store-listing");
+    let store = state.join(STORE_DIR);
+    let absent = store_files(&state);
+    fs::create_dir(&store).unwrap();
+    let empty = store_files(&state);
+    fs::write(store.join("b"), b"two").unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    let held = store_files(&state);
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_file(store.join("b")).unwrap();
+    fs::remove_dir(&store).unwrap();
+    fs::write(&store, b"a file").unwrap();
+    let file = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    let beneath_a_file = std::panic::catch_unwind(|| store_files(&store)).is_err();
+    fs::remove_file(&store).unwrap();
+    let elsewhere = state.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("a"), b"one").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    let link = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    fs::remove_file(elsewhere.join("a")).unwrap();
+    fs::remove_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    let dangling = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("a"), b"one").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&store).is_err();
+    let unlisted = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(store.join("b")).unwrap();
+    let unread = std::panic::catch_unwind(|| store_files(&state)).is_err();
+    fs::remove_dir(store.join("b")).unwrap();
+    fs::remove_file(store.join("a")).unwrap();
+    fs::remove_dir(&store).unwrap();
+    remove(&state);
+    assert_eq!(absent, None);
+    assert_eq!(empty, Some(Vec::new()));
+    assert_eq!(
+        held,
+        Some(vec![
+            (OsString::from("a"), b"one".to_vec()),
+            (OsString::from("b"), b"two".to_vec()),
+        ])
+    );
+    assert!(file, "a store path that is a file panics");
+    assert!(link, "a store path that is a symbolic link panics");
+    assert!(
+        dangling,
+        "a store path that is a symbolic link to an absent target panics"
+    );
+    let lenient: Vec<&str> = [
+        (
+            beneath_a_file,
+            "a metadata error other than not-found on the store path",
+        ),
+        (!denied || unlisted, "a store whose listing is denied"),
+        (unread, "an entry whose read fails beside a readable file"),
+    ]
+    .into_iter()
+    .filter_map(|(panicked, arm)| (!panicked).then_some(arm))
+    .collect();
+    assert_eq!(lenient, Vec::<&str>::new(), "each of these panics");
+}
+
+/// The soak store records the first session's `ebs` volume.
+#[test]
+fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let other = NvmeBinding {
+        volume: "vol-0b".into(),
+        serial: "vol0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let other_by_volume_alone = NvmeBinding {
+        volume: "vol-0b".into(),
+        ..binding(DeviceKind::Ebs, 0x8061, "vol0a")
+    };
+    let state = state("second-ebs-volume");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    let malformed = NvmeBinding {
+        volume: "vol0a".into(),
+        ..ebs.clone()
+    };
+    let malformed_refused = session(&mut lock, &malformed).map(|session| session.epoch().get());
+    let unparsed_off_serial = NvmeBinding {
+        volume: "volume-0c".into(),
+        ..ebs.clone()
+    };
+    let unparsed_refused =
+        session(&mut lock, &unparsed_off_serial).map(|session| session.epoch().get());
+    let off_serial_with_no_store =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
+    let no_store = store_files(&state);
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    let before = store_files(&state);
+    let refused = session(&mut lock, &other).map(|session| session.epoch().get());
+    let by_volume_alone =
+        session(&mut lock, &other_by_volume_alone).map(|session| session.epoch().get());
+    let after = store_files(&state);
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        malformed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "an ebs binding whose volume ID does not parse refuses"
+    );
+    assert!(
+        crate::storage::device::recorded_identity(&unparsed_off_serial).is_err(),
+        "premise: the serial rule refuses the binding whose volume ID does not parse"
+    );
+    assert_eq!(
+        unparsed_refused,
+        Err("soak store: the mappings' volume ID".to_owned()),
+        "the volume ID's parse runs ahead of the serial rule"
+    );
+    assert_eq!(
+        off_serial_with_no_store, by_volume_alone,
+        "the serial rule refuses the same way with no store present"
+    );
+    assert_eq!(
+        no_store, None,
+        "the refused volume ID and the refused serial leave no store"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("soak store: shard 1 names") && refused.contains("not vol-0b"),
+        "{refused}"
+    );
+    assert_eq!(
+        by_volume_alone,
+        Err(
+            "the mappings record kind ebs with serial \"vol0a\", whose identity row the driver refuses for volume vol-0b"
+                .to_owned()
+        ),
+        "a binding of another volume that keeps the first volume's serial breaks the serial rule ahead of the store"
+    );
+    assert!(
+        (before.iter().flatten()).any(|(name, _)| name == "shard-1"),
+        "premise: the first session left its shard record: {before:?}"
+    );
+    assert_eq!(after, before);
+    assert_eq!((first, second), (2, 4));
+}
+
+/// A soak over an `nvme` or `hdd` binding of single reach refuses by its reach
+/// code, and one over a kind and PCI pair the driver does not attach refuses
+/// by the attach check, each before its session: a state directory without a
+/// soak store gains none, and a store an `ebs` run left keeps every byte, so
+/// the next `ebs` run takes the session that follows the first `ebs` run's.
+#[test]
+fn a_binding_of_a_namespace_or_a_geometry_no_attach_accepts_refuses_before_the_soak_store() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let unusable = [
+        (
+            NvmeBinding {
+                nsid: 0,
+                ..ebs.clone()
+            },
+            "namespace ID 0x0,",
+        ),
+        (
+            NvmeBinding {
+                nsid: u32::MAX,
+                ..ebs.clone()
+            },
+            "namespace ID 0xffffffff,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 0,
+                ..ebs.clone()
+            },
+            "sector size 0 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
+                capacity: 0,
+                ..ebs.clone()
+            },
+            "sector size 4096 and capacity 0,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 256,
+                ..ebs.clone()
+            },
+            "sector size 256 and capacity 1073741824,",
+        ),
+        (
+            NvmeBinding {
+                sector_size: 512,
+                capacity: 4097,
+                ..ebs.clone()
+            },
+            "sector size 512 and capacity 4097,",
+        ),
+    ];
+    let state = state("unusable-binding");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(store_files(&state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
+        let before = store_files(&state);
+        for (nvme, named) in &unusable {
+            let refused = session(lock, nvme).map(|session| session.epoch().get());
+            let names = refused.as_ref().is_err_and(|error| error.contains(named));
+            if !names || store_files(&state) != before {
+                wrong.push(format!("{stage}, {named} {refused:?}"));
+            }
+        }
+    };
+    refuse_each(&mut lock, "no store");
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    refuse_each(&mut lock, "a store of one run");
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(
+        (first, second),
+        (2, 4),
+        "the bump is the usable binding's alone"
+    );
+}
+
+#[test]
+fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let unattachable = [
+        (DeviceKind::Nvme, 0xcd01, Some(Reach::Instance)),
+        (DeviceKind::Hdd, 0xcd02, Some(Reach::Instance)),
+        (DeviceKind::Hdd, 0x8061, Some(Reach::Attached)),
+        (DeviceKind::Nvme, 0x8061, None),
+    ];
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let mut open = |setup: &mut Setup| {
+        store_opened(&host, &mut setup.lock).map(|(_, _, opened, _)| opened.session.epoch().get())
+    };
+    assert_eq!(store_files(&setup.state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each =
+        |setup: &mut Setup, open: &mut dyn FnMut(&mut Setup) -> _, stage: &str| {
+            let before = store_files(&setup.state);
+            for (kind, device, reach) in unattachable {
+                mapped(setup, kind, (0x1d0f, device));
+                let refused: Result<u32, String> = open(setup);
+                let expected = match reach {
+                    Some(reach) => Refused {
+                        kind: kind.name(),
+                        code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+                    }
+                    .to_string(),
+                    None => {
+                        format!("the mappings record kind {kind}, which the driver does not attach")
+                    }
+                };
+                if refused.as_ref() != Err(&expected) || store_files(&setup.state) != before {
+                    wrong.push(format!("{stage}, {kind} on {device:04x}: {refused:?}"));
+                }
+            }
+        };
+    refuse_each(&mut setup, &mut open, "no store");
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let first = open(&mut setup).unwrap();
+    refuse_each(&mut setup, &mut open, "a store of one run");
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let second = open(&mut setup).unwrap();
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((first, second), (2, 4));
+}
+
+#[test]
+fn a_second_single_reach_soak_of_one_mapping_ends_at_the_device_lock_ahead_of_its_shard_bump() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    use super::policy::tests::{mapped, simulated};
+    use crate::bind::authority_tests::Setup;
+    use crate::storage::device::DeviceClaim;
+    let first = Setup::new();
+    let mut second = Setup::new();
+    let host = first.host().clone();
+    let nvme = mapped(&first, DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    assert_eq!(mapped(&second, DeviceKind::Nvme, (0x1d0f, 0xcd01)), nvme);
+    let held = format!(
+        "attach: {}",
+        SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock)
+    );
+    let open = |setup: &mut Setup| {
+        simulated(setup, |setup| {
+            store_opened(&host, &mut setup.lock)
+                .map(|(_, _, opened, claim)| (opened.read.read().value().attempts, claim))
+        })
+    };
+    let owner = DeviceClaim::acquire(&host, &nvme).unwrap();
+    let refused = open(&mut second).map(|(attempts, _)| attempts);
+    assert_eq!(refused, Err(held.clone()));
+    assert_eq!(store_files(&second.state), None, "no soak store");
+    drop(owner);
+    let (attempts, claim) = open(&mut second).unwrap();
+    assert_eq!(attempts, 1);
+    assert!(claim.is_some(), "the open holds the address's lock");
+    let before = store_files(&second.state);
+    let again = open(&mut second).map(|(attempts, _)| attempts);
+    assert_eq!(again, Err(held));
+    assert_eq!(
+        store_files(&second.state),
+        before,
+        "the shard record's bytes"
+    );
+    drop(claim);
+}
+
+#[test]
+fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    for (kind, device, reach) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, kind, (0x1d0f, device));
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let expected = Refused {
+            kind: kind.name(),
+            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+        };
+        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
+        assert!(
+            !called.get(),
+            "{kind} on {device:04x}: the callback is unreached"
+        );
+        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+    }
+}
+
+#[test]
+fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_with_no_receipt() {
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    let moved = |setup: &Setup, boot: bool| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        match boot {
+            true => mappings.boot = "an-earlier-boot".to_owned(),
+            false => mappings.instance = "i-0000000000000another".to_owned(),
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    for boot in [true, false] {
+        for (kind, device, reach) in rows {
+            let mut setup = Setup::new();
+            let host = setup.host().clone();
+            mapped(&setup, kind, (0x1d0f, device));
+            moved(&setup, boot);
+            let receipt = setup.state.join("receipt");
+            let seeded = b"an earlier run's receipt\n";
+            fs::write(&receipt, seeded).unwrap();
+            let called = Cell::new(false);
+            let ended = receipted(&host, &mut setup.lock, |_| {
+                called.set(true);
+                fs::File::create(&receipt)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            });
+            let expected = Refused {
+                kind: kind.name(),
+                code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+            };
+            assert_eq!(
+                ended.map(drop),
+                Err(expected.to_string()),
+                "{kind}, boot={boot}"
+            );
+            assert!(!called.get(), "{kind}, boot={boot}: no receipt is opened");
+            assert_eq!(
+                fs::read(&receipt).unwrap(),
+                seeded,
+                "{kind}, boot={boot}: the standing receipt's bytes"
+            );
+            assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+        }
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        moved(&setup, boot);
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            Ok(())
+        });
+        let refusal = if boot { "Boot" } else { "Instance" };
+        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        assert!(
+            called.get(),
+            "control: an ebs mapping reaches the receipt first"
+        );
+        assert_eq!(store_files(&setup.state), None, "control: no soak store");
+    }
+}
+
+#[test]
+fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_code_with_no_receipt()
+{
+    use super::bound::receipted;
+    use super::policy::Refused;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::storage::OpenReason;
+    let unidentified = |setup: &Setup| {
+        let host = setup.host().clone();
+        fs::remove_file(host.sys.join("devices/virtual/dmi/id/board_asset_tag")).unwrap();
+        fs::remove_file(host.proc.join("sys/kernel/random/boot_id")).unwrap();
+        assert_eq!(
+            host.instance_and_boot(),
+            None,
+            "premise: neither identifier"
+        );
+        host
+    };
+    let seeded = b"an earlier run's receipt\n";
+    let rows = [
+        (DeviceKind::Nvme, 0xcd01, Reach::Instance),
+        (DeviceKind::Hdd, 0xcd02, Reach::Instance),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached),
+    ];
+    for (kind, device, reach) in rows {
+        let mut setup = Setup::new();
+        mapped(&setup, kind, (0x1d0f, device));
+        let host = unidentified(&setup);
+        let receipt = setup.state.join("receipt");
+        fs::write(&receipt, seeded).unwrap();
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            fs::File::create(&receipt)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        });
+        let expected = Refused {
+            kind: kind.name(),
+            code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+        };
+        assert_eq!(ended.map(drop), Err(expected.to_string()), "{kind}");
+        assert!(!called.get(), "{kind}: the callback is unreached");
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            seeded,
+            "{kind}: the standing receipt's bytes"
+        );
+        assert_eq!(store_files(&setup.state), None, "{kind}: no soak store");
+    }
+    let mut setup = Setup::new();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let host = unidentified(&setup);
+    let receipt = setup.state.join("receipt");
+    fs::write(&receipt, seeded).unwrap();
+    let ended = receipted(&host, &mut setup.lock, |_| {
+        fs::File::create(&receipt)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    });
+    assert_eq!(ended.map(drop), Err("instance and boot".to_owned()));
+    assert_eq!(
+        fs::read(&receipt).unwrap(),
+        b"",
+        "control: an ebs mapping reaches the receipt first"
+    );
+    assert_eq!(store_files(&setup.state), None, "control: no soak store");
+}
+
+#[test]
+fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the_entry_read_ahead_and_the_attach_refuses()
+ {
+    use super::bound::{SPDK, receipted};
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{Placement, Setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::VolumeId;
+    use crate::storage::device::{Scripted, calls};
+    let rows = [
+        ("another volume", AdmissionError::Volume),
+        ("another capacity", AdmissionError::Binding),
+    ];
+    for (name, admission) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let ahead = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let changed = match name {
+            "another volume" => NvmeBinding {
+                volume: "vol-0fedcba9876543210".into(),
+                ..ahead.clone()
+            },
+            _ => NvmeBinding {
+                capacity: ahead.capacity * 2,
+                ..ahead.clone()
+            },
+        };
+        let file = setup.state.join("mappings");
+        let ((), (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
+            let mut mappings = crate::bind::Mappings::read_regular(&file).unwrap();
+            mappings.nvme = Some(changed.clone());
+            mappings.write(&file).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(setup.lock.mappings().unwrap().nvme, Some(changed.clone()));
+        assert_eq!(nvme, ahead, "{name}: the entry read ahead of the receipt");
+        assert_eq!(opened.read.read().value().attempts, 1, "{name}: the bump");
+        let record = super::store::tests::shard_record(&setup.state);
+        assert_eq!(
+            record.active,
+            VolumeId::new(&ahead.volume).unwrap(),
+            "{name}: the store's record names the volume read ahead of the receipt"
+        );
+        drop(opened);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let mut attach = |mapped: &NvmeBinding| {
+            let refused = SpdkDisk::<Scripted>::attach_mapped(
+                &host,
+                &setup.lock,
+                &Placement,
+                &mut registration,
+                SPDK,
+                (Some(limits), mapped, None),
+            );
+            (refused.err(), calls())
+        };
+        assert_eq!(
+            attach(&nvme),
+            (Some(SpdkAttachError::Authority(admission)), vec![]),
+            "{name}: the attach reads the mappings again and refuses the changed entry"
+        );
+        if name == "another capacity" {
+            let (control, native) = attach(&changed);
+            assert_ne!(
+                control,
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                "control: the file's own entry passes the comparison"
+            );
+            assert!(control.is_some() && native.is_empty(), "{control:?}");
+        }
+    }
+}
+
+#[test]
+fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_mappings_error() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use crate::failover::records::Reach;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let state = setup.state.clone();
+    let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+        assert_eq!(locked.state_dir(), state);
+        Ok(store_files(&state))
+    })
+    .unwrap();
+    assert_eq!(stored, None, "the callback runs ahead of the store's open");
+    assert_eq!(reach, Reach::Shared);
+    assert!(
+        store_files(&setup.state).is_some(),
+        "the run opened its store"
+    );
+
+    let before = store_files(&setup.state);
+    fs::remove_file(setup.state.join("mappings")).unwrap();
+    let mut refused = |receipt: Result<(), String>| {
+        let called = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |_| {
+            called.set(true);
+            receipt
+        });
+        (ended.map(drop), called.get())
+    };
+    let (ended, called) = refused(Err("the receipt".to_owned()));
+    assert_eq!((ended, called), (Err("the receipt".to_owned()), true));
+    let (ended, called) = refused(Ok(()));
+    assert!(called, "a mappings error follows the receipt's callback");
+    assert!(ended.unwrap_err().starts_with("mappings: "));
+    assert_eq!(store_files(&setup.state), before);
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses-second",
+  "kind": "contract-change",
+  "changed": "The invariants of two fleet records change, the test lists of two, and the text of contract-change-fleet-alarm-rows-no-judged-scenario-expects. fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses counts eight scenarios with a planted control and eleven that the workspace job runs; its witness held-at-unknown-bump reads s3's held entry with the restart the bump's unknown reply refused; the reconciler-read scenarios' witnesses read the served aimed read and the withdrawn tick's alarm of the read's kind, the plant ReconcilerReadUnaimed leaves the aimed read out of the script, and a report altered to name the other alarm and the store-instance read's reports altered to name a regression or to drop the withdrawn tenure's teardown each read a witness missing; the reconciler service's exit is exit 3, after which the operator's restart opens a new client over the same watermark; its invariant loses a spliced '.;'. fleet-serving-duties-retry-an-unknown-store-result-in-place-and-withdraw-on-a-regressed-read lists a_rerun_left_queued_at_the_runs_end_is_reported_pending among its tests, its invariant unchanged. fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule lists a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name among its tests, and its invariant loses a spliced '.;'. contract-change-fleet-alarm-rows-no-judged-scenario-expects counts eight scenarios.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses",
+    "reason": "The alarm-oracle record's invariant states the new witnesses of the held entry and of the reconciler-read scenarios with their controls, and the scenario counts; the serving-duties record's change is its test list, and the host-driver record's changes are its test list and one punctuation mark."
+  }
+}

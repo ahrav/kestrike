@@ -14,7 +14,8 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - READ-ONLY-PREFIX: the warm bootstrap's device commands are the two root probes, of slot A and then slot B, and
+//! - READ-ONLY-PREFIX: under `Labeled::Shared` the warm bootstrap's commands to the medium are reads: the two root
+//!   probes, of slot A and then slot B, and
 //!   then the slot reader's reads, each inside the records layout's slots or delta region; it stages no root write
 //!   and reads no other unit of the root area and not the activation unit, so the prefix and the predecessor's
 //!   recovery evidence stay as they were through every outcome of the attempt. The probes are the root gate
@@ -130,14 +131,14 @@ use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
 use super::super::portable::recovery::{Recovery, Withheld};
-use super::super::portable::{ClockContract, PortableExpiry, Reading};
+use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
-use super::super::recovery::{LoadLimits, LoadRefusal, Session};
+use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
@@ -321,7 +322,14 @@ pub(super) fn certified(
 #[cfg(not(test))]
 pub(super) const INSTALL_RUN: usize = 1 << 20;
 #[cfg(test)]
-pub(super) const INSTALL_RUN: usize = 16;
+pub(super) const INSTALL_RUN: usize = match option_env!("KESTRIKE_MEASURE_INSTALL_RUN") {
+    // The cell recipe's measure executable is built with `shipped`; a constant `match` compares bytes, not a `str`.
+    None => 16,
+    Some(value) => match value.as_bytes() {
+        b"shipped" => 1 << 20,
+        _ => panic!("KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped"),
+    },
+};
 
 /// Whether a warm stage may write the pool's tables after reading `state` under the pool gate: only while the load
 /// runs.
@@ -415,7 +423,18 @@ pub(super) struct Converted {
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
+    cause: Option<LoadCause>,
+    /// For a `LoadCause::Clock` refusal, `reason` records any `ClockReason` that `ClockReason::of` derives from the
+    /// deadline error and the clock reading.
+    reason: Option<ClockReason>,
     chunks: Vec<Chunk>,
+}
+
+impl Converted {
+    fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        self.refusal = Some(MetadataOutcome::Unloadable(refusal));
+        self.cause = cause;
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +487,8 @@ pub(super) fn convert(job: Convert) -> Converted {
         units: 0,
         payload: 0,
         refusal: None,
+        cause: None,
+        reason: None,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
     for chunk in job.chunks {
@@ -484,7 +505,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 || slot_of(entry) >= split.slots
                 || at.max(index) > u32::MAX as usize
             {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Bounds));
+                out.refuse(LoadRefusal::Bounds, None);
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
@@ -511,7 +532,15 @@ pub(super) fn convert(job: Convert) -> Converted {
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable));
+                let cause = match deadline {
+                    Err(Withheld::Malformed) => LoadCause::Saved,
+                    _ if extents.len() != 1 => LoadCause::Limit,
+                    _ => LoadCause::Clock,
+                };
+                if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
+                    out.reason = ClockReason::of(withheld, &reading);
+                }
+                out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
             let locator = ExtentLocator::from_bits(bits);
@@ -520,8 +549,13 @@ pub(super) fn convert(job: Convert) -> Converted {
             let payload = (u64::from(units) <= job.max_units)
                 .then(|| job.record.payload_of(len))
                 .flatten();
-            let (Some(payload), true) = (payload, reads(&named, &named, job.writer)) else {
-                out.refusal = Some(MetadataOutcome::Unloadable(LoadRefusal::Unrestorable));
+            let admitted = reads(&named, &named, job.writer);
+            let (Some(payload), true) = (payload, admitted) else {
+                let cause = match admitted {
+                    false => LoadCause::Saved,
+                    true => LoadCause::Limit,
+                };
+                out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
             let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
@@ -1160,13 +1194,31 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    fn refuse(
+        &mut self,
+        refusal: LoadRefusal,
+        cause: Option<LoadCause>,
+        reason: Option<ClockReason>,
+    ) {
+        self.recovery.warm_caused(cause, reason);
+        if self.cold_root_owed() {
+            return self.await_cold_root(refusal);
+        }
+        if self.recovery.warm_droppable() && !self.storage.readiness.withhold_loading() {
+            self.recovery.warm_rooted(false);
+            return self.stop();
+        }
+        self.end(MetadataOutcome::Unloadable(refusal));
+    }
+
     /// Stages the warm bootstrap of `load`, a named slot's guarded load whose fingerprints are this storage's hasher's,
     /// under the tenure's fenced `coverage`, with `certified` as the predecessor suffixes'
     /// certified ends. The read step stages it once the slot reader finishes; the test-only assumed load stages once its
     /// root pair passed the root gate. Expiry pairs convert under the shard's configured clock contract (ONE-CONTRACT).
     ///
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
-    /// suffix block went unread, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
+    /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
+    /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
     /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
     /// has no index or pool, or the stage starts a helper pool and the start fails. A load whose failed units lose
@@ -1192,13 +1244,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let loss = load.damage.as_ref().map(Damage::cause);
+        let suffix = &load.suffix;
+        let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
+        // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
+        // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(refusal) => Some(refusal),
-            Ok(()) if unread || !load.suffix.unread.is_empty() => Some(LoadRefusal::Unreadable),
-            Ok(()) if !load.installable() => Some(LoadRefusal::StaleWrite),
-            Ok(()) if lost => Some(LoadRefusal::StaleWrite),
-            Ok(()) if load.slot_withheld > 0 || !load.suffix.withheld.is_empty() => {
-                Some(LoadRefusal::Unrestorable)
+            Err(LoadRefusal::Entries | LoadRefusal::Units)
+                if load.refused_by_final_set() && suffix.missed > 0 =>
+            {
+                Some((LoadRefusal::Unreadable, overlong))
+            }
+            Err(refusal) => Some((refusal, load.cause)),
+            Ok(()) if unread || !suffix.unread.is_empty() => {
+                Some((LoadRefusal::Unreadable, overlong))
+            }
+            Ok(()) if !suffix.other.is_empty() => {
+                Some((LoadRefusal::OtherEncoding, Some(LoadCause::Limit)))
+            }
+            Ok(()) if !load.installable() => Some((LoadRefusal::StaleWrite, suffix.damage_cause())),
+            Ok(()) if lost => Some((LoadRefusal::StaleWrite, loss)),
+            Ok(()) if load.slot_withheld > 0 || !suffix.withheld.is_empty() => {
+                Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
             }
             Ok(()) => None,
         };
@@ -1208,13 +1275,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let groups = groups_of(&routing.1);
         let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
-        let refused = refused.or((!fits).then_some(LoadRefusal::Memory));
+        let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
-        let refused = refused.or(clock.is_err().then_some(LoadRefusal::Unrestorable));
-        if let Some(refusal) = refused {
-            self.end(MetadataOutcome::Unloadable(refusal));
-            return;
+        let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
+        let refused = refused.or(clock.is_err().then_some(clocked));
+        if let Some((refusal, cause)) = refused {
+            let reason = match (cause, clock) {
+                (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
+                _ => None,
+            };
+            return self.refuse(refusal, cause, reason);
         }
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
         // only once every slot job's terminal landed. A stage that finds no idle pool starts one.
@@ -1294,7 +1365,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
-            Phase::ProbeA if self.metadata.commands.iter().all(Option::is_none) => {
+            Phase::ProbeA
+                if self.metadata.commands.iter().all(Option::is_none)
+                    && self.metadata.wider.is_none() =>
+            {
                 self.metadata.fenced = Some(gate);
             }
             _ => return Err(()),
@@ -1316,7 +1390,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let reader = SlotReader::with_read_len(
-            self.crc,
+            (self.crc, self.metadata.area.block_write()),
             &source.layout,
             source.shard,
             (source.named, source.cut, source.ancestry.as_slice()),
@@ -1327,12 +1401,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         );
         let reader = match reader {
             Ok(reader) => reader,
-            Err(ReaderRefusal::Memory) => {
-                return self.end(MetadataOutcome::Unloadable(LoadRefusal::Memory));
-            }
-            Err(ReaderRefusal::Slot) => {
-                return self.end(MetadataOutcome::Unloadable(LoadRefusal::Limits));
-            }
+            Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
+            Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1592,13 +1662,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Adopts one conversion piece; once every piece landed, the marks follow.
     fn converted(&mut self, converted: Converted) {
         if let Some(refusal) = converted.refusal {
+            let (cause, reason) = (converted.cause, converted.reason);
             // The adoption released this job's slot, so the refused output frees on a helper before the pool cancels.
             if let Some(helpers) = self.metadata.helpers.as_mut()
                 && helpers.reserve(Charge::default())
             {
                 helpers.dispatch(Charge::default(), Job::Free(vec![converted], Vec::new()));
             }
-            return self.end(refusal);
+            return match refusal {
+                MetadataOutcome::Unloadable(refusal) => self.refuse(refusal, cause, reason),
+                outcome => self.end(outcome),
+            };
         }
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
@@ -1639,7 +1713,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let index = &warm.routing.1;
         let visible = (index.enabled().iter()).map(|on| index.shards()[on.shard.0].visible);
         if visible.zip(routed).any(|(visible, count)| count > visible) {
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Limits));
+            return self.refuse(LoadRefusal::Limits, None, None);
         }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
         let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
@@ -1671,7 +1745,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::Collided);
         }
         if overlapped(&mut held, marks) {
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Overlap));
+            return self.refuse(LoadRefusal::Overlap, Some(LoadCause::Saved), None);
         }
         warm.pairs = pairs;
         warm.held = held;
@@ -1787,7 +1861,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if clock.checked_add(reserve.iter().sum()).is_none() {
             drop(capture);
             access.release();
-            return self.end(MetadataOutcome::Unloadable(LoadRefusal::Slot));
+            return self.refuse(LoadRefusal::Slot, None, None);
         }
         let mut tables = access.tables();
         let lanes = tables.lanes(pool, &capture, split.lane, &reserve);
@@ -1842,10 +1916,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         if let Some(refusal) = refusals.into_iter().next() {
-            return self.end(match refusal {
-                RestoreRefusal::NotFree => MetadataOutcome::Unloadable(LoadRefusal::Slot),
-                RestoreRefusal::Session => MetadataOutcome::MetadataFailed,
-            });
+            return match refusal {
+                RestoreRefusal::NotFree => self.refuse(LoadRefusal::Slot, None, None),
+                RestoreRefusal::Session => self.end(MetadataOutcome::MetadataFailed),
+            };
         }
         if spent {
             warm.stage = Stage::Publish;

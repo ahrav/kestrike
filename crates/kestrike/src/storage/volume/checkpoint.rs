@@ -10,6 +10,7 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
+//! `stage_delta` gives a block's result and its next stage to a log whose `tenure()` is `None` or the volume's `tenure_pair()`; for a log opened under a different pair it ends the metadata `MetadataFailed` ahead of both.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`).
@@ -23,9 +24,10 @@ use std::sync::atomic::Ordering;
 
 use crate::failover::records::Layout;
 use crate::failover::serving::MetadataKind;
+use crate::net::ownership::Shard;
 
 use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, StagedCheckpoint};
-use super::super::device::{Disk, PoolKind};
+use super::super::device::{BlockWrite, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::record::Crc32c;
@@ -66,11 +68,11 @@ pub(crate) struct Encoded {
 impl Encode {
     /// Runs the encode, then empties the cut on this thread: it frees the side list and the chunks the walk left
     /// unused, and the terminal returns the chunks the walk filled. A refused stage frees the kept unit buffers here.
-    pub(super) fn run(mut self, crc: Crc32c) -> Encoded {
+    pub(super) fn run(mut self, seal: (Crc32c, BlockWrite)) -> Encoded {
         let mut budget = self.budget;
         let staged = match budget.charge(self.input) {
             Ok(()) => StagedCheckpoint::encode(
-                crc,
+                seal,
                 self.reservation,
                 (&self.cut, &mut self.kept),
                 &budget,
@@ -135,6 +137,10 @@ pub(crate) enum UnitRefused {
     Range,
     /// No maintenance buffer is free.
     Buffer,
+    /// The stage's units use a different block-write verdict from the volume's metadata area.
+    Encoding,
+    /// The stage and the volume's attached authority differ in shard, session, or both.
+    Tenure,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -144,7 +150,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `Unreserved` when the slot is named, quarantined, or reserved by another stage, or `staged`'s Publish was
-    /// submitted; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
+    /// submitted; `Tenure` when `staged` and the volume's attached authority differ in shard or session; `Encoding` when `staged` uses a different block-write verdict from the volume's metadata area; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -153,6 +159,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ) -> Result<(), UnitRefused> {
         if !possible.admits(staged) {
             return Err(UnitRefused::Unreserved);
+        }
+        if staged.tenure() != self.tenure_pair() {
+            return Err(UnitRefused::Tenure);
+        }
+        if staged.block_write() != self.metadata.area.block_write() {
+            return Err(UnitRefused::Encoding);
         }
         let bytes = staged
             .units()
@@ -186,7 +198,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `encode`, undispatched, while the volume is lost or closed, its readiness stops metadata work, or the
     /// metadata is not open; while the pool's job bound is reached; or when the pool cannot start.
     pub(crate) fn encode(&mut self, encode: Encode) -> Result<(), Box<Encode>> {
-        let crc = self.crc;
+        let seal = (self.crc, self.metadata.area.block_write());
         let helpers = match self.metadata_admits() {
             true => self.capture_helpers(),
             false => None,
@@ -197,7 +209,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !helpers.reserve(Charge::default()) {
             return Err(Box::new(encode));
         }
-        helpers.dispatch(Charge::default(), Job::Encode(Box::new(encode), crc));
+        helpers.dispatch(Charge::default(), Job::Encode(Box::new(encode), seal));
         Ok(())
     }
 
@@ -352,7 +364,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
         if let UnitDone::Read { slot, unit } = done {
-            staged.read_back((slot, unit), &self.metadata.unit_bytes);
+            staged.read_back((slot, unit), &self.metadata.copies.unit_bytes);
         }
         Some(done)
     }
@@ -389,16 +401,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
-    /// The suffix's delta writer, under one try of the capture mutex once [`delta_wake`](Self::delta_wake) holds:
-    /// gives the log the last block write's result, publishing its durable prefix to the journal words' prefix word
-    /// with release once a write persisted, seals the open block once its flush interval passed, then, while the
-    /// serving table admits the checkpoint-unit kind, charges the next sealed block to the recovery I/O share,
-    /// encodes it into a maintenance buffer and stages it in the empty journal cell at its prefix unit, and publishes
-    /// the log's next due time. A block it cannot stage for want of a buffer, of admission or of room in the share
-    /// waits one flush interval before the next try. A failed clock sample reads as the wake's sample, an earlier
-    /// time; with neither sample the stage seals and stages nothing and the retry time stands. A block whose
-    /// write failed more than `metadata_retries` times, or whose unit the area cannot hold, ends the metadata
-    /// `MetadataFailed`, which closes admission; until then appends stay bounded by the queue and the stall bound.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;
@@ -411,6 +413,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
+        if (capture.suffix.tenure()).is_some_and(|pair| pair != self.tenure_pair()) {
+            drop(capture);
+            self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
+            return;
+        }
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
@@ -434,8 +441,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
+        let attached = Some(self.tenure_pair());
         // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mut fatal = failures > self.metadata.retries;
+        let mismatched = log.pending()
+            && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
+        let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
         if let Some(now) = staging {
@@ -474,6 +484,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if fatal {
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
         }
+    }
+
+    fn tenure_pair(&self) -> (Shard, u64) {
+        let session = self.tenure();
+        (session.shard(), session.get())
     }
 
     /// Stages unit `unit` of slot `slot`: a write of `bytes`, or a read-back when `bytes` is `None`.

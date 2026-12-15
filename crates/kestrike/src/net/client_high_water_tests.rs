@@ -1,6 +1,8 @@
-//! A shard route (`ShardRoutes`) Bound to tenure D by one session's READY then merges frames of an earlier
-//! tenure C of the same shard that take the table's lock: the READY of a session of the deposed host, and a
-//! response of that session. Each test reads the route's high-water (`ShardRoutes::route`) at each
+//! A shard route (`ShardRoutes`) Bound to tenure D by one session's READY keeps D under two frames of an earlier
+//! tenure C of the same shard: the READY of a session at C, which merges under the table's lock
+//! (`ShardRoutes::ready`), and a response of that session, which `ShardRoutes::admit` refuses from the shard's
+//! published slot without the lock (KEPT-WITHOUT-LOCK in `client/route.rs`). C lies below D in `(g, a)`, on the
+//! deposed host or on D's own host. Each test reads the route's high-water (`ShardRoutes::route`) at each
 //! response's receipt, records each response as a GET row with that high-water and its acceptance beside
 //! both activations, and `oracle::check_clients` judges the history by the rule "a client's recorded
 //! high-water fell", which `oracle::clients` states and raises: it passes while every recorded high-water is
@@ -11,8 +13,8 @@ use std::num::NonZeroU32;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::oracle::{
-    Acceptance, ClientId, History, Hypothesis, KeyId, Obligation, Outcome, Script, Tenure as Tag,
-    Verdict, Violation, check_clients,
+    Acceptance, ClientId, History, Hypothesis, KeyId, Obligation, OpId, Outcome, Script,
+    Tenure as Tag, Verdict, Violation, check_clients,
 };
 use crate::storage::EngineBudget;
 
@@ -94,12 +96,14 @@ fn receive(routes: &ShardRoutes, tenure: Tenure, binder: Option<Binder>) -> Rece
 }
 
 /// The history: both activations in `(g, a)` order, then each response as a GET row of the one client, a miss
-/// tagged with its session's tenure, with the high-water and the acceptance its receipt recorded.
-fn history(activations: [Tenure; 2], receipts: &[Receipt]) -> History {
+/// tagged with its session's tenure, with the high-water and the acceptance its receipt recorded. Beside it, the
+/// row of each response in receipt order.
+fn history(activations: [Tenure; 2], receipts: &[Receipt]) -> (History, Vec<OpId>) {
     let mut script = Script::new();
     for activation in activations {
         script.activate(EVIDENCE, Some(tag(activation)), None);
     }
+    let mut rows = Vec::with_capacity(receipts.len());
     for receipt in receipts {
         script.in_tenure(Some(tag(receipt.tenure)));
         script.by_client(Some(CLIENT));
@@ -107,11 +111,11 @@ fn history(activations: [Tenure; 2], receipts: &[Receipt]) -> History {
             high_water: receipt.high_water,
             accepted: receipt.accepted,
         });
-        script.lookup(KEY, Outcome::Missing, None);
+        rows.push(script.lookup(KEY, Outcome::Missing, None));
         script.by_client(None);
         script.in_tenure(None);
     }
-    script.finish()
+    (script.finish(), rows)
 }
 
 /// What one run left: whether each READY bound its session, the route after the successor's READY and at the end,
@@ -176,7 +180,8 @@ fn a_ready_and_a_response_of_an_earlier_tenure_leave_the_recorded_high_water_at_
             tag(earlier) < tag(successor()),
             "premise: {at:?} lies below the successor"
         );
-        let judged = check_clients(&history([earlier, successor()], &run.receipts));
+        let (history, _) = history([earlier, successor()], &run.receipts);
+        let judged = check_clients(&history);
         assert_eq!(judged, Ok(()), "{at:?}: {:?}", run.receipts);
         let recorded = run.receipts.map(|receipt| receipt.high_water);
         assert_eq!(
@@ -212,7 +217,8 @@ fn a_ready_and_a_response_of_the_held_tenure_are_admitted_at_the_same_high_water
         "premise: the successor's READY binds its session"
     );
     let earlier = earlier_tenures()[0];
-    let judged = check_clients(&history([earlier, successor()], &run.receipts));
+    let (history, _) = history([earlier, successor()], &run.receipts);
+    let judged = check_clients(&history);
     assert_eq!(judged, Ok(()), "{:?}", run.receipts);
     let recorded = run.receipts.map(|receipt| receipt.high_water);
     assert_eq!(recorded, [Some(tag(successor())); 3]);
@@ -244,24 +250,32 @@ fn a_receipt_that_records_the_earlier_tenure_after_the_successor_fails_with_the_
     };
     let mut below = run.receipts;
     below[1].accepted = true;
-    let rule_of =
-        |receipts: &[Receipt; 3]| match check_clients(&history([earlier, successor()], receipts)) {
-            Err(Verdict::Violation(Violation {
-                obligation, rule, ..
-            })) => Some((obligation, rule)),
-            _ => None,
-        };
+    let judged = |receipts: &[Receipt; 3]| {
+        let (history, rows) = history([earlier, successor()], receipts);
+        (check_clients(&history), rows)
+    };
+    let failed_at = |op, rule| {
+        Err(Verdict::Violation(Violation {
+            obligation: Obligation::History,
+            op,
+            rule,
+        }))
+    };
+    let (recorded, _) = judged(&run.receipts);
+    assert_eq!(recorded, Ok(()), "premise: the recorded run passes");
+    let (fell, rows) = judged(&fallen);
     assert_eq!(
-        rule_of(&run.receipts),
-        None,
-        "premise: the recorded run passes"
+        fell,
+        failed_at(rows[1], FELL),
+        "the fallen high-water fails at the second response's row"
     );
-    assert_eq!(rule_of(&fallen), Some((Obligation::History, FELL)));
+    let (accepted_below, rows) = judged(&below);
     assert_eq!(
-        rule_of(&below),
-        Some((
-            Obligation::History,
+        accepted_below,
+        failed_at(
+            rows[1],
             "a client accepted a response tagged below its high-water"
-        ))
+        ),
+        "the acceptance below the high-water fails at the second response's row"
     );
 }

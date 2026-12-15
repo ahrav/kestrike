@@ -859,6 +859,34 @@ fn interrupted_poll_recomputes_the_absolute_watchdog_deadline() {
 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_interrupted_gate_spawn_runs_again_and_the_gate_reaches_release() {
+    let _processes = processes();
+    let (hosted, mut custody, store) = prepared(5150);
+    let (result, reached) = at_point(Step::Spawn, Outcome::Errno(libc::EINTR), || {
+        lifecycle(&hosted, &mut custody, &store)
+    });
+    result.unwrap().unwrap();
+    let count = |at: Step| reached.iter().filter(|step| **step == at).count();
+    assert_eq!(
+        (
+            count(Step::Spawn),
+            count(Step::Spawned),
+            count(Step::Started)
+        ),
+        (2, 1, 1)
+    );
+    assert!(reached.contains(&Step::ReleasedGate));
+    assert!(reached.contains(&Step::Released));
+    let started = store.read_record::<Started>(store.root(), &name("started"));
+    assert!(started.unwrap().is_some());
+    assert_eq!(
+        fs::read(hosted.case.root.join("effect")).unwrap(),
+        b"effect"
+    );
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn replacement_between_inode_check_and_kill_preserves_its_member() {
     let _processes = processes();
     let (hosted, mut custody, store) = prepared(5200);
@@ -2391,4 +2419,64 @@ fn inactive_proof_refuses_recorded_foreign_and_existing_groups() {
     assert!(!custody.inactive(intent.record()).unwrap());
     stopped.remove_group().unwrap();
     assert!(custody.inactive(intent.record()).unwrap());
+}
+
+/// The filter fails the open of `/proc` on the case's thread, so the case
+/// runs in a process of its own.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_refused_proc_check_fails_a_launch_before_any_attempt_effect() {
+    let _processes = processes();
+    if std::env::var_os("CAMPAIGN_PROC_PREFLIGHT_CHILD").is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "custody::run_tests::a_refused_proc_check_fails_a_launch_before_any_attempt_effect",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env("CAMPAIGN_PROC_PREFLIGHT_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let (hosted, mut custody, store) = prepared(26010);
+    crate::sys::tests::proc_root_open_is_refused();
+    let error = match custody.launch(&store, store.root(), hosted.launch()) {
+        Err(Error::Io(error)) => error,
+        Err(other) => panic!("a launch under a refused check of `/proc` fails with {other:?}"),
+        Ok(_) => panic!("a launch under a refused check of `/proc` starts its attempt"),
+    };
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("check `/proc`: open `/proc`: "),
+        "{error}"
+    );
+    let state = &hosted.case.state;
+    for effect in ["intent", super::LAUNCHER_STDOUT, super::LAUNCHER_STDERR] {
+        assert!(
+            !state.join(effect).exists(),
+            "the refused launch left {effect} in the attempt's directory"
+        );
+    }
+    assert!(
+        !hosted.root.join("attempt-1").exists(),
+        "the refused launch created the attempt's cgroup"
+    );
+    assert!(custody.unrecorded(&[], 10).unwrap().is_empty());
+    assert!(
+        !hosted.case.root.join("effect").exists(),
+        "the refused launch ran its launcher"
+    );
 }

@@ -2,20 +2,76 @@
 //! owner's binding, release and run share. Owners on one host use distinct
 //! directories, so distinct locks.
 //!
-//! The device locks: one exclusive lock per PCI address. Every holder of a
+//! - OWNER-DIRECTORY: an owner lock opens its state path once and keeps that
+//!   descriptor. Its lock entry and every record it reads, writes or removes
+//!   resolve in the descriptor's directory. Its `state_dir` is the canonical
+//!   path of the supplied `state_dir`, which [`OwnerLock::acquire`] resolves
+//!   after taking the lock, and `acquire` returns the lock when that path and
+//!   the supplied path each name the held directory by device and inode at
+//!   their respective lookups. The lock excludes another holder while the
+//!   directory's `bind.lock` entry stays bound to one file: the caller keeps
+//!   it so from an acquisition's open until no guard is held, including under
+//!   maintenance that runs as the directory's owner. `acquire` compares the
+//!   entry with the file it locked once, as its last lookup.
+//!
+//! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
+//! address's canonical sysfs name. Every holder of a
 //! device lock, an owner's bind or release or a running SPDK driver, must use
-//! the same lock directory for host-wide device exclusion. The directory must
-//! have all group and other permission bits cleared, which restricts
-//! unprivileged directory traversal to the directory's owner.
+//! the same lock directory for host-wide device exclusion. Each acquisition
+//! opens the lock directory once and checks through that descriptor that it
+//! is a directory, that its mode has all group and other permission bits
+//! cleared, and that its owner matches the owner of `/proc/thread-self`.
+//! procfs reports the calling thread's effective user ID as that owner, so
+//! the check compares against the caller's effective user. Each acquisition
+//! opens the lock entry through the descriptor's `/proc/thread-self/fd`
+//! path, which resolves the descriptor's number in the calling thread's
+//! descriptor table and binds the lookup to the checked directory when
+//! procfs is mounted at `/proc`.
+//! The kernel reports both user IDs in the caller's user namespace, and
+//! every user that namespace leaves unmapped reads as the kernel's overflow
+//! user ID, so `acquire` refuses an expected owner equal to that ID. The
+//! caller's user must differ from that ID, and the caller must be able to
+//! read `/proc/sys/kernel/overflowuid`. The
+//! lock directory's mount affects the directory owner reported to the
+//! caller: an ID-mapped mount can show another user's directory with the
+//! caller's owner.
+//! With those bits clear, a process adds, removes or
+//! replaces an entry there only as the directory's owner or with a
+//! capability that overrides file permissions.
+//!
+//! The type, mode and owner checks cover the lock directory alone and govern
+//! acquisition: a held lock stays held whatever mode or owner the directory
+//! takes while it is held. The caller must protect the lock directory's
+//! ancestors against replacement: a user who can replace an ancestor can
+//! redirect the lock path to another directory, which passes the check only
+//! when its owner matches the owner of `/proc/thread-self` and its group and
+//! other permission bits are clear. `acquire` creates a missing lock directory as
+//! its caller, so a user who can rename an entry of an ancestor can also move
+//! a held lock's directory aside, and the next acquisition of the same
+//! address then takes its lock in a new directory while the first holder
+//! keeps its own. The caller keeps each `<bdf>.lock` entry bound to the same
+//! file from the time acquisition opens the entry until acquisition returns a
+//! guard and while any guard holds that lock, including under maintenance that
+//! runs as the directory's owner. A binder and a driver share a lock directory
+//! only when its owner matches each caller's `/proc/thread-self` owner. Each
+//! process must satisfy the owner check even when a capability grants it
+//! access to the lock entry.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::mappings::{Mappings, MappingsError};
+use super::held_directory::HeldDirectory;
+use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
+
+const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+const LOCK_NAME: &str = "bind.lock";
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -25,6 +81,10 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
         .mode(mode)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    locked(file)
+}
+
+fn locked(file: File) -> io::Result<File> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -33,6 +93,8 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 }
 
 /// `OwnerLock` holds one state directory's lock for the lifetime of its open file.
+///
+/// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
 /// The file lock excludes other processes. Within the process the lock stays on one thread: it is not `Sync`, so
 /// readers and the one records writer that borrow it shared, such as the fresh path's local records beside the driver
@@ -45,7 +107,9 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    directory: HeldDirectory,
     state_dir: PathBuf,
+    named: PathBuf,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
@@ -62,84 +126,352 @@ const _: () = {
 };
 
 impl OwnerLock {
-    /// Takes the lock in `state_dir` without waiting.
+    /// `acquire` attempts the lock immediately. It opens `state_dir` once, following a final symbolic link,
+    /// and keeps that descriptor: it opens `bind.lock` in the descriptor's directory. Once it holds the lock
+    /// it resolves the canonical path of `state_dir` and stores that path in the lock.
     ///
     /// # Errors
     ///
-    /// `acquire` returns `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and the open error otherwise; a FIFO without a reader fails the open with `ENXIO`.
+    /// `acquire` returns the first applicable error:
+    ///
+    /// - The error of `std::path::absolute` on `state_dir`.
+    /// - The open error of `state_dir`, such as `NotFound` for an absent path and `ENOTDIR` for a path that
+    ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
+    ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
+    ///   link on a `nosymfollow` mount.
+    /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
+    ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
+    ///   fails the open with `ENXIO`.
+    /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
+    ///   `state_dir`, each `NotFound` for a path that names no entry by then.
+    /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
+    ///   from the held directory, as after a rename of the state directory during the call.
+    /// - The lookup error of the `bind.lock` entry itself, `NotFound` for an entry removed by then.
+    /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
+    ///   took, as after a replacement of the entry during the call.
+    ///
+    /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
+    /// check's error. A successful unlock ends the lock for each process that inherited the open file.
+    /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
+    /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
-        // `Path::parent` of a bare file name is the empty path, which
-        // `canonicalize` refuses; the current directory holds the file then.
-        let state_dir = if state_dir.as_os_str().is_empty() {
+        // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
+        // the current directory in that case.
+        let given = if state_dir.as_os_str().is_empty() {
             Path::new(".")
         } else {
             state_dir
         };
-        let state_dir = fs::canonicalize(state_dir)?;
-        let file = lock_file(&state_dir.join("bind.lock"), 0o666)?;
+        let named = std::path::absolute(given)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockOpen");
+        let directory = HeldDirectory::open(given)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockFile");
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        let canonical = match Self::checked(given, &directory, &file) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                // A successful `unlock` releases the lock for all descriptors that share the open file
+                // description.
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
         Ok(Self {
             _file: file,
-            state_dir,
+            directory,
+            state_dir: canonical,
+            named,
             _one_thread: std::marker::PhantomData,
         })
     }
 
+    /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
+    /// when that path and `given` each name `directory` and the `bind.lock` entry of `directory` is `file`.
+    fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockHeld");
+        let canonical = fs::canonicalize(given)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockNames");
+        let labelled = fs::symlink_metadata(&canonical).and_then(|entry| directory.is(&entry))?;
+        let reached = fs::metadata(given).and_then(|entry| directory.is(&entry))?;
+        if !(labelled && reached) {
+            return Err(io::Error::other(
+                "the state path names another directory than the one its lock holds",
+            ));
+        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        if !directory.links(OsStr::new(LOCK_NAME), file)? {
+            return Err(io::Error::other(
+                "the lock entry was replaced while its lock was taken",
+            ));
+        }
+        Ok(canonical)
+    }
+
+    /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
+    /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
+    /// same text while the directory and its ancestors keep their names and each link of the path keeps its
+    /// target, so the text comparisons in `held_dir_with`, `release_under` and `released_within` of the test
+    /// build's measurement cell hold.
+    /// After a rename, the saved path can resolve to a different entry or fail to resolve; the lock's own
+    /// lookups go through [`directory`](Self::directory).
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
     }
 
-    /// Reads the mappings file of the locked directory, so the binding a
-    /// driver attaches is the one this lock serializes.
+    /// `named` returns the absolute form of the path supplied to `acquire` or, after `reached_by`, to
+    /// `reached_by`. Both keep the path's symbolic links as written.
+    pub(crate) fn named(&self) -> &Path {
+        &self.named
+    }
+
+    pub(crate) fn reached_by(mut self, named: &Path) -> io::Result<Self> {
+        self.named = std::path::absolute(named)?;
+        Ok(self)
+    }
+
+    pub(crate) fn directory(&self) -> &HeldDirectory {
+        &self.directory
+    }
+
+    /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that
+    /// directory, so the binding a driver attaches is the one this lock serializes. Each call reads the entry as
+    /// it then stands.
     ///
     /// # Errors
     ///
-    /// [`Mappings::read_regular`]'s errors: `Io` for an absent or unreadable
-    /// file, `ELOOP` for a final symbolic link, `InvalidData` for a
-    /// non-regular, oversized or non-UTF-8 file, then the parse errors of
-    /// [`Mappings::read`].
+    /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
+    /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        Mappings::read_regular(&self.state_dir.join("mappings"))
+        Mappings::read_in(&self.directory, OsStr::new(MAPPINGS_NAME))
     }
 }
 
-/// A device's lock, held as long as the open file it was taken on.
+/// A device's lock, held as long as the open file it was taken on. A caller that gives a thread its own descriptor
+/// table drops the guard on that thread, since the file's descriptor stands in that table.
 #[derive(Debug)]
 pub struct DeviceLock {
     _file: File,
 }
 
 impl DeviceLock {
-    /// Takes `bdf`'s lock in `dir` without waiting. A `dir` that is not
-    /// already a directory goes through recursive creation with mode
-    /// `0o700` first.
+    /// Acquires `bdf`'s lock in `dir` if `dir` passes the permission checks and its owner matches the owner of
+    /// `/proc/thread-self`.
+    ///
+    /// If the first directory open fails, `acquire` requests recursive creation with mode `0o700` and retries the
+    /// open after successful creation. Creation uses the caller's filesystem user ID, and `acquire` applies the same
+    /// type, mode and owner checks to the directory it opens after creation. The lookup of `<bdf>.lock` starts at the
+    /// checked directory's descriptor, through its `/proc/thread-self/fd` path; `bdf` must be one path component, as
+    /// a PCI address is. `acquire` uses the exact text of `bdf` to name `<bdf>.lock`, so every holder of a PCI
+    /// function's lock passes its canonical sysfs name, `dddd:bb:dd.f` in lowercase hexadecimal.
+    ///
+    /// Every holder of an address's lock must name the same underlying directory. `acquire` checks `dir` alone, so
+    /// the caller keeps `dir` and each directory above it from replacement by another user from the first
+    /// acquisition's open of `dir` until no acquisition of `dir` is in progress and no guard of it is held.
+    ///
+    /// The caller keeps each `<bdf>.lock` entry of `dir` bound to the same file through an acquisition in progress
+    /// and through each guard's lifetime, including under maintenance that runs as the directory's owner.
     ///
     /// # Errors
     ///
-    /// Creation errors propagate before validation: an existing regular
-    /// file, a dangling symlink or a symlink to a non-directory yields
-    /// `AlreadyExists`. Returns `PermissionDenied` when validation finds a
-    /// non-directory, such as a symlink to a directory, or group/other
-    /// permission bits. `WouldBlock` while another holder has the lock.
-    /// `acquire` returns `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and `ENXIO` for a FIFO without a reader.
-    /// An initial metadata error leads to creation. Metadata errors after
-    /// creation, open errors, and other locking errors propagate; opening a
-    /// symlink lock file yields `ELOOP`.
+    /// In the order of the checks:
+    ///
+    /// - Errors from reading the metadata of `/proc/thread-self` propagate, including when procfs is unavailable at
+    ///   `/proc` or the kernel predates Linux 3.17.
+    /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
+    ///   device below 32 and the function below 8.
+    /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
+    ///   kind and names the path.
+    /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
+    /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
+    ///   `dir` is touched.
+    /// - When the first open of `dir` fails, creation errors propagate: an existing regular file, a dangling symlink
+    ///   or a symlink to a non-directory as the final component of `dir` yields `AlreadyExists`. A trailing `/` or
+    ///   `/.` after a symlink makes it a traversed component, which the opens follow, and the checks then judge its
+    ///   target.
+    /// - The open after creation maps `ENOTDIR` and `ELOOP` to `PermissionDenied`, as for a symlink to a directory
+    ///   as the final component of `dir`; its other errors propagate.
+    /// - The metadata read of the descriptor: its error propagates.
+    /// - `PermissionDenied`, before any lock entry is opened or made, when the descriptor's metadata shows a
+    ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
+    ///   The owner refusal's message names `dir`, its owner and the expected owner.
+    /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
+    ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
+    ///   other open and locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
-        let meta = match fs::symlink_metadata(dir) {
-            Ok(meta) if meta.is_dir() => meta,
-            _ => {
+        let owner = fs::metadata("/proc/thread-self")?.uid();
+        Self::acquire_for_owner(dir, bdf, owner)
+    }
+
+    fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        if !canonical_bdf(bdf) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("device lock address {bdf:?} is not a canonical PCI address"),
+            ));
+        }
+        if owner == overflow_uid()? {
+            return Err(OverflowUserRefusal::error(
+                Path::new(OVERFLOW_UID),
+                OverflowUserCause::ExpectedOwner(owner),
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
+                    dir.display()
+                ),
+            ));
+        }
+        let held = match open_directory(dir) {
+            Ok(held) => held,
+            Err(_) => {
                 DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-                fs::symlink_metadata(dir)?
+                // Recursive creation can succeed when `dir` is a symlink to a directory. If `open_directory`
+                // encounters a symlink as the final component of `dir`, it fails with `ENOTDIR` or `ELOOP`, mapped
+                // to `PermissionDenied`.
+                open_directory(dir).map_err(|error| match error.raw_os_error() {
+                    Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::PermissionDenied.into(),
+                    _ => error,
+                })?
             }
         };
+        let meta = held.metadata()?;
         if !meta.is_dir() || meta.mode() & 0o077 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut path = PathBuf::with_capacity(dir.as_os_str().len() + bdf.len() + "/.lock".len());
-        path.push(dir);
-        path.push(bdf);
-        path.as_mut_os_string().push(".lock");
-        let file = lock_file(&path, 0o600)?;
+        if meta.uid() != owner {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} has owner {}, expected owner {owner}",
+                    dir.display(),
+                    meta.uid()
+                ),
+            ));
+        }
+        let path = format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd());
+        let file = lock_file(Path::new(&path), 0o600)?;
         Ok(Self { _file: file })
     }
+
+    /// [`acquire`](Self::acquire) with `owner` as the expected owner, so a test can exercise owner-mismatch
+    /// rejection on its own directory by supplying a different UID.
+    #[cfg(test)]
+    pub(super) fn acquire_expecting_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        Self::acquire_for_owner(dir, bdf, owner)
+    }
+}
+
+/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
+fn overflow_uid() -> io::Result<u32> {
+    overflow_uid_at(Path::new(OVERFLOW_UID))
+}
+
+/// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
+/// error's message names `path`.
+pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
+    let text = fs::read_to_string(path).map_err(|error| {
+        OverflowUserRefusal::error(
+            path,
+            OverflowUserCause::Unread(error.kind()),
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )
+    })?;
+    text.strip_suffix('\n')
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| {
+            OverflowUserRefusal::error(
+                path,
+                OverflowUserCause::Malformed,
+                io::ErrorKind::InvalidData,
+                format!("{} reads {text:?}", path.display()),
+            )
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverflowUserCause {
+    Unread(io::ErrorKind),
+    Malformed,
+    ExpectedOwner(u32),
+}
+
+/// `OverflowUserRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
+/// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverflowUserRefusal {
+    path: PathBuf,
+    cause: OverflowUserCause,
+}
+
+impl OverflowUserRefusal {
+    /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
+    /// `None`.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        let carried = error.get_ref()?.downcast_ref::<Carried>()?;
+        Some(carried.refusal.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expected_owner(owner: u32) -> Self {
+        Self {
+            path: OVERFLOW_UID.into(),
+            cause: OverflowUserCause::ExpectedOwner(owner),
+        }
+    }
+
+    fn error(
+        path: &Path,
+        cause: OverflowUserCause,
+        kind: io::ErrorKind,
+        message: String,
+    ) -> io::Error {
+        let refusal = Self {
+            path: path.to_owned(),
+            cause,
+        };
+        io::Error::new(kind, Carried { refusal, message })
+    }
+}
+
+impl std::fmt::Display for OverflowUserRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "path={}", self.path.display())?;
+        match self.cause {
+            OverflowUserCause::Unread(kind) => write!(f, " unread error={kind:?}"),
+            OverflowUserCause::Malformed => f.write_str(" malformed"),
+            OverflowUserCause::ExpectedOwner(owner) => write!(f, " expected-owner={owner}"),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Carried {
+    refusal: OverflowUserRefusal,
+    message: String,
+}
+
+impl std::fmt::Display for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Carried {}
+
+/// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`
+/// or `ELOOP`, and
+/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
+/// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
+pub(crate) fn open_directory(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
 }

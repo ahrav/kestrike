@@ -65,6 +65,11 @@ fn valid_attempt() -> Option<EnvError> {
     Environment::initialize(&config).err()
 }
 
+pub(crate) fn refused_pre_init() -> Option<EnvError> {
+    let full = (0..REGISTER_CALLS).any(|_| mempool::register().is_err());
+    full.then(valid_attempt).flatten()
+}
+
 /// One attempt with a configuration the checks refuse: a core beyond every
 /// core DPDK knows.
 fn refused_configuration() -> Option<EnvError> {

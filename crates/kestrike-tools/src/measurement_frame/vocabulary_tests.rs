@@ -30,7 +30,6 @@ fn constants() -> Vec<(&'static str, Value)> {
         ("EVIDENCE", strings(&EVIDENCE)),
         ("CLASSES", table(&CLASSES)),
         ("COLD", string(COLD)),
-        ("PARENTS", table(&PARENTS)),
         ("SOURCES", strings(&SOURCES)),
         ("HANDOFF", string(HANDOFF)),
         ("LABELS", labels),
@@ -101,7 +100,7 @@ fn each_constant_is_the_recorded_value() {
 fn the_constants_case_holds_every_other_recorded_constant() {
     let held = [
         "COMMIT",
-        "TICKET",
+        "OWNER",
         "SNAKE",
         "DECLARATION",
         "VARIANT",

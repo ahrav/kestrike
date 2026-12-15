@@ -61,8 +61,7 @@ pub(super) fn writable(dir: &File) -> Result<(), super::Error> {
 
 /// Checks that `dir`, whose status is `status`, may be read as a
 /// published directory without the store's lock: it lies on an ext4 or xfs
-/// mount, whose status-change times the identity cache relies on, and it
-/// is a directory the running user owns with mode 0700. The writer-only
+/// mount, has mode 0700, and belongs to the running user. The writer-only
 /// rules, a read-write journaled mount and the umask, are left to
 /// [`check`].
 pub(super) fn viewable(dir: &File, status: &Metadata) -> Result<(), super::Error> {

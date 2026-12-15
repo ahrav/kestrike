@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::super::attempt_tests::service;
 use super::super::device::{IO_UNIT, Operation, PoolKind};
 use super::super::grace_tests::refs;
+use super::super::owner::Pool;
 use super::super::owner_fixture::write_tokens;
 use super::super::publish_tests::key;
 use super::super::volume_fixture::{DEPTH, Device, ample_io, settle, step};
@@ -16,16 +17,30 @@ use super::write_guard::{self, Guarded};
 /// The panic `Volume::write_at` raises when the slot's word refuses the install.
 const REFUSED: &str = "a filling slot's count is nonzero or its word names another object";
 
-/// [`first_submit_panics_over`] a set of one whole-buffer command and a set of two.
+/// [`submit_panics_over`] a set of one whole-buffer command and a set of two, each in its first interval.
 fn first_submit_panics_on(plant: impl Fn(u64) -> u64) {
     for units in [4, 8] {
-        first_submit_panics_over(units, &plant);
+        submit_panics_over(units, 0, &plant);
     }
 }
 
-/// Begins a set of `units` units with nothing outstanding, replaces its slot's word with `plant` of it, and
-/// checks that the set's first submit panics before the driver call with nothing changed.
-fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
+/// Begins a set of `units` units, runs `earlier` intervals of one whole-buffer command each to their
+/// terminals, replaces the slot's word with `plant` of it, and checks that the next interval's first submit
+/// panics before the driver call, after the write guard checked it, with nothing changed. A check that fails
+/// unwinds with the planted reserved bits cleared, so it fails by its own panic.
+fn submit_panics_over(units: u32, earlier: u32, plant: &impl Fn(u64) -> u64) {
+    use super::volume_tests::BUFFER;
+
+    /// Clears the reserved bits of a slot's word when dropped.
+    struct ClearReserved<'p>(&'p Pool, usize);
+
+    impl Drop for ClearReserved<'_> {
+        fn drop(&mut self) {
+            self.0
+                .edit_word(self.1, |current| current & !word::RESERVED);
+        }
+    }
+
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -38,12 +53,32 @@ fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
     assert!(word::well_formed(clean));
     assert_eq!(volume.write_outstanding(set), Some(0));
 
+    for interval in 0..earlier {
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let written = write(&mut volume, set, buffer, 4 * interval).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(BUFFER));
+        settle(&mut volume, &control);
+        assert_eq!(volume.write_outstanding(set), Some(0));
+        assert_eq!(
+            pool.word(slot),
+            clean,
+            "the interval's last terminal released the right"
+        );
+    }
+
     pool.edit_word(slot, plant);
+    // Declared after the reservation, so an unwind drops it first: the reservation's drop reads the slot's
+    // state, which panics on a reserved bit, and a panic during an unwind aborts the run.
+    let _reserved = ClearReserved(pool, slot);
     let planted = pool.word(slot);
     assert_ne!(planted, clean, "the plant changes the word");
 
     let progress = volume.write_progress(set).expect("live");
     let mapped = volume.tokens.iter().flatten().count();
+    assert_eq!(
+        mapped, 0,
+        "premise: no token is mapped before the refused submit"
+    );
     let pending = volume.table_report().pending;
     let report = volume.report();
     let counters = (report.writes_submitted, report.writes_refused);
@@ -56,7 +91,7 @@ fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
     let prior = write_guard::arm(true);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         volume
-            .write_at(set, buffer, 0)
+            .write_at(set, buffer, 4 * earlier)
             .map_err(|(_, refusal)| refusal)
     }));
     write_guard::arm(prior);
@@ -64,11 +99,9 @@ fn first_submit_panics_over(units: u32, plant: &impl Fn(u64) -> u64) {
     let payload = match outcome {
         Err(payload) => payload,
         Ok(returned) => {
-            // A reserved bit left in the word would panic again in the fixture's drop and abort the run.
-            pool.edit_word(slot, |current| current & !word::RESERVED);
             panic!(
-                "the first submit returned {returned:?} on a slot word {planted:#x} that refuses the install; \
-                 the device accepted {} write(s)",
+                "the interval's first submit returned {returned:?} on a slot word {planted:#x} that refuses the \
+                 install; the device accepted {} write(s)",
                 control.accepted(Operation::Write) - accepted
             )
         }
@@ -257,82 +290,12 @@ fn the_first_command_of_a_second_interval_installs_the_right_again_from_zero() {
 }
 
 /// A count planted between two intervals: the first interval's command ended and released the right, the word then
-/// gains a count, and the second interval's first submit panics before the driver call with the word as planted
-/// and the set's progress, the token map, the pending count and the volume's counters as they were.
+/// gains a count, and the second interval's first submit panics before the driver call, after the write guard
+/// checked it, with the word as planted and the set's progress, the token map, the pending count and the volume's
+/// counters as they were.
 #[test]
 fn a_first_submit_of_a_second_interval_on_a_nonzero_count_panics_before_the_driver_call() {
-    use super::volume_tests::BUFFER;
-    let storage = storage(1);
-    let arena = arena();
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let (reservation, set) = write_set(&storage, &mut volume, 8);
-    let slot = reservation.id().slot_index();
-    let pool = storage.live_pool().expect("live");
-    let clean = pool.word(slot);
-    assert_eq!(word::refs(clean), 0, "a filling slot counts nothing");
-    assert_eq!(clean as u32, reservation.id().incarnation());
-    assert!(word::well_formed(clean));
-
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-    let written = write(&mut volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
-    assert_eq!(written, Ok(BUFFER));
-    settle(&mut volume, &control);
-    assert_eq!(volume.write_outstanding(set), Some(0));
-    assert_eq!(pool.word(slot), clean);
-
-    pool.edit_word(slot, |current| current + word::REF);
-    let planted = pool.word(slot);
-    assert_ne!(planted, clean, "the plant changes the word");
-    let progress = volume.write_progress(set).expect("live");
-    let mapped = volume.tokens.iter().flatten().count();
-    let pending = volume.table_report().pending;
-    let report = volume.report();
-    let counters = (report.writes_submitted, report.writes_refused);
-    let held = (volume.write_held, volume.unwound_writes);
-    let accepted = control.accepted(Operation::Write);
-    let events = control.events().len();
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        volume
-            .write_at(set, buffer, 4)
-            .map_err(|(_, refusal)| refusal)
-    }));
-    assert!(
-        outcome.is_err(),
-        "the second interval's first submit returned on a counted word {planted:#x}"
-    );
-    assert_eq!(
-        outcome
-            .err()
-            .and_then(|payload| payload.downcast_ref::<&str>().copied()),
-        Some(REFUSED),
-        "the panic is the install's refusal"
-    );
-    assert_eq!(
-        control.accepted(Operation::Write),
-        accepted,
-        "no driver call"
-    );
-    assert_eq!(control.events().len(), events, "the device saw nothing");
-    assert_eq!(volume.write_progress(set), Some(progress));
-    assert_eq!(volume.tokens.iter().flatten().count(), mapped);
-    assert_eq!(volume.table_report().pending, pending);
-    let report = volume.report();
-    assert_eq!(
-        (report.writes_submitted, report.writes_refused),
-        counters,
-        "neither a submit nor a refusal was counted"
-    );
-    assert_eq!((volume.write_held, volume.unwound_writes), held);
-    assert_eq!(
-        pool.word(slot),
-        planted,
-        "the refused install wrote nothing"
-    );
-
-    pool.edit_word(slot, |_| clean);
-    volume.end_fill(set);
-    drop(reservation);
+    submit_panics_over(8, 1, &|current| current + word::REF);
 }
 
 /// One fill record and depth 8 give nine set slots. Eight fills that submitted nothing and fill A, which ended

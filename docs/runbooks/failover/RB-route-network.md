@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
-| Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names. |
+| Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
 | Entry conditions | A network alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
-| Verification | The procedure the table names is open. |
+| Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_network}` |
 | Entry points | `self-suspect-host` (page); `self-suspect-zone` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
@@ -25,14 +25,15 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto and no fresh declared reading, so the host nominates no takeover, refuses revalidation and reports its repair demand for the arbiter's dwell (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
-| `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host; then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
+| `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host and that only `status.sealed` holds; the read of the sealed status is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the count is read nowhere else: the alarm record names the row, the series, the time and the severity and carries no count (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`), so record the alarm record and that the gauge was not read. Then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
 
 ### Step G1: Read the detector
 
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point fired.
-- **Target proof:** `self-suspect-host`: the host the alarm names. `self-suspect-zone`: the status names the zone
-  and a count, and no host; the hosts are those of the zone whose report advanced within the fresh window and
+- **Target proof:** `self-suspect-host`: the host the alarm names. `self-suspect-zone`: the zone of the alarm's
+  series. The count is the sealed status's and is unread while that read is blocked, and no read names a host;
+  the hosts are those of the zone whose report advanced within the fresh window and
   whose host part reads `detector.self_suspect_us` above 0, each of which also fires `self-suspect-host` on its
   own report.
 - **Action:** on `self-suspect-zone`, first take the hosts the directory lists for the zone (the command that
@@ -41,11 +42,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the `self-suspect-host` pages that fired name the same hosts. For each host, named or listed, read
   `detector.self_suspect_us` and `detector.peers` of the host part
   ([reading a host report](README.md#reading-a-host-report)); list the other hosts of its partition and zone that
-  read the same.
+  read the same. A host's partition is a field of the directory, and the command that reads the directory under
+  the read role is `TBD - BLOCKS EXECUTION`, as above: until it exists, list the zone's other self-suspecting
+  hosts from the pages that fired and record that the partitions were not read.
 - **Expected invariant:** a self-suspecting host nominates nothing; the owners it stands by for keep their shards.
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** several partitions' hosts suspect themselves together: a zone network event; escalate to
-  `{escalation_network}`.
+  `{escalation_network}`. While the partitions are unread, several hosts of the zone that suspect themselves
+  together are escalated the same way, with the record that their partitions were not read.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the fields.
@@ -64,4 +68,4 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Evidence:** the procedure opened.
 
 On the reconciler service of this tree no host report is fresh (its report source answers `Unreachable`), so
-`self-suspect-zone` reads 0 there.
+`zones.hosts.self_suspect` reads 0 there and `self-suspect-zone` stays quiet.

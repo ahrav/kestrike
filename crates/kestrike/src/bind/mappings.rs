@@ -5,17 +5,28 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
+use super::held_directory::HeldDirectory;
+use super::host::serial_of;
+use super::identity::{format_pci, parse_pci};
+use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule};
 use crate::net::MAX_PEERS;
+
+pub(crate) const MAPPINGS_NAME: &str = "mappings";
+
+/// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
+/// the record. `FileLog::new` refuses a log name that ends in `.tmp`, so no log's path is another log's staging name.
+pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +43,10 @@ pub struct NvmeBinding {
     pub original_driver: String,
     /// The `driver_override` the controller held, if any.
     pub original_override: Option<String>,
+    pub kind: DeviceKind,
+    pub serial: String,
+    /// The PCI vendor and device.
+    pub pci: (u16, u16),
 }
 
 /// The dataplane ENI bound to `vfio-pci`, as identified while it was on
@@ -73,8 +88,72 @@ pub enum MappingsError {
     Boot,
 }
 
+/// The cause a record write carries when the entry it checked is another file than the one it wrote. The write
+/// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
+/// same kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unconfirmed {
+    /// Ahead of the rename the staging name linked another file. The write made no rename: the record's name and
+    /// the entry at the staging name stand as they stood. The error's kind is `InvalidData`.
+    Staging,
+    /// The post-rename check found that the record's name referred to a different file than the one written. The
+    /// rename may have installed an entry that took the staging name after the staging check, or another entry
+    /// may have taken the record's name after the rename. The write reports this cause in an error of kind
+    /// `Other`.
+    Installed,
+}
+
+impl Unconfirmed {
+    /// The cause `error` carries, if a record write built it.
+    #[cfg(test)]
+    pub(crate) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    fn error(self) -> io::Error {
+        let kind = match self {
+            Self::Staging => io::ErrorKind::InvalidData,
+            Self::Installed => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, self)
+    }
+}
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Staging => "the staging name links another file than the one written",
+            Self::Installed => "the record's name links another file than the one written",
+        })
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
+#[derive(Debug)]
+pub(crate) struct Unsynced(io::Error);
+
+impl Unsynced {
+    #[cfg(test)]
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+
+    fn error(failed: io::Error) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed))
+    }
+}
+
+impl std::fmt::Display for Unsynced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unsynced {}
+
 /// The format version of the file this reader and writer understand.
-const FORMAT: &str = "3";
+const FORMAT: &str = "4";
 
 pub(crate) const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
@@ -103,7 +182,7 @@ const HEAD: [&str; 7] = [
     "wc.patch",
     "wc.modules",
 ];
-const NVME: [&str; 7] = [
+const NVME: [&str; 10] = [
     "nvme.volume",
     "nvme.bdf",
     "nvme.nsid",
@@ -111,6 +190,9 @@ const NVME: [&str; 7] = [
     "nvme.capacity",
     "nvme.original_driver",
     "nvme.original_override",
+    "nvme.kind",
+    "nvme.serial",
+    "nvme.pci",
 ];
 const ENI: [&str; 16] = [
     "eni.id",
@@ -134,7 +216,7 @@ const ENI: [&str; 16] = [
 /// Whether `bdf` is a canonical PCI address, `dddd:bb:dd.f` in lowercase
 /// hexadecimal with the device below 32 and the function below 8, the one
 /// spelling SPDK and sysfs agree on.
-fn canonical_bdf(bdf: &str) -> bool {
+pub(super) fn canonical_bdf(bdf: &str) -> bool {
     let bytes = bdf.as_bytes();
     let hex = |range: std::ops::Range<usize>| {
         bytes[range]
@@ -150,6 +232,12 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'1').contains(&bytes[8])
         && hex(8..10)
         && (b'0'..=b'7').contains(&bytes[11])
+}
+
+/// A serial a bind records: one an operator may state, or a volume ID's
+/// `vol` form, which [`serial_of`] returns unchanged.
+fn recorded_serial(serial: &str) -> bool {
+    is_serial(serial) || serial_of(serial).as_deref() == Some(serial)
 }
 
 /// A kernel driver name: nonempty, of alphanumerics, `_` and `-`.
@@ -262,6 +350,9 @@ impl Mappings {
                 n.capacity.to_string(),
                 n.original_driver.clone(),
                 n.original_override.clone().unwrap_or_default(),
+                n.kind.name().to_owned(),
+                n.serial.clone(),
+                format_pci(n.pci),
             ]));
         }
         if let Some(binding) = &self.eni {
@@ -300,13 +391,45 @@ impl Mappings {
     /// The I/O error of the first failed step, or `InvalidInput` for a file
     /// recording no device, a value that would forge a field, or a record
     /// [`Mappings::read`] would refuse or read as another. A failure
-    /// before the rename leaves `path` unchanged, and one after the
-    /// temporary file's creation leaves that file, which the next write
-    /// replaces; a failed directory open or sync after the rename leaves the
+    /// before the rename leaves `path` unchanged. If the write fails after
+    /// creating its staging file and before its rename call succeeds, the
+    /// writer compares the staging name's entry with the created file and,
+    /// on a match, unlinks the name in a second call and ignores the
+    /// unlink's error. If another entry takes the staging name between the
+    /// two calls, a successful unlink removes the entry occupying the
+    /// staging name at unlink time. A failed
+    /// directory open or sync after the rename leaves the
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive
     /// creation then refuses a file that unlink left.
+    ///
+    /// Between its steps the write compares two names with the file it
+    /// wrote. Where the temporary file's name links another file ahead of
+    /// the rename, the write returns `InvalidData`, and `path` and that
+    /// file stay. Where `path` links another file than the one written
+    /// behind the rename, the write runs the directory sync and returns an
+    /// error of kind `Other`.
     pub fn write(&self, path: &Path) -> io::Result<()> {
+        Self::write_bytes(path, self.encoded()?.as_bytes())
+    }
+
+    /// `write_in` replaces the entry `name` in the directory `directory` holds, even when that directory's path
+    /// names another directory during the call.
+    ///
+    /// # Errors
+    ///
+    /// `write_in` returns `InvalidInput` for a record [`write`](Self::write) refuses, and the errors of
+    /// [`write_bytes_in`](Self::write_bytes_in).
+    pub(crate) fn write_in(&self, directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        Self::write_bytes_in(directory, name, self.encoded()?.as_bytes())
+    }
+
+    /// # Errors
+    ///
+    /// `encoded` returns `InvalidInput` for a record with no device, a field value containing a line feed or
+    /// `=`, a text longer than `MAPPINGS_BYTES`, and a text that `Self::parse` rejects or parses as a different
+    /// record.
+    fn encoded(&self) -> io::Result<String> {
         if self.nvme.is_none() && self.eni.is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -325,7 +448,7 @@ impl Mappings {
         if !matches!(Self::parse(&text), Ok(read) if read == *self) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Self::write_bytes(path, text.as_bytes())
+        Ok(text)
     }
 
     /// `read_bytes` reads the regular file at `path` in full when `accept` admits the opened file's metadata.
@@ -345,13 +468,22 @@ impl Mappings {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
+        Self::read_opened(file, bound, accept)
+    }
+
+    fn read_opened(
+        file: File,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
         let meta = file.metadata()?;
         if !meta.is_file() || !accept(&meta) || meta.len() > bound {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
         file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > bound {
+        let read = bytes.len() as u64;
+        if read > bound || read < meta.len() {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(bytes)
@@ -364,36 +496,121 @@ impl Mappings {
     /// Replaces the file at `path` with `bytes` as [`write_bytes`](Self::write_bytes) does and returns the written
     /// file, open for writing. The handle names the file this call wrote even after another writer renames a file
     /// over `path`, which a later open of `path` would follow.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
+    /// where the staging name links another file ahead of the rename, and one that carries
+    /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
+    /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
+    /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
-        let _ = step(RecordStep::TemporaryUnlink, || fs::remove_file(&temporary));
-        let file = step(RecordStep::Create, || {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&temporary)
-        })?;
-        StepWriter(&file).write_all(bytes)?;
-        step(RecordStep::FileSync, || file.sync_all())?;
-        step(RecordStep::Rename, || fs::rename(&temporary, path))?;
-        Self::sync_directory_of(path)?;
+        let (directory, name) = HeldDirectory::containing(path)?;
+        let file = Self::installed_in(&directory, name, bytes)?;
+        let installed = directory.links(name, &file);
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.readable()
+        }));
+        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
+    }
+
+    /// Replaces the entry `name` of `directory` with `bytes` through the steps of
+    /// [`write_bytes`](Self::write_bytes), with the refusals of [`write_kept`](Self::write_kept): the staging
+    /// file, the rename and the sync all act in the held directory, whatever directory its path names by then.
+    pub(crate) fn write_bytes_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        let file = Self::installed_in(directory, name, bytes)?;
+        let installed = directory.links(name, &file);
+        Self::confirmed(installed, Self::sync_in(directory))
+    }
+
+    /// Writes and syncs the staging file, matches the staging name to it through [`HeldDirectory::links`] and
+    /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
+    /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
+    fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+        HeldDirectory::admits(name)?;
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
+        let _ = step(RecordStep::TemporaryUnlink, || directory.unlink(&staging));
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        let file = step(RecordStep::Create, || {
+            directory.entry(&staging, flags, 0o600)
+        })?;
+        let renamed = StepWriter(&file)
+            .write_all(bytes)
+            .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
+            .and_then(|()| match directory.links(&staging, &file)? {
+                true => step(RecordStep::Rename, || directory.rename(&staging, name)),
+                false => Err(Unconfirmed::Staging.error()),
+            });
+        if let Err(error) = renamed {
+            if directory.links(&staging, &file).is_ok_and(|own| own) {
+                let _ = directory.unlink(&staging);
+            }
+            return Err(error);
+        }
+        Ok(file)
+    }
+
+    /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,
+    /// read as the link itself, and `synced` the directory sync that followed it. A record's name that links
+    /// another file than the one written refuses ahead of the sync's own result.
+    fn confirmed(installed: io::Result<bool>, synced: io::Result<()>) -> io::Result<()> {
+        if !installed? {
+            return Err(Unconfirmed::Installed.error());
+        }
+        synced
     }
 
     /// Removes the file at `path` durably.
     ///
     /// # Errors
     ///
-    /// The unlink error, which leaves the file in place, or the directory's
-    /// open or sync error, which follows the file's removal.
+    /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
+    #[cfg(test)]
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
-        step(RecordStep::Unlink, || fs::remove_file(path))?;
-        Self::sync_directory_of(path)
+        let (directory, name) = HeldDirectory::containing(path)?;
+        Self::discard_in(&directory, name)
+    }
+
+    /// # Errors
+    ///
+    /// `discard_in` returns the unlink error, including `NotFound`, before any sync. An error from opening or
+    /// syncing `directory` follows a completed unlink.
+    pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        step(RecordStep::Unlink, || directory.unlink(name))?;
+        Self::sync_in(directory)
+    }
+
+    /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of
+    /// the directory, which also carries an earlier unlink that no sync followed. The sync answers for this call
+    /// alone: a sync that an earlier call reported as failed stays failed.
+    ///
+    /// # Errors
+    ///
+    /// `remove_in` returns the unlink's error, other than `NotFound`, with the entry in place. It returns the
+    /// error of the directory's open or sync, `NotFound` included, with the entry unlinked or absent.
+    pub(crate) fn remove_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        match step(RecordStep::Unlink, || directory.unlink(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        Self::sync_in(directory)
+    }
+
+    /// Syncs `directory` through a readable descriptor of it, opened through the held one.
+    pub(crate) fn sync_in(directory: &HeldDirectory) -> io::Result<()> {
+        Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
+    }
+
+    fn synced(readable: io::Result<File>) -> io::Result<()> {
+        let readable = readable?;
+        super::record_step::sync_directory(&readable)
     }
 
     /// Syncs the directory holding `path`, so a rename into it or an unlink
@@ -410,38 +627,52 @@ impl Mappings {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let directory = step(RecordStep::DirectoryOpen, || File::open(directory))?;
-        step(RecordStep::DirectorySync, || directory.sync_all())
+        super::record_step::sync_directory(&directory)
     }
 
     /// Reads the file at `path`, its lines in any order. A device section
     /// is present when any of its fields is, and then every one of its
-    /// fields must be. `read` rejects files larger than [`MAPPINGS_BYTES`]
+    /// fields must be. `read` rejects files larger than `MAPPINGS_BYTES`
     /// before parsing.
     ///
     /// # Errors
     ///
-    /// `Io` for an unreadable file or one larger than [`MAPPINGS_BYTES`];
+    /// `Io` for an unreadable file or one larger than `MAPPINGS_BYTES`;
     /// `Version` for a file without this
     /// format's `format` line, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
-        let mut text = String::with_capacity(4096);
-        File::open(path)
-            .and_then(|file| {
-                file.take(MAPPINGS_BYTES.saturating_add(1))
-                    .read_to_string(&mut text)
-            })
-            .map_err(MappingsError::Io)?;
-        if text.len() as u64 > MAPPINGS_BYTES {
-            return Err(MappingsError::Io(io::ErrorKind::InvalidData.into()));
-        }
-        Self::parse(&text)
+        Self::read_regular(path)
     }
 
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
+        Self::decoded(bytes)
+    }
+
+    /// `read_in` resolves `name` relative to the held directory even if its path now names a different
+    /// directory.
+    pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, |_| true)
+            .map_err(MappingsError::Io)?;
+        Self::decoded(bytes)
+    }
+
+    /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
+    /// bound and errors.
+    pub(crate) fn read_bytes_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bound: u64,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> io::Result<Vec<u8>> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        Self::read_opened(directory.entry(name, flags, 0)?, bound, accept)
+    }
+
+    fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
         Self::parse(&text)
@@ -490,6 +721,9 @@ impl Mappings {
                 capacity,
                 original_driver,
                 original_override,
+                kind,
+                serial,
+                pci,
             ] = fields(NVME, nvme);
             Some(NvmeBinding {
                 volume: owned(volume)?,
@@ -499,6 +733,9 @@ impl Mappings {
                 capacity: parse(capacity)?,
                 original_driver: checked(original_driver, driver_name)?,
                 original_override: optional(original_override)?,
+                kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
+                serial: checked(serial, recorded_serial)?,
+                pci: parse_pci(given(pci)?).ok_or(MappingsError::Format(pci.0))?,
             })
         } else {
             None

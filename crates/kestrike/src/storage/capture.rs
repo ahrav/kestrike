@@ -556,6 +556,35 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn require_suffix(&self) -> Result<(), CaptureError> {
         self.with_suffix(super::recovery::suffix::SuffixLog::require)
     }
+
+    pub(crate) fn block_write(&self) -> Option<super::device::BlockWrite> {
+        self.live_pool()?.journal_words().block_write()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_block_write(
+        &self,
+        write: super::device::BlockWrite,
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_block_write(write);
+        Ok(())
+    }
+
+    pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
+        self.live_pool()?.journal_words().attachment()?.1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_attached_pair(
+        &self,
+        pair: (crate::net::ownership::Shard, u64),
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_attached(pair);
+        Ok(())
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///
@@ -566,9 +595,33 @@ impl<P: Platform> Storage<P> {
         &self,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
     ) -> Result<T, CaptureError> {
+        self.with_suffix_attached(|log, _| f(log))
+    }
+
+    /// `with_suffix_attached` holds the `capture` mutex while it reads the attached pair and runs `f` over the suffix
+    /// log and that pair. The block-write verdict is loaded once, with acquire, ahead of the pair's loads; the pair
+    /// reads `None` while the verdict does, as in [`attached_pair`](Self::attached_pair).
+    /// When `attachment()` returns `Some((write, pair))`, `with_suffix_attached` calls
+    /// [`seals(write)`](super::recovery::suffix::SuffixLog::seals) before `f`, even if `pair` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// `with_suffix_attached` returns `CaptureError::Closed` when `live_pool()` returns `None` and propagates errors
+    /// from `capture_lock()`.
+    pub(crate) fn with_suffix_attached<T>(
+        &self,
+        f: impl FnOnce(
+            &mut super::recovery::suffix::SuffixLog,
+            Option<(crate::net::ownership::Shard, u64)>,
+        ) -> T,
+    ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
-        let result = f(&mut capture.suffix);
+        let attached = (pool.journal_words().attachment()).and_then(|(write, pair)| {
+            capture.suffix.seals(write);
+            pair
+        });
+        let result = f(&mut capture.suffix, attached);
         pool.suffix_wake(&capture.suffix);
         Ok(result)
     }

@@ -2,8 +2,9 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
-use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
+use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
+use super::exits::WHERE;
+use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
@@ -62,6 +63,24 @@ fn set_mode(path: &Path, mode: u32) {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
+/// A parent directory's default ACL filters the child directory's requested mode in place of the
+/// umask.
+pub(crate) fn clear_default_list(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    let name = c"system.posix_acl_default";
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), name.as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = [libc::ENODATA, libc::ENOTSUP, libc::EOPNOTSUPP].map(Some);
+    assert!(
+        removed == 0 || absent.contains(&error.raw_os_error()),
+        "{}: {error}",
+        path.display()
+    );
+}
+
 fn refused(fx: &Fixture, head: &str, held: &str, reason: &str) {
     let stderr = refused_with(fx, head, held);
     assert!(
@@ -88,7 +107,7 @@ fn runs(fx: &Fixture, head: &str, held: &str) -> String {
     run.stderr
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(super) fn real(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => fs::canonicalize(parent)
             .unwrap_or_else(|error| panic!("{}: {error}", parent.display()))
@@ -135,8 +154,75 @@ fn built(fx: &Fixture, build: &Path) {
     assert_eq!(fx.builds(), [format!("{build} 0 checkout")]);
 }
 
+fn overflow_group(top: &Path) -> Option<String> {
+    let group = fs::metadata(top).expect("the top reads").gid();
+    indistinct(
+        fs::read("/proc/sys/kernel/overflowgid").map_err(|error| error.to_string()),
+        group,
+    )
+}
+
+/// `indistinct` is why the row passes no group write bit for the group id `group` beside the bytes
+/// `read` of the overflow group file, or `None` where it passes one.
+fn indistinct(read: Result<Vec<u8>, String>, group: u32) -> Option<String> {
+    let file = "/proc/sys/kernel/overflowgid";
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) => return Some(format!("{file} cannot be read: {error}")),
+    };
+    match super::push::overflow_id(&bytes) {
+        None => Some(format!(
+            "{file} holds no group id: {:?}",
+            String::from_utf8_lossy(&bytes)
+        )),
+        Some(id) if id == group => Some(format!(
+            "the checkout's group id {group} is the kernel's overflow group id"
+        )),
+        Some(_) => None,
+    }
+}
+
+#[test]
+fn the_overflow_group_file_is_read_as_the_tool_reads_it() {
+    let read = |text: &str, group: u32| indistinct(Ok(text.as_bytes().to_vec()), group);
+    assert_eq!(read("65534\n", 1000), None);
+    assert_eq!(read("0\n", 1000), None);
+    let own = "the checkout's group id 1000 is the kernel's overflow group id";
+    assert_eq!(read("1000\n", 1000).as_deref(), Some(own));
+    for text in [
+        "",
+        "\n",
+        "65534",
+        "065534\n",
+        " 65534\n",
+        "65534\n\n",
+        "4294967295\n",
+        "4294967296\n",
+        "000000000000001000\n",
+        "x\n",
+    ] {
+        let unread = read(text, 1000).unwrap_or_else(|| panic!("{text:?} holds no id"));
+        assert!(
+            unread.starts_with("/proc/sys/kernel/overflowgid holds no group id: "),
+            "{text:?}: {unread}"
+        );
+    }
+    assert_eq!(
+        indistinct(Err("denied".to_owned()), 1000).as_deref(),
+        Some("/proc/sys/kernel/overflowgid cannot be read: denied")
+    );
+    assert_eq!(
+        indistinct(Ok(b"65534\xff\n".to_vec()), 1000).map(|_| ()),
+        Some(())
+    );
+}
+
 fn unreported(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
+
+    if let Some(reason) = overflow_group(path) {
+        return Some(reason);
+    }
 
     let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
     let probe = |name: &std::ffi::CStr| {
@@ -204,7 +290,7 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
 
 #[test]
 fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_worktree() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let planted = fx.tmp.join(".cargo/config.toml");
     directory(&fx.tmp.join(".cargo"), 0o755);
     put(&planted, "[alias]\nplanted = \"version\"\n");
@@ -214,12 +300,11 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
     let dirs = fx.cargo_dirs();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     assert!(!above(Path::new(&dirs[0]), &planted), "{dirs:?}");
-    let plain = fx.commit(&[
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
-    ]);
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let directory = logged.lines().next().expect("the directory is logged");
     assert!(above(Path::new(directory), &planted), "{directory}");
@@ -227,13 +312,12 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
 
 #[test]
 fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
-    let fx = Fixture::new();
-    let plain = fx.commit(&[
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
-    ]);
+    let fx = Fixture::checking();
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     assert_eq!(entries(&fx.top), ["Cargo.lock"]);
     let (held, head) = row(&fx);
     fx.clear();
@@ -252,14 +336,17 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// This case requires Linux because the judges' Cargo row runs only on Linux.
+#[cfg(target_os = "linux")]
 #[test]
-fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
-    let fx = Fixture::new();
+fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
+    let fx = Fixture::checking();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         (INPUT, "{}\n"),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
+        ("chaos/notes.md", "n\n"),
+        (CONTROLS, "edited\n"),
+        (VALIDATOR, &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
         "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
@@ -269,30 +356,42 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     assert_eq!(
         fx.ran(),
         [
-            "test-select-tests.py",
-            "verify-receipts.py admit",
+            CONTRACT_CHECK,
+            CONTRACT_CHECK,
+            JUDGES_RUN,
+            JUDGES_RUN,
             HOST_STOP_RUN
         ]
     );
     assert_eq!(
         fx.lines(".lock"),
-        ["yes"],
-        "the row's cargo holds the lock's descriptor"
+        ["yes", "no", "yes"],
+        "only shared-target cargo processes inherit the descriptor"
     );
     assert_eq!(
         fx.lines(".fds"),
         ["no"],
-        "a check of another row holds no descriptor of the lock"
+        "the contract uses a private target"
     );
     assert_eq!(
         fx.lines(".git"),
-        ["add no", "remove no"],
+        [
+            "add no",
+            "add no",
+            "remove no",
+            "add no",
+            "remove no",
+            "remove no"
+        ],
         "Git's children hold no descriptor of the lock"
     );
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let mut lines = logged.lines();
     let directory = lines.next().expect("the directory is logged");
-    assert_eq!(fx.cargo_dirs(), [directory]);
+    let dirs = fx.cargo_dirs();
+    assert_eq!(dirs.len(), 3);
+    assert_eq!([dirs[0].as_str(), dirs[2].as_str()], [directory; 2]);
+    assert_ne!(dirs[1], directory);
     in_own(&fx, directory);
     assert_eq!(lines.next(), Some("drwx------"), "{logged}");
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -576,6 +675,11 @@ fn a_configuration_file_above_a_linked_target_is_named_and_the_top_s_is_not() {
 fn a_checkout_whose_top_and_target_its_group_can_write_runs_the_row() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    if let Some(reason) = overflow_group(&fx.top) {
+        eprintln!("skipped: the row passes no group write bit here: {reason}");
+        return;
+    }
+    clear_default_list(&fx.top);
     set_mode(&fx.top, 0o775);
     fx.umask = 0o002;
     let mut expected = vec![
@@ -631,6 +735,13 @@ fn a_target_or_a_build_directory_with_a_write_bit_the_top_lacks_fails_the_row() 
         refused(&fx, &head, &held, &wider(at, &fx.top));
         set_mode(at, 0o755);
         runs(&fx, &head, &held);
+    }
+    if let Some(reason) = overflow_group(&fx.top) {
+        eprintln!(
+            "skipped: the arms with a top its group can write, since the row passes no group \
+             write bit here: {reason}"
+        );
+        return;
     }
     set_mode(&fx.top, 0o775);
     set_mode(&target, 0o775);
@@ -705,12 +816,23 @@ fn a_top_that_other_users_can_write_fails_the_row() {
 fn a_directory_above_the_top_that_its_group_can_write_fails_the_row() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    let narrow = overflow_group(&fx.top);
+    let (wide, umask) = match &narrow {
+        Some(reason) => {
+            eprintln!(
+                "skipped: the top its group can write, since the row passes no group write bit \
+                 here: {reason}; the top is the user's alone in both arms"
+            );
+            (0o755, 0o022)
+        }
+        None => (0o775, 0o002),
+    };
     let above = fx.temp.join("above");
     fx.top = above.join("top");
-    directory(&fx.top, 0o775);
+    directory(&fx.top, wide);
     fs::write(fx.top.join("Cargo.lock"), "# the checkout's lock\n").expect("the lock is written");
     fx.set("STUB_TOP", fx.top.clone());
-    fx.umask = 0o002;
+    fx.umask = umask;
     set_mode(&above, 0o775);
     refused(&fx, &head, &held, &foreign(&[&above]));
     set_mode(&above, 0o755);
@@ -794,8 +916,8 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
         &fx,
         &linked,
         &held,
-        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
-         of a lockfile in the tip's worktree",
+        "the tip's Cargo.lock is a link, and Cargo would read the file the link names in place \
+         of a lockfile the tip holds",
     );
     assert!(!fx.logged(".relocked").exists());
     assert_eq!(
@@ -807,8 +929,8 @@ fn a_tip_whose_lockfile_is_a_link_fails_the_row_before_cargo_starts() {
         &fx,
         &dangling,
         &held,
-        "the tip's Cargo.lock is a link, and Cargo would write the file the link names in place \
-         of a lockfile in the tip's worktree",
+        "the tip's Cargo.lock is a link, and Cargo would read the file the link names in place \
+         of a lockfile the tip holds",
     );
     assert!(!fx.logged(".relocked").exists());
     assert!(

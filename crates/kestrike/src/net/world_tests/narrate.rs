@@ -59,6 +59,9 @@ pub(crate) enum World {
     Mixed,
     Cluster,
     Recovery,
+    /// A fleet profile. Its bundle records one draw, the fleet's root, and no workload or disk record, so the
+    /// world names no candidate.
+    Fleet,
     /// The recorded profile is not one this decoder lists.
     Unknown,
 }
@@ -70,6 +73,7 @@ impl World {
             Some(super::WorldKind::Mixed) => Self::Mixed,
             Some(super::WorldKind::Cluster(_)) => Self::Cluster,
             Some(super::WorldKind::Recovery(_)) => Self::Recovery,
+            Some(super::WorldKind::Fleet(_)) => Self::Fleet,
             None => Self::Unknown,
         }
     }
@@ -745,6 +749,9 @@ pub(crate) fn write(
         World::Mixed => "the mixed world; script steps by index, named when pinned here",
         World::Cluster => "the cluster world",
         World::Recovery => "the recovery world",
+        World::Fleet => {
+            "the fleet world; one draw, the fleet's root, and no workload or disk record"
+        }
     };
     let tier = format!("{:?}", window.tier).to_lowercase();
     let (whole, trailing, counts) = (records.len(), tail.len(), counts.join(" "));

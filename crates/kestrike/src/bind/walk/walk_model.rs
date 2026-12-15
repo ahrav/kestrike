@@ -40,7 +40,10 @@
 //! production steps from a seeded queue. The walk shares tables and
 //! leaders through `std::sync::Arc` here as in production, so loom
 //! schedules the walk's atomics, lane locks and `listed` cells, and the
-//! reference counts of tables and leaders stay outside its checks. The
+//! reference counts of tables and leaders stay outside its checks. So
+//! does a leader's `sharer`, a `std` atomic here as in production:
+//! it is stored before `listed` is set and loaded behind a read of the set
+//! cell, so the cell orders it and the model schedules no step for it. The
 //! ledger, the reads and the stall state are `std` thread-locals that
 //! every model thread shares, since loom runs its threads on one OS
 //! thread.
@@ -555,14 +558,16 @@ impl Table {
 
     /// Whether every descriptor was read as often as the walk must read it:
     /// each table twice, its first listing and the listing after its last
-    /// read, and the leader's twice again when the recheck reads it.
-    fn read_as_expected(&self, rechecked: bool) -> bool {
+    /// read, and the leader's twice again by the recheck, which reads the
+    /// table of every process without a witness thread again, and the
+    /// model's facts name no start tick, so none of its processes has one.
+    fn read_as_expected(&self) -> bool {
         READS.with(|reads| {
             let reads = reads.borrow();
             reads
                 .iter()
                 .zip(&self.descriptors)
-                .all(|(read, &(_, leader))| read.count == if leader && rechecked { 4 } else { 2 })
+                .all(|(read, &(_, leader))| read.count == if leader { 4 } else { 2 })
         })
     }
 }
@@ -675,7 +680,7 @@ struct Seen {
 /// Runs the listing actor and two walkers over `table` under `fault`, and
 /// checks each walker's return and the joined result. Returns what the
 /// execution showed.
-fn walk(table: &std::sync::Arc<Table>, rechecked: bool, fault: Fault) -> Seen {
+fn walk(table: &std::sync::Arc<Table>, fault: Fault) -> Seen {
     reset(table, fault);
     let _execution = Execution { walker: false };
     let stranded = table.failing.as_ref().map(|failing| failing.stranded);
@@ -707,7 +712,7 @@ fn walk(table: &std::sync::Arc<Table>, rechecked: bool, fault: Fault) -> Seen {
                         "drained before every counted item finished"
                     );
                     assert!(
-                        table.read_as_expected(rechecked),
+                        table.read_as_expected(),
                         "drained before every descriptor was read"
                     );
                 }
@@ -830,7 +835,7 @@ fn a_split_table_drains_once_every_counted_item_finished() {
     let record = seen.clone();
     let table = std::sync::Arc::new(Table::new(4 * SHARE, &[]));
     model_bounded(1, move || {
-        let execution = walk(&table, false, Fault::None);
+        let execution = walk(&table, Fault::None);
         let mut seen = record.lock().unwrap();
         seen.split |= execution.split;
         seen.handed |= execution.handed;
@@ -850,7 +855,7 @@ fn two_split_tables_drain_once_every_counted_item_finished() {
     let table = Table::processes(&[(1, 4 * SHARE, &[]), (3, 4 * SHARE, &[])]);
     let table = std::sync::Arc::new(table);
     model_bounded(1, move || {
-        walk(&table, false, Fault::None);
+        walk(&table, Fault::None);
     });
 }
 
@@ -862,7 +867,7 @@ fn two_split_tables_drain_once_every_counted_item_finished() {
 fn a_private_thread_table_is_read_before_the_process_finishes() {
     let table = std::sync::Arc::new(Table::new(2, &[2]));
     model(move || {
-        let execution = walk(&table, true, Fault::None);
+        let execution = walk(&table, Fault::None);
         assert!(
             execution.rechecked_by_thread,
             "the recheck went past the thread table's reader"
@@ -883,7 +888,7 @@ fn a_share_read_ahead_by_another_walker_queues_the_next_step_uncounted() {
     let table = Table::processes(&[(1, SHARE + 1, &[]), (3, 3 * SHARE + 1, &[])]);
     let table = std::sync::Arc::new(table);
     model(move || {
-        let execution = walk(&table, false, Fault::None);
+        let execution = walk(&table, Fault::None);
         *record.lock().unwrap() |= execution.continued;
     });
     assert!(
@@ -912,10 +917,10 @@ fn a_last_share_read_ahead_queues_the_next_step_uncounted() {
         queue.pending.fetch_add(1, Ordering::AcqRel);
         let leader = std::sync::Arc::new(super::Leader {
             pid: 1,
-            threaded: false,
             last: Some(0),
             unread: Word::new(0),
             listed: Once::new(),
+            sharer: 0.into(),
         });
         let mut names = vec![CString::new(SHARE.to_string()).unwrap()];
         let listing = std::sync::Arc::new(FirstListing {
@@ -979,7 +984,7 @@ fn a_last_share_read_ahead_queues_the_next_step_uncounted() {
 fn a_walker_panic_fails_the_walk_with_its_work_unfinished() {
     let table = failing_share();
     model(move || {
-        walk(&table, false, Fault::None);
+        walk(&table, Fault::None);
     });
 }
 
@@ -988,7 +993,7 @@ fn a_walker_panic_fails_the_walk_with_its_work_unfinished() {
 fn a_failure_that_finishes_its_share_uncounts_its_work() {
     let table = failing_share();
     model(move || {
-        walk(&table, false, Fault::FinishedFailure);
+        walk(&table, Fault::FinishedFailure);
     });
 }
 
@@ -1009,7 +1014,7 @@ fn failing_share() -> std::sync::Arc<Table> {
 fn an_early_drain_returns_before_its_work_finished() {
     let table = std::sync::Arc::new(Table::new(2 * SHARE, &[]));
     model(move || {
-        walk(&table, false, Fault::EarlyDrain);
+        walk(&table, Fault::EarlyDrain);
     });
 }
 
@@ -1020,7 +1025,7 @@ fn an_early_drain_returns_before_its_work_finished() {
 fn a_duplicate_finish_finishes_an_uncounted_item() {
     let table = std::sync::Arc::new(Table::new(2 * SHARE, &[]));
     model(move || {
-        walk(&table, false, Fault::DuplicateFinish);
+        walk(&table, Fault::DuplicateFinish);
     });
 }
 
@@ -1031,6 +1036,6 @@ fn a_duplicate_finish_finishes_an_uncounted_item() {
 fn a_missing_finish_never_drains() {
     let table = std::sync::Arc::new(Table::new(2 * SHARE, &[]));
     model(move || {
-        walk(&table, false, Fault::MissingFinish);
+        walk(&table, Fault::MissingFinish);
     });
 }

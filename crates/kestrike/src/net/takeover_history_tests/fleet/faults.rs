@@ -10,7 +10,8 @@
 //! delay, a partition, an isolation, a contract store arm, a store outage, store latency, a window of unknown write
 //! replies, a zone's control-plane outage, a volume's stall, loss, window of device errors or control-plane
 //! impairment, the operator's release of a held replacement, a planned handoff, a report that reaches its zone loop
-//! altered, and an attachment of a fleet volume that no actor of the fleet made. Each store arm, store outage, store latency and unknown-reply episode keeps a
+//! altered, and an attachment of a fleet volume that no actor of the fleet made. Each `Action::Store` arm, store
+//! outage, store latency and unknown-reply episode, but no `Action::StoreWrite` arm, keeps a
 //! [`Window`] of every actor's request counts at its firing, at its heal and one first recovery window after the heal
 //! ([`RECOVERY_ROUNDS`], or [`OWNER_RECOVERY_ROUNDS`] for a window over serving duties alone), so the heal is a phase
 //! of its own. The fleet calls [`Faults::round`] at the start of every round, which records a timed store window's heal
@@ -190,7 +191,8 @@ impl Action {
         matches!(self, Self::Outage | Self::Latency(_) | Self::Unknown { .. })
     }
 
-    /// Whether the action keeps a [`Window`] of every actor's request counts: a store window or a store arm.
+    /// Whether the action keeps a [`Window`] of every actor's request counts: a store window or an `Action::Store`
+    /// arm. An `Action::StoreWrite` arm keeps none.
     pub(crate) fn counted(&self) -> bool {
         self.store_window() || matches!(self, Self::Store(_))
     }
@@ -521,9 +523,10 @@ pub(crate) enum Close {
 /// Each actor's requests on each key over a span of rounds.
 pub(crate) type Span = (std::ops::Range<u64>, Vec<((u32, Key), Sent)>);
 
-/// A fired store arm, store outage, store latency or unknown-reply episode's request counts: every actor's counts at
-/// the start of the round it fired in, and those its [`Close`] holds. `recovery` is the rounds of its first recovery
-/// window, which [`Window::recovery`] gives by the actors it reaches. Rounds count from the first host round.
+/// A fired `Action::Store` arm, store outage, store latency or unknown-reply episode's request counts: every actor's
+/// counts at the start of the round it fired in, and those its [`Close`] holds. An `Action::StoreWrite` arm has no
+/// window. `recovery` is the rounds of its first recovery window, which [`Window::recovery`] gives by the actors it
+/// reaches. Rounds count from the first host round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Window {
     pub(crate) episode: usize,

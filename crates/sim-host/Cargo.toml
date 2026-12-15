@@ -8,10 +8,15 @@ repository = "https://github.com/ahrav/kestrike"
 publish = false
 
 [dependencies]
+kept-threads = { path = "../kept-threads" }
 libc = "0.2.189"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.140", features = ["raw_value"] }
 sha2 = "0.11.0"
+
+# What the cases read of the list of kept readers.
+[dev-dependencies]
+kept-threads = { path = "../kept-threads", features = ["test-support"] }
 
 # The binary and the library would both get a unit-test target named
 # `sim_host`; the library's holds the unit tests.

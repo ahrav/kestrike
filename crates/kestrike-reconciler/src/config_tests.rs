@@ -4,7 +4,9 @@ use std::os::unix::fs::PermissionsExt;
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::config::{ConfigRefusal, Field, TICK_US};
+use kestrike::failover::zone_loop::config::{
+    ConfigRefusal, Controller, DEBT_MAX_US, Field, TICK_US,
+};
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
 };
@@ -31,6 +33,7 @@ fn a_configuration_without_limits_takes_the_owner_defaults_and_the_directory_sha
     let service = load(&scratch.config(|_| {})).unwrap();
     let config = service.bounds.config();
     assert_eq!(config.tick_us, TICK_US);
+    assert_eq!(config.debt_max_us, 3 * config.detach_settle_us);
     assert_eq!(config.population_cap, 2);
     assert_eq!(config.name, "us-east-1a");
     assert_eq!(service.writer.get(), 900);
@@ -44,15 +47,65 @@ fn a_limit_present_in_the_file_replaces_its_default() {
         config["population_cap"] = json!(1);
         config["host_hold"] = json!({ "numerator": 1, "denominator": 3 });
         config["loss_ticks"] = json!(3);
+        config["debt_max_us"] = json!(600_000_000_u64);
     });
     let service = load(&path).unwrap();
     let config = service.bounds.config();
+    assert_eq!(config.debt_max_us, 600_000_000);
     assert_eq!(config.population_cap, 1);
     assert_eq!(
         (config.host_hold.numerator, config.host_hold.denominator),
         (1, 3)
     );
     assert_eq!(config.loss_ticks, 3);
+}
+
+#[test]
+fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
+    let scratch = Scratch::new("debt-absent");
+    for (settle_us, bound_us) in [
+        (None, DEBT_MAX_US),
+        (Some(DEBT_MAX_US / 3 - 1), DEBT_MAX_US),
+        (Some(DEBT_MAX_US / 3 + 1), DEBT_MAX_US + 3),
+        (Some(DEBT_MAX_US), 3 * DEBT_MAX_US),
+        (Some(u64::MAX - 1), u64::MAX),
+    ] {
+        let path = scratch.config(|config| {
+            if let Some(settle_us) = settle_us {
+                config["detach_settle_us"] = json!(settle_us);
+            }
+        });
+        let service = match load(&path) {
+            Ok(service) => service,
+            Err(error) => panic!("{settle_us:?}: {error:?}"),
+        };
+        assert_eq!(
+            service.bounds.config().debt_max_us,
+            bound_us,
+            "{settle_us:?}"
+        );
+    }
+}
+
+#[test]
+fn a_debt_bound_the_file_gives_is_validated_as_given() {
+    let scratch = Scratch::new("debt-given");
+    let given = |bound_us: u64| {
+        scratch.config(|config| {
+            config["detach_settle_us"] = json!(DEBT_MAX_US);
+            config["debt_max_us"] = json!(bound_us);
+        })
+    };
+    let service = load(&given(DEBT_MAX_US + 1)).unwrap();
+    assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
+    for (bound_us, refusal) in [
+        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
+        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
+        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+    ] {
+        let error = load(&given(bound_us)).err().map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
+    }
 }
 
 #[test]
@@ -71,6 +124,22 @@ fn an_unknown_configuration_field_is_refused_by_name() {
         owner.to_string().contains("unknown field `slack`"),
         "{owner}"
     );
+}
+
+/// The file takes no field that names a deploy controller, and the loaded bounds read `Controller::Absent`: the
+/// service's loop refuses `ZoneLoop::open_deploy`.
+#[test]
+fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("controller");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().controller, Controller::Absent);
+    for value in [json!("Serves"), json!(true)] {
+        let error = refusal(&scratch, |config| config["controller"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(message.contains("unknown field `controller`"), "{message}");
+    }
 }
 
 #[test]
@@ -378,6 +447,13 @@ fn the_first_failed_zone_check_is_the_one_named() {
     assert!(
         matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
         "{loss:?}"
+    );
+    let debt = refusal(&scratch, |config| {
+        config["debt_max_us"] = json!(300_000_000_u64);
+    });
+    assert!(
+        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax)),
+        "{debt:?}"
     );
 }
 

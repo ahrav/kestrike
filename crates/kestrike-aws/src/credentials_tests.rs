@@ -19,6 +19,10 @@ use crate::loopback::{
     silent,
 };
 use crate::wire::Https;
+use kept_threads::Workers;
+use kept_threads::child;
+use kept_threads::detaches::{detaches, process_detaches};
+use kept_threads::wait::eventually;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -29,6 +33,13 @@ const WAIT: Duration = Duration::from_millis(500);
 #[test]
 fn the_refresh_wait_is_500_ms() {
     assert_eq!(super::REFRESH_WAIT, WAIT);
+}
+
+/// The tests use an independent count of two to detect changes to
+/// `REFRESHERS`.
+#[test]
+fn a_role_keeps_two_refresh_helpers() {
+    assert_eq!(super::REFRESHERS, 2);
 }
 
 #[test]
@@ -886,4 +897,167 @@ fn the_environment_is_no_credential_source() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+/// Bounds the run of a case's child process.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The counter the cases of this executable read counts here: a handle
+/// that drops unjoined counts once for the thread that drops it, and a
+/// joined one for none. Without this, a count of zero would also be what
+/// an executable reads whose calls reach the C library directly.
+#[test]
+fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+    kept_threads::detaches::assert_counts_a_thread();
+}
+
+/// The counter counts for the process here: a handle that another thread
+/// drops unjoined counts once for the process and not for the calling
+/// thread. The case runs alone in a child process.
+#[test]
+fn a_handle_dropped_by_another_thread_counts_once_for_the_process() {
+    let name = "credentials::tests::a_handle_dropped_by_another_thread_counts_once_for_the_process";
+    if !child::enters(name, CHILD_DEADLINE) {
+        return;
+    }
+    kept_threads::detaches::assert_counts_the_process();
+}
+
+/// Each call refreshes: the held credentials have less than the margin
+/// left and each call has its own deadline. The calling thread detaches no
+/// thread in three answered refreshes and the role's drop. A detach beside
+/// the helper's exit reads the helper's thread descriptor, which a helper
+/// that finds itself detached frees as it exits.
+#[test]
+fn answered_refreshes_and_the_roles_drop_detach_no_thread() {
+    let expiry = origin() + 5 * MINUTE;
+    let server = metadata(Arc::new(Mutex::new(Credentials::Serve {
+        key: "AKIDKEPT",
+        expiry,
+    })));
+    let clock = Manual::at(origin());
+    let mut role = Role::at(server.address);
+    let before = detaches();
+    for _ in 0..3 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (keys, _) = role.keys(&clock, deadline).unwrap();
+        assert_eq!(keys.access_key_id, "AKIDKEPT");
+    }
+    assert_eq!(server.served.requests(), 9);
+    drop(role);
+    assert_eq!(detaches() - before, 0);
+}
+
+/// The metadata service answers nothing, so the refresh ends at its 100 ms
+/// wait while its helper is still in the token request. The calling
+/// thread detaches no thread in that refresh and the role's drop.
+#[test]
+fn a_refresh_that_times_out_and_the_roles_drop_detach_no_thread() {
+    let server = metadata(Arc::new(Mutex::new(Credentials::Silent)));
+    let clock = Manual::at(origin());
+    let mut role = Role::at(server.address);
+    let before = detaches();
+    let refreshed = role.keys(&clock, Instant::now() + Duration::from_millis(100));
+    assert_eq!(refreshed.unwrap_err(), ErrorKind::TimedOut);
+    drop(role);
+    assert_eq!(detaches() - before, 0);
+}
+
+/// No thread of the process detaches a thread across refreshes and the
+/// drops of their roles. Three refreshes are answered, by a metadata
+/// address that refuses the connection, and one times out against a
+/// listener that accepts nothing. A helper reads busy until its job has
+/// returned, a few instructions after its answer is out, so a refresh
+/// that finds both helpers so is refused and made again. Another thread
+/// drops each role, the second while its helper is still in the token
+/// request, and a later set joins that helper once the request has
+/// ended. Neither address runs a thread of its own. The case runs alone
+/// in a child process, so the process's count is of these threads only.
+#[test]
+fn no_thread_of_the_process_detaches_a_refresh_helper() {
+    let name = "credentials::tests::no_thread_of_the_process_detaches_a_refresh_helper";
+    if !child::enters(name, CHILD_DEADLINE) {
+        return;
+    }
+    let before = process_detaches();
+    let clock = Manual::at(origin());
+    let mut role = Role::at(refused());
+    for _ in 0..3 {
+        let until = Instant::now() + Duration::from_secs(5);
+        let refreshed = loop {
+            let refreshed = role.keys(&clock, until).unwrap_err();
+            if refreshed != ErrorKind::WouldBlock || Instant::now() >= until {
+                break refreshed;
+            }
+            thread::yield_now();
+        };
+        assert_eq!(refreshed, ErrorKind::ConnectionRefused);
+    }
+    thread::spawn(move || drop(role)).join().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut role = Role::at(listener.local_addr().unwrap());
+    let refreshed = role.keys(&clock, Instant::now() + Duration::from_millis(100));
+    assert_eq!(refreshed.unwrap_err(), ErrorKind::TimedOut);
+    thread::spawn(move || drop(role)).join().unwrap();
+    assert!(eventually(|| Workers::orphans_left() == 0));
+    assert_eq!(process_detaches() - before, 0);
+}
+
+/// Both helpers of a role are inside jobs, as they are while two earlier
+/// refreshes' requests still run. A call that holds no credentials is
+/// refused with `WouldBlock` and makes no metadata request; a call that
+/// holds unexpired credentials short of the margin signs with them. With
+/// a helper free again the refresh reads the service.
+#[test]
+fn a_refresh_that_finds_both_helpers_busy_is_refused() {
+    let expiry = origin() + 5 * MINUTE;
+    let server = metadata(Arc::new(Mutex::new(Credentials::Serve {
+        key: "AKIDFRESH",
+        expiry,
+    })));
+    let clock = Manual::at(origin());
+    let pin = |role: &Role| -> Vec<std::sync::mpsc::Sender<()>> {
+        (0..super::REFRESHERS)
+            .map(|_| {
+                let (release, holds) = std::sync::mpsc::channel::<()>();
+                role.helpers
+                    .run(move || {
+                        let _ = holds.recv_timeout(Duration::from_secs(10));
+                    })
+                    .unwrap();
+                release
+            })
+            .collect()
+    };
+    let deadline = || Instant::now() + Duration::from_secs(5);
+
+    let mut empty = Role::at(server.address);
+    let release = pin(&empty);
+    let refused = empty.keys(&clock, deadline());
+    assert_eq!(refused.unwrap_err(), ErrorKind::WouldBlock);
+    assert_eq!(server.served.requests(), 0);
+    drop(release);
+
+    let held = crate::sign::Keys {
+        access_key_id: "AKIDHELD".to_owned(),
+        secret_access_key: "held-secret".to_owned(),
+        session_token: None,
+    };
+    let mut holding = Role::holding(held, expiry, server.address);
+    let release = pin(&holding);
+    let (keys, _) = holding.keys(&clock, deadline()).unwrap();
+    assert_eq!(keys.access_key_id, "AKIDHELD");
+    assert_eq!(server.served.requests(), 0);
+    drop(release);
+
+    let until = Instant::now() + Duration::from_secs(10);
+    let fresh = loop {
+        match holding.keys(&clock, deadline()) {
+            Ok((keys, _)) if keys.access_key_id == "AKIDFRESH" => break true,
+            _ if Instant::now() >= until => break false,
+            _ => thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    assert!(fresh);
+    assert_eq!(server.served.requests(), 3);
 }

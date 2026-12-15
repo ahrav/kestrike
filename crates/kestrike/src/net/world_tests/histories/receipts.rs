@@ -42,7 +42,7 @@ use super::*;
 const UNBACKED: &str = "an upload claimed publication without a delivered RESULT";
 
 const ARMED: &str = "a RESULT drop armed";
-const TAPPED: &str = "the link tapped with no RESULT drop";
+pub(super) const TAPPED: &str = "the link tapped with no RESULT drop";
 const RECEIPT: &str = "the client held the receipt of every fragment";
 const LOST: &str = "the link dropped a RESULT toward the client";
 const CROSSED: &str = "a RESULT crossed the link toward the client";
@@ -50,7 +50,7 @@ const UNKNOWN: &str = "the upload ended unknown with no RESULT accepted";
 const PUBLISHED: &str = "the upload ended published with a RESULT accepted";
 
 /// The sibling's chain: the tap alone, so the link records what crosses and drops nothing.
-fn tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let chain = Chain::new(Vec::new(), &[0], &MANIFEST).expect("a bounded chain");
     world.scene.nets[0].borrow_mut().set_rules(chain);
     mark(world, TAPPED)
@@ -59,7 +59,7 @@ fn tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// The tap can count a queued PUT RESULT before the client accepts it, and the client code that decides
 /// `Published` also maintains `accepted`. The check uses `crossed` as an independent count of PUT RESULT
 /// frames the link let across.
-fn unbacked(outcome: Option<UploadOutcome>, accepted: u64, crossed: usize) -> bool {
+pub(super) fn unbacked(outcome: Option<UploadOutcome>, accepted: u64, crossed: usize) -> bool {
     outcome == Some(UploadOutcome::Published) && (accepted == 0 || crossed == 0)
 }
 

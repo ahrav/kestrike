@@ -3,8 +3,18 @@
 #
 # docs/agents/simulation.md, "Measure the typed-outcome register", states
 # where to run it and what STATE and SCRATCH hold. Each batch of five roots
-# runs under a bound of BATCH_SECONDS (3600 by default).
+# runs under a bound of BATCH_SECONDS (3600 by default). Each start of the
+# tool `reach-measure`, the launcher's build of the tools included, runs
+# under a bound of TOOL_SECONDS (1800 by default).
 set -euo pipefail
+# Bash exports `SHELLOPTS` and `BASHOPTS` to each child when its own
+# environment holds them, and a child Bash then starts with those options:
+# with `monitor` among them, each batch's shell puts its worker in a
+# process group apart from the pool's. The script keeps both variables to
+# its own shell. Group-directed signals reach every `lane-supervise`
+# process in the script's process group.
+export -n SHELLOPTS BASHOPTS
+set +m
 
 family=$1
 state=$2
@@ -12,6 +22,11 @@ scratch=$3
 batch_seconds=${BATCH_SECONDS:-3600}
 if [[ ! "$batch_seconds" =~ ^[1-9][0-9]*$ ]]; then
   echo "measure.sh: BATCH_SECONDS must be a positive integer" >&2
+  exit 2
+fi
+tool_seconds=${TOOL_SECONDS:-1800}
+if [[ ! "$tool_seconds" =~ ^[1-9][0-9]*$ ]]; then
+  echo "measure.sh: TOOL_SECONDS must be a positive integer" >&2
   exit 2
 fi
 workers=${BATCH_WORKERS:-28}
@@ -29,6 +44,8 @@ last=50
 width=5
 restarts=restarts=20
 long=(turns=100000000 records=10000000 bytes=480000000)
+printf -v long_set '%s,' "${long[@]}"
+long_set=${long_set%,}
 if ((last % width != 0)); then
   echo "measure.sh: the last root $last is no multiple of the batch width $width" >&2
   exit 2
@@ -45,6 +62,19 @@ if [[ ! -x "$tools/llvm-profdata" ]]; then
   echo "measure.sh: run \`rustup component add llvm-tools\` first" >&2
   exit 2
 fi
+# The `PATH` lookup makes launcher interpreter selection independent of
+# this shell's `argv[0]`.
+if ! bash=$(builtin set +h; builtin type -P bash) || [[ ! -f "$bash" || ! -x "$bash" ]]; then
+  echo "measure.sh: the search path holds no bash" >&2
+  exit 2
+fi
+if ! here=$(pwd -P && echo .); then
+  echo "measure.sh: the working directory cannot be read" >&2
+  exit 2
+fi
+here=${here%.}
+here=${here%$'\n'}
+case $bash in /*) ;; *) bash="$here/$bash" ;; esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
@@ -54,8 +84,8 @@ clean() {
   fi
 }
 clean
-case $state in /*) ;; *) state="$(pwd -P)/$state" ;; esac
-case $scratch in /*) ;; *) scratch="$(pwd -P)/$scratch" ;; esac
+case $state in /*) ;; *) state="$here/$state" ;; esac
+case $scratch in /*) ;; *) scratch="$here/$scratch" ;; esac
 if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   echo "measure.sh: STATE and SCRATCH must be new directories" >&2
   exit 2
@@ -70,15 +100,74 @@ if grep -q '^ambiguous ' <<< "$sites"; then
   exit 2
 fi
 
-# The workspace lockfile is untracked, so the build resolves one when a
-# fresh clone has none, and the archive records the lockfile it used.
-campaign=$(cargo build --release -p campaign-supervisor --message-format=json-render-diagnostics |
-  python3 -c '
-import json, sys
-found = [m["executable"] for m in map(json.loads, sys.stdin)
-         if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "campaign" and m.get("executable")]
-assert len(found) == 1, found
-print(found[0])')
+# The build uses the workspace lockfile the commit tracks and, under
+# `--locked`, ends with an error where the manifests ask for more than that
+# file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
+# bound of `campaign-executable` starts after the `campaign-supervisor`
+# build finishes. `mktemp` creates the output directory with mode 0700.
+# The `exec` in each start's background group keeps `$!` at the PID of
+# `lane-supervise` and starts `lane-supervise` with the disposition of
+# `INT` that the script inherited. The group's `trap "" QUIT` keeps `QUIT`
+# ignored in `lane-supervise` and its command. A trapped `HUP`,
+# `INT` or `TERM` interrupts `wait`, and Bash then runs the trap, where
+# `$?` holds the status of `wait`: the exit status of `lane-supervise`, or
+# 128 plus the signal's number for an interrupted `wait`. Each trap over a
+# start ignores the three signals ahead of its `exit`, because Bash runs
+# the trap of a second signal between two commands of a running trap.
+messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
+answer=
+# The `EXIT` trap sends SIGTERM only when `/proc/$!/stat` names `$$` as
+# the parent of `$!`, which holds while `lane-supervise` is an unreaped
+# child of this shell. The `kill` names the job whose command text holds
+# `lane-supervise`. For a job started with job control off, Bash 5.2
+# signals the job's process only while its job table holds that process
+# as running, and it records there each child that its `SIGCHLD` handler
+# reaps. If Bash reaps the child after the parent check, its job-table
+# state makes `kill` skip that PID. The parent check covers the job
+# table's stale state: a trapped signal can end `wait` after the kernel
+# released the PID and before Bash recorded the exit. The trap then waits for `$!` while
+# ignoring `HUP`, `INT`
+# and `TERM`, which prevents those signals from interrupting that `wait`,
+# and a 125 from that `wait` becomes the script's exit status.
+# `lane-supervise` is the shell's only child during either start, so a
+# `wait` for an ID that Bash has reaped returns at once. The trap then
+# uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
+# status during cleanup. `rm` starts with the three signals at their
+# default action unless the script inherited them as ignored. A failed
+# removal preserves the script's exit status.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'trap "" HUP INT TERM
+record=
+[[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
+[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
+stopped=0
+[[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
+trap : HUP INT TERM
+[[ -z "$answer" ]] || rm -rf -- "$answer" || :
+[[ $stopped != 125 ]] || exit 125' EXIT
+answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
+{
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable
+} <<< "$messages" > "$answer/campaign" &
+wait "$!"
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
+  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
+  exit 125
+fi
+campaign=${lines[0]}
+rm -rf -- "$answer"
+answer=
+trap - EXIT HUP INT TERM
 
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
@@ -147,8 +236,11 @@ done > "$scratch/batches.list"
 # `timeout --foreground` leaves each worker in that group, so one signal to
 # the group reaches every batch. A worker that outlasts SIGTERM gets SIGKILL
 # from its `timeout` 60 seconds later.
+# `reap` uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
+# status during cleanup.
 pool=
 reap() {
+  trap : HUP INT TERM
   if [[ -n "$pool" ]]; then kill -TERM -- "-$pool" 2> /dev/null || true; fi
 }
 trap reap EXIT
@@ -167,84 +259,30 @@ status=0
 wait "$pool" || status=$?
 if ((status != 0)); then exit "$status"; fi
 pool=
-trap - EXIT HUP INT TERM
 
-python3 - "$scratch" "$profiles" "$recovery" "$restarts" "$(IFS=,; echo "${long[*]}")" \
-  "$commit" "$flags" "$last" "$width" "$archive/build" <<'EOF'
-import json, pathlib, sys
-scratch, profiles, recovery, restarts, long, commit, flags, last, width, build = sys.argv[1:]
-scratch, profiles, recovery = pathlib.Path(scratch), profiles.split(), recovery.split()
-last, width = int(last), int(width)
-def stop(message):
-    print(f"measure.sh: {message}", file=sys.stderr)
-    sys.exit(2)
-provenance = json.loads(pathlib.Path(build).read_text())["record"]["provenance"]
-built = (provenance["revision"], provenance["dirty"], provenance["untracked"], provenance["environment"].get("RUSTFLAGS"))
-if built != (commit, False, 0, flags):
-    stop(f"the archive was built from {built[0]} (dirty {built[1]}, untracked {built[2]}) with {built[3]!r}")
-passes, merged, violations = {}, [], []
-for profile in profiles:
-    passes[profile] = 0
-    for first in range(1, last + 1, width):
-        out = scratch / "out" / f"{profile}-{first}.out"
-        raw = [path for path in (scratch / "prof").glob(f"{profile}-{first}-*.profraw")
-               if path.name.split("-")[:-1] == f"{profile}-{first}".split("-")]
-        if len(raw) != 1 or raw[0].stat().st_size == 0:
-            stop(f"the batch {profile} {first} wrote {len(raw)} profiles")
-        lines = out.read_text().splitlines()
-        blocks, block = [], None
-        for line in lines[1:]:
-            key, _, value = line.partition(": ")
-            if key == "root":
-                block = {"root": value}
-            elif key == "end" and block is not None:
-                blocks.append((block, value))
-                block = None
-            elif block is not None:
-                if key in block and key in ("code", "terminal", "counts", "profile"):
-                    stop(f"the batch {profile} {first}: root {block['root']} prints `{key}` twice")
-                block[key] = value
-        expected = [str(root) for root in range(first, first + width)]
-        if lines[:1] != ["sweep: ready"] or block is not None or \
-                [(b["root"], end) for b, end in blocks] != list(zip(expected, expected)):
-            stop(f"the batch {profile} {first} printed other roots than {expected}")
-        # A complete run of the scheduled profile prints code 0 when it
-        # counts and code 1 when it does not. A refused, panicked,
-        # unloadable or infrastructure root stops the script.
-        for b, _ in blocks:
-            code, terminal, counts = b.get("code"), b.get("terminal", ""), b.get("counts")
-            credited = (code, counts) == ("0", "true") and terminal.startswith("complete pass ")
-            complete = (code, counts) == ("1", "false") and terminal.startswith("complete ")
-            if b.get("profile") != profile or not (credited or complete):
-                shown = next((f"{key}: {b[key]}" for key in ("refused", "run", "load") if key in b),
-                             f"code {code}, terminal {terminal!r}, counts {counts}, profile {b.get('profile')}")
-                stop(f"the batch {profile} {first}: root {b['root']} is no complete run of {profile} ({shown})")
-            passes[profile] += credited
-            if terminal.startswith("complete violation"):
-                violations.append(f"measure.sh: {profile} root {b['root']} ended in a violation "
-                                  f"({out}); triage it through the supervisor's sweep")
-        merged.append(str(raw[0]))
-manifest = dict(line.split(" = ", 1)
-                for line in (scratch / "manifests" / f"{profiles[0]}.manifest").read_text().splitlines())
-counts = {profile: restarts for profile in recovery}
-counts["cluster-long"] = long
-run = {
-    "commit": commit,
-    "toolchain": manifest["toolchain"],
-    "flags": flags,
-    "build": manifest["build"],
-    "worker": manifest["executable"],
-    "profiles": profiles,
-    "roots": f"1-{last}",
-    "counts": dict(sorted(counts.items())),
-    "no_pass": [profile for profile in profiles if passes[profile] == 0],
-}
-(scratch / "run.json").write_text(json.dumps(run))
-(scratch / "merge.list").write_text("".join(f"{path}\n" for path in merged))
-(scratch / "violations.txt").write_text("".join(f"{line}\n" for line in violations))
-for profile in profiles:
-    print(f"{profile}: {passes[profile]} of {last} roots pass")
-EOF
+# This `EXIT` trap stops `lane-supervise` as the trap over the first start
+# does. Until `lane-supervise` starts, `$!` holds the PID of the pool,
+# which Bash has reaped, so the trap's parent check fails for that PID.
+trap 'trap "" HUP INT TERM
+record=
+[[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
+[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
+stopped=0
+[[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
+trap : HUP INT TERM
+[[ $stopped != 125 ]] || exit 125' EXIT
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
+trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
+{
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
+    "$scratch" "$profiles" "$recovery" "$restarts" \
+    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build"
+} &
+wait "$!"
+trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
 
 "$tools/llvm-profdata" merge -sparse -f "$scratch/merge.list" -o "$scratch/merged.profdata"

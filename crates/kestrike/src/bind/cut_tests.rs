@@ -54,17 +54,17 @@ const ACTION: &str = "KESTRIKE_BIND_CUT_ACTION";
 const AT: &str = "KESTRIKE_BIND_CUT_AT";
 const JOURNAL: &str = "KESTRIKE_BIND_CUT_JOURNAL";
 /// The milliseconds a child blocked at its cut waits before it exits.
-const STRAY: &str = "KESTRIKE_BIND_CUT_STRAY_MS";
+pub(super) const STRAY: &str = "KESTRIKE_BIND_CUT_STRAY_MS";
 
 /// Each episode's deadline: one child's run to its cut or its end. A child
 /// starts, binds or releases and reaches its cut in under one second in an
 /// unoptimized build on a development host; thirty seconds leaves room for
 /// a loaded workspace runner.
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const DEADLINE: Duration = Duration::from_secs(30);
 
 /// A child blocked at its cut exits after this duration, twenty times
 /// [`DEADLINE`], which bounds a child that outlives its parent.
-const LIFETIME: Duration = Duration::from_secs(600);
+pub(super) const LIFETIME: Duration = Duration::from_secs(600);
 
 /// The exit code [`rendezvous`] uses to end a child once the [`STRAY`]
 /// milliseconds pass.
@@ -366,12 +366,12 @@ const CUTS: [Cut; 34] = [
 ];
 
 /// The report a child writes once it stops at its cut.
-fn reached(name: &str) -> String {
+pub(super) fn reached(name: &str) -> String {
     format!("cut {name}")
 }
 
 /// The [`STRAY`] bound ends a child whose parent died without killing it.
-fn rendezvous(name: &'static str) -> ! {
+pub(super) fn rendezvous(name: &'static str) -> ! {
     exact_child::report(&reached(name));
     let lifetime = std::env::var(STRAY)
         .ok()

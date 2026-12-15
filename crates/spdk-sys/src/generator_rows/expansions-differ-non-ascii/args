@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+if grep -q DROP; then printf '"WANT" \302\240\303\251\342\200\250\n'; else printf '"WANT" 1\n'; fi

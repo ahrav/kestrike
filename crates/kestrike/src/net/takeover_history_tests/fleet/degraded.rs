@@ -4,7 +4,12 @@
 //! ([`Tick`]), and `oracles::degraded` judges each window three ways: the contract the fault keeps, the requests
 //! its actors sent while it lasted and after its heal, and the fleet's recovery once it healed. A store window's
 //! requests are bounded during the fault and in the first recovery window after the heal; a control-plane window's
-//! listings are bounded during the outage, and its first recovery window is recorded to show that it closed.
+//! listings are bounded during the outage, and its first recovery window is recorded to show that it closed. A
+//! tick's request bound is its survey's reads and, for each step it logs, that step kind's row of the step table
+//! ([`Tick::allowed`]), so the steps a tick logs have a second record: the outcomes its actuation returned, one row
+//! each in the reconcilers' log (`ReconLog::outcomes`). `oracles::unplanned` compares the steps of the ticks of one
+//! round and actor, each tick's followed by its refused `End`s, in log order, with that round's and actor's rows:
+//! a plan's refused `End` ([`Tick::refused`]) is a row with no step, which the bound grants no request.
 //! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
 //! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
 //! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
@@ -40,7 +45,7 @@ use std::collections::BTreeSet;
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{Plan, Step};
 use crate::failover::zone_loop::tests::world::Event;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
@@ -115,7 +120,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(step: &Step) -> Self {
+    pub(super) fn of(step: &Step) -> Self {
         match step {
             Step::Reserve { .. } => Self::Reserve,
             Step::RecordAttach { .. } => Self::RecordAttach,
@@ -144,8 +149,9 @@ impl Kind {
     /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
     /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
-    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, above 120 s
-    /// where a fleet round is 100 µs, so a `ReleaseAttach` step of a fleet run waits and sends none of its row.
+    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
+    /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
+    /// for them and all of it on the tick where it runs.
     fn footprint(self) -> Option<[(u64, u64); 5]> {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
@@ -161,12 +167,36 @@ impl Kind {
     }
 }
 
-/// One tick of a reconciler's loop in a run that logs its ticks (`Fleet::faulted`: every drawn-cycles run, and any
-/// other run whose script holds a store or control-plane fault): its round since the hosts started, the reconciler's
-/// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
-/// whether the tick actuated its survey, the kind and shard of each step of an actuated plan, and the requests the
-/// reconciler sent on each key from the survey's start to the actuation's end.
+/// What a tick logs of the plan its survey made: the kind and shard of each of the plan's steps and, apart from
+/// them, of each `End` the plan refused (`Plan::refused`), each list in the plan's order. `ZoneLoop::actuate`
+/// returns one outcome for each step, in that order, and one for each refused `End` behind them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Logged {
+    pub(crate) steps: Vec<(Kind, u32)>,
+    pub(crate) refused: Vec<(Kind, u32)>,
+}
+
+impl Logged {
+    pub(super) fn of(plan: &Plan) -> Self {
+        let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        Self {
+            steps: plan.steps.iter().map(logged).collect(),
+            refused: plan.refused.iter().map(logged).collect(),
+        }
+    }
+}
+
+/// One tick of a reconciler's loop in a run that logs its ticks (`Fleet::faulted`: every drawn-cycles run, and any
+/// other run whose script holds a store fault that keeps a window of request counts, `Action::counted`, or a
+/// control-plane outage, `Action::PlaneOutage`): its round since the hosts started, the reconciler's
+/// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
+/// whether the tick actuated its survey, the kind and shard of each step of an actuated plan and of each `End` that
+/// plan refused, and the requests the reconciler sent on each key from the survey's start to the actuation's end.
+/// The steps and the refused `End`s are read from the survey's plan before the actuation; the outcomes that
+/// actuation returned are the rows of this round and actor in `ReconLog::outcomes`, and `oracles::unplanned`
+/// requires the steps of the ticks of one round and actor, each tick's followed by its refused `End`s, in log
+/// order, to be the kinds and shards of those rows.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
     pub(crate) round: u64,
     pub(crate) actor: u32,
@@ -175,14 +205,50 @@ pub(crate) struct Tick {
     pub(crate) volumes: Vec<(VolumeId, u32)>,
     pub(crate) actuated: bool,
     pub(crate) steps: Vec<(Kind, u32)>,
+    /// The `End`s the tick's plan refused (`Plan::refused`), each an outcome row with no step: the actuation sends
+    /// no request for one, so [`Tick::allowed`] grants it none, and no judgment of a tick's steps reads it as one.
+    pub(crate) refused: Vec<(Kind, u32)>,
     pub(crate) sent: Vec<(Key, Sent)>,
+}
+
+/// The form a report's closing line hashes (`Report::lines`): the tick's fields by name in their order, with
+/// `refused` named only where the tick holds a refused `End`. Two ticks that differ in a field print two forms, and
+/// the line of a run whose plans refuse no `End` does not depend on the field. The pattern names every field
+/// and no rest, so a field added to `Tick` does not build until this form names it.
+impl std::fmt::Debug for Tick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            round,
+            actor,
+            zone,
+            shards,
+            volumes,
+            actuated,
+            steps,
+            refused,
+            sent,
+        } = self;
+        let mut tick = f.debug_struct("Tick");
+        tick.field("round", round)
+            .field("actor", actor)
+            .field("zone", zone)
+            .field("shards", shards)
+            .field("volumes", volumes)
+            .field("actuated", actuated)
+            .field("steps", steps);
+        if !refused.is_empty() {
+            tick.field("refused", refused);
+        }
+        tick.field("sent", sent).finish()
+    }
 }
 
 impl Tick {
     /// The reads and writes the tick's intended operations send on `key`: one survey read of the zone's census and
     /// of each of its shards' record, volume records and receipt, and the [`Kind::footprint`] of each step, on the
     /// census for every step and on a shard's records for the steps of that shard. A key the tick's zone and shards
-    /// do not name allows nothing. `None` when the plan holds a step with no footprint.
+    /// do not name allows nothing, and so does an `End` the plan refused ([`Tick::refused`]), which is no step.
+    /// `None` when the plan holds a step with no footprint.
     pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
         let footprints: Option<Vec<_>> = (self.steps.iter())
             .map(|(kind, shard)| Some((kind.footprint()?, *shard)))
@@ -214,8 +280,11 @@ impl Tick {
     }
 
     /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent on the
-    /// key summed over its rows; `Err` when the plan holds a step with no footprint.
+    /// key summed over its rows; `Err` when the plan holds a step with no footprint, whatever the tick sent.
     pub(crate) fn over(&self) -> Result<Option<(Key, Sent)>, ()> {
+        if (self.steps.iter()).any(|(kind, _)| kind.footprint().is_none()) {
+            return Err(());
+        }
         for (key, _) in &self.sent {
             let (reads, writes) = self.allowed(key).ok_or(())?;
             let rows = self.sent.iter().filter(|(of, _)| of == key);
@@ -240,7 +309,7 @@ enum Phase {
 }
 
 /// The dependency faults of a run: each control-plane outage, each store window, each reconciler tick from the
-/// start of a drawn-cycles run or of a run whose script holds a dependency fault, the reconciler ticks a latency
+/// start of a run that logs its ticks (`Fleet::faulted`), the reconciler ticks a latency
 /// charge deferred, the sum of the rounds latency charged reconcilers, each such charge with its reconciler's actor and
 /// the round since the hosts started at which the fleet took it, for each zone's census the requests the store counted and those the
 /// actors' `Faulted` reaches passed on, the round since the hosts started at which the run ended, and the zones
@@ -301,8 +370,8 @@ pub(crate) struct Mark {
     pub(crate) unacked: Option<usize>,
 }
 
-/// The fence a tenure writes on its coverage pages: its session, the value `Cell::settle_held` and
-/// `oracles::fence_commits` compute in place for their own reads of the page versions.
+/// The fence a tenure writes on its coverage pages: its session. `Cell::settle_held` and `oracles::fence_commits`
+/// take it from here for their own reads of the page versions.
 pub(crate) fn fence_of(tenure: crate::oracle::Tenure) -> u64 {
     (tenure.g << 32) | tenure.a
 }
@@ -563,9 +632,13 @@ impl Fleet<'_> {
         taken.filter(|attempt| attempt.refused.is_none()).count() as u32
     }
 
+    /// The requests `zone`'s double logged, none in a fleet with no zone double. In a fleet that holds zone doubles
+    /// the read stops on a missing double of `zone`.
     pub(super) fn events(&self, zone: Zone) -> Vec<Event> {
-        let double = self.zones.iter().find(|double| double.zone == zone);
-        double.map_or_else(Vec::new, |double| double.events())
+        if self.zones.is_empty() {
+            return Vec::new();
+        }
+        self.zones[self.double_at(zone)].events()
     }
 
     fn reading(&self, zone: Zone) -> Reading {
@@ -671,7 +744,10 @@ impl Fleet<'_> {
     }
 
     /// Whether the run logs its reconcilers' ticks: every drawn-cycles run, and any other run whose script holds a
-    /// store or control-plane fault.
+    /// counted store fault (`Action::counted`: an `Action::Store` arm, an outage, a latency or an unknown-reply
+    /// window) or a control-plane outage (`Action::PlaneOutage`). A run of another scenario logs none where its
+    /// script holds no control-plane outage and its only store faults are `Action::StoreWrite`, `Action::RestartArm`
+    /// or `Action::ReconcilerRead` episodes.
     pub(super) fn faulted(&self) -> bool {
         self.config.scenario == super::hosts::Scenario::Cycles
             || (self.faults.episodes.iter()).any(|episode| {
@@ -685,12 +761,13 @@ impl Fleet<'_> {
         (self.faulted()).then(|| self.faults.store.borrow().sent_by(actor))
     }
 
-    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated.
+    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated and,
+    /// apart from them, the `End`s that plan refused.
     pub(super) fn ticked(
         &mut self,
         r: usize,
         before: Option<Vec<(Key, Sent)>>,
-        plan: Option<&[Step]>,
+        plan: Option<&Logged>,
     ) {
         let Some(before) = before else {
             return;
@@ -722,7 +799,6 @@ impl Fleet<'_> {
         });
         let mut volumes: Vec<(VolumeId, u32)> = volumes.collect();
         volumes.dedup();
-        let steps = plan.into_iter().flatten();
         let tick = Tick {
             round: self.round - self.host_start,
             actor,
@@ -730,9 +806,8 @@ impl Fleet<'_> {
             shards: cells.iter().map(shard).collect(),
             volumes,
             actuated: plan.is_some(),
-            steps: steps
-                .map(|step| (Kind::of(step), step.shard().get()))
-                .collect(),
+            steps: plan.map_or_else(Vec::new, |plan| plan.steps.clone()),
+            refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
             sent: sent.collect(),
         };
         self.degraded.ticks.push(tick);

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-bound-owner-sessions-claim",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record tenure-bound-owner-sessions. It gains the ownership claim of a tenure whose window renews on shard-record reads: Validity::SERVING and Validity::LIVE also require the record window open at the claim's sample, so a failed view read that closes the window clears both, and Validity::REPORT stays clear with a zero Report age. A tenure whose window rests on a Report asserts what it asserted before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-bound-owner-sessions",
+    "reason": "The record's invariant states the qualified contract, and its tests add host::serve::record_tests::from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_report and host::serve::record_tests::a_clock_fault_at_the_claim_builder_publishes_no_bit_and_closes_the_record_window; the record single-reach-window-renews-on-the-record-read holds the window's own rows."
+  }
+}

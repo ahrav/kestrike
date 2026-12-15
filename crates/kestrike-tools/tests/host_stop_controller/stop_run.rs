@@ -69,7 +69,7 @@ pub(crate) fn instance_row(reply: &mut Value) -> &mut Object {
     }
 }
 
-fn names(case: &Case) -> Vec<String> {
+pub(crate) fn names(case: &Case) -> Vec<String> {
     case.marks().keys().cloned().collect()
 }
 

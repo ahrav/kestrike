@@ -4791,7 +4791,7 @@
      "supported"
     ]
    ],
-   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: no ST1 to ST8 store qualification is recorded'}"
   },
   {
    "name": "columns as a list",
@@ -4809,7 +4809,7 @@
      ]
     ]
    ],
-   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: no ST1 to ST8 store qualification is recorded'}"
   },
   {
    "name": "a column dropped",
@@ -4824,7 +4824,7 @@
      ]
     ]
    ],
-   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: no ST1 to ST8 store qualification is recorded'}"
   },
   {
    "name": "a column added",
@@ -4840,7 +4840,7 @@
      "x"
     ]
    ],
-   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: no ST1 to ST8 store qualification is recorded'}"
   },
   {
    "name": "a renamed verdict",
@@ -5094,7 +5094,7 @@
      "FAIL"
     ]
    ],
-   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: no ST1 to ST8 store qualification is recorded'}"
   },
   {
    "name": "a renamed verdict and an empty requalification list",
@@ -5139,7 +5139,7 @@
       "sizing",
       "owner"
      ],
-     "#142"
+     "warm-recovery-acceptance"
     ]
    ],
    "refusal": "malformed measurement records: the requalification or frozen-rule list is no list of distinct statements"
@@ -5155,10 +5155,10 @@
       "sizing",
       "owner"
      ],
-     "#142"
+     "warm-recovery-acceptance"
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   },
   {
    "name": "a sizing owner of 141",
@@ -5174,7 +5174,7 @@
      141
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   },
   {
    "name": "a sizing field outside the terms",
@@ -5192,7 +5192,7 @@
      ]
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   },
   {
    "name": "no sizing fields",
@@ -5208,7 +5208,7 @@
      []
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   },
   {
    "name": "a sizing hand-off with a key added",
@@ -5224,7 +5224,7 @@
      1
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   },
   {
    "name": "a null sizing hand-off",
@@ -5239,7 +5239,7 @@
      null
     ]
    ],
-   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+   "refusal": "malformed measurement records: the sizing hand-off does not name shared-volume-sizing and frame fields"
   }
  ]
 }

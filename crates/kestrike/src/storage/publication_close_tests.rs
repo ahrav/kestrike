@@ -19,11 +19,14 @@
 use std::sync::atomic::Ordering;
 
 use super::FillPublishError;
+use super::claim_exit_tests::judged;
+use super::conservation::Fault;
 use super::lookup_tests::ticks;
 use super::probe::{self, Event};
 use super::publication::INTERPOSE_BEFORE_INHIBITION;
 use super::publication_tests::{DEADLINE, SECOND, drain, filled, payload, publish, ready_with};
 use super::publish_tests::{TRIES, budget, candidates, key, refs, report};
+use super::tables::{SlotIndex, SlotState};
 use super::volume_fixture::{Device, arena};
 
 /// The deadline every publication under test runs under.
@@ -51,6 +54,11 @@ struct Seen {
     /// Whether the incumbent's bytes are on the device and, on an open storage, the key's one candidate is
     /// still the incumbent.
     incumbent_stored: bool,
+    /// Whether the incumbent's slot is `Resident` on the incumbent's incarnation afterwards.
+    incumbent_resident: bool,
+    /// The conservation judge's verdict afterwards. It requires every index binding to name a live resident
+    /// and every live resident without `ABANDONED` to be bound.
+    judged: Result<(), Fault>,
     /// The references on the incumbent before and after the publication.
     incumbent_refs: (usize, usize),
     /// Visible objects afterwards.
@@ -95,8 +103,8 @@ fn publication(close: bool, sample: Option<u64>) -> Seen {
         Event::Cutoff { closed } => Some(*closed),
         _ => None,
     });
-    // The candidate walk refuses on a closed storage, so a closed run reads the incumbent by its references,
-    // the visible count and its bytes alone.
+    // The candidate walk refuses on a closed storage, so a closed run reads the incumbent's mapping through
+    // its slot state and the conservation judge, which both answer behind a closed cutoff.
     let closed = storage.is_closed();
     let now = if closed {
         None
@@ -119,6 +127,9 @@ fn publication(close: bool, sample: Option<u64>) -> Seen {
         closed,
         incumbent_stored: now.as_ref().is_none_or(|now| *now == [incumbent.id()])
             && dev.read(&incumbent) == payload(&k, &OLD),
+        incumbent_resident: storage.slot_state(SlotIndex(incumbent.id().slot_index()))
+            == Some((SlotState::Resident, incumbent.id().incarnation())),
+        judged: judged(&storage),
         incumbent_refs: (refs_before, refs(&storage, incumbent.id())),
         visible: report(&storage, 0).visible as u32,
         replaced: match &outcome {
@@ -147,7 +158,8 @@ fn closed_inside_the_bracket(seen: &Seen, sample: Option<u64>) {
     );
 }
 
-/// What every refused publication leaves: a fresh even sequence and the incumbent stored.
+/// What every refused publication leaves: a fresh even sequence, the incumbent stored and resident, and
+/// every index binding on a live resident.
 fn refused_in_the_bracket(seen: &Seen) {
     assert_eq!(
         seen.moved, 2,
@@ -159,6 +171,16 @@ fn refused_in_the_bracket(seen: &Seen) {
             && seen.incumbent_refs.0 == seen.incumbent_refs.1
             && !seen.replaced,
         "a refusal inside the bracket leaves the incumbent stored: {seen:?}"
+    );
+    assert!(
+        seen.incumbent_resident,
+        "a refusal inside the bracket leaves the incumbent's slot resident on its incarnation: {seen:?}"
+    );
+    assert_eq!(
+        seen.judged,
+        Ok(()),
+        "a refusal inside the bracket leaves the holdings and the index bindings as the conservation \
+         judge requires: {seen:?}"
     );
 }
 

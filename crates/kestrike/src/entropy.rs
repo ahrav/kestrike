@@ -37,8 +37,16 @@ pub(crate) fn os_entropy(bytes: &mut [u8; 16]) -> Result<(), EntropyError> {
 }
 
 /// The aarch64 entropy path enters the Linux kernel directly through `svc`.
+/// Under test on Linux, an installed script answers in the system call's
+/// place, in the form the kernel returns in x0.
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 fn getrandom(bytes: &mut [u8; 16]) -> isize {
+    // Zero flags draw from the urandom source and block until the pool is initialized.
+    const FLAGS: usize = 0;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(result) = syscall_tests::draw(bytes, FLAGS as u32) {
+        return result;
+    }
     #[cfg(test)]
     crate::isa_witness::ran(crate::isa_witness::Kernel::EntropySvc);
     let ret: isize;
@@ -48,7 +56,7 @@ fn getrandom(bytes: &mut [u8; 16]) -> isize {
             "svc #0",
             inlateout("x0") bytes.as_mut_ptr() as isize => ret,
             in("x1") bytes.len(),
-            in("x2") 0usize,
+            in("x2") FLAGS,
             in("x8") libc::SYS_getrandom,
             clobber_abi("C"),
             options(nostack),
@@ -68,7 +76,8 @@ fn getrandom(bytes: &mut [u8; 16]) -> isize {
 }
 
 /// `libc::getrandom` over `bytes` with `flags`. Under test on Linux, an
-/// installed script answers in the system call's place.
+/// installed script answers in the system call's place, in the form libc
+/// returns.
 #[cfg(any(miri, not(target_arch = "aarch64")))]
 #[inline(always)]
 #[expect(
@@ -84,7 +93,7 @@ fn libc_getrandom(bytes: &mut [u8; 16], flags: u32) -> isize {
     unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), flags) }
 }
 
-#[cfg(all(test, target_os = "linux", any(miri, not(target_arch = "aarch64"))))]
+#[cfg(all(test, target_os = "linux"))]
 mod syscall_tests;
 
 /// A nonce filled by `fill`, refused when all zero.

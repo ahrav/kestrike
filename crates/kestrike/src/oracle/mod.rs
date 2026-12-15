@@ -9,7 +9,9 @@
 //!
 //! Expected values come from the oracle's own keys, labels, byte copies and
 //! counts. The module imports only the standard library and its own
-//! submodules, which `guard_tests` enforces.
+//! submodules, which `guard_tests` enforces. The guard admits one import
+//! outside them: `use unicode_ident::{is_xid_continue, is_xid_start};` in
+//! `guard_tests.rs`.
 
 mod action;
 mod attempt;
@@ -49,6 +51,7 @@ mod corrupted_tests;
 mod custody_tests;
 mod delivery_tests;
 mod domain_tests;
+mod drop_tests;
 mod enumeration_tests;
 mod golden;
 pub(crate) mod guard_tests;
@@ -75,10 +78,10 @@ pub(crate) use self::golden::BOUNDARY as QUALIFIED_BOUNDARY;
 pub(crate) use self::history::History;
 pub(crate) use self::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, Ordinal, Owner,
-    ResourceKind, Tenure, WideOp,
+    ResourceKind, SessionId, Tenure, WideOp,
 };
 pub(crate) use self::obligation::{EvidenceLabel, OBLIGATIONS, Obligation};
-pub(crate) use self::outcome::{Failure, NoInformation, Outcome, VisibilityCause};
+pub(crate) use self::outcome::{Failure, LoadCause, NoInformation, Outcome, VisibilityCause};
 pub(crate) use self::preservation::{NEVER_SERVED, Preserved, preserved};
 pub(crate) use self::recorder::Recorder;
 pub(crate) use self::row::{ReportKind, ReportState, Row};

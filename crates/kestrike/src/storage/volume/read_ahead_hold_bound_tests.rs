@@ -130,7 +130,7 @@ fn run(read_ahead: u8) -> Run {
             grant,
             pending: volume.table_report().pending,
             outstanding: control.outstanding(),
-            share_held: volume.read_held,
+            share_held: volume.read_commands - volume.read_free,
             ahead: ahead_of(&volume, op),
             accepted: control.accepted(Operation::Read) - base,
             kept: kept(&volume, op),

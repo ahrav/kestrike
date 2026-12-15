@@ -1,9 +1,12 @@
 //! [`Plane`], the seam of the cases: one clock and one part per effect, each part in a file of its
 //! own with its own scripted answers, so the answers of one effect never wait on the order of
-//! another's. The calls are [`Calls`] and the case starts [`Starts`]; an effect a later phase adds is
-//! a part of its own, one field here and one method of the seam's impl.
+//! another's. The calls are [`Calls`] and the case starts [`Starts`], which also holds the close of
+//! a launch's log with its scripted result and its count, since a launch makes that close for the
+//! log it lent its start; an effect a later phase adds is a part of its own, one field here and
+//! one method of the seam's impl.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::time::Duration;
 
@@ -63,6 +66,11 @@ impl Seam for Plane {
         let case = self.starts.start(launch)?;
         self.clock.advance(self.starts.takes);
         Ok(case)
+    }
+
+    /// The close of [`Starts::close`], which takes no time on the clock.
+    fn close_log(&mut self, log: File) -> io::Result<()> {
+        self.starts.close(log)
     }
 
     fn judge(

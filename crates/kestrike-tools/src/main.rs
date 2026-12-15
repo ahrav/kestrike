@@ -8,6 +8,17 @@ use std::process::ExitCode;
 
 use kestrike_tools::tools;
 
+// `process::spawned` reads the library's `crt-static` flag, so the Linux executable must match that flag.
+#[cfg(target_os = "linux")]
+const _: () = assert!(kestrike_tools::process::CRT_STATIC == cfg!(target_feature = "crt-static"));
+
+/// The binary allocates from the system allocator through `Refusing`, which passes each call on
+/// and, once a tool has armed it, ends the process with that tool's line where the system
+/// allocator returns null.
+#[global_allocator]
+static HEAP: tools::chaos_validate_contract::Refusing<std::alloc::System> =
+    tools::chaos_validate_contract::Refusing(std::alloc::System);
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let [top, tool, rest @ ..] = args.as_slice() else {

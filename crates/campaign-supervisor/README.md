@@ -18,6 +18,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
+- **`/proc`.** Mounted, and numbering processes in the supervisor's own PID
+  namespace. A launch owns its gate's process descriptor only once `/proc`
+  shows it as the gate's; under another `/proc` every launch fails before
+  it records its intent or creates its cgroup, with an error whose text
+  holds ``check `/proc`:``.
 - **State, archive and `sim` artifact directories.** Directories owned by
   you, mode 0700, on a read-write xfs mount or a journaled ext4 mount
   (`data=ordered` or `data=journal`, barriers on). Every ancestor must be a
@@ -91,7 +96,7 @@ A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
 ```sh
-cargo build --release -p campaign-supervisor
+cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
 ARCHIVE=/data/dst/archive-1 # must not exist yet
@@ -372,6 +377,7 @@ gives it more batches.
 | `failing` | also `failing-hit`, `failing-exposed` |
 | `uncertain` | also `uncertain-published` |
 | `contended` | `contended-acked` |
+| `fleet-standby-across-flip` | `fleet-standby-across-flip-advanced` |
 
 `corrupted` and each `-corrupted` control run their profile's scenario
 over a resident record whose payload byte changed before the run, which
@@ -581,6 +587,24 @@ command: the `sweep` process's variables except every `LD_*` variable and
 `GLIBC_TUNABLES`, with the archive's library directory as the whole
 `LD_LIBRARY_PATH`. `sweep` adds three glibc allocator settings,
 `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and `MALLOC_TOP_PAD_`.
+
+`sweep`, `fuzz` and the `sim` commands start the worker through the
+descriptor the archive's verification read the executable's digest through.
+The process such a command starts, directly or behind its gate, is the file
+that verification read, even when another file has taken the worker's name
+since. A worker's command line therefore begins with `/proc/self/fd/<n>` and
+`ps` shows `<n>` as its process name. The worker inherits that descriptor,
+read-only, and so do the processes it starts. `/proc/<pid>/exe` opens the
+running file, and its text names the archive's `worker` while that file
+stands at its name.
+
+Three starts go by path. The kernel maps the program interpreter from the
+path the worker requests, the interpreter maps each library by name from the
+archive's library directory, and a process the worker starts of itself, a
+fuzz merge's inner process and a fresh replay among them, starts at the path
+the worker reads as its own. A file that takes one of those names during a
+use can run in its place. The check after the use refuses such a file while
+it stands, and one put back whose identity differs.
 
 ### Histories in a sweep
 
@@ -813,10 +837,12 @@ its reason names the workload step, the fault or the setting the counter
 requires, which the profile's shape turns off. A required counter becomes
 excused only with the repository owner's approval; the table's unit test
 pins the excused pairs, so such a change also changes that test. The
-chaos reach judges hold Python copies of the table's rows and excused pairs
-and of the coverage counters in `chaos/judges/reach/shared.py`, and
-`chaos/tests/test_reach.py` compares them with this table and with
-`src/protocol/summary.rs`; run it after a change to either file.
+chaos reach judges hold copies of the table's rows and excused pairs and of
+the coverage counters in
+`crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
+compare them with this table and with `src/protocol/summary.rs`; run
+`cargo test -p kestrike-tools --lib -- chaos_judges::` after a change to
+either file.
 The gate also applies with count overrides; the measurement describes the
 default counts. A pass with `coverage: unavailable` increments `covered`
 and leaves the event counters unchanged. If `covered` is positive and the entire
@@ -1009,12 +1035,15 @@ check can fail requires a caught control.
 | `boundary` | the stopped-boundary and teardown observer | every single-owner and cluster run |
 | `world` | the single-owner world's own checks: the bytes of each GET it collects, a publication it collects, a held update's heal | every single-owner run, for the GETs and the upload the world's own actions collect; a scripted history judges an outcome its own step collects |
 | `cluster` | the cluster checker | every cluster run |
+| `fleet` | a fleet profile's judgment of the fleet world's report | every run of a fleet profile, which the other four checks do not judge: its bundle holds no stopped boundary and no recorded row |
 | `history` | a scripted history's own checks | that history's runs only |
 | `oracle` | the oracle over recorded rows | the `recovery-` profiles, a few scripted histories and the tests that record rows; a sweep's other runs record no rows |
 
 The `uncaught` lists matter for the checks each run reaches: `boundary`,
-`world` and `cluster` for live profiles, and `history` and sometimes
-`oracle` for scripted histories. Catalog order assigns a shared text to
+`world` and `cluster` for live profiles, `fleet` alone for a fleet profile,
+and `history` and sometimes `oracle` for scripted histories. A sweep whose
+`--profiles` names no fleet profile runs no fleet control, so it lists the
+`fleet` texts as uncaught. Catalog order assigns a shared text to
 its first scope. A catch of a world/oracle text counts under `world`;
 a catch of a history/oracle text counts under `history`. A text listed
 under `cluster` and `history` counts under `history` for a scripted
@@ -1194,6 +1223,10 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
+ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/, a
+                      start's removals until they settle, or a start
+                      that ended with exit 4 behind its reads: the
+                      inodes of the directories they act on or keep
 ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
@@ -1206,8 +1239,181 @@ A run goes through these steps:
 1. It claims the root and the cgroup root, verifies the archive and
    probes the archived worker with `-merge=1` and `-help=1`: a worker that
    refuses a merge exits 2, and a probe that cannot run or passes 60
-   seconds exits 4. It restores the corpus when a kill cut a merge's
-   swap, and makes `findings.jsonl` and the key counts agree with the
+   seconds exits 4. It restores the corpus when a kill or a failed
+   rename cut a merge's swap. `corpus.swap` names by inode the
+   directories the swap or an earlier start acted on, and the start reads
+   it and the directories at `corpus`, `corpus.old` and `corpus.new`
+   first. A record names each directory by its inode number within the
+   root's file system alone, a limit: a directory made behind the
+   removal of a recorded one can get its number, and the record then
+   names the new directory. Under a record of the merged directory and the corpus it
+   replaced: the merged directory at `corpus/` is kept and the replaced
+   corpus at `corpus.old/` removed; the merged or the replaced directory
+   alone at `corpus/` is kept; with no `corpus/`, the replaced corpus at
+   `corpus.old/` comes back by rename. Under that record, a root whose
+   `corpus.new/` gives the replaced corpus, at that name alone, ends
+   the run with exit 4 with nothing written or removed: no step of a
+   swap leaves the replaced corpus there, so the merged directory at
+   `corpus/` does not show that the swap installed it. Under a record of the merged
+   directory alone, which a swap writes where it finds no `corpus/` or
+   an entry there that is no directory, or reads the merged directory
+   itself at `corpus/`,
+   that directory alone at `corpus/` is kept, and a directory at
+   `corpus.new/` beside it ends the run with exit 4 with nothing written
+   or removed: a swap writes that record with the merged directory at
+   `corpus.new/` only where `corpus/` is vacant or holds an entry that
+   is no directory, so a directory at
+   `corpus.new/` beside the merged directory at `corpus/` is one that
+   another party put there. Under a record of one
+   corpus alone, `original <inode>`, which a restore, a start that ends
+   with exit 4 or a swap that keeps the corpus it meant to replace
+   writes, the recorded directory alone at `corpus/` is kept, and alone
+   at `corpus.old/` it comes back by rename. Under a record of a start's
+   or a swap's removals, the recorded directory at `corpus/` is kept
+   and the recorded backup at `corpus.old/` removed. That record holds
+   `kept <inode>` and, for the backup, `backup <inode>` until the
+   backup is emptied and `emptied <inode>` from then on, ahead of the
+   backup's `rmdir`, until the record is removed or written again:
+   under an `emptied` line a start removes the directory of that inode
+   at `corpus.old/` only where it holds no entry and ends the run with
+   exit 4 where it holds one, so a directory that gets the removed
+   backup's inode number keeps its entries. A record of an earlier
+   build names the merged directory and leaves the replaced corpus
+   unrecorded: that directory at `corpus/` is kept, and a directory
+   beside it at `corpus.old/` is removed though the record does not
+   name it; `corpus.old/` alone, or another directory alone at
+   `corpus/`, ends the run with exit 4, and so does a directory at
+   `corpus.new/` beside the merged directory, with nothing written or
+   removed, as under a record of the merged directory alone. Every other root under a record,
+   such as another directory at either name or a root with neither, ends
+   the run with exit 4 and every corpus directory and the record as they
+   stand, and so does a record that does not parse, a record of the
+   merged directory and the corpus it replaced that names one directory
+   as both included. With no record:
+   `corpus/` is kept and a directory at `corpus.old/` removed; with no
+   `corpus/`, the start writes a record of `corpus.old/` and renames it
+   back; a root with neither gets an empty `corpus/`, unless a directory
+   stands at `corpus.new/`: the start then writes a record of that
+   directory, `original <inode>`, and ends the run with exit 4. Before
+   it removes a directory at `corpus.old/` or `corpus.new/`, the start
+   writes a record of the corpus it keeps, and it removes the record
+   only behind those removals, where `corpus/` is still that corpus and
+   `corpus.old/` is gone; a removal that finds another directory at the
+   name ends the run with exit 4 and keeps the record. An entry at
+   `corpus`, `corpus.old` or `corpus.new` that is no directory, a mount
+   point at one of those names, one directory at two of them, a name
+   that changes between two of the start's reads, or a kept corpus
+   directory that does not open for reading ends the run with exit 4.
+   Where no record stands, or the record names the merged directory and
+   the corpus it replaced and admits the directories the start read, a
+   start writes a record of the one directory it keeps ahead of an exit
+   4 behind its reads of the three names, and ahead of a restore. Under
+   the record of both directories, the exit on the replaced corpus at
+   `corpus.new/` alone, stated above, comes ahead of the open of the
+   corpus and writes nothing. Where
+   it read a directory at `corpus/`, it writes `kept <inode>` of that
+   directory, with a `backup` line for another directory at
+   `corpus.old/`, once it reads one directory at two of the three names
+   or cannot open the corpus. Where it read no directory at `corpus/`,
+   it writes `original <inode>` of its backup once it reads the backup
+   at `corpus.old/` and at `corpus.new/` or cannot open it. On a root
+   with `corpus/` alone and no record, it writes `original <inode>`
+   where its read of `corpus/` ahead of going on fails or gives another
+   entry. A later start goes on only where the recorded directory stands
+   where its record admits it: under `kept`, at `corpus/` beside a
+   vacant `corpus.old/` or the recorded backup, and it then removes a
+   directory at `corpus.new/`. Every other root ends with exit 4 until
+   it is released. A start whose first lookup of one of the three names
+   fails writes no record and leaves a standing record as it is. A swap
+   writes the record of its removals once it has read the merged
+   directory at `corpus/` behind its second rename, ahead of its further
+   reads, and reads `corpus/` last ahead of emptying the backup. A swap
+   that puts the corpus it replaced back writes `original <inode>`
+   behind its own rename of that corpus, ahead of its read of
+   `corpus/`. A swap that ends on a failed rename or on a read of
+   `corpus/` that gives another directory than the merged one writes
+   `original <inode>` once it reads that corpus at `corpus/`. A swap
+   that cancels ahead of its first rename has moved no corpus
+   directory: where its second read of `corpus.new/`, behind its record
+   of both directories, fails, finds the name vacant or gives another
+   directory than the merged one, it writes `original <inode>` of the
+   corpus it has read at `corpus/` since that record. Where that read
+   did not fail and the write succeeded, it then syncs the root, reads
+   `corpus.old/` and then `corpus/`, removes the record where
+   `corpus.old/` is vacant and `corpus/` still gives that corpus, and
+   syncs the root again; where the read or the write failed,
+   it removes no record. A swap renames nothing and has written no
+   record at three exits: where its first read of `corpus.new/` gives
+   another directory than the merged one or none, finds an entry that
+   is no directory, or fails; and, where that read gives the merged
+   directory, where its read of `corpus/` behind it gives the merged
+   directory itself or an entry that is no directory, a file or a
+   symlink, whose error reads `corpus is no directory` and names a
+   failed read or write of `corpus.swap` behind those words, or finds no
+   entry there. A read of `corpus/` there that fails, or whose status
+   holds no file type, ends the swap with that read's error and writes
+   no record; a record that stands stays as it is. The first exit's
+   error is the refusal of `corpus.new/` where its read gave a
+   directory or none, and that read's own error otherwise. At
+   the first exit it reads `corpus/`: where
+   that read gives another directory or none, it ends with no record
+   written; where the read fails, it ends with that read's error named
+   beside its own and no record written; where the read gives the
+   merged directory, it goes on as the other two exits do. Those exits
+   read `corpus.swap`: where no record stands they write `merged <inode>`
+   of the merged directory, and a record that stands, one that does not
+   parse or whose read fails included, stays as it is; then the swap
+   ends. So another party's exchange of `corpus/` and `corpus.new/` at
+   the swap's first read, or its move of `corpus/` to `corpus.old/` and
+   of `corpus.new/` to `corpus/`, leaves a record behind the swap, also
+   where that party puts a file at `corpus.new/`. Where
+   its record is published, the next start ends with exit 4 where a
+   directory stands at `corpus.old/` or at `corpus.new/`, or where
+   `corpus/` gives another directory or none. A kill behind the
+   rename leaves the entry the rename put at `corpus.swap`: the record,
+   unless another file took the staged name. A write that fails at the
+   root's sync behind a check of the published name that passed leaves
+   the record standing while `corpus.swap` still names it. Where the
+   kill came ahead of the root's sync, and where that sync failed, no
+   root sync made the rename durable, and a power loss can take it
+   back. A write
+   whose check of the published name fails leaves what stands at
+   `corpus.swap` then: the record where the check's read alone failed,
+   another file where one took the staged or the published name, and
+   none where the name is vacant; no root sync follows, so a power loss
+   can take that rename back too, and the next start reads that entry as
+   it reads any record. One that fails ahead
+   of its publication, at the removal of a staged file a cut left, at the staged
+   file's create, write or sync or at its rename, leaves no record at
+   each of the three exits, and so does a kill ahead of that rename.
+   The swap writes none either where a step ahead of its record of both
+   directories fails: its sync of the merged directory's file system,
+   its open of the root, its read of `corpus/`, or an exit's read of
+   `corpus.swap`. Where no record stood, the next start is then one
+   with no record: a limit, since that start keeps the directory at
+   `corpus/`, or restores the one at `corpus.old/` where `corpus/` is
+   vacant, and removes a directory beside it at `corpus.old/` or
+   `corpus.new/`, an original that another party's renames left there
+   included. Behind that party's move of `corpus.new/` to `corpus.old/`
+   and of `corpus/` to `corpus.new/` at the swap's first read, the
+   first exit reads a vacant `corpus/` and writes no record, and the
+   next start restores the merged directory and removes the original. A
+   symlink in the
+   root's path that admission did not refuse with exit 2, because it
+   took a component's place behind the claim, ends the run with exit 4
+   at the start's open of the root. To release a root held on its
+   record, first move every entry at `corpus/` other than the directory
+   to keep, a directory included, out of the root; then, where the
+   directory to keep stands at another name, rename it to the vacant
+   name `corpus/` with `mv -T`, which refuses a file, a symlink or a
+   filled directory at that name and replaces an empty one; then move
+   every other
+   entry at a corpus name, files and symlinks included, and a directory
+   at `.corpus.swap.tmp`, out of the
+   root; then remove `corpus.swap`: a start
+   with no record removes a directory at `corpus.old/` beside
+   `corpus/`. It makes `findings.jsonl`
+   and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.
 2. It files the failure files that the last run started left, as a run
@@ -1296,14 +1502,14 @@ it holds every finding and the missed control's `control/`.
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 
 ## Run a supervised campaign
 
 Set up the paths once:
 
 ```sh
-cargo build --release -p campaign-supervisor -p campaign-monitor
+cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
 ARCHIVE=/data/dst/archive-1 # must not exist yet
@@ -1311,7 +1517,13 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 ```
 
 1. **Build the worker archive** from the current checkout. The archive pins
-   the worker binary, toolchain, lockfile and revision.
+   the worker binary, toolchain, lockfile and revision. The build pins the
+   `Cargo.lock` that stands at the workspace root and resolves none of its
+   own: where that path holds no file, or a link whose target is absent, it
+   names the path and exits 3, and the remedy is to restore the tracked
+   `Cargo.lock` where the tree's commit tracks it, as commits from
+   `c60699f84` on do, or otherwise to put in place the lockfile of the build
+   this archive is compared with.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"
@@ -1932,7 +2144,7 @@ records and probes subtract from both, as step 3 states.
 | 0 | the result counts; for `sim archive`, the archive is published and verified |
 | 1 | the run completed with a result that earns no credit |
 | 2 | refused arguments or inputs |
-| 3 | the archive build failed |
+| 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

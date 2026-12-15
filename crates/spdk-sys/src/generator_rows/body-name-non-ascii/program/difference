@@ -1,0 +1,1 @@
+5: the program refuses a name or a number that continues outside ASCII, where the script takes word characters and digits outside ASCII.

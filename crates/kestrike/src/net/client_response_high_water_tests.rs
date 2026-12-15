@@ -1,6 +1,7 @@
 //! The shard route enforces a client's high-water on each response frame. A client offers every frame of a
-//! response to its shard route before its fetch core reads the frame (`Client::routed`, through
-//! `ShardRoutes::admit`), and the route admits a frame only while it is Bound to exactly the session's tenure.
+//! response to its shard route before its fetch core reads the frame (`Inbox::routed` in `net/client.rs`, which
+//! `Client::poll` runs for each response frame its session table admits, through `ShardRoutes::admit`), and the
+//! route admits a frame only while it is Bound to exactly the session's tenure.
 //! These tests call the route table as a client does: `ShardRoutes::ready` for a READY, `ShardRoutes::reply`
 //! for an ownership frame and `ShardRoutes::admit` for a response frame.
 //! `routes_refuse_response_frames_and_ready_below_the_high_water` in `net/owner_tenure_tests.rs` checks that

@@ -462,9 +462,10 @@ pub(super) fn execute(
         }
     })?;
     custody.check_release()?;
+    let proc = custody.check_proc()?;
     execution::capacity(store, custody, &plan.config)?;
     crate::custody::charge(store, &replay.directory, &record.attempt.attempt)?;
-    let running = custody.launch(store, &replay.directory, launch)?;
+    let running = custody.launch_checked(&proc, store, &replay.directory, launch)?;
     let (stopped, wait_error) = execution::wait(custody, running)?;
     let elapsed = stopped
         .elapsed_ms()

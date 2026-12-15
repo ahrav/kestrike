@@ -5,10 +5,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
-use super::{
-    Clock, FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Monotonic, Unheld, attempt, exposed, open,
-    waited,
-};
+use super::super::clock::{Clock, Monotonic};
+use super::{FIRST_PAUSE, Held, LIMIT, LONGEST_PAUSE, Unheld, attempt, exposed, open, waited};
 use crate::paths::tests::Scratch;
 
 struct Stepped<'a> {
@@ -463,7 +461,7 @@ fn a_child_started_through_the_lock_holds_it_beside_the_tool_and_any_other_child
     let held = Held {
         file: holder(&path),
     };
-    let mut child = held.spawn(sleeper()).expect("the child starts");
+    let mut child = held.spawn(sleeper(), false).expect("the child starts");
     drop(held);
     let taken = attempt(&probe).ok();
     child.kill().expect("the child is killed");
@@ -481,7 +479,7 @@ fn a_child_that_has_ended_and_waits_for_its_reap_holds_the_lock_no_longer() {
     let held = Held {
         file: holder(&path),
     };
-    let mut child = held.spawn(sleeper()).expect("the child starts");
+    let mut child = held.spawn(sleeper(), false).expect("the child starts");
     drop(held);
     let taken = attempt(&probe).ok();
     child.kill().expect("the child is killed");
@@ -503,7 +501,7 @@ fn a_release_frees_the_lock_that_a_running_child_still_holds() {
     let held = Held {
         file: holder(&path),
     };
-    let mut child = held.spawn(sleeper()).expect("the child starts");
+    let mut child = held.spawn(sleeper(), false).expect("the child starts");
     let released = held.release();
     let free = freed(&probe);
     child.kill().expect("the child is killed");

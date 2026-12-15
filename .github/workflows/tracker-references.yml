@@ -1,0 +1,38 @@
+name: tracker-references
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+    github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The stable toolchain that agent-checks.yml pins. The launcher builds the
+# tool with it.
+env:
+  STABLE: "1.99.0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tracker-references:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
+      - name: Tracker references
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
+        run: bash scripts/tool.sh tracker-references --commit HEAD

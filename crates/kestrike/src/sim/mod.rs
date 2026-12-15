@@ -36,7 +36,7 @@ mod coverage_tests;
 pub(crate) mod chaos;
 
 #[cfg(test)]
-mod chaos_guard_tests;
+pub(crate) mod chaos_guard_tests;
 
 #[cfg(test)]
 pub(crate) mod choice_tests;

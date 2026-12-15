@@ -88,3 +88,18 @@ fn a_host_event_waits_for_a_second_past_the_last_one_stored() {
         );
     }
 }
+
+#[test]
+fn an_entry_is_admitted_beside_twice_the_cache_reserve() {
+    assert_eq!(
+        entry_reserve(crate::cli::DEFAULT_CACHE_RESERVE),
+        4_294_967_300,
+        "4 GiB and 4 bytes under the default reserve"
+    );
+    assert_eq!(entry_reserve(0), 0, "no reserve asks for the entry's bytes");
+    assert_eq!(
+        entry_reserve(u64::MAX / 2 + 1),
+        u64::MAX,
+        "twice a reserve past half the range stays at its end"
+    );
+}

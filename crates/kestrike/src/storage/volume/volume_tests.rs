@@ -1,6 +1,6 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
 use super::super::device::{
     BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
@@ -24,8 +24,9 @@ use super::super::record::{
 };
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
+use super::super::volume_fixture::{attached, bootstrap, drive, drive_from, nothing_follows};
 use super::ready::{SlotSet, WaitingSet};
+use super::write_guard::{self, Guarded};
 use super::{
     AttachError, ControlRefusal, MAX_READ_AHEAD, RawRead, ReadEvent, ReadOp, ReadRefusal,
     ReadStatus, TickConfig, TickReport, Volume, VolumeConfig, WriteSet,
@@ -147,6 +148,16 @@ fn storage_on(
     body_cap: usize,
 ) -> Result<Storage<TestPlatform>, ConfigError> {
     storage_edited(payload_bytes, shares, record, body_cap, |_| {})
+}
+
+pub(super) fn storage_of(payload_units: usize) -> Storage<TestPlatform> {
+    storage_on(
+        payload_units * IO_UNIT,
+        (2, 2, 0),
+        RecordConfig { chunk_len: CHUNK },
+        BODY_CAP,
+    )
+    .expect("valid")
 }
 
 /// The default storage of `read_ops` read records whose volume configuration `edit` changes before validation.
@@ -490,6 +501,23 @@ pub(super) fn submits(control: &SimControl) -> usize {
     control.accepted(Operation::Read) + control.accepted(Operation::Write)
 }
 
+/// The submits the device refused so far, by its model or by a scripted refusal; a test takes the difference around a call.
+pub(super) fn refused(control: &SimControl) -> usize {
+    control.refused(Origin::Model) + control.refused(Origin::Script)
+}
+
+/// The bytes of every command the device executed so far; a test takes the difference around a read.
+pub(super) fn moved(control: &SimControl) -> u64 {
+    control
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Executed { len, .. } => Some(*len as u64),
+            _ => None,
+        })
+        .sum()
+}
+
 pub(super) fn queue_full() -> SubmitRefusal {
     SubmitRefusal {
         reason: RefusalReason::QueueFull,
@@ -583,16 +611,6 @@ fn a_read_ends_at_its_record_s_last_sector_and_a_short_tail_mismatches_its_lengt
     let storage = storage(2);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let moved = |control: &SimControl| -> u64 {
-        control
-            .events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Executed { len, .. } => Some(*len as u64),
-                _ => None,
-            })
-            .sum()
-    };
     let whole = record(3, 100, 2 * CHUNK + 2_000, SESSION, 1);
     let record_len = whole.layout.record_len();
     let last_unit = (whole.layout.record_units() - 1) * IO_UNIT as u64;
@@ -999,7 +1017,9 @@ fn failed_and_short_reads_expose_nothing() {
         control.fault(last_submitted(&control), fault);
         let delivered = drive(&mut volume, &control, op);
         assert_eq!(delivered.status, expected, "{fault:?}");
+        assert_eq!(delivered.info, None, "{fault:?}: no header verified");
         assert!(delivered.bytes.is_empty(), "{fault:?}");
+        nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
@@ -1119,8 +1139,10 @@ struct BudgetedTicks {
 ///
 /// Every tick allocates nothing, applies at most three terminals, submits at most two commands, which the device
 /// counts too, and folds at most `validate_bytes` bytes. The volume's folded total is the running sum of the
-/// ticks' reports, and the payload bytes handed off through a tick never exceed the bytes folded through it. At
-/// the end every payload byte was handed off once and every header and payload byte was folded once.
+/// ticks' reports. Each read hands off its payload in order from offset zero, every chunk carrying its record's
+/// bytes at the chunk's range, and ends once, after its last payload byte. The payload bytes handed off through a
+/// tick, with the header bytes of the reads that handed any off, never exceed the bytes folded through it. At the
+/// end every payload byte was handed off once and every header and payload byte was folded once.
 fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
     let storage = storage(6);
     let arena = arena_with(8, 4);
@@ -1138,8 +1160,15 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
         place(&storage, &control, record);
         ops.push(volume.read_raw(&record.read, u64::MAX).expect("admitted"));
     }
+    let read_of = |op: ReadOp| {
+        ops.iter()
+            .position(|&admitted| admitted == op)
+            .expect("the event names one of the six reads")
+    };
     let mut out = Vec::with_capacity(32);
     let (mut done, mut validated, mut handed_off) = (0, 0, 0);
+    // Each read's next payload offset and whether it ended, and the header bytes of the reads that handed off a chunk.
+    let (mut next, mut ended, mut headers) = ([0u64; 6], [false; 6], 0u64);
     let (mut calls, mut spent) = (0, 0);
     for _ in 0..200 {
         let mut tick = || control.tick(8);
@@ -1173,19 +1202,45 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
         for event in out.drain(..) {
             match event {
                 // The last chunk's `Done` follows it in this output, which makes that grant stale.
-                ReadEvent::Chunk { op, range, .. } => {
+                ReadEvent::Chunk {
+                    op, range, chunk, ..
+                } => {
+                    let at = read_of(op);
+                    assert!(!ended[at], "read {at} handed off {range:?} after its Done");
+                    assert_eq!(
+                        range.start, next[at],
+                        "read {at}'s chunk starts where its payload handed off so far ends"
+                    );
+                    let payload = &records[at].payload;
+                    assert!(
+                        payload.get(range.start as usize..range.end as usize)
+                            == Some(chunk.bytes()),
+                        "read {at}'s chunk carries other bytes than its record's at {range:?}"
+                    );
+                    if range.start == 0 {
+                        headers += records[at].layout.header_bytes() as u64;
+                    }
+                    next[at] = range.end;
                     handed_off += range.end - range.start;
                     let _ = volume.grant_read(op);
                 }
-                ReadEvent::Done { status, .. } => {
+                ReadEvent::Done { op, status, .. } => {
                     assert_eq!(status, ReadStatus::Complete);
+                    let at = read_of(op);
+                    assert!(!ended[at], "read {at} ended twice");
+                    ended[at] = true;
+                    assert_eq!(
+                        next[at],
+                        records[at].payload.len() as u64,
+                        "read {at} ended before its last payload byte was handed off"
+                    );
                     done += 1;
                 }
             }
         }
         assert!(
-            handed_off <= validated,
-            "after {calls} calls: {handed_off} payload bytes handed off with only {validated} folded"
+            handed_off + headers <= validated,
+            "after {calls} calls: {handed_off} payload bytes handed off under {headers} header bytes with only {validated} folded"
         );
         if done == ops.len() {
             let payload_bytes: u64 = records
@@ -1290,6 +1345,340 @@ fn an_output_with_fewer_than_two_spare_slots_takes_no_terminal() {
     );
     let delivered = drive(&mut volume, &control, op);
     assert_eq!(delivered.status, ReadStatus::Complete);
+}
+
+/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts; a call whose output leaves no room for a poll asks the driver once itself, and a read's admission asks once.
+/// Every other loss check of the turn reads the table's record.
+#[test]
+fn a_read_s_and_a_write_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_submit_and_a_lost_volume_s_turns_never()
+ {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let record = record(3, 100, CHUNK, SESSION, 1);
+    place(&storage, &control, &record);
+    let mut out = Vec::with_capacity(8);
+    let (queries, sent) = (control.loss_queries(), submits(&control));
+    let since = |control: &SimControl| (control.loss_queries() - queries, submits(control) - sent);
+    volume.poll_terminals(0, &out);
+    let _ = volume.poll_storage_prepared(0, &mut out);
+    assert_eq!(
+        since(&control),
+        (2, 0),
+        "an idle turn queries once for each of its two polls"
+    );
+    let narrow = Vec::with_capacity(1);
+    volume.poll_terminals(0, &narrow);
+    assert_eq!(
+        since(&control),
+        (3, 0),
+        "a call with no room for a poll asks the driver once"
+    );
+    let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+    let (asked, accepted) = since(&control);
+    assert_eq!(
+        asked,
+        4 + accepted,
+        "the admission asks once, and the first submit once where the driver accepted it"
+    );
+    let (mut turns, mut status) = (0, None);
+    while status.is_none() && turns < 16 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        turns += 1;
+        let (asked, accepted) = since(&control);
+        assert_eq!(
+            asked,
+            4 + 2 * turns + accepted,
+            "turn {turns}: one query for each of its two polls and one for each accepted submit"
+        );
+        for event in out.drain(..) {
+            if let ReadEvent::Done {
+                op: of,
+                status: ended,
+                ..
+            } = event
+            {
+                assert_eq!(of, op);
+                status = Some(ended);
+            }
+        }
+    }
+    assert_eq!(status, Some(ReadStatus::Complete));
+    assert!(
+        since(&control).1 > 0,
+        "premise: the driver accepted the read's command"
+    );
+
+    let (_reservation, set) = write_set(&storage, &mut volume, 1);
+    let (asked, accepted) = since(&control);
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    buffer.bytes_mut().fill(0x5a);
+    assert!(
+        write(&mut volume, set, buffer, 0).is_ok(),
+        "the driver accepts the write"
+    );
+    assert_eq!(
+        since(&control),
+        (asked + 1, accepted + 1),
+        "a write's admission asks nothing, and its accepted submit asks once"
+    );
+    let mut turns = 0;
+    while !volume.write_progress(set).expect("live").is_ready() && turns < 16 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        turns += 1;
+        assert_eq!(
+            since(&control),
+            (asked + 1 + 2 * turns, accepted + 1),
+            "write turn {turns}: one query for each of its two polls"
+        );
+    }
+    assert!(
+        volume.write_progress(set).expect("live").is_ready() && out.is_empty(),
+        "premise: the write completed within its turns"
+    );
+    volume.end_fill(set);
+
+    control.set_gone();
+    let asked = control.loss_queries();
+    for turn in 1..=3 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        assert_eq!(
+            control.loss_queries() - asked,
+            1,
+            "lost turn {turn}: the first poll behind the loss asks once and records it, and every later poll and check reads the record"
+        );
+        assert!(volume.is_lost(), "lost turn {turn}");
+    }
+    assert_eq!(
+        control.loss_queries() - asked,
+        1,
+        "the shared query of a lost volume asks the driver nothing"
+    );
+}
+
+#[test]
+fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_volume_lost() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        Terminals,
+        Storage,
+    }
+    for entry in [Entry::Terminals, Entry::Storage] {
+        for unwinds in [true, false] {
+            let row = format!("{entry:?}, unwinds {unwinds}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let record = record(3, 100, CHUNK, SESSION, 1);
+            place(&storage, &control, &record);
+            let ready = volume.readiness();
+            let mut narrow = Vec::with_capacity(1);
+            if unwinds {
+                control.unwind_next(Some(Unwind::LossQuery));
+            }
+            let queries = control.loss_queries();
+            let call = std::panic::AssertUnwindSafe(|| match entry {
+                Entry::Terminals => volume.poll_terminals(0, &narrow),
+                Entry::Storage => _ = volume.poll_storage(0, &mut narrow),
+            });
+            let unwound = std::panic::catch_unwind(call).is_err();
+            assert_eq!(
+                (unwound, control.loss_queries() - queries, control.gone()),
+                (unwinds, 1, false),
+                "premise: {row}: the call's one loss query unwound where scripted, on a live device"
+            );
+            assert_eq!(
+                volume.readiness() == ready,
+                !unwinds,
+                "{row}: the unwound call withdraws readiness ahead of any later query"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the call that unwound in its loss query leaves the volume lost"
+            );
+            let read = volume.read_raw(&record.read, u64::MAX);
+            assert_eq!(
+                read.err(),
+                unwinds.then_some(ReadRefusal::Lost),
+                "{row}: a read's admission"
+            );
+        }
+    }
+}
+
+/// `UnwindingClock` unwinds on the next reading after its flag is set and returns zero otherwise.
+struct UnwindingClock(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl crate::storage::ServingClock for UnwindingClock {
+    fn now_us(&self) -> Option<u64> {
+        if self.0.take() {
+            std::panic::resume_unwind(Box::new("the serving clock unwinds"));
+        }
+        Some(0)
+    }
+}
+
+/// `poll_terminals` and `poll_storage` arm the volume before sampling the deadline, so an unwind during that sample
+/// leaves the volume lost and withdraws its readiness on a live device.
+#[test]
+fn a_deadline_sample_that_unwinds_at_the_start_of_a_tick_leaves_the_volume_lost() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        Terminals,
+        Storage,
+    }
+    for entry in [Entry::Terminals, Entry::Storage] {
+        for unwinds in [true, false] {
+            let row = format!("{entry:?}, unwinds {unwinds}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let scripted = std::rc::Rc::new(std::cell::Cell::new(false));
+            volume.authority.clock = Box::new(UnwindingClock(std::rc::Rc::clone(&scripted)));
+            let ready = volume.readiness();
+            let mut out = Vec::with_capacity(8);
+            scripted.set(unwinds);
+            let call = std::panic::AssertUnwindSafe(|| match entry {
+                Entry::Terminals => volume.poll_terminals(0, &out),
+                Entry::Storage => _ = volume.poll_storage(0, &mut out),
+            });
+            let unwound = std::panic::catch_unwind(call).is_err();
+            assert_eq!(
+                (unwound, scripted.get(), control.gone()),
+                (unwinds, false, false),
+                "premise: {row}: the call's deadline sample unwound where scripted, on a live device"
+            );
+            assert_eq!(
+                volume.readiness() == ready,
+                !unwinds,
+                "{row}: the unwound call withdraws readiness"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the call that unwound in its deadline sample leaves the volume lost"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_close_of_a_lost_volume_asks_the_driver_for_no_loss_ahead_of_its_quiesce() {
+    for lost in [true, false] {
+        let storage = storage(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let scripted = std::rc::Rc::new(std::cell::Cell::new(false));
+        volume.authority.clock = Box::new(UnwindingClock(std::rc::Rc::clone(&scripted)));
+        let mut out = Vec::with_capacity(8);
+        if lost {
+            scripted.set(true);
+            let tick = std::panic::AssertUnwindSafe(|| volume.poll_terminals(0, &out));
+            assert!(
+                std::panic::catch_unwind(tick).is_err(),
+                "premise: the tick unwound at its deadline sample"
+            );
+            let _ = volume.poll_storage(0, &mut out);
+        }
+        assert_eq!(
+            (volume.lost, volume.table_report().admission, control.gone()),
+            (lost, crate::storage::Admission::Open, false),
+            "premise: lost {lost}: a later tick consumed the unwound one as a loss, with the table open and the device live"
+        );
+        let queries = control.loss_queries();
+        let progress = volume.close();
+        assert!(
+            matches!(progress, QuiesceProgress::Quiesced(_)) && volume.is_closed(),
+            "premise: lost {lost}: the close proves its quiesce with nothing outstanding: {progress:?}"
+        );
+        assert_eq!(
+            control.loss_queries() - queries,
+            1 + usize::from(!lost),
+            "lost {lost}: the quiesce's pick asks once, and the close of a live volume once ahead of it"
+        );
+    }
+}
+
+#[test]
+fn a_loss_latched_inside_a_turn_s_pick_ends_the_read_lost_with_no_chunk() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Turn {
+        TwoCalls,
+        OneCall,
+    }
+    for turn in [Turn::TwoCalls, Turn::OneCall] {
+        for latched in [true, false] {
+            let row = format!("{turn:?}, latched {latched}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let record = record(3, 100, CHUNK, SESSION, 1);
+            place(&storage, &control, &record);
+            let mut out = Vec::with_capacity(8);
+            let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+            let delivered = control.delivered(Operation::Read);
+            if latched {
+                control.latch_gone_at_pick();
+            }
+            let (mut turns, mut chunks, mut status) = (0, 0, None);
+            let (mut delivering, mut ending) = (None, None);
+            while status.is_none() && turns < 16 {
+                control.tick(64);
+                match turn {
+                    Turn::TwoCalls => {
+                        volume.poll_terminals(0, &out);
+                        let _ = volume.poll_storage_prepared(0, &mut out);
+                    }
+                    Turn::OneCall => _ = volume.poll_storage(0, &mut out),
+                }
+                turns += 1;
+                if delivering.is_none() && control.delivered(Operation::Read) > delivered {
+                    delivering = Some(turns);
+                }
+                for event in out.drain(..) {
+                    match event {
+                        ReadEvent::Done {
+                            op: of,
+                            status: ended,
+                            ..
+                        } => {
+                            assert_eq!(of, op);
+                            status = Some(ended);
+                            ending = Some(turns);
+                        }
+                        ReadEvent::Chunk { .. } => chunks += 1,
+                    }
+                }
+            }
+            let read = control.delivered(Operation::Read) - delivered;
+            if latched {
+                assert_eq!(
+                    (status, chunks, read, volume.is_lost()),
+                    (Some(ReadStatus::Lost), 0, 1, true),
+                    "{row}: a loss latched in the pick that delivers the read's command ends the read lost"
+                );
+                assert_eq!(
+                    (delivering, ending),
+                    (Some(1), Some(1)),
+                    "{row}: the turn whose pick delivers the read's command and latches the loss ends the read, with the one poll of a one-call turn as its only loss query"
+                );
+            } else {
+                assert_eq!(
+                    (status, volume.is_lost()),
+                    (Some(ReadStatus::Complete), false),
+                    "control: {row}: with no loss the read completes"
+                );
+                assert!(chunks > 0 && read > 0, "control: {row}: {chunks} chunks");
+            }
+        }
+    }
 }
 
 fn completed(out: &[ReadEvent<'_>]) -> Vec<ReadOp> {
@@ -1473,7 +1862,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             depth: 2
         })
     );
-    let far = storage_reading_ahead_by(2, MAX_READ_AHEAD + 1);
+    let far = storage_changed(2, |volume| volume.read_ahead = MAX_READ_AHEAD + 1).expect("valid");
     assert_eq!(
         refuse(&far, DEPTH, TICK),
         Some(AttachError::ReadAheadOutOfRange {
@@ -2080,7 +2469,10 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
 /// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
 /// requires the refusal to change nothing: `TableFull` with the same buffer and every byte of it back, no
 /// right installed in the slot's word, no command at the device, and the table's free and pending slots,
-/// the token map's entries, the set's progress and the room as they were. Returns the buffer.
+/// the token map's entries, the set's progress, the volume's write charge, its counts of unwound, submitted
+/// and refused writes and the room as they were. The write guard, armed around the call, checked no
+/// write: it checks each write that reaches a device range, ahead of the install, so the refusal
+/// returned before a right could be installed and released. Returns the buffer.
 fn refused_for_room<'a>(
     storage: &Storage<TestPlatform>,
     volume: &mut TestVolume<'_, 'a>,
@@ -2098,9 +2490,21 @@ fn refused_for_room<'a>(
     // Each table slot's token, owner and units, in slot order.
     let mapped = format!("{:?}", volume.tokens);
     let progress = volume.write_progress(set).expect("live");
+    let charges = (volume.write_held, volume.unwound_writes);
+    let report = volume.report();
+    let counted = (report.writes_submitted, report.writes_refused);
     assert_eq!(volume.write_room(), 0, "no write room before the call");
-    let (buffer, refusal) = write(volume, set, buffer, 0).expect_err("no room");
+    assert_eq!(write_guard::take(), Guarded::default());
+    let prior = write_guard::arm(true);
+    let refused = write(volume, set, buffer, 0);
+    write_guard::arm(prior);
+    let guarded = write_guard::take();
+    let (buffer, refusal) = refused.expect_err("no room");
     assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
+    assert_eq!(
+        guarded.checked, 0,
+        "the refusal returned before the write reached a device range"
+    );
     assert!(
         buffer.bytes().as_ptr() == memory && buffer.bytes() == &bytes[..],
         "the same buffer comes back with every byte as it was"
@@ -2123,6 +2527,17 @@ fn refused_for_room<'a>(
         "every token keeps its owner and units"
     );
     assert_eq!(volume.write_progress(set).expect("live"), progress);
+    assert_eq!(
+        (volume.write_held, volume.unwound_writes),
+        charges,
+        "the refused write is charged against no share and counted as no unwound submit"
+    );
+    let report = volume.report();
+    assert_eq!(
+        (report.writes_submitted, report.writes_refused),
+        counted,
+        "neither a submit nor a table refusal was counted"
+    );
     assert_eq!(volume.write_room(), 0, "no write room after the call");
     buffer
 }
@@ -2405,13 +2820,6 @@ fn a_full_device_queue_ends_the_ticks_submit_attempts() {
     for op in &ops {
         volume.grant_read(*op).expect("live");
     }
-    let refused = |control: &SimControl| {
-        control
-            .events()
-            .iter()
-            .filter(|event| matches!(event, Event::Refused { .. }))
-            .count()
-    };
     let mut out = Vec::with_capacity(8);
     let (mut before, mut report, mut armed) = (0, None, false);
     turn_until(|| {

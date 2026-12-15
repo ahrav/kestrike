@@ -1,11 +1,12 @@
 //! [`check_targets`] checks the contract's volumes against the profile and makes at most one
-//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, and a target other than the mapped volume, in that order.
+//! `ec2 describe-volumes` call. Before that call, [`check_targets`] checks for an empty target list, an unreadable mappings file, a mappings record that `mapped_volume` refuses, and a target other than the mapped volume, in that order.
 //! It then checks each described volume in the reply's order.
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 
 use super::aws::words;
+use super::constants::MULTI_ATTACH_ONE;
 use super::deadline::{Deadlines, now};
 use super::failure::Failure;
 use super::mappings::mapped_volume;
@@ -63,9 +64,17 @@ pub fn least_latency(profiles: &Value) -> Result<Value, Failure> {
     Ok(member(minimum, "default", "bounds.latency_min_ms")?.clone())
 }
 
-fn member<'v>(value: &'v Value, key: &str, of: &str) -> Result<&'v Value, Failure> {
-    index(value, &Value::String(Text::from(key)))
-        .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
+/// The member `key` of the object `value`, which a failure's sentence names as `of`.
+///
+/// # Errors
+///
+/// [`Failure::Unreadable`] where `value` is no object or holds no member `key`.
+pub(super) fn member<'v>(value: &'v Value, key: &str, of: &str) -> Result<&'v Value, Failure> {
+    match value {
+        Value::Object(members) => members.get(key),
+        _ => None,
+    }
+    .ok_or_else(|| Failure::Unreadable(text!(of, " holds no ", key)))
 }
 
 fn index<'v>(container: &'v Value, key: &Value) -> Option<&'v Value> {
@@ -113,8 +122,8 @@ fn refused(reason: Text) -> Target {
 /// # Errors
 ///
 /// A clock read can report a system error and a call a signal from the [`Record`].
-/// [`Failure::Refused`] for a call limit that passes the range of the call's timeout once the phase's
-/// and the run's deadlines cut it, with no call made.
+/// [`check_targets`] propagates the errors of [`call`](super::call) for the describe: the failure
+/// of [`Seam::command`] and timeout overflow when `starts` returns `true` and the call limit exceeds 2,147,483,647 ms.
 /// [`Failure::Unreadable`] identifies a failed member lookup: an absent key, a container that is not an object, or an array of eligible types read at a position outside it.
 /// [`Failure::Unreadable`] also reports eligible types that are not iterable and latency bounds that are not two numbers.
 pub fn check_targets(
@@ -342,7 +351,7 @@ impl<'a> Holding<'a> {
                     None
                 }
             }
-            Value::String(mode) if *mode == "multi-attach-one" => {
+            Value::String(mode) if *mode == MULTI_ATTACH_ONE => {
                 if !matches!(multi, Some(Value::Bool(true))) {
                     Some(text!(
                         vid,

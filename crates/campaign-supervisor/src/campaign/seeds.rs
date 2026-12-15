@@ -178,6 +178,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kept_threads::Kept;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -186,6 +187,7 @@ use super::calibration::uncaught;
 use super::freeze::ATTEMPTS;
 use super::known;
 use super::{Error, Request};
+use crate::archive::Program;
 use crate::protocol::{
     COVERAGE, Class, FailureIdentity, Infrastructure, Listing, Outcome, RULE_CATALOG, Rule, Rules,
     Run, Summary, Terminal,
@@ -853,15 +855,41 @@ impl Block {
     }
 }
 
-/// A command for `program` whose environment holds exactly what
-/// `environment` sets, as the archive's approved command's does: that
+/// A command that starts the archived `program` by its descriptor, which
+/// the process the command starts inherits. Its environment holds exactly
+/// what `environment` sets, as the archive's approved command's does: that
 /// command clears its environment before it sets these variables, which
 /// `Command::get_envs` does not report.
 fn archived(
-    program: &std::ffi::OsStr,
+    program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
 ) -> Command {
-    let mut command = Command::new(program);
+    passing(program.path().as_os_str(), program, environment)
+}
+
+/// A command for `gate` that starts the archived `program` once it is
+/// released, `<gate> gate -- <program>`, with the environment of
+/// [`archived`]. The gate inherits the program's descriptor, so its start
+/// of [`Program::path`] runs the file the archive's verification read.
+fn gated(
+    gate: &std::ffi::OsStr,
+    program: &Program,
+    environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
+) -> Command {
+    let mut command = passing(gate, program, environment);
+    command.arg("gate").arg("--").arg(program.path());
+    command
+}
+
+/// A command for `start` that passes `program`'s descriptor to the
+/// process it starts, with the environment of [`archived`].
+fn passing(
+    start: &std::ffi::OsStr,
+    program: &Program,
+    environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
+) -> Command {
+    let mut command = Command::new(start);
+    program.pass(&mut command);
     command.env_clear();
     for (key, value) in environment {
         match value {
@@ -888,6 +916,47 @@ fn first_line(mut errors: impl Read) -> String {
     let _ = std::io::copy(&mut errors, &mut std::io::sink());
     let line = start.split(|byte| *byte == b'\n').next();
     String::from_utf8_lossy(line.unwrap_or_default()).into_owned()
+}
+
+/// How long a replay waits, once its pen is empty, for the thread that
+/// reads its worker's standard error to reach the pipe's end.
+const ERRORS_WAIT: Duration = Duration::from_secs(1);
+
+/// Joins `reader`, the thread that reads a replay's standard error to its
+/// end, and returns the first line it read, or an empty line when the
+/// thread panicked or [`ERRORS_WAIT`] passes first.
+///
+/// The caller's pen holds no process, so every writer the pen held has
+/// closed the pipe and the thread is at its end or about to reach it. A
+/// joined thread has exited before the join returns, so the thread's
+/// handle never detaches it beside its exit. The join starts once the
+/// thread's closure has returned, and so waits only for that exit.
+///
+/// A process that left the pen can hold the pipe open for as long as it
+/// lives. The thread is then still in its read when the wait ends, and its
+/// handle is kept in [`LATE_READERS`]: a dropped handle would detach the
+/// thread, and nothing would order that detach ahead of the thread's end.
+fn error_line(reader: std::thread::JoinHandle<String>) -> String {
+    const POLL: Duration = Duration::from_millis(1);
+    let deadline = Instant::now() + ERRORS_WAIT;
+    while !reader.is_finished() {
+        if Instant::now() >= deadline {
+            keep_late(reader);
+            return String::new();
+        }
+        std::thread::sleep(POLL);
+    }
+    reader.join().unwrap_or_default()
+}
+
+/// The readers of standard error that were still in their read when their
+/// replay stopped waiting for them.
+static LATE_READERS: Kept<String> = Kept::new();
+
+/// Keeps `reader` for a later join and joins the kept readers whose
+/// threads have finished. Such a join waits only for a thread's exit.
+fn keep_late(reader: std::thread::JoinHandle<String>) {
+    LATE_READERS.keep_and_join_finished([reader], drop);
 }
 
 /// The key of the uncredited runs that ended unsuccessful under `rule`.
@@ -1241,8 +1310,8 @@ struct Frozen<'a> {
     gate: PathBuf,
     /// The archived worker's program and the variables the approved
     /// command sets. A worker's environment is these variables and the
-    /// three allocator settings [`Frozen::command`] adds.
-    program: std::ffi::OsString,
+    /// three allocator settings [`Frozen::tuned`] adds.
+    program: Program,
     environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
     progress: Mutex<Progress>,
     /// Each thread's slot.
@@ -1284,15 +1353,15 @@ impl Frozen<'_> {
         )
     }
 
-    /// A command for `program` with the archived worker's environment,
-    /// which starts it as the leader of its own process group, which
-    /// [`end`] kills as one, with the signal mask of the thread that
-    /// starts it. The kernel kills the process when that thread exits,
+    /// `command`, an [`archived`] or [`gated`] command of this sweep, with
+    /// the allocator settings a worker runs under.
+    /// [`crate::sys::spawn_leader`] starts each worker or gate as the leader
+    /// of its own process group. [`end`] kills the entire process group.
+    /// The kernel kills the process when the thread that starts it exits,
     /// so a worker in a run does not outlive a sweep that a signal to its
     /// own group ended. A thread reaps each process it starts before it
     /// starts the next or returns.
-    fn command(&self, program: &std::ffi::OsStr) -> Command {
-        let mut command = archived(program, &self.environment);
+    fn tuned(&self, mut command: Command) -> Command {
         // A worker allocates each run's world anew. These settings keep
         // freed memory in the worker's heap, so later runs reuse its pages
         // without a page fault for each one. The mmap threshold is 32 MiB,
@@ -1307,19 +1376,19 @@ impl Frozen<'_> {
         ] {
             command.env(key, bytes.to_string());
         }
-        crate::sys::lead(&mut command);
         command
     }
 
     /// Starts the worker of `profile`.
     fn worker(&self, profile: &str) -> std::io::Result<Child> {
-        self.command(&self.program)
+        let mut command = self.tuned(archived(&self.program, &self.environment));
+        command
             .arg("--sweep")
             .arg(&self.manifests[profile])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        crate::sys::spawn_leader(command)
     }
 
     /// Counts one suspect under its class and failure identity, or under
@@ -1533,6 +1602,15 @@ impl Frozen<'_> {
     /// The cause is read once the worker is retired. After the worker the thread kills every
     /// process left in the pen, and a replay that agrees and left one
     /// makes the run a suspect of class `left a process`.
+    ///
+    /// A thread reads the worker's standard error to its end. Once the pen
+    /// is empty the replay joins it through [`error_line`], which bounds
+    /// the wait for a pipe that a process outside the pen holds. A worker
+    /// that exited with the gate's code is judged by the line that thread
+    /// read, so its replay joins the thread without that bound. A replay
+    /// that fails to empty its pen returns with the thread unjoined and its
+    /// handle kept in [`LATE_READERS`], since a process the pen still holds
+    /// can keep the pipe open.
     fn replay(
         &self,
         index: usize,
@@ -1553,20 +1631,16 @@ impl Frozen<'_> {
         crate::store::remove_host(&bundle).map_err(held)?;
         // The gate starts the worker once it reads the go byte, which
         // follows the move into the pen, so the run executes inside it.
-        let mut child = self
-            .command(self.gate.as_os_str())
-            .arg("gate")
-            .arg("--")
-            .arg(&self.program)
-            .arg("--manifest")
+        let gate = self.gate.as_os_str();
+        let mut gate = self.tuned(gated(gate, &self.program, &self.environment));
+        gate.arg("--manifest")
             .arg(&path)
             .arg("--bundle")
             .arg(&bundle)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(held)?;
+            .stderr(Stdio::piped());
+        let mut child = crate::sys::spawn_leader(gate).map_err(held)?;
         let errors = child.stderr.take().expect("its stderr is piped");
         // The thread reads standard error to its end while the worker
         // runs, so a worker that fills the pipe keeps running.
@@ -1598,7 +1672,23 @@ impl Frozen<'_> {
         drop(go);
         let bounded = read.is_ok_and(|read| read as u64 <= BLOCK_BOUND);
         let (status, overdue) = self.retire(index, bounded);
-        let left = pen.empty().map_err(held)?;
+        let left = match pen.empty() {
+            Ok(left) => left,
+            Err(error) => {
+                // A process the pen still holds can keep the pipe open, so
+                // the reader is kept for a later join, and never dropped.
+                keep_late(errors);
+                return Err(held(error));
+            }
+        };
+        let exited = status.and_then(|status| status.code());
+        // An exit with the gate's code is judged by the reader's line, so
+        // that reader is joined however long its pipe stays open.
+        let line = if crate::exit::gate_code(exited) {
+            errors.join().unwrap_or_default()
+        } else {
+            error_line(errors)
+        };
         // The count is read once the worker is retired, so it holds a
         // kill at any time of the replay.
         let memory = pen.out_of_memory().map_err(held)?;
@@ -1611,16 +1701,10 @@ impl Frozen<'_> {
         if status.is_some_and(crate::sys::interrupted) {
             return Ok(());
         }
-        // Joining the reader waits for every writer to close the stderr
-        // pipe.
-        let exited = status.and_then(|status| status.code());
-        if crate::exit::gate_code(exited) {
-            let line = errors.join().unwrap_or_default();
-            if crate::exit::gate_failed(exited, &line) {
-                return Err(Error::Held(format!(
-                    "a replay's gate failed before it started the worker: {line}"
-                )));
-            }
+        if crate::exit::gate_failed(exited, &line) {
+            return Err(Error::Held(format!(
+                "a replay's gate failed before it started the worker: {line}"
+            )));
         }
         self.progress
             .lock()
@@ -2430,7 +2514,8 @@ fn emptied(root: &Path) -> Result<(), Error> {
 /// prints more than the archive's output bound, and for a listing that
 /// does not parse.
 fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
-    let output = crate::archive::output(command.arg("--capabilities"), wait)
+    command.arg("--capabilities");
+    let output = crate::archive::output(command, wait)
         .map_err(|failure| Error::Held(format!("the worker's listing: {failure}")))?;
     Listing::parse(&String::from_utf8_lossy(&output))
         .map_err(|error| Error::Held(format!("the worker's listing: {error:?}")))
@@ -2446,7 +2531,8 @@ fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
 /// more than the archive's output bound or ends with another status than
 /// success, and for a catalog that does not parse.
 fn cataloged(mut command: Command, wait: Duration) -> Result<Vec<Rule>, Error> {
-    let output = crate::archive::output(command.arg("--rules"), wait)
+    command.arg("--rules");
+    let output = crate::archive::output(command, wait)
         .map_err(|failure| Error::Held(format!("the worker's rule catalog: {failure}")))?;
     Rules::parse(&String::from_utf8_lossy(&output))
         .map(|catalog| catalog.rules)
@@ -2626,7 +2712,7 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
             .map(|rule| (Digest::of(rule.text.as_bytes()).to_string(), rule.text))
             .collect(),
         gate,
-        program: template.get_program().to_owned(),
+        program: approved.program(),
         environment: template
             .get_envs()
             .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))

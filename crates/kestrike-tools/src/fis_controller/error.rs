@@ -33,7 +33,8 @@ impl std::error::Error for Rejected {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Rejected(Rejected),
-    /// A whole number of seconds that a sum converts to a float is past the largest float.
+    /// A whole number of seconds that a sum converts to a float is past the largest float, or the
+    /// float terms of a phase bound sum to an infinity.
     Overflow,
     /// A lane's whole number or boolean names no item of a list or a string of the hardware manifest.
     OutOfRange,
@@ -49,7 +50,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(rejected) => rejected.fmt(f),
-            Self::Overflow => f.write_str("a whole number of seconds is too large for a float"),
+            Self::Overflow => {
+                f.write_str("a number of seconds is outside the range of a finite float")
+            }
             Self::OutOfRange => {
                 f.write_str("the lane names no item of a list or a string of the hardware manifest")
             }

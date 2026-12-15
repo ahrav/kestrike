@@ -1,4 +1,9 @@
 //! Syscall witnesses for complete entropy and finite interruption progress.
+//!
+//! A script installed on the test's thread answers each draw in the system
+//! call's place, in the form the draw's entry returns: `libc::getrandom`
+//! returns the count, or -1 with the error number in `errno`; the aarch64
+//! `svc` returns the count, or the negated error number, in x0.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -67,6 +72,8 @@ impl Drop for Installed {
         SCRIPT.with(|slot| *slot.borrow_mut() = None);
     }
 }
+/// The installed script's next answer to a draw of `bytes` with `flags`, as
+/// `delivered` forms it, or `None` on a thread with no script.
 pub(super) fn draw(bytes: &mut [u8; 16], flags: u32) -> Option<isize> {
     SCRIPT.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -83,12 +90,31 @@ pub(super) fn draw(bytes: &mut [u8; 16], flags: u32) -> Option<isize> {
             before,
             result: answer.result,
         });
+        let (result, errno) = delivered(&answer);
         // SAFETY: __errno_location supplies this thread's writable errno cell.
         unsafe {
-            *libc::__errno_location() = answer.errno;
+            *libc::__errno_location() = errno;
         }
-        Some(answer.result)
+        Some(result)
     })
+}
+/// What `libc::getrandom` returns for `answer` and the error number it leaves
+/// in `errno`: the answer's own two values.
+#[cfg(any(miri, not(target_arch = "aarch64")))]
+fn delivered(answer: &Answer) -> (isize, i32) {
+    (answer.result, answer.errno)
+}
+/// What the aarch64 `svc` returns in x0 for `answer`: the count, or the
+/// negated error number. The kernel writes no `errno`, so the cell holds
+/// `EBUSY`, which no case expects: a verdict read from `errno` fails its case.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+fn delivered(answer: &Answer) -> (isize, i32) {
+    let result = if answer.result < 0 {
+        -(answer.errno as isize)
+    } else {
+        answer.result
+    };
+    (result, libc::EBUSY)
 }
 fn run(name: &str) {
     let begun = Instant::now();

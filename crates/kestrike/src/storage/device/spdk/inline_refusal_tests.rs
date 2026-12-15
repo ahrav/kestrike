@@ -84,7 +84,7 @@ fn native_submits() -> usize {
 fn a_terminal_staged_inside_a_refused_submit_turns_the_driver_gone_and_is_held_until_the_proven_stop()
  {
     for kind in KINDS {
-        for (rc, reason) in REFUSALS {
+        for (rc, _) in REFUSALS {
             let case = (kind, rc);
             let mut page = [0u8; 4096];
             let mut disk = one_record(&format!("scripted:inline-refusal-{kind:?}-{rc}"), &mut page);
@@ -95,8 +95,8 @@ fn a_terminal_staged_inside_a_refused_submit_turns_the_driver_gone_and_is_held_u
 
             assert_eq!(
                 submit_kind(&mut disk, kind, 0, &mut page),
-                Err((reason, Some(-rc))),
-                "{case:?}: the native refusal passes through with its code"
+                Err((RefusalReason::DeviceGone, Some(-rc))),
+                "{case:?}: a refused call that latched the loss answers DeviceGone with the native code"
             );
             assert_eq!(count(submit_call(kind)), 1, "{case:?}: one native submit");
             assert_eq!(native_submits(), 1, "{case:?}: one I/O-queue submit");

@@ -499,6 +499,8 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
     let mut full = RecoveryStatus {
         attempts: u32::MAX,
         last: None,
+        fell_back: None,
+        dropped: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);
@@ -780,6 +782,7 @@ fn fresh_checks(
 /// its Report #2, or its refusal of a full registrant table before the bump, and stays a restart for a failed reread, a superseded tenure and an observed Report #2 refusal. `lineage` leaves a takeover attempt and an ended attempt as they were.
 #[test]
 fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_recorded_holder() {
+    use crate::failover::evidence::NotSole;
     use crate::failover::restart::Lineage;
     let store = restart_tests::store(shard_record(5), restart_tests::with_standby());
     let mut card = Card::new();
@@ -833,14 +836,31 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
             Lineage::Confirm(Box::new(restart::Check::Records(StoreError::Unavailable))),
             unavailable,
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        [
+            NotSole::Excess,
+            NotSole::ReservationType,
+            NotSole::DuplicateOwnRecord,
+            NotSole::ForeignRegistrant,
+            NotSole::NotHolder,
+        ]
+        .map(|refusal| {
+            (
+                Lineage::Confirm(Box::new(restart::Check::NotSole(refusal))),
+                None,
+            )
+        }),
+    ) {
         let refused = restart::Refused {
             check: restart::Check::Lineage(step.clone()),
             flip: None,
             recovery: Some(Target::of(&shard_record(6))),
         };
         let recovery = reported_refusal(RecoveryKind::Restart, RecoveryRefusal::from(&refused));
-        // A Report #2 whose bytes fail the parse shows no holder, as a failed Report #2 command does.
+        // A Report #2 refused as unreadable shows no holder, as a failed Report #2 command does; each other refusal
+        // of a Report #2 rests on what the Report shows.
         let device = matches!(
             &step,
             Lineage::Register(_) | Lineage::Preempt(_) | Lineage::Full
@@ -880,4 +900,288 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
     status.complete();
     status.lineage();
     assert_eq!(status.recovery(0).kind, Some(RecoveryKind::Restart));
+}
+
+#[test]
+fn each_single_reach_check_reports_its_label_and_store_class() {
+    use crate::failover::single_reach::tests::{VARIANTS, single_exit_samples, variant};
+    use crate::failover::single_reach::{Refused, SingleReachCheck as C};
+    let mut seen = std::collections::BTreeSet::new();
+    for (check, _) in single_exit_samples() {
+        let (label, store) = match &check {
+            C::Records(_) => (RecoveryCheck::Records, Some(StoreClass::Unavailable)),
+            C::Deposed => (RecoveryCheck::Deposed, None),
+            C::Reach(_) => (RecoveryCheck::Records, None),
+            C::Fresh => (RecoveryCheck::Fresh, None),
+            C::Restart => (RecoveryCheck::Restart, None),
+            C::Volume(_) | C::AttachPending => (RecoveryCheck::Volume, None),
+            C::Exhausted(_) => (RecoveryCheck::Exhausted, None),
+            C::SuffixOnly => (RecoveryCheck::SuffixOnly, None),
+            C::Origin => (RecoveryCheck::Origin, None),
+            C::Local(_) => (RecoveryCheck::Local, None),
+            C::Persist(_) => (RecoveryCheck::Persist, None),
+            C::EnrollRefused(_) => (RecoveryCheck::EnrollRefused, None),
+            C::EnrollWrite(_) => (RecoveryCheck::EnrollWrite, Some(StoreClass::Unknown)),
+            C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
+                (RecoveryCheck::Driver, None)
+            }
+            C::Ready(_) | C::Mint => (RecoveryCheck::Ready, None),
+            C::Bump(_) => (RecoveryCheck::Bump, Some(StoreClass::Unknown)),
+            C::Confirm(_) => (RecoveryCheck::Confirm, Some(StoreClass::Unknown)),
+            C::Reread(_) => (RecoveryCheck::Confirm, Some(StoreClass::Unavailable)),
+            C::Superseded => (RecoveryCheck::Superseded, None),
+            C::Named | C::Unconfirmed => (RecoveryCheck::Named, None),
+            C::Coverage(_) => (RecoveryCheck::Coverage, None),
+            C::Hold(_) => (RecoveryCheck::Hold, None),
+            C::Release(_) => (RecoveryCheck::Release, None),
+        };
+        let refused = Refused {
+            check: check.clone(),
+            recovery: None,
+        };
+        let refusal = RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop);
+        assert_eq!((refusal.check, refusal.store), (label, store), "{check:?}");
+        seen.insert(variant(&check));
+    }
+    assert_eq!(
+        seen,
+        (0..VARIANTS).collect(),
+        "the samples hold every variant of SingleReachCheck"
+    );
+}
+
+/// A restart refused at a check other than a step of the lineage arm reads `kind = restart`. The arm refuses under
+/// such a check at its bump, at an attach the volume record ended before the preempt, at a deposition and at the
+/// coverage fencing after Report #2, and each reads as it does for a restart that took the self preempt: a refused
+/// attempt reads `lineage` for the arm's own hold alone. Every row of `restart_checks` is a check other than `Lineage`,
+/// and `Local::Ended`, which no row carries, is the arm's refusal at the ended attach.
+#[test]
+fn a_restart_refused_at_a_check_that_is_no_lineage_step_keeps_kind_restart() {
+    for check in restart_checks(DIRECT[0], TERMINAL[0])
+        .into_iter()
+        .map(|(check, _)| check)
+        .chain([restart::Check::Local(Local::Ended)])
+    {
+        let refused = restart::Refused {
+            check: check.clone(),
+            flip: None,
+            recovery: None,
+        };
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        status.start(RecoveryKind::Restart, 0);
+        status.refuse(RecoveryRefusal::from(&refused));
+        assert_eq!(
+            status.recovery(0).kind,
+            Some(RecoveryKind::Restart),
+            "{check:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an_acknowledged_entry()
+ {
+    use super::FellBack;
+    use crate::failover::report::{Metadata, VolumeEntry};
+    use crate::storage::{LoadCause, LoadRefusal};
+    let dropped = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.start(RecoveryKind::Restart, 0);
+    status.complete();
+    let tenure = crate::failover::retire::Target::of(&crate::storage::store_tests::record());
+    status.fell_back(dropped.refusal, dropped.cause, tenure);
+    assert_eq!(status.fallen_back(), Some(dropped));
+    status.start(RecoveryKind::Restart, 10);
+    status.refuse(RecoveryRefusal {
+        check: RecoveryCheck::Bump,
+        next: RecoveryNext::Restart,
+        store: None,
+        lineage: false,
+        unsent: false,
+    });
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "a refused attempt keeps it"
+    );
+    status.complete();
+    status.start(RecoveryKind::Restart, 30);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "a completed attempt with no acknowledged entry keeps it"
+    );
+    status.complete();
+    let attach = Target {
+        attempts: tenure.attempts + 1,
+        ..tenure
+    };
+    let reporting = cold_entry(attach, Some(dropped));
+    let unobserved = VolumeEntry {
+        tenure: reporting.tenure,
+        ..VolumeEntry::unobserved(reporting.volume, reporting.shard)
+    };
+    let unloadable = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        ..reporting
+    };
+    let without_cause = VolumeEntry {
+        load_cause: None,
+        ..reporting
+    };
+    for silent in [unobserved, unloadable, without_cause] {
+        assert_eq!(silent.fell_back(), None, "{silent:?}");
+    }
+    let another_refusal = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        ..dropped
+    };
+    let another_cause = FellBack {
+        cause: LoadCause::Saved,
+        ..dropped
+    };
+    let at_the_drop = tenure;
+    let foreign = Target {
+        owner: crate::failover::sim::host(u64::MAX),
+        ..attach
+    };
+    let unmatched = [
+        ("another refusal", attach, another_refusal),
+        ("another cause", attach, another_cause),
+        ("an attach at the drop's E", at_the_drop, dropped),
+        ("an attach of another owner", foreign, dropped),
+    ];
+    for (what, attach, reported) in unmatched {
+        let carried = sealed(attach, reported);
+        let mut unreported = status;
+        unreported.acknowledge(&carried);
+        unreported.start(RecoveryKind::Restart, 40);
+        assert_eq!(unreported.fallen_back(), Some(dropped), "{what}");
+    }
+    assert_eq!(reporting.fell_back(), Some(dropped));
+    status.acknowledge(&sealed(attach, dropped));
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "the acknowledged tenure reports it"
+    );
+    status.start(RecoveryKind::Restart, 40);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the start behind the acknowledgment forgets it"
+    );
+}
+
+fn cold_entry(attach: Target, reported: Option<super::FellBack>) -> VolumeEntry {
+    use crate::failover::report::Metadata;
+    use crate::net::ownership::ActivatedEpoch;
+    let epoch = ActivatedEpoch::new(2 * attach.attempts).unwrap();
+    let volume = crate::failover::restart::tests::volume_id();
+    VolumeEntry {
+        tenure: Some((attach.generation, epoch)),
+        metadata: Some(Metadata::Open),
+        load_refusal: reported.map(|reported| reported.refusal),
+        load_cause: reported.map(|reported| reported.cause),
+        ..VolumeEntry::unobserved(volume, crate::storage::store_tests::shard())
+    }
+}
+
+#[track_caller]
+fn sealed(attach: Target, reported: super::FellBack) -> crate::failover::report::Carried {
+    let entry = cold_entry(attach, Some(reported));
+    let carried = crate::failover::report::tests::carried(attach.owner, &[entry]);
+    assert_eq!(carried.len(), 1, "the sealed report carries the entry");
+    carried[0]
+}
+
+fn drops() -> [Target; 4] {
+    let first = Target {
+        attempts: 2,
+        ..Target::of(&crate::storage::store_tests::record())
+    };
+    [2, 3, 4, 5].map(|attempts| Target { attempts, ..first })
+}
+
+#[test]
+fn an_acknowledgment_marks_only_the_record_its_own_attach_reads() {
+    use super::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let dropped = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let [first, between, second, behind] = drops();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(dropped.refusal, dropped.cause, first);
+    assert_eq!(status.fallen_back_behind(between), Some(dropped));
+    let delayed = sealed(between, dropped);
+    status.fell_back(dropped.refusal, dropped.cause, second);
+    assert_eq!(status.fallen_back_behind(between), None);
+    status.acknowledge(&delayed);
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(
+        status.fallen_back(),
+        Some(dropped),
+        "the second drop's record stands: no entry behind it was acknowledged"
+    );
+    status.acknowledge(&sealed(behind, dropped));
+    assert_eq!(status.fallen_back(), Some(dropped));
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "the start behind the acknowledgment of an entry behind the second drop retires it"
+    );
+}
+
+#[test]
+fn a_later_recorded_drop_replaces_the_cold_fallback_record_and_its_refusing_tenure() {
+    use super::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let earlier = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    let later = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    let [first, between, second, behind] = drops();
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(earlier.refusal, earlier.cause, first);
+    status.fell_back(later.refusal, later.cause, second);
+    assert_eq!(status.fallen_back(), Some(later), "the later pair");
+    assert_eq!(status.fallen_back_behind(behind), Some(later));
+    for attach in [first, between, second] {
+        assert_eq!(status.fallen_back_behind(attach), None, "{attach:?}");
+    }
+
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.fell_back(earlier.refusal, earlier.cause, first);
+    let delayed = sealed(between, earlier);
+    status.fell_back(earlier.refusal, earlier.cause, second);
+    status.acknowledge(&delayed);
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(
+        status.fallen_back(),
+        Some(earlier),
+        "the later record stands through the start behind the earlier attach's acknowledgment"
+    );
+    assert_eq!(
+        status.fallen_back_behind(behind),
+        Some(earlier),
+        "the later eligible entry reports it"
+    );
+    status.acknowledge(&sealed(behind, earlier));
+    status.start(RecoveryKind::Restart, 20);
+    assert_eq!(
+        status.fallen_back(),
+        None,
+        "its own acknowledgment retires it"
+    );
 }

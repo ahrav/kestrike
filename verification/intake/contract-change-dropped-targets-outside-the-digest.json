@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-dropped-targets-outside-the-digest",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure. The fleet's host log gains one list, HostLog::dropped_targets: each view period of the standby waits that found the record's running standby beside a waiting process whose host the record names owner, and so stepped the standby's wait alone and ended the other's with no role read. The list stands outside the host log's Debug form, which a report's hash line reads, so no report line and no digest covers it; a report's equality, which a replay is compared by, covers it. Before this change a host run's digest changed with every field of its host log and covered the whole report; it now covers every field but that list. No run's lines or digest change, and the fleet's identity tag stays fleet-v68-wait-exit-places. The record's digest test takes the name the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure",
+    "reason": "Its invariant states the new contract in the clause that begins \"a host run's digest changes with every field of its host log but the dropped targets\" and in the clause after it: the digest covers the report outside that list, and a report that lists a dropped target differs from the run's and keeps its host log's Debug form and its digest. The record's renamed test asserts both."
+  }
+}

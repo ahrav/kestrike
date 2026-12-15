@@ -1,0 +1,202 @@
+{
+ "recorded": {
+  "commit": "eaddd9f2ca11a7b9bbdce557bc63578b0dec078a",
+  "script_blob": "628a70ce01803ebde8059e9edd6e02b53981e88a",
+  "python": "3.9.25",
+  "recorder": "import hashlib, importlib.util, io, contextlib, json, os, platform, re, shutil, subprocess, sys, tempfile\nfrom pathlib import Path\n\nBASE = Path(sys.argv[1])\nOUT = Path(sys.argv[2])\nSCRIPT = BASE / \"scripts/reproduce-test.py\"\nTEST = \"campaign_histories_satisfy_the_store_contract\"\nCARGO = \"\"\"#!/bin/sh\nstate=$FAKE_STATE\ncase \"$1\" in\n  -V) echo 'cargo 1.99.0 (5f94df478 2026-08-27)'; exit 0 ;;\n  metadata)\n    printf '{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"%s/pkg/Cargo.toml\"}]}\\\\n' \"$state\"\n    exit 0 ;;\nesac\nfor target in kestrike:lib store_history:test; do\n  printf '{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"%s\", \"kind\": [\"%s\"]}, \"profile\": {\"test\": true}, \"executable\": \"%s/%s\"}\\\\n' \"${target%:*}\" \"${target#*:}\" \"$state\" \"${target%:*}\"\ndone\necho '{\"reason\": \"build-finished\", \"success\": true}'\n\"\"\"\nRUSTC = \"#!/bin/sh\\necho 'rustc 1.99.0 (00000000 2026-01-01)'\\n\"\nEXECUTABLE = \"\"\"#!/bin/sh\nstate=$FAKE_STATE\ncase \" $* \" in\n  *\" --list \"*)\n    for test; do :; done\n    if [ \"$test\" = \"$(cat \"$state/known\")\" ]; then printf '%s: test\\\\n' \"$test\"; fi\n    printf '\\\\n1 tests, 0 benchmarks\\\\n'\n    exit 0 ;;\nesac\necho 'running 1 test'\necho 'attempt stderr' >&2\nprintf 'test %s ... ok\\\\n\\\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\\\\n' \"$2\"\n\"\"\"\nLAUNCHER = '#!/bin/sh\\nexec \"$TOOL_UNDER_TEST\" \"${0%/*}/..\" \"$@\"\\n'\nGIT_ENV = {\"PATH\": \"/usr/bin:/bin\", \"GIT_CONFIG_NOSYSTEM\": \"1\", \"GIT_CONFIG_GLOBAL\": \"/dev/null\",\n           \"GIT_AUTHOR_DATE\": \"2026-01-01T00:00:00Z\", \"GIT_COMMITTER_DATE\": \"2026-01-01T00:00:00Z\"}\nGIT = [\"git\", \"-c\", \"user.name=t\", \"-c\", \"user.email=t@t\", \"-c\", \"init.defaultBranch=main\"]\nCLOCK = re.compile(r'\"(started|seconds)\": [0-9.e+-]+')\nHOST = re.compile(r'\"(cpu|uname)\": \"[^\"]*\"')\nLANE = [\"--package\", \"kestrike\", \"--target\", \"store_history\", \"--test\", TEST, \"--attempts\", \"2\"]\nTAIL = [\"--artifacts\", \"<state>/artifacts\", \"--run-id\", \"ci\", \"--lane\", \"quarantine\"]\nSTARTS = [\n    (\"a usable recipe in the lane's form\", LANE + TAIL, TEST),\n    (\"a recipe whose test the listing does not name\", LANE + TAIL, \"other_test\"),\n    (\"a recipe with no attempts option\", LANE[:6] + TAIL, TEST),\n]\nQUERIES = [\n    (\"an integration target\", LANE),\n    (\"a library target of a package with a dash\", [\"--package\", \"kestrike-tools\", \"--target\", \"lib\", \"--test\", \"a::b\", \"--attempts\", \"1\"]),\n    (\"a recipe with no attempts option\", LANE[:6]),\n    (\"an attempts value that int refuses\", LANE[:6] + [\"--attempts\", \"x\"]),\n]\n\n\ndef executable(path, text):\n    path.write_text(text)\n    path.chmod(0o755)\n\n\ndef marked(text, state):\n    return HOST.sub(lambda m: f'\"{m.group(1)}\": \"<host>\"', CLOCK.sub(lambda m: f'\"{m.group(1)}\": \"<clock>\"', text.replace(str(state), \"<state>\")))\n\n\ndef main():\n    state = Path(tempfile.mkdtemp(prefix=\"started-recorder-\", dir=os.environ[\"TMPDIR\"]))\n    try:\n        (state / \"pkg\").mkdir()\n        bin_dir = state / \"bin\"\n        bin_dir.mkdir()\n        executable(bin_dir / \"cargo\", CARGO)\n        executable(bin_dir / \"rustc\", RUSTC)\n        for name in (\"kestrike\", \"store_history\"):\n            executable(state / name, EXECUTABLE)\n        tree = state / \"tree\"\n        (tree / \"scripts\").mkdir(parents=True)\n        executable(tree / \"scripts/tool.sh\", LAUNCHER)\n        subprocess.run(GIT + [\"-C\", str(tree), \"init\", \"-q\"], env=GIT_ENV, check=True)\n        subprocess.run(GIT + [\"-C\", str(tree), \"add\", \"scripts/tool.sh\"], env=GIT_ENV, check=True)\n        subprocess.run(GIT + [\"-C\", str(tree), \"commit\", \"-q\", \"-m\", \"init\"], env=GIT_ENV, check=True)\n        starts = []\n        for name, argv, known in STARTS:\n            (state / \"known\").write_text(known)\n            shutil.rmtree(state / \"artifacts\", ignore_errors=True)\n            env = {**GIT_ENV, \"PATH\": f\"{bin_dir}:/usr/bin:/bin\", \"FAKE_STATE\": str(state), \"HOME\": str(state)}\n            words = [word.replace(\"<state>\", str(state)) for word in argv]\n            done = subprocess.run([sys.executable, str(SCRIPT), *words], cwd=tree, env=env, capture_output=True,\n                                  stdin=subprocess.DEVNULL, timeout=300)\n            files = {}\n            made = sorted((state / \"artifacts\").iterdir()) if (state / \"artifacts\").is_dir() else []\n            for directory in made:\n                for path in sorted(directory.iterdir()):\n                    files[f\"{directory.name}/{path.name}\"] = marked(path.read_text(), state)\n            starts.append({\"name\": name, \"argv\": argv, \"known\": known, \"exit\": done.returncode,\n                           \"stdout\": marked(done.stdout.decode(), state), \"stderr\": marked(done.stderr.decode(), state),\n                           \"files\": files})\n        spec = importlib.util.spec_from_file_location(\"reproduce_test\", SCRIPT)\n        script = importlib.util.module_from_spec(spec)\n        spec.loader.exec_module(script)\n        queries = []\n        for name, argv in QUERIES:\n            err = io.StringIO()\n            try:\n                with contextlib.redirect_stderr(err):\n                    key = list(script.registry_key(script.parser().parse_args(argv)))\n                queries.append({\"name\": name, \"argv\": argv, \"key\": key})\n            except SystemExit as stop:\n                line = err.getvalue().strip().splitlines()[-1]\n                queries.append({\"name\": name, \"argv\": argv, \"exit\": stop.code, \"refusal\": line.split(\": error: \", 1)[1]})\n        reported = {str(code): script.RESULTS[code] for code in (script.NOT_REPRODUCED, script.REPRODUCED, script.WATCHDOG)}\n        blob = subprocess.run([\"git\", \"-C\", str(BASE), \"rev-parse\", \"HEAD:scripts/reproduce-test.py\"], capture_output=True,\n                              text=True, check=True).stdout.strip()\n        commit = subprocess.run([\"git\", \"-C\", str(BASE), \"rev-parse\", \"HEAD\"], capture_output=True, text=True,\n                                check=True).stdout.strip()\n        head = {\"commit\": commit, \"script_blob\": blob, \"python\": platform.python_version(),\n                \"recorder\": Path(__file__).read_text(), \"cargo\": CARGO, \"rustc\": RUSTC, \"executable\": EXECUTABLE,\n                \"launcher\": LAUNCHER, \"test\": TEST,\n                \"library\": {\"replace\": [[\"\\\"--no-run\\\",\", \"\\\"--locked\\\",\\n      \\\"--no-run\\\",\"]]}}\n        OUT.write_text(json.dumps({\"recorded\": head, \"starts\": starts, \"queries\": queries, \"reported\": reported},\n                                  indent=1) + \"\\n\")\n    finally:\n        shutil.rmtree(state)\n\n\nmain()\n",
+  "cargo": "#!/bin/sh\nstate=$FAKE_STATE\ncase \"$1\" in\n  -V) echo 'cargo 1.99.0 (5f94df478 2026-08-27)'; exit 0 ;;\n  metadata)\n    printf '{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"%s/pkg/Cargo.toml\"}]}\\n' \"$state\"\n    exit 0 ;;\nesac\nfor target in kestrike:lib store_history:test; do\n  printf '{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"%s\", \"kind\": [\"%s\"]}, \"profile\": {\"test\": true}, \"executable\": \"%s/%s\"}\\n' \"${target%:*}\" \"${target#*:}\" \"$state\" \"${target%:*}\"\ndone\necho '{\"reason\": \"build-finished\", \"success\": true}'\n",
+  "rustc": "#!/bin/sh\necho 'rustc 1.99.0 (00000000 2026-01-01)'\n",
+  "executable": "#!/bin/sh\nstate=$FAKE_STATE\ncase \" $* \" in\n  *\" --list \"*)\n    for test; do :; done\n    if [ \"$test\" = \"$(cat \"$state/known\")\" ]; then printf '%s: test\\n' \"$test\"; fi\n    printf '\\n1 tests, 0 benchmarks\\n'\n    exit 0 ;;\nesac\necho 'running 1 test'\necho 'attempt stderr' >&2\nprintf 'test %s ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\\n' \"$2\"\n",
+  "launcher": "#!/bin/sh\nexec \"$TOOL_UNDER_TEST\" \"${0%/*}/..\" \"$@\"\n",
+  "test": "campaign_histories_satisfy_the_store_contract",
+  "library": {
+   "replace": [
+    [
+     "\"--no-run\",",
+     "\"--locked\",\n      \"--no-run\","
+    ]
+   ]
+  }
+ },
+ "starts": [
+  {
+   "name": "a usable recipe in the lane's form",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract",
+    "--attempts",
+    "2",
+    "--artifacts",
+    "<state>/artifacts",
+    "--run-id",
+    "ci",
+    "--lane",
+    "quarantine"
+   ],
+   "known": "campaign_histories_satisfy_the_store_contract",
+   "exit": 0,
+   "stdout": "not reproduced in 2 attempts\n",
+   "stderr": "artifact: <state>/artifacts/ci-1-quarantine/artifact.json\n",
+   "files": {
+    "ci-1-quarantine/artifact.json": "{\n  \"attempts\": [\n    {\n      \"attempt\": 1,\n      \"command\": [\n        \"<state>/store_history\",\n        \"--exact\",\n        \"campaign_histories_satisfy_the_store_contract\",\n        \"--test-threads=1\",\n        \"--ignored\"\n      ],\n      \"exit\": 0,\n      \"outcomes\": {\n        \"FAILED\": [],\n        \"ignored_names\": [],\n        \"ok\": [\n          \"campaign_histories_satisfy_the_store_contract\"\n        ]\n      },\n      \"seconds\": \"<clock>\",\n      \"started\": \"<clock>\",\n      \"summary\": [\n        \"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\"\n      ]\n    },\n    {\n      \"attempt\": 2,\n      \"command\": [\n        \"<state>/store_history\",\n        \"--exact\",\n        \"campaign_histories_satisfy_the_store_contract\",\n        \"--test-threads=1\",\n        \"--ignored\"\n      ],\n      \"exit\": 0,\n      \"outcomes\": {\n        \"FAILED\": [],\n        \"ignored_names\": [],\n        \"ok\": [\n          \"campaign_histories_satisfy_the_store_contract\"\n        ]\n      },\n      \"seconds\": \"<clock>\",\n      \"started\": \"<clock>\",\n      \"summary\": [\n        \"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\"\n      ]\n    }\n  ],\n  \"attempts_requested\": 2,\n  \"build\": {\n    \"command\": [\n      \"cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--test\",\n      \"store_history\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/store_history\",\n    \"sha256\": \"224b7c8cb43cd8102dfe4458fcf6fcb37434567c555814b58216798053ab2a2f\"\n  },\n  \"exit\": 0,\n  \"host\": {\n    \"cpu\": \"<host>\",\n    \"uname\": \"<host>\"\n  },\n  \"ignored\": true,\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"quarantine\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": \"not reproduced in 2 attempts\",\n  \"revision\": \"b2929519aec225d0b9b2890116a008f0a698eb55\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci\",\n  \"target\": \"store_history\",\n  \"test_id\": \"campaign_histories_satisfy_the_store_contract\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": 1500.0\n}\n",
+    "ci-1-quarantine/attempt-1.stderr": "attempt stderr\n",
+    "ci-1-quarantine/attempt-1.stdout": "running 1 test\ntest campaign_histories_satisfy_the_store_contract ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n",
+    "ci-1-quarantine/attempt-2.stderr": "attempt stderr\n",
+    "ci-1-quarantine/attempt-2.stdout": "running 1 test\ntest campaign_histories_satisfy_the_store_contract ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1418 filtered out; finished in 0.00s\n",
+    "ci-1-quarantine/build.stderr": "",
+    "ci-1-quarantine/build.stdout": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"store_history\", \"kind\": [\"test\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/store_history\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
+    "ci-1-quarantine/cargo.stderr": "",
+    "ci-1-quarantine/cargo.stdout": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "ci-1-quarantine/git-revision.stderr": "",
+    "ci-1-quarantine/git-revision.stdout": "b2929519aec225d0b9b2890116a008f0a698eb55\n",
+    "ci-1-quarantine/git-status.stderr": "",
+    "ci-1-quarantine/git-status.stdout": "",
+    "ci-1-quarantine/list-ignored.stderr": "",
+    "ci-1-quarantine/list-ignored.stdout": "campaign_histories_satisfy_the_store_contract: test\n\n1 tests, 0 benchmarks\n",
+    "ci-1-quarantine/list.stderr": "",
+    "ci-1-quarantine/list.stdout": "campaign_histories_satisfy_the_store_contract: test\n\n1 tests, 0 benchmarks\n",
+    "ci-1-quarantine/metadata.stderr": "",
+    "ci-1-quarantine/metadata.stdout": "{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"<state>/pkg/Cargo.toml\"}]}\n",
+    "ci-1-quarantine/rustc.stderr": "",
+    "ci-1-quarantine/rustc.stdout": "rustc 1.99.0 (00000000 2026-01-01)\n"
+   }
+  },
+  {
+   "name": "a recipe whose test the listing does not name",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract",
+    "--attempts",
+    "2",
+    "--artifacts",
+    "<state>/artifacts",
+    "--run-id",
+    "ci",
+    "--lane",
+    "quarantine"
+   ],
+   "known": "other_test",
+   "exit": 2,
+   "stdout": "rejected input: 'campaign_histories_satisfy_the_store_contract' matched 0 listed and 0 ignored tests\n",
+   "stderr": "artifact: <state>/artifacts/ci-1-quarantine/artifact.json\n",
+   "files": {
+    "ci-1-quarantine/artifact.json": "{\n  \"attempts\": [],\n  \"attempts_requested\": 2,\n  \"build\": {\n    \"command\": [\n      \"cargo\",\n      \"test\",\n      \"-p\",\n      \"kestrike\",\n      \"--test\",\n      \"store_history\",\n      \"--no-run\",\n      \"--message-format=json\"\n    ],\n    \"exit\": 0\n  },\n  \"ci_run\": null,\n  \"dependencies\": [\n    \"kestrike 0.1.0\",\n    \"loom 0.7.2 registry+https://github.com/rust-lang/crates.io-index\"\n  ],\n  \"dirty\": false,\n  \"environment\": {},\n  \"executable\": {\n    \"path\": \"<state>/store_history\",\n    \"sha256\": \"224b7c8cb43cd8102dfe4458fcf6fcb37434567c555814b58216798053ab2a2f\"\n  },\n  \"exit\": 2,\n  \"host\": {\n    \"cpu\": \"<host>\",\n    \"uname\": \"<host>\"\n  },\n  \"isolation\": \"one test by exact ID in one executable, attempts run serially in fresh processes\",\n  \"lane\": \"quarantine\",\n  \"package\": \"kestrike\",\n  \"package_root\": \"<state>/pkg\",\n  \"release\": false,\n  \"result\": \"rejected input: 'campaign_histories_satisfy_the_store_contract' matched 0 listed and 0 ignored tests\",\n  \"revision\": \"b2929519aec225d0b9b2890116a008f0a698eb55\",\n  \"run_attempt\": \"1\",\n  \"run_id\": \"ci\",\n  \"target\": \"store_history\",\n  \"test_id\": \"campaign_histories_satisfy_the_store_contract\",\n  \"toolchain\": {\n    \"cargo\": \"cargo 1.99.0 (5f94df478 2026-08-27)\",\n    \"rustc\": \"rustc 1.99.0 (00000000 2026-01-01)\"\n  },\n  \"untracked\": [],\n  \"watchdog_seconds\": 1500.0\n}\n",
+    "ci-1-quarantine/build.stderr": "",
+    "ci-1-quarantine/build.stdout": "{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"kestrike\", \"kind\": [\"lib\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/kestrike\"}\n{\"reason\": \"compiler-artifact\", \"target\": {\"name\": \"store_history\", \"kind\": [\"test\"]}, \"profile\": {\"test\": true}, \"executable\": \"<state>/store_history\"}\n{\"reason\": \"build-finished\", \"success\": true}\n",
+    "ci-1-quarantine/cargo.stderr": "",
+    "ci-1-quarantine/cargo.stdout": "cargo 1.99.0 (5f94df478 2026-08-27)\n",
+    "ci-1-quarantine/git-revision.stderr": "",
+    "ci-1-quarantine/git-revision.stdout": "b2929519aec225d0b9b2890116a008f0a698eb55\n",
+    "ci-1-quarantine/git-status.stderr": "",
+    "ci-1-quarantine/git-status.stdout": "",
+    "ci-1-quarantine/list-ignored.stderr": "",
+    "ci-1-quarantine/list-ignored.stdout": "\n1 tests, 0 benchmarks\n",
+    "ci-1-quarantine/list.stderr": "",
+    "ci-1-quarantine/list.stdout": "\n1 tests, 0 benchmarks\n",
+    "ci-1-quarantine/metadata.stderr": "",
+    "ci-1-quarantine/metadata.stdout": "{\"packages\": [{\"name\": \"loom\", \"version\": \"0.7.2\", \"manifest_path\": \"/registry/loom-0.7.2/Cargo.toml\", \"source\": \"registry+https://github.com/rust-lang/crates.io-index\"}, {\"name\": \"kestrike\", \"version\": \"0.1.0\", \"manifest_path\": \"<state>/pkg/Cargo.toml\"}]}\n",
+    "ci-1-quarantine/rustc.stderr": "",
+    "ci-1-quarantine/rustc.stdout": "rustc 1.99.0 (00000000 2026-01-01)\n"
+   }
+  },
+  {
+   "name": "a recipe with no attempts option",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract",
+    "--artifacts",
+    "<state>/artifacts",
+    "--run-id",
+    "ci",
+    "--lane",
+    "quarantine"
+   ],
+   "known": "campaign_histories_satisfy_the_store_contract",
+   "exit": 2,
+   "stdout": "",
+   "stderr": "usage: reproduce-test.py [-h] --package PACKAGE --target TARGET --test TEST\n                         --attempts ATTEMPTS [--watchdog WATCHDOG]\n                         [--artifacts ARTIFACTS] [--run-id RUN_ID]\n                         [--lane LANE] [--cargo CARGO] [--release]\nreproduce-test.py: error: the following arguments are required: --attempts\n",
+   "files": {}
+  }
+ ],
+ "queries": [
+  {
+   "name": "an integration target",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract",
+    "--attempts",
+    "2"
+   ],
+   "key": [
+    "store_history",
+    "campaign_histories_satisfy_the_store_contract"
+   ]
+  },
+  {
+   "name": "a library target of a package with a dash",
+   "argv": [
+    "--package",
+    "kestrike-tools",
+    "--target",
+    "lib",
+    "--test",
+    "a::b",
+    "--attempts",
+    "1"
+   ],
+   "key": [
+    "kestrike_tools",
+    "a::b"
+   ]
+  },
+  {
+   "name": "a recipe with no attempts option",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract"
+   ],
+   "exit": 2,
+   "refusal": "the following arguments are required: --attempts"
+  },
+  {
+   "name": "an attempts value that int refuses",
+   "argv": [
+    "--package",
+    "kestrike",
+    "--target",
+    "store_history",
+    "--test",
+    "campaign_histories_satisfy_the_store_contract",
+    "--attempts",
+    "x"
+   ],
+   "exit": 2,
+   "refusal": "argument --attempts: invalid int value: 'x'"
+  }
+ ],
+ "reported": {
+  "0": "not reproduced",
+  "1": "reproduced",
+  "6": "watchdog expiry"
+ }
+}

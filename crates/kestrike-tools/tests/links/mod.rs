@@ -1,6 +1,9 @@
 #![cfg(target_os = "linux")]
 
+mod anchors;
 mod checks;
-mod child;
+mod deadline;
 mod fails_closed;
-mod support;
+mod replay;
+mod stops;
+pub(crate) mod support;

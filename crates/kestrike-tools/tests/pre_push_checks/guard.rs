@@ -7,7 +7,8 @@ use kestrike_tools::hook::{Record, account_numbers};
 use kestrike_tools::text::Text;
 
 use super::lines::{fixture, line, planned};
-use super::repository::{Repository, STUB, ZERO, child, id};
+use super::repository::{Repository, ZERO, child, id};
+use super::sent::tracks_an_unrelated_root;
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
@@ -17,13 +18,11 @@ pub fn contract(repository: &Repository) -> String {
     repository.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
-        ("chaos/harness/run_scenario.py", "h\n"),
-        ("chaos/judges/core/common.py", "j\n"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
+        (super::chaos_checks::JUDGES, "j\n"),
         ("chaos/receipts/run/row.json", "{}\n"),
         ("chaos/runs/run/run.json", "{}\n"),
-        ("chaos/project.yaml", "p\n"),
+        ("chaos/project.yaml", super::chaos_checks::PROJECT),
         ("chaos/approval-policy.md", "a\n"),
         ("chaos/survey.md", "s\n"),
     ])
@@ -363,6 +362,7 @@ fn a_new_ref_reads_the_records_of_commits_only_another_remote_holds() {
     repository.git(&["update-ref", "refs/remotes/origin/fork/x", &leaked]);
     repository.git(&["config", "remote.origin/fork.url", "elsewhere"]);
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     let head = repository.commit(&[("chaos/runs/run/run.json", "{}\n")]);
     repository.in_child(
         &id(
@@ -429,6 +429,7 @@ fn a_new_branch_without_origin_main_guards_the_chaos_records_of_its_tip() {
     ]);
     let head = repository.link("chaos/runs/linked/run.json", "../../elsewhere.json");
     repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     repository.in_child(
         &id(
             module_path!(),
@@ -540,6 +541,7 @@ fn a_root_commit_adds_the_records_it_holds() {
     let root = repository.commit(&[("chaos/runs/run/run.json", LEAK)]);
     repository.git(&["rm", "-q", "--", "chaos/runs/run/run.json"]);
     let head = repository.commit(&[]);
+    tracks_an_unrelated_root(|args| repository.git(args));
     repository.in_child(
         &id(module_path!(), "a_root_commit_adds_the_records_it_holds"),
         &[("HEAD", &head), ("ROOT", &root)],

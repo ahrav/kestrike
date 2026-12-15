@@ -223,3 +223,40 @@ fn a_signal_during_the_copy_s_check_outranks_the_check_s_refusal() {
         assert!(!fixture.resolved(&name).join("report.json").exists());
     }
 }
+
+#[test]
+fn a_signal_behind_cargo_s_exit_ends_a_configuration_read_whose_pipe_a_descendant_holds() {
+    let fixture = Fixture::new("held-config");
+    fixture.commit();
+    let mut child = fixture.start_under(
+        &[RUN_FENCE],
+        &fixture.work("held"),
+        plan(&[]),
+        &env(&[("STUB_CONFIG_HOLD", "1")]),
+    );
+    fixture.wait_for(".holding");
+    let cargo: u32 = fixture.lines(".holding")[0].parse().expect("a PID");
+    let record = std::path::PathBuf::from(format!("/proc/{cargo}"));
+    let reaped = Instant::now();
+    while record.exists() {
+        assert!(
+            reaped.elapsed() < Duration::from_secs(60),
+            "the run reaps the stand-in {cargo}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    child.signal(libc::SIGTERM);
+    let status = child.wait(Duration::from_secs(120));
+    let line = fixture.halt_line();
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the read's 60 seconds ran on behind the signal: {:?}: {line}",
+        started.elapsed()
+    );
+    assert!(fixture.exists(".holding"), "the shell still holds the pipe");
+    assert!(ended_by(status, libc::SIGINT), "{status:?}: {line}");
+    assert_eq!(line, "weaken-orderings: signal 15");
+    assert!(!fixture.resolved("held").join("report.json").exists());
+}

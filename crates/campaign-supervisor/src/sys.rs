@@ -2,7 +2,10 @@
 //! expose. Every `unsafe` block of the crate is in this module. Each wrapper
 //! passes only NUL-terminated names and buffers that outlive its call, and
 //! takes sole ownership of each descriptor the kernel returns, so every
-//! descriptor closes exactly once.
+//! descriptor it accepts closes exactly once. A child's process descriptor
+//! comes from [`kept_threads::descriptor`], which owns the value
+//! `pidfd_open` returns only once `/proc` shows it as a process descriptor
+//! of that child; a value that module refuses is neither owned nor closed.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -10,7 +13,7 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::Duration;
 
 pub(crate) const TERM_SIGNAL: i32 = libc::SIGTERM;
@@ -84,25 +87,126 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH
     | libc::RESOLVE_NO_MAGICLINKS
     | libc::RESOLVE_NO_XDEV;
 
+fn failure(code: libc::c_long) -> io::Error {
+    if code == -1 {
+        return io::Error::last_os_error();
+    }
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("a system call returned {code}, which is no result and no error"),
+    )
+}
+
 fn result(code: libc::c_int) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    match code {
+        0 => Ok(()),
+        -1 => Err(io::Error::last_os_error()),
+        _ => Err(io::Error::from_raw_os_error(libc::EIO)),
     }
 }
 
 /// # Safety
 ///
-/// A nonnegative `fd` must be a new descriptor that nothing else owns.
-unsafe fn owned(fd: libc::c_long) -> io::Result<File> {
+/// The caller must supply a new, exclusively owned descriptor when `fd`
+/// is positive, or when `fd` is 0 and `vacant` is true. `vacant` is the
+/// result of [`zero_closed`] read ahead of the call that returned `fd`.
+unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failure(fd));
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    if fd == 0 && !vacant {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "an open returned 0, which is refused as a descriptor number",
+        ));
+    }
+    let words = [Word::from(fd), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = failure(flags);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("an open returned {fd}, which names no open descriptor: {error}"),
+        ));
+    }
     // SAFETY: the caller's contract.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// A close-on-exec duplicate of descriptor `number`, numbered 3 or above.
+///
+/// # Errors
+///
+/// The `fcntl` error of the duplication. `InvalidData` for a result in
+/// `0..=libc::STDERR_FILENO` and for a result whose flags `F_GETFD`
+/// fails to read; the reported number's ownership stays unchanged.
+fn duplicated(number: libc::c_int) -> io::Result<File> {
+    let words = [
+        Word::from(number),
+        Word::from(libc::F_DUPFD_CLOEXEC),
+        3,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `fcntl` takes the number, `F_DUPFD_CLOEXEC` and the least
+    // number of the duplicate by value.
+    let moved = unsafe { raw(libc::SYS_fcntl, words) };
+    if moved < 0 {
+        return Err(failure(moved));
+    }
+    let refused = |reason: String| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let moved = libc::c_int::try_from(moved).map_err(io::Error::other)?;
+    if moved <= libc::STDERR_FILENO {
+        return Err(refused(format!(
+            "a duplication above standard error returned {moved}, which is refused"
+        )));
+    }
+    let words = [Word::from(moved), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = failure(flags);
+        return Err(refused(format!(
+            "a duplication returned {moved}, which names no open descriptor: {error}"
+        )));
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` returned `moved`, an open descriptor above
+    // standard error that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(moved) })
+}
+
+/// # Errors
+///
+/// `identified` returns `InvalidData` when the file-type bits in
+/// `status.st_mode` are zero.
+fn identified(status: &libc::stat) -> io::Result<(u64, u64)> {
+    if status.st_mode & libc::S_IFMT == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a status query returned success and no file type",
+        ));
+    }
+    Ok((status.st_dev, status.st_ino))
+}
+
+fn zero_closed() -> io::Result<bool> {
+    let words = [0, Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags >= 0 {
+        return Ok(false);
+    }
+    match failure(flags) {
+        error if error.raw_os_error() == Some(libc::EBADF) => Ok(true),
+        error => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the read of descriptor 0 as open or closed failed: {error}"),
+        )),
+    }
 }
 
 /// Opens `name` beneath `dir` under the confined resolution, with
@@ -113,7 +217,43 @@ pub(crate) fn open_beneath(
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<File> {
-    openat2(dir.as_raw_fd(), name, flags, mode, CONFINED)
+    openat2(Some(dir), name, flags, mode, CONFINED)
+}
+
+/// Sets extended attribute `name` of `file` to `value` when one is given,
+/// then returns the attribute's bytes, or `None` when `file` has no such
+/// attribute.
+#[cfg(test)]
+pub(crate) fn xattr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Result<Option<Vec<u8>>> {
+    if let Some(value) = value {
+        // SAFETY: `name` and `value` outlive the call, which reads `value.len()` bytes.
+        result(unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        })?;
+    }
+    let mut bytes = [0_u8; 256];
+    // SAFETY: `bytes` is writable for its whole length during the call.
+    let read = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            name.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+        )
+    };
+    match usize::try_from(read) {
+        Ok(read) => Ok(Some(bytes[..read].to_vec())),
+        Err(_) => match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::ENODATA) => Ok(None),
+            error => Err(error),
+        },
+    }
 }
 
 /// Opens the directory at `path`, resolved from the working directory when
@@ -121,13 +261,50 @@ pub(crate) fn open_beneath(
 /// component, so a symlink anywhere in `path` fails with `ELOOP`; the open
 /// is read-only with `O_DIRECTORY` and `O_CLOEXEC`.
 pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    open_nofollow(path, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    openat2(libc::AT_FDCWD, path, flags, 0, resolve)
+    openat2(None, path, flags, 0, resolve)
+}
+
+type Word = libc::c_long;
+
+// Casting `usize` to `Word` preserves every address bit.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
+/// # Safety
+///
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a descriptor number
+/// the call only queries, a value such as `AT_FDCWD`, 0 for a null pointer
+/// that `number` reads as absent, or an address. Each address the kernel
+/// reads or writes through, whether a word or an integer stored in memory
+/// the call reads, is a pointer's `expose_provenance`, cast to `Word` for a
+/// word. For each address, the caller must permit every read and write the
+/// call performs through the original pointer. That memory, and each range
+/// the kernel reaches through an address stored in it, stays valid for
+/// every access the call starts, including accesses after `raw` returns.
+/// Each byte the call writes, a partial write on an error included, leaves
+/// each live Rust value valid for its type. Where such a write changes a
+/// value that a safety invariant covers, such as a length that unsafe code
+/// trusts, the invariant holds again before any code relies on it.
+/// `number` names a call that either ends the process or returns at most
+/// once, to its caller on the calling thread. A handler, callback or later
+/// kernel action that the call registers must be safe at each time it runs.
+/// The call's effect must leave each descriptor, mapping and thread that
+/// Rust code owns as that code expects, and each resource that Rust code
+/// borrows as its owner and the borrow expect.
+unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+    let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: the caller's contract covers the words the call uses, and
+    // the kernel ignores each word past the call's own arguments.
+    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
 fn openat2(
-    dir: libc::c_int,
+    dir: Option<&File>,
     name: &CStr,
     flags: libc::c_int,
     mode: libc::mode_t,
@@ -138,18 +315,29 @@ fn openat2(
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
     how.mode = u64::from(mode);
     how.resolve = resolve;
-    // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
+    let vacant = zero_closed()?;
+    // SAFETY: the first word identifies the starting directory for relative
+    // paths: the descriptor of `dir`, which the borrow keeps open across
+    // the call, or `AT_FDCWD` where `dir` is `None`. The
+    // kernel has read-only access to the NUL-terminated path
+    // `name` through the second word and to the `open_how` value `how`
+    // through the third; the fourth word gives `how`'s size in bytes. Both
+    // values outlive the call.
     let fd = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_openat2,
-            dir,
-            name.as_ptr(),
-            &raw const how,
-            size_of::<libc::open_how>(),
+            [
+                Word::from(dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd)),
+                name.as_ptr().expose_provenance() as Word,
+                (&raw const how).expose_provenance() as Word,
+                Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
+                0,
+                0,
+            ],
         )
     };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd) }
+    unsafe { owned(fd, vacant) }
 }
 
 /// Whether `dir` carries a default POSIX ACL, which entries created in it
@@ -167,7 +355,7 @@ pub(crate) fn has_default_acl(dir: &File) -> io::Result<bool> {
     if size >= 0 {
         return Ok(true);
     }
-    let error = io::Error::last_os_error();
+    let error = failure(libc::c_long::try_from(size).unwrap_or(libc::c_long::MIN));
     match error.raw_os_error() {
         Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
         _ => Err(error),
@@ -193,10 +381,11 @@ pub(crate) fn clear_default_acl(dir: &File) -> io::Result<()> {
 /// Opens the parent directory of the directory `dir` refers to.
 pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let vacant = zero_closed()?;
     // SAFETY: the name is a NUL-terminated literal.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), c"..".as_ptr(), flags) };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd.into()) }
+    unsafe { owned(fd.into(), vacant) }
 }
 
 /// Creates directory `name` in `dir` with `mode`.
@@ -216,14 +405,94 @@ pub(crate) fn rmdir(dir: &File, name: &CStr) -> io::Result<()> {
     result(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
 }
 
+/// `identity` returns the device and inode for `name` in `dir`. If `name`
+/// is a symlink, the pair identifies the link itself.
+pub(crate) fn identity(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
+    identified(&status(&named(dir, name)?)?)
+}
+
+/// `present` returns the device and inode for `name` in `dir`, as
+/// [`identity`] does, or `None` when the open of `name` fails with
+/// `ENOENT`. A failed status query of the opened entry is an error,
+/// `ENOENT` included.
+pub(crate) fn present(dir: &File, name: &CStr) -> io::Result<Option<(u64, u64)>> {
+    let entry = match named(dir, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entry => entry?,
+    };
+    identified(&status(&entry)?).map(Some)
+}
+
+pub(crate) fn regular(dir: &File, name: &CStr) -> io::Result<bool> {
+    let status = status(&named(dir, name)?)?;
+    identified(&status)?;
+    Ok(status.st_mode & libc::S_IFMT == libc::S_IFREG)
+}
+
+fn named(dir: &File, name: &CStr) -> io::Result<File> {
+    open_beneath(dir, name, libc::O_PATH | libc::O_NOFOLLOW, 0)
+}
+
+fn status(entry: &File) -> io::Result<libc::stat> {
+    // SAFETY: `stat` is plain integers, for which all zeros is valid.
+    let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
+    // SAFETY: `status` provides writable storage for one `libc::stat`.
+    result(unsafe { libc::fstat(entry.as_raw_fd(), &raw mut status) })?;
+    Ok(status)
+}
+
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     // SAFETY: the descriptor reference remains borrowed throughout both calls.
     let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failure(flags.into()));
     }
     // SAFETY: F_SETFL takes integer flags and touches no memory.
     result(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })
+}
+
+/// `file` as a descriptor above standard error: `file` itself when its
+/// number is one, and otherwise a close-on-exec duplicate of it numbered 3
+/// or above, with `file` closed. A child's setup of its standard streams
+/// writes descriptors 0 to 2 alone, so a descriptor this call returns
+/// keeps its file in a child that inherits it.
+///
+/// # Errors
+///
+/// `above_stdio` returns `InvalidData` for duplication results in
+/// `0..=libc::STDERR_FILENO` and leaves ownership of the reported
+/// descriptor unchanged.
+pub(crate) fn above_stdio(file: File) -> io::Result<File> {
+    if file.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(file);
+    }
+    duplicated(file.as_raw_fd())
+}
+
+/// Sets up `command` so the process it starts holds `file`'s descriptor at
+/// the number this process holds it at: the child clears the
+/// descriptor's close-on-exec flag before its `exec`. This process's own
+/// descriptor keeps the flag, so a child of another command closes its
+/// copy at its `exec`. `command` keeps `file` open while it lives.
+/// If the process that called `pass` calls `command.exec()`, the hook
+/// returns `EINVAL` before clearing `FD_CLOEXEC`.
+pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
+    let caller = std::process::id();
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. It calls `fcntl` with F_SETFD,
+    // which takes integers and touches no memory, and the `io::Error` it
+    // returns stores its error number inline. The closure owns a
+    // reference to `file`, so the descriptor is open in this process when
+    // the child is forked and in the child when the hook runs.
+    // `getpid` is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::getpid().cast_unsigned() == caller {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            result(libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0))
+        });
+    }
 }
 
 /// Renames `from` in `from_dir` to `to` in `to_dir`. With `noreplace`, an
@@ -244,6 +513,20 @@ pub(crate) fn rename(
             to_dir.as_raw_fd(),
             to.as_ptr(),
             flags,
+        )
+    })
+}
+
+/// `first` and `second` swap places atomically within `dir`.
+pub(crate) fn exchange(dir: &File, first: &CStr, second: &CStr) -> io::Result<()> {
+    // SAFETY: both names outlive the call.
+    result(unsafe {
+        libc::renameat2(
+            dir.as_raw_fd(),
+            first.as_ptr(),
+            dir.as_raw_fd(),
+            second.as_ptr(),
+            libc::RENAME_EXCHANGE,
         )
     })
 }
@@ -297,31 +580,102 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 
 /// Reads the next entries of the directory `dir` refers to into `buffer`
 /// as kernel `linux_dirent64` records, returning the bytes filled; 0 at
-/// the end. Successive calls on one descriptor continue the listing.
+/// the end. Successive calls on one descriptor continue the listing. If
+/// `buffer.len()` exceeds `c_int::MAX`, `entries` returns an error before
+/// it writes `buffer` or reads.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: `buffer` is writable for its whole length during the call.
+    let length = match crate::step::overlong_listing() {
+        true => OVERLONG,
+        false => buffer.len(),
+    };
+    let count = read_count(length)?;
+    // A reply that names a count and writes nothing then fails the
+    // framing check on zeroed bytes.
+    buffer.fill(0);
+    // SAFETY: the kernel reads the descriptor, which `dir` keeps open for
+    // the call, and writes at most the third word's count of bytes through
+    // the second, the address of `buffer`, which is writable for that length
+    // during the call. The count is `buffer.len()`: `read_count` returns an
+    // error for `OVERLONG`, the one other length this function gives it.
     let filled = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_getdents64,
-            dir.as_raw_fd(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
+            [
+                Word::from(dir.as_raw_fd()),
+                buffer.as_mut_ptr().expose_provenance() as Word,
+                count,
+                0,
+                0,
+                0,
+            ],
         )
     };
-    usize::try_from(filled).map_err(|_| io::Error::last_os_error())
+    let filled = usize::try_from(filled).map_err(|_| failure(filled))?;
+    if filled > buffer.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "a listing returned {filled} bytes for a buffer of {}",
+                buffer.len()
+            ),
+        ));
+    }
+    if !framed(&buffer[..filled]) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a listing returned {filled} bytes that are no directory records"),
+        ));
+    }
+    Ok(filled)
+}
+
+/// A test script uses `OVERLONG` to exercise `read_count`'s error path.
+const OVERLONG: usize = libc::c_int::MAX as usize + 1;
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    libc::c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
+}
+
+fn framed(records: &[u8]) -> bool {
+    let mut rest = records;
+    while !rest.is_empty() {
+        let (Some(&low), Some(&high)) = (rest.get(16), rest.get(17)) else {
+            return false;
+        };
+        let length = usize::from(u16::from_ne_bytes([low, high]));
+        let Some(record) = rest.get(19..length) else {
+            return false;
+        };
+        match record.iter().position(|&byte| byte == 0) {
+            Some(end) if end > 0 && !record[..end].contains(&b'/') => {}
+            _ => return false,
+        }
+        rest = &rest[length..];
+    }
+    true
 }
 
 /// Each entry name of the `linux_dirent64` records in `records`, the bytes
 /// one [`entries`] call filled.
 pub(crate) fn names(records: &[u8]) -> impl Iterator<Item = &[u8]> {
+    typed(records).map(|(name, _)| name)
+}
+
+pub(crate) fn typed(records: &[u8]) -> impl Iterator<Item = (&[u8], u8)> {
     // A record holds an 8-byte inode, an 8-byte offset, a 2-byte length, a
     // type byte, then the NUL-terminated name, padded to its length.
     let mut rest = records;
     std::iter::from_fn(move || {
         let length = usize::from(u16::from_ne_bytes([*rest.get(16)?, *rest.get(17)?]));
+        let kind = *rest.get(18)?;
         let record = rest.get(19..length)?;
         rest = &rest[length..];
-        Some(&record[..record.iter().position(|&byte| byte == 0)?])
+        Some((&record[..record.iter().position(|&byte| byte == 0)?], kind))
     })
 }
 
@@ -342,7 +696,7 @@ fn interruptions() -> io::Result<libc::sigset_t> {
 /// later inherit, so each stays pending until [`interruption`] takes it. A
 /// process-directed signal stays pending only while every thread blocks
 /// it, so the process's first thread calls this before it starts another.
-/// A spawned child inherits the mask; [`contain`] clears the worker's mask.
+/// A spawned child inherits the mask; [`spawn_contained`] clears the worker's mask.
 /// SIGCHLD uses its default disposition so exited children remain waitable.
 pub(crate) fn block_interruptions() -> io::Result<()> {
     child_exits()?;
@@ -394,7 +748,7 @@ pub(crate) fn interruption(timeout: Duration) -> io::Result<Option<i32>> {
     if taken >= 0 {
         return Ok(Some(taken));
     }
-    let error = io::Error::last_os_error();
+    let error = failure(taken.into());
     match error.raw_os_error() {
         Some(libc::EAGAIN | libc::EINTR) => Ok(None),
         _ => Err(error),
@@ -413,31 +767,47 @@ pub(crate) fn child_subreaper() -> io::Result<()> {
 /// Sets up `command` to start in a new process group of its own, the
 /// group whose ID is its process ID, with a umask of 0o077, and
 /// to receive SIGKILL when the thread that spawns it exits. The launcher
-/// spawns from the process's first thread, whose exit ends the process. A
-/// child whose parent died before the request took effect reports `ESRCH` before `exec`.
+/// spawns from the process's first thread, whose exit ends the process.
+/// If the parent dies before the parent-death signal request takes effect,
+/// the child exits with [`ORPHANED`] before `exec`.
 ///
 /// # Errors
 ///
-/// A failed signal set construction, before `command` changes.
-pub(crate) fn contain(command: &mut Command, directory: &std::path::Path) -> io::Result<()> {
-    contain_parent(command, std::process::id(), Some(0o077))?;
+/// `spawn_contained` propagates errors from `start_contained` and
+/// `Command::spawn`.
+pub(crate) fn spawn_contained(
+    mut command: Command,
+    directory: &std::path::Path,
+) -> io::Result<Child> {
     command.current_dir(directory);
-    Ok(())
+    let armed_by = std::process::id();
+    start_contained(command, armed_by, armed_by, Some(0o077), Start::Spawn)
 }
 
 /// Sets up `command` to start as the leader of a new process group, with
 /// the signal mask of the thread that spawns it, and to receive SIGKILL
 /// when that thread exits, so the child ends with the process even when
-/// a signal reaches the process's group alone. A child whose parent died
-/// before the request took effect reports `ESRCH` before `exec`.
-pub(crate) fn lead(command: &mut Command) {
-    let parent = std::process::id();
+/// a signal reaches the process's group alone. The caller starts `command`
+/// by this call. If the parent dies before the parent-death signal request
+/// takes effect, the child exits with [`ORPHANED`] before `exec`.
+///
+/// # Errors
+///
+/// `spawn_leader` propagates the error from `Command::spawn`.
+pub(crate) fn spawn_leader(command: Command) -> io::Result<Child> {
+    spawn_leader_armed_by(command, std::process::id())
+}
+
+fn spawn_leader_armed_by(mut command: Command, armed_by: u32) -> io::Result<Child> {
     command.process_group(0);
-    // SAFETY: pre_exec runs before exec; `parent_death` makes
-    // async-signal-safe calls and allocates nothing.
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. `before_exec` calls `prctl`,
+    // `getppid`, `getpid` and `_exit`. These calls are lock-free and
+    // allocation-free, and each `io::Error` stores its error number inline.
     unsafe {
-        command.pre_exec(move || parent_death(parent));
+        command.pre_exec(move || before_exec(armed_by, armed_by, || Ok(())));
     }
+    command.spawn()
 }
 
 pub(crate) fn working_directory(command: &mut Command, directory: &std::path::Path) {
@@ -451,23 +821,60 @@ pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {
     matches!(status.signal(), Some(libc::SIGINT | libc::SIGTERM))
 }
 
-pub(crate) fn gate_setup(command: &mut Command) -> io::Result<()> {
+/// Sets up `command` for the gate to run in place by `exec`: the gate leads
+/// its own process group, with an empty signal mask and a umask of 0o077, and
+/// receives SIGKILL when the thread that spawned the gate exits. The hook
+/// runs in the gate itself, so where the gate's parent is another process
+/// than the one this call reads, `exec` returns `ESRCH` to the gate.
+///
+/// # Errors
+///
+/// `exec_gated` returns only on failure, with the error from
+/// `start_contained` or from `Command::exec`.
+#[must_use]
+pub(crate) fn exec_gated(command: Command) -> io::Error {
     // SAFETY: getppid takes no pointers and returns this process's parent identity.
     let parent = unsafe { libc::getppid() }.cast_unsigned();
-    contain_parent(command, parent, Some(0o077))
+    let armed_by = std::process::id();
+    match start_contained(command, armed_by, parent, Some(0o077), Start::InPlace) {
+        Err(error) => error,
+        Ok(_) => unreachable!("an exec in place returns only its error"),
+    }
 }
 
-pub(crate) fn hardware_setup(command: &mut Command, directory: &std::path::Path) -> io::Result<()> {
-    contain_parent(command, std::process::id(), None)?;
+/// Starts `command` as [`spawn_contained`] does, with the umask of the
+/// calling process.
+///
+/// # Errors
+///
+/// `spawn_hardware` propagates spawn errors.
+pub(crate) fn spawn_hardware(
+    mut command: Command,
+    directory: &std::path::Path,
+) -> io::Result<Child> {
     command.current_dir(directory);
-    Ok(())
+    let armed_by = std::process::id();
+    start_contained(command, armed_by, armed_by, None, Start::Spawn)
 }
 
-fn contain_parent(
-    command: &mut Command,
+enum Start {
+    Spawn,
+    InPlace,
+}
+
+/// The process that arms `command` also starts it.
+///
+/// # Errors
+///
+/// `start_contained` returns the `sigemptyset` error before it changes
+/// `command`.
+fn start_contained(
+    mut command: Command,
+    armed_by: u32,
     parent: u32,
     umask: Option<libc::mode_t>,
-) -> io::Result<()> {
+    start: Start,
+) -> io::Result<Child> {
     let mut unblocked = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the writable set outlives the call and is initialized by it.
     let unblocked = unsafe {
@@ -475,17 +882,29 @@ fn contain_parent(
         unblocked.assume_init()
     };
     command.process_group(0);
-    // SAFETY: pre_exec runs before exec; its calls are async-signal-safe and allocate nothing.
+    // SAFETY: the hook runs before exec, in the forked child of a `spawn`
+    // and in the calling process of an `exec` in place; in the child only
+    // async-signal-safe calls are sound. The setup calls `pthread_sigmask`
+    // on a signal set the closure owns and `umask`, and `before_exec` calls
+    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
+    // and allocation-free, and each `io::Error` stores its error number
+    // inline. The closure captures the set, the optional umask and two
+    // process IDs by value.
     unsafe {
         command.pre_exec(move || {
-            mask(libc::SIG_SETMASK, &unblocked)?;
-            if let Some(umask) = umask {
-                libc::umask(umask);
-            }
-            parent_death(parent)
+            before_exec(armed_by, parent, || {
+                mask(libc::SIG_SETMASK, &unblocked)?;
+                if let Some(umask) = umask {
+                    libc::umask(umask);
+                }
+                Ok(())
+            })
         });
     }
-    Ok(())
+    match start {
+        Start::Spawn => command.spawn(),
+        Start::InPlace => Err(command.exec()),
+    }
 }
 
 /// Whether child `pid` has exited, without reaping it, so its process ID
@@ -541,11 +960,31 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
     if reaped >= 0 {
         return Ok(reaped > 0);
     }
-    let error = io::Error::last_os_error();
+    let error = failure(reaped.into());
     match error.raw_os_error() {
         Some(libc::ECHILD) => Ok(false),
         _ => Err(error),
     }
+}
+
+/// `Refused` preserves the descriptor-open error and records the cleanup
+/// outcome. `reaped` is true when `try_wait()` returns an exit status or
+/// reports `ECHILD`; either result ends cleanup.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) error: io::Error,
+    pub(crate) reaped: bool,
+}
+
+/// Reaps each gate of `gates` that has ended, without waiting, and drops
+/// its handle. A gate that still runs stays in `gates`, as does one whose
+/// wait fails with another error than `ECHILD`.
+pub(crate) fn reap_ended(gates: &mut Vec<std::process::Child>) {
+    gates.retain_mut(|gate| match gate.try_wait() {
+        Ok(Some(_)) => false,
+        Ok(None) => true,
+        Err(error) => error.raw_os_error() != Some(libc::ECHILD),
+    });
 }
 
 /// A child identity held by the kernel until descriptor-targeted reap.
@@ -553,11 +992,74 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
 pub(crate) struct Process(File);
 
 impl Process {
-    pub(crate) fn open(child: &std::process::Child) -> io::Result<Self> {
-        // SAFETY: pidfd_open takes integers and returns a fresh descriptor.
-        let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
-        // SAFETY: a successful pidfd_open returns a fresh descriptor.
-        unsafe { owned(descriptor) }.map(Self)
+    /// Opens a process descriptor for `child`, which the caller has not
+    /// waited for, through [`kept_threads::descriptor::Proc::of_child`]
+    /// beneath the `/proc` root that `proc` holds: the
+    /// value `pidfd_open` returns is owned once `/proc` shows it as a
+    /// process descriptor of `child`, a wait through it finds a process
+    /// this process may wait on, and that process names this one as its
+    /// parent.
+    ///
+    /// # Errors
+    ///
+    /// The `pidfd_open` error unchanged, the one error of this call that
+    /// carries an OS error code; `InvalidData` for a value
+    /// of 0 and for a record that names another process or parent; the
+    /// kind of the `waitid` error for a refused wait through the value;
+    /// and the kind of the read's error for an unread record. A value that
+    /// fails a check stays open and unowned.
+    pub(crate) fn open(
+        proc: &kept_threads::descriptor::Proc,
+        child: &std::process::Child,
+    ) -> io::Result<Self> {
+        proc.of_child(child.id())
+            .map(|descriptor| Self(descriptor.into()))
+    }
+
+    /// Opens a process descriptor for the gate `child` as [`Process::open`]
+    /// does. Where the open fails, cleanup closes the gate's standard
+    /// input and attempts to send SIGKILL through `child`. Cleanup polls
+    /// even if `child.kill()` fails. After a poll finds the gate running,
+    /// cleanup stops if `bound` has elapsed; otherwise it requests a sleep
+    /// of `min(poll, remaining)`. The caller holds SIGCHLD at its default
+    /// disposition ([`child_exits`]), so the unreaped gate's PID names it
+    /// at the signal.
+    ///
+    /// # Errors
+    ///
+    /// `Refused.error` preserves the [`Process::open`] error.
+    /// `Refused.reaped` is false when cleanup finds `bound` elapsed after
+    /// `try_wait()` returns `Ok(None)`, or when `try_wait()` reports an
+    /// error other than `ECHILD`. The caller then retains `child` for
+    /// [`reap_ended`].
+    pub(crate) fn open_or_reap(
+        proc: &kept_threads::descriptor::Proc,
+        child: &mut std::process::Child,
+        bound: Duration,
+        poll: Duration,
+    ) -> Result<Self, Refused> {
+        let error = match Self::open(proc, child) {
+            Ok(process) => return Ok(process),
+            Err(error) => error,
+        };
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let begun = std::time::Instant::now();
+        let reaped = loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) => {}
+                Err(waited) => break waited.raw_os_error() == Some(libc::ECHILD),
+            }
+            let Some(left) = bound
+                .checked_sub(begun.elapsed())
+                .filter(|left| !left.is_zero())
+            else {
+                break false;
+            };
+            std::thread::sleep(poll.min(left));
+        };
+        Err(Refused { error, reaped })
     }
 
     pub(crate) fn reap(&self) -> io::Result<Option<std::process::ExitStatus>> {
@@ -614,6 +1116,7 @@ impl Signals {
             ));
         }
         child_exits()?;
+        let vacant = zero_closed()?;
         let set = interruptions()?;
         let mut previous = MaybeUninit::<libc::sigset_t>::zeroed();
         // SAFETY: both signal sets outlive the call, which fills previous.
@@ -627,7 +1130,7 @@ impl Signals {
         let descriptor =
             unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
         // SAFETY: a successful signalfd returns a fresh descriptor.
-        let file = match unsafe { owned(descriptor.into()) } {
+        let file = match unsafe { owned(descriptor.into(), vacant) } {
             Ok(file) => file,
             Err(error) => {
                 mask(libc::SIG_SETMASK, &previous)?;
@@ -711,7 +1214,7 @@ impl<'a> PollSet<'a> {
             )
         };
         if ready < 0 {
-            Err(io::Error::last_os_error())
+            Err(failure(ready.into()))
         } else {
             Ok(())
         }
@@ -752,16 +1255,19 @@ pub(crate) fn restrict_descriptor_limit(soft: u64) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) fn restrict_file_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_FSIZE, soft, hard)
+    restrict_limit(libc::RLIMIT_FSIZE as u64, soft, hard)
 }
 
 #[cfg(test)]
 pub(crate) fn restrict_process_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_NPROC, soft, hard)
+    restrict_limit(libc::RLIMIT_NPROC as u64, soft, hard)
 }
 
 #[cfg(test)]
-fn restrict_limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> io::Result<()> {
+fn restrict_limit(resource: u64, soft: u64, hard: u64) -> io::Result<()> {
+    let resource = resource
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     let limit = libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
@@ -771,14 +1277,10 @@ fn restrict_limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> 
 }
 
 pub(crate) fn controller_file_limit() -> io::Result<u64> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    crate::step::call(crate::step::Step::Limits, || {
-        // SAFETY: limit is writable storage for one rlimit that outlives the call.
-        result(unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) })
-    })?;
+    let mut limit = limits(libc::RLIMIT_FSIZE as u64)?;
+    if limit.rlim_cur > limit.rlim_max {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
     if limit.rlim_cur < limit.rlim_max {
         limit.rlim_cur = limit.rlim_max;
         crate::step::call(crate::step::Step::Limits, || {
@@ -790,18 +1292,38 @@ pub(crate) fn controller_file_limit() -> io::Result<u64> {
 }
 
 fn hard_limit(resource: u64) -> io::Result<u64> {
-    let resource = resource
+    Ok(limits(resource)?.rlim_max)
+}
+
+const UNWRITTEN: libc::rlimit = libc::rlimit {
+    rlim_cur: libc::RLIM_INFINITY,
+    rlim_max: 0,
+};
+
+/// # Errors
+///
+/// `limits` returns `InvalidInput` for a `resource` outside the C
+/// library's resource type, and `EIO` when the query returns 0 and its
+/// output equals [`UNWRITTEN`].
+fn limits(resource: u64) -> io::Result<libc::rlimit> {
+    let queried = resource
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
     crate::step::call(crate::step::Step::Limits, || {
+        let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
-        result(unsafe { libc::getrlimit(resource, &mut limit) })
-    })?;
-    Ok(limit.rlim_max)
+        result(unsafe { libc::getrlimit(queried, &mut limit) })?;
+        #[cfg(test)]
+        tests::scripted_limit(resource, &mut limit);
+        overwritten(limit)
+    })
+}
+
+fn overwritten(limit: libc::rlimit) -> io::Result<libc::rlimit> {
+    if (limit.rlim_cur, limit.rlim_max) == (UNWRITTEN.rlim_cur, UNWRITTEN.rlim_max) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(limit)
 }
 
 pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
@@ -811,30 +1333,70 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
     result(unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) })
 }
 
-pub(crate) fn gate_parent(
-    command: &mut Command,
+/// Sets up `command` to start in `directory` with a file size limit of
+/// `file_bytes`, a CPU limit of `cpu_seconds` whose hard limit is one
+/// second above it, and to receive SIGKILL when the thread that spawns it
+/// exits. If the parent dies before the parent-death signal request takes
+/// effect, the child exits with [`ORPHANED`] before `exec`.
+/// The spawn is step [`crate::step::Step::Spawn`], which runs again while
+/// it fails with `EINTR`.
+///
+/// # Errors
+///
+/// `spawn_gate` returns `InvalidInput` before modifying `command` for a
+/// `cpu_seconds` of [`CPU_HARD_MAX`] or more, since the hard limit is
+/// `cpu_seconds + 1`, and for a `file_bytes` above [`LIMIT_MAX`]. It returns
+/// the spawn error if spawning fails.
+pub(crate) fn spawn_gate(
+    command: Command,
     directory: &std::path::Path,
     file_bytes: u64,
     cpu_seconds: u64,
-) {
+) -> io::Result<Child> {
+    spawn_gate_armed_by(
+        command,
+        directory,
+        file_bytes,
+        cpu_seconds,
+        std::process::id(),
+    )
+}
+
+fn spawn_gate_armed_by(
+    mut command: Command,
+    directory: &std::path::Path,
+    file_bytes: u64,
+    cpu_seconds: u64,
+    armed_by: u32,
+) -> io::Result<Child> {
+    let cpu_hard = cpu_seconds
+        .checked_add(1)
+        .filter(|hard| *hard <= CPU_HARD_MAX && file_bytes <= LIMIT_MAX)
+        .ok_or(io::ErrorKind::InvalidInput)?;
     command.current_dir(directory);
-    let parent = std::process::id();
-    // SAFETY: the child-side closure uses Linux syscall wrappers and a local rlimit.
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. The setup calls `setrlimit` on
+    // limits that live on the hook's stack, and `before_exec` calls
+    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
+    // and allocation-free, and each `io::Error` stores its error number
+    // inline.
     unsafe {
         command.pre_exec(move || {
-            let limit = libc::rlimit {
-                rlim_cur: file_bytes,
-                rlim_max: file_bytes,
-            };
-            result(libc::setrlimit(libc::RLIMIT_FSIZE, &limit))?;
-            let cpu = libc::rlimit {
-                rlim_cur: cpu_seconds,
-                rlim_max: cpu_seconds + 1,
-            };
-            result(libc::setrlimit(libc::RLIMIT_CPU, &cpu))?;
-            parent_death(parent)
+            before_exec(armed_by, armed_by, || {
+                let limit = libc::rlimit {
+                    rlim_cur: file_bytes,
+                    rlim_max: file_bytes,
+                };
+                result(libc::setrlimit(libc::RLIMIT_FSIZE, &limit))?;
+                let cpu = libc::rlimit {
+                    rlim_cur: cpu_seconds,
+                    rlim_max: cpu_hard,
+                };
+                result(libc::setrlimit(libc::RLIMIT_CPU, &cpu))
+            })
         });
     }
+    crate::step::call(crate::step::Step::Spawn, || command.spawn())
 }
 
 pub(crate) fn clear_parent_death() -> io::Result<()> {
@@ -855,10 +1417,37 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<boo
     }
 }
 
-fn parent_death(parent: u32) -> io::Result<()> {
+/// Before `exec`, a forked child exits with `ORPHANED` if its parent PID
+/// differs from the PID of the process that armed and spawned its command.
+/// A program that ran can exit with the same status. The
+/// process that adopts the orphan reaps it and discards the status.
+const ORPHANED: libc::c_int = 127;
+
+/// Asks the kernel to send the calling process SIGKILL when the thread that
+/// is its parent exits, runs `setup` if `prctl` succeeds, and then compares
+/// `getppid()` with the parent the calling process expects.
+///
+/// The process `armed_by` runs the hook itself for an `exec` in place and
+/// expects `parent`. A forked child, whose process ID differs from
+/// `armed_by`, expects `armed_by`. With the expected parent, `before_exec`
+/// returns the `prctl` error if `prctl` fails, or the `setup` result if
+/// `prctl` succeeds. With another parent, the process `armed_by` receives
+/// the first failed call's error or `ESRCH`, and a forked child exits with
+/// [`ORPHANED`] whether `prctl` and `setup` succeeded or failed.
+///
+/// # Errors
+///
+/// The error of the first failed call: `prctl`, then `setup`. `ESRCH` when
+/// every call succeeded and the process `armed_by` reads another parent
+/// than `parent`.
+fn before_exec(
+    armed_by: u32,
+    parent: u32,
+    setup: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: this prctl option takes integer arguments and touches kernel process state.
-    result(unsafe {
+    let armed = result(unsafe {
         libc::prctl(
             libc::PR_SET_PDEATHSIG,
             libc::SIGKILL as libc::c_ulong,
@@ -866,12 +1455,24 @@ fn parent_death(parent: u32) -> io::Result<()> {
             none,
             none,
         )
-    })?;
+    });
+    let ready = armed.and_then(|()| setup());
+    // SAFETY: getpid takes no pointers and returns the calling process's identity.
+    let in_place = unsafe { libc::getpid() }.cast_unsigned() == armed_by;
+    let expected = if in_place { parent } else { armed_by };
     // SAFETY: getppid takes no pointers and returns the current parent identity.
-    if unsafe { libc::getppid() }.cast_unsigned() != parent {
-        return Err(io::Error::from_raw_os_error(libc::ESRCH));
+    if unsafe { libc::getppid() }.cast_unsigned() == expected {
+        return ready;
     }
-    Ok(())
+    if in_place {
+        return ready.and(Err(io::Error::from_raw_os_error(libc::ESRCH)));
+    }
+    // SAFETY: the calling process is a forked child of the process that
+    // armed the command, and its parent PID differs from `armed_by`. `_exit`
+    // terminates the child directly in the kernel, bypassing the parent
+    // image's destructors and exit handlers, and closes the child's
+    // descriptors. The standard library reports hook errors to the parent.
+    unsafe { libc::_exit(ORPHANED) }
 }
 
 /// Checks that the descriptor lies on the unified cgroup filesystem.
@@ -923,7 +1524,10 @@ pub(crate) fn this_thread() -> libc::pid_t {
 #[cfg(test)]
 pub(crate) fn interrupt_thread(thread: libc::pid_t, signal: i32) -> io::Result<()> {
     // SAFETY: `tgkill` takes integers and touches no memory of ours.
-    let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, signal) };
+    let sent = unsafe {
+        let words = [libc::getpid(), thread, signal].map(Word::from);
+        raw(libc::SYS_tgkill, [words[0], words[1], words[2], 0, 0, 0])
+    };
     result(i32::try_from(sent).unwrap_or(-1))
 }
 
@@ -938,7 +1542,7 @@ pub(crate) const CRASH_SIGNALS: &[u64] = &[
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn terminating_an_exited_child_keeps_its_identity_reserved_until_reap() {
         let _processes = crate::store::fixture::processes();
@@ -960,16 +1564,1605 @@ mod tests {
         assert_eq!((bytes, inodes, fragment.get()), (16384, 3, 4096));
     }
 
+    use std::io;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use kept_threads::child::{self, ExactChild, Launch, Outcome};
+
+    use crate::store::fixture::processes;
+
+    const ABOVE_EVERY_PID: u32 = u32::MAX;
+    const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+    fn quiet(program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    fn exits_7() -> Command {
+        let mut command = quiet("/bin/sh");
+        command.args(["-c", "exit 7"]);
+        command
+    }
+
+    fn missing() -> Command {
+        quiet("/nonexistent/program")
+    }
+
+    fn ended(mut child: Child) -> std::process::Output {
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while child.try_wait().expect("the child is polled").is_none() {
+            if Instant::now() >= deadline {
+                let (killed, reaped) = (child.kill(), child.wait());
+                panic!(
+                    "child {} outlived its deadline: kill {killed:?}, reap {reaped:?}",
+                    child.id()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        child
+            .wait_with_output()
+            .expect("the child's output is read")
+    }
+
+    fn code(spawned: io::Result<Child>) -> Option<i32> {
+        let child = spawned.expect("the hook returns no error to its parent");
+        ended(child).status.code()
+    }
+
     #[test]
     fn gate_installs_the_cpu_soft_and_hard_limits() {
-        let _processes = crate::store::fixture::processes();
+        let _processes = processes();
         let case = crate::store::fixture::Case::new();
-        let mut command = std::process::Command::new("/bin/sh");
-        command.args(["-c", "ulimit -t; ulimit -H -t"]);
-        super::gate_parent(&mut command, &case.root, 1 << 20, 5);
-        let output = command.output().unwrap();
+        let mut command = quiet("/bin/sh");
+        command
+            .args(["-c", "ulimit -t; ulimit -H -t"])
+            .stdout(Stdio::piped());
+        let child = super::spawn_gate(command, &case.root, 1 << 20, 5).unwrap();
+        let output = ended(child);
         assert!(output.status.success());
         assert_eq!(output.stdout, b"5\n6\n");
+    }
+
+    #[test]
+    fn each_spawn_form_runs_its_program_under_its_living_parent() {
+        let _processes = processes();
+        let root = Path::new("/");
+        let codes = [
+            code(super::spawn_contained(exits_7(), root)),
+            code(super::spawn_leader(exits_7())),
+            code(super::spawn_hardware(exits_7(), root)),
+            code(super::spawn_gate(exits_7(), root, 1 << 20, 5)),
+        ];
+        assert_eq!(codes, [Some(7); 4]);
+    }
+
+    #[test]
+    fn an_interrupted_gate_spawn_runs_again() {
+        use crate::step::{self, Outcome, Script, Step};
+        let _processes = processes();
+        step::install(Some(Script {
+            nth: Some((Step::Spawn, 0, Outcome::Errno(libc::EINTR))),
+            ..Script::default()
+        }));
+        let spawned = super::spawn_gate(exits_7(), Path::new("/"), 1 << 20, 5);
+        let reached = step::install(None).unwrap().reached;
+        assert_eq!(code(spawned), Some(7));
+        assert_eq!(reached, [Step::Spawn, Step::Spawn]);
+    }
+
+    #[test]
+    fn the_gate_runs_its_program_in_place_under_its_living_parent() {
+        const ID: &str = "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent";
+        let _processes = processes();
+        assert_eq!(std::thread::current().name(), Some(ID));
+        if crate::store::fixture::is_child_alone(ID) {
+            child::report(&child::entered(ID));
+            let mut program = Command::new("/bin/sh");
+            program.args(["-c", "echo gate $$; exit 7"]);
+            panic!("{}", super::exec_gated(program));
+        }
+        let gate = ExactChild::spawn(ID, &[]).unwrap();
+        let (entered, ran) = (child::entered(ID), format!("gate {}", gate.id()));
+        let outcome = gate.finish(Instant::now() + CHILD_DEADLINE);
+        assert!(
+            matches!(
+                &outcome,
+                Outcome::Failed { status, stdout, .. }
+                    if status.code() == Some(7)
+                        && stdout.iter().any(|line| line.contains(&entered))
+                        && stdout.contains(&ran)
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_contained_child_that_reads_another_parent_exits_before_its_exec() {
+        let _processes = processes();
+        let spawned = super::start_contained(
+            exits_7(),
+            ABOVE_EVERY_PID,
+            ABOVE_EVERY_PID,
+            Some(0o077),
+            super::Start::Spawn,
+        );
+        assert_eq!(code(spawned), Some(127));
+    }
+
+    #[test]
+    fn a_led_child_that_reads_another_parent_exits_before_its_exec() {
+        let _processes = processes();
+        let spawned = super::spawn_leader_armed_by(exits_7(), ABOVE_EVERY_PID);
+        assert_eq!(code(spawned), Some(127));
+    }
+
+    #[test]
+    fn a_gated_child_that_reads_another_parent_exits_before_its_exec() {
+        let _processes = processes();
+        let root = Path::new("/");
+        let spawned = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, ABOVE_EVERY_PID);
+        assert_eq!(code(spawned), Some(127));
+    }
+
+    #[test]
+    fn a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent() {
+        const ID: &str = "sys::tests::a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let refused = super::start_contained(
+            Command::new("/bin/true"),
+            std::process::id(),
+            ABOVE_EVERY_PID,
+            Some(0o077),
+            super::Start::InPlace,
+        )
+        .unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
+    }
+
+    #[test]
+    fn a_failed_setup_comes_ahead_of_esrch_in_the_arming_process() {
+        const ID: &str = "sys::tests::a_failed_setup_comes_ahead_of_esrch_in_the_arming_process";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut entered = false;
+        let failed = super::before_exec(std::process::id(), ABOVE_EVERY_PID, || {
+            entered = true;
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        })
+        .unwrap_err();
+        assert!(entered);
+        assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
+    }
+
+    /// A seccomp filter on this thread answers system call `call` with
+    /// `verdict` and allows every other call.
+    fn answers(call: libc::c_long, verdict: u32) {
+        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf: 0,
+            k,
+        };
+        let call = u32::try_from(call).unwrap();
+        let filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+            statement(libc::BPF_RET, 0, verdict),
+        ];
+        install(filter);
+    }
+
+    /// The descriptor checks use these flags to open `/proc`.
+    const PROC_ROOT_FLAGS: libc::c_int =
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+    /// A seccomp filter on this thread fails each `openat` whose flags are
+    /// [`PROC_ROOT_FLAGS`] with `EACCES` and allows every other call. The
+    /// flags are the low word of the call's third argument, at offset 32
+    /// of the filter's data on a little-endian target.
+    pub(crate) fn proc_root_open_is_refused() {
+        let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        let (load, equal) = (
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EACCES).unwrap();
+        let filter = [
+            statement(load, 0, 0, 0),
+            statement(equal, 0, 3, u32::try_from(libc::SYS_openat).unwrap()),
+            statement(load, 0, 0, 32),
+            statement(equal, 0, 1, u32::try_from(PROC_ROOT_FLAGS).unwrap()),
+            statement(libc::BPF_RET, 0, 0, refused),
+            statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        install(filter);
+    }
+
+    /// A seccomp filter on this thread fails each `getdents64` of
+    /// descriptor `number` with `ENOENT` and allows every other call. The
+    /// number is the low word of the call's first argument, at offset 16
+    /// of the filter's data on a little-endian target.
+    pub(crate) fn listing_is_refused_as_absent(number: libc::c_int) {
+        let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        let (load, equal) = (
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOENT).unwrap();
+        let filter = [
+            statement(load, 0, 0, 0),
+            statement(equal, 0, 3, u32::try_from(libc::SYS_getdents64).unwrap()),
+            statement(load, 0, 0, 16),
+            statement(equal, 0, 1, u32::try_from(number).unwrap()),
+            statement(libc::BPF_RET, 0, 0, refused),
+            statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        install(filter);
+    }
+
+    fn install<const N: usize>(mut filter: [libc::sock_filter; N]) {
+        assert_eq!(
+            installed(&mut filter, 0),
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+    }
+
+    /// Installs `filter` on this thread with `flags` and returns the
+    /// result of `seccomp`.
+    fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_long {
+        let program = libc::sock_fprog {
+            len: u16::try_from(filter.len()).unwrap(),
+            filter: filter.as_mut_ptr(),
+        };
+        let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+        let unprivileged =
+            unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+        assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+        let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
+        // SAFETY: `seccomp` reads `program` and the statements of `filter`,
+        // which both live through the call.
+        unsafe {
+            let program = (&raw const program) as usize as super::Word;
+            super::raw(libc::SYS_seccomp, [mode, flags, program, 0, 0, 0])
+        }
+    }
+
+    /// A seccomp filter on this thread reports each system call `call` to
+    /// a listener. A thread started ahead of the filter gives each
+    /// report's data to `act` and then has the kernel run the call.
+    pub(crate) fn reported(
+        call: libc::c_long,
+        mut act: impl FnMut(&libc::seccomp_data) + Send + 'static,
+    ) {
+        answered(call, move |data| {
+            act(data);
+            None
+        });
+    }
+
+    /// As in [`reported`], the listener passes each report's data to a
+    /// callback, `answer`. A value that `answer` returns is the call's
+    /// result in the kernel's place, and `None` has the kernel run the
+    /// call.
+    pub(crate) fn answered(
+        call: libc::c_long,
+        answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
+    ) {
+        answered_each(&[call], answer);
+    }
+
+    /// The kernel admits one listener among a thread's filters, so one
+    /// filter reports every system call of `calls` to `answer`.
+    pub(crate) fn answered_each(
+        calls: &[libc::c_long],
+        mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
+    ) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
+        std::thread::spawn(move || {
+            let Ok(listener) = taken.recv() else {
+                return;
+            };
+            loop {
+                // SAFETY: every field of `seccomp_notif` admits an
+                // all-zero bit pattern.
+                let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+                let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+                // SAFETY: `notice` is writable storage for one
+                // `seccomp_notif`.
+                if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
+                    return;
+                }
+                let value = answer(&notice.data);
+                let mut response = libc::seccomp_notif_resp {
+                    id: notice.id,
+                    val: value.unwrap_or(0),
+                    error: 0,
+                    flags: match value {
+                        Some(_) => 0,
+                        None => libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                    },
+                };
+                let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
+                // SAFETY: `response` lives through the call, which reads it.
+                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
+                    return;
+                }
+            }
+        });
+        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf: 0,
+            k,
+        };
+        let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+        for (at, call) in calls.iter().enumerate() {
+            filter.push(statement(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                u8::try_from(calls.len() - at).unwrap(),
+                u32::try_from(*call).unwrap(),
+            ));
+        }
+        filter.push(statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW));
+        filter.push(statement(libc::BPF_RET, 0, libc::SECCOMP_RET_USER_NOTIF));
+        let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).unwrap();
+        let listener = libc::c_int::try_from(installed(&mut filter, flags)).unwrap_or(-1);
+        assert!(
+            listener > libc::STDERR_FILENO,
+            "premise: the installation returns a listener: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `seccomp` returned `listener`, a new descriptor that
+        // this value alone owns.
+        let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+        given.send(listener).expect("premise: the thread waits");
+    }
+
+    fn enters(id: &str) -> bool {
+        crate::store::fixture::enters_alone(id, CHILD_DEADLINE)
+    }
+
+    fn zero_closed() -> bool {
+        // SAFETY: `F_GETFD` takes the number by value.
+        unsafe { libc::fcntl(0, libc::F_GETFD) < 0 }
+    }
+
+    /// The peak resident set size of this process, in KiB.
+    pub(crate) fn peak_resident() -> i64 {
+        // SAFETY: `rusage` is plain integers, for which all zeros is valid.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is writable storage for one `rusage`.
+        let code = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
+        assert_eq!(code, 0, "premise: the process reads its resource usage");
+        usage.ru_maxrss
+    }
+
+    /// Each subsequent `pidfd_open` on this thread returns 0 because the
+    /// filter's error action carries error number 0.
+    fn pidfd_open_returns_zero() {
+        answers(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO);
+    }
+
+    #[test]
+    fn an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open() {
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str =
+            "sys::tests::an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        answers(libc::SYS_openat2, libc::SECCOMP_RET_ERRNO);
+        let refused = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        let after = zero().ok();
+        let refused = refused.expect_err("an `openat2` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
+        );
+    }
+
+    #[test]
+    fn an_open_owns_the_descriptor_zero_that_the_kernel_opens() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let closed = zero_closed;
+        // SAFETY: the case runs alone in its process and is the one user
+        // of descriptor 0 there.
+        let shut = unsafe { libc::close(0) };
+        assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+        let opened = super::open_dir_nofollow(c"/");
+        let number = opened.as_ref().map(|file| file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the open owned, and descriptor 0 closed by its drop"
+        );
+        let above = std::fs::File::open("/").expect("premise: the root opens");
+        let above = super::above_stdio(above).expect("premise: the root moves above 2");
+        assert!(closed(), "premise: descriptor 0 is closed");
+        let opened = super::open_parent(&above);
+        let number = opened.as_ref().map(|file| file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the parent's open owned, and descriptor 0 closed by its drop"
+        );
+        let opened = super::Signals::open();
+        let number = opened.as_ref().map(|signals| signals.file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the signal descriptor owned, and descriptor 0 closed by its drop"
+        );
+    }
+
+    /// Runs `open` on a thread with descriptor 0 initially open. The
+    /// listener closes descriptor 0 before the kernel executes each
+    /// `call`. Returns the descriptor number and whether dropping
+    /// `open`'s result closed descriptor 0.
+    fn zero_closing_at(
+        call: libc::c_long,
+        open: impl FnOnce() -> io::Result<libc::c_int>,
+    ) -> (Option<libc::c_int>, bool) {
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        reported(call, |_| {
+            // SAFETY: the case runs alone in its process and is the one
+            // user of descriptor 0 there.
+            unsafe { libc::close(0) };
+        });
+        let number = open().ok();
+        (number, zero_closed())
+    }
+
+    #[test]
+    fn an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let owned = zero_closing_at(libc::SYS_openat2, || {
+            super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let below = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let owned = zero_closing_at(libc::SYS_openat, || {
+            super::open_parent(&below).map(|file| file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let owned = zero_closing_at(libc::SYS_signalfd4, || {
+            super::Signals::open().map(|signals| signals.file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_body_that_closes_descriptor_zero() {
+        const CASE: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+        let _processes = processes();
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let output = Command::new(exe)
+            .args([CASE, "--test-threads=1", "--nocapture"])
+            .env("EXACT_CHILD", CASE)
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        let refused = String::from_utf8_lossy(&output.stderr).contains(&format!(
+            "the marker names {CASE} in a process that runs other cases"
+        ));
+        assert!(
+            !output.status.success() && refused,
+            "the case's body ran in the process that inherited its marker: {output:?}"
+        );
+    }
+
+    #[test]
+    fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_gate_and_no_orphan_body() {
+        let _processes = processes();
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        for case in [
+            "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent",
+            "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error",
+        ] {
+            let output = Command::new(&exe)
+                .args([case, "--test-threads=1", "--nocapture"])
+                .env("EXACT_CHILD", case)
+                .stdin(Stdio::null())
+                .output()
+                .expect("premise: the test executable starts");
+            let refused = String::from_utf8_lossy(&output.stderr).contains(&format!(
+                "the marker names {case} in a process that runs other cases"
+            ));
+            assert!(
+                !output.status.success() && refused,
+                "the case's body ran in the process that inherited its marker: {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
+        use std::os::fd::AsRawFd;
+        const ID: &str =
+            "sys::tests::a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let dead = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+        assert!(
+            dead >= 1000,
+            "premise: the file is duplicated at a high number"
+        );
+        // SAFETY: `dead` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        let shut = unsafe { libc::close(dead) };
+        assert_eq!(shut, 0, "premise: the duplicate closes");
+        // SAFETY: The test closed `dead` before calling `owned`, and it
+        // forgets a value that adopts the number.
+        let refused = match unsafe { super::owned(libc::c_long::from(dead), false) } {
+            Ok(adopted) => {
+                std::mem::forget(adopted);
+                panic!("the number {dead}, which names no descriptor, is adopted");
+            }
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
+    }
+
+    /// A process descriptor opens for a running child and reads it as
+    /// unended. Where a filter answers `pidfd_open` with 0, the number of
+    /// the process's standard input, the open fails with `InvalidData` and
+    /// descriptor 0 stays the open file it was.
+    #[test]
+    fn a_process_descriptor_is_owned_only_once_it_names_the_child() {
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str = "sys::tests::a_process_descriptor_is_owned_only_once_it_names_the_child";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        let mut held = quiet("/bin/sleep").arg("60").spawn().unwrap();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        let process = super::Process::open(&proc, &held).expect("the kernel's own answer is owned");
+        assert!(process.reap().unwrap().is_none(), "the child runs");
+        pidfd_open_returns_zero();
+        let refused = super::Process::open(&proc, &held).map(drop);
+        let after = zero().ok();
+        held.kill().unwrap();
+        held.wait().unwrap();
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
+        );
+    }
+
+    /// During panic unwinding, `Held::drop` attempts to terminate and reap
+    /// the child. The second field bounds the drop's polls.
+    struct Held(Child, Duration);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let begun = Instant::now();
+            let mut killed = None;
+            let left = loop {
+                match self.0.try_wait() {
+                    Ok(None) => {
+                        killed.get_or_insert_with(|| self.0.kill());
+                        if begun.elapsed() >= self.1 {
+                            break Ok(None);
+                        }
+                        std::thread::yield_now();
+                    }
+                    left => break left,
+                }
+            };
+            if matches!(left, Ok(None)) && !std::thread::panicking() {
+                panic!("child {} outlived its kill: {killed:?}", self.0.id());
+            }
+        }
+    }
+
+    /// While the child runs, `reap` returns `Ok(None)`. When `reap` returns
+    /// `Ok(Some(status))`, it consumes the child's exit status, so
+    /// `child.try_wait()` then fails with `ECHILD`. The 5-second deadline
+    /// starts after `spawn` returns. Each poll checks the exit before the
+    /// deadline, and on expiry the case kills and reaps the child and fails.
+    #[test]
+    fn a_process_descriptor_reaps_the_child_it_names() {
+        let _processes = processes();
+        let mut child = Held(quiet("/bin/true").spawn().unwrap(), Duration::from_secs(5));
+        let begun = Instant::now();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        let process = super::Process::open(&proc, &child.0)
+            .unwrap_or_else(|refused| panic!("the descriptor answered {refused:?}"));
+        let status = loop {
+            match process.reap() {
+                Ok(Some(status)) => break status,
+                Ok(None) if begun.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+                unended => panic!("the descriptor answered {unended:?}"),
+            }
+        };
+        assert!(status.success(), "{status:?}");
+        let again = child.0.try_wait().map_err(|error| error.raw_os_error());
+        assert_eq!(
+            again,
+            Err(Some(libc::ECHILD)),
+            "the wait through the descriptor reaped the child"
+        );
+    }
+
+    /// The filter refuses each guard's `kill` call, so its child runs past
+    /// the guard's bound.
+    #[test]
+    fn a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound() {
+        const ID: &str =
+            "sys::tests::a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        drop(Held(quiet("/bin/true").spawn().unwrap(), Duration::MAX));
+        let bounds = [Duration::ZERO, Duration::from_millis(200)];
+        let children = bounds.map(|_| quiet("/bin/sleep").arg("120").spawn().unwrap());
+        answers(
+            libc::SYS_kill,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        );
+        for (child, bound) in children.into_iter().zip(bounds) {
+            let id = child.id();
+            let pid = libc::pid_t::try_from(id).unwrap();
+            let held = Held(child, bound);
+            let begun = Instant::now();
+            let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(held)));
+            let waited = begun.elapsed();
+            if let Ok(ended) = super::exited(id) {
+                if !ended {
+                    let thread = libc::c_long::from(pid);
+                    // SAFETY: `tgkill` takes a thread group, a thread and a
+                    // signal by value. `exited` just read `id` as a running
+                    // child of this process, so `pid` names it.
+                    let sent = unsafe {
+                        let kill = super::Word::from(libc::SIGKILL);
+                        super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
+                    };
+                    assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+                }
+                let begun = Instant::now();
+                loop {
+                    let mut status = 0;
+                    // SAFETY: `status` is a writable integer that outlives
+                    // the call.
+                    let reaped = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+                    if reaped == pid {
+                        break;
+                    }
+                    assert_eq!(reaped, 0, "{}", io::Error::last_os_error());
+                    assert!(
+                        begun.elapsed() < Duration::from_secs(20),
+                        "the killed child stays unreaped"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let report = report.expect_err("a guard dropped over a running child reports nothing");
+            let report = report
+                .downcast_ref::<String>()
+                .expect("the guard's report is a formatted message");
+            assert!(
+                report.starts_with(&format!("child {id} outlived its kill: Some(Err("))
+                    && report.contains("PermissionDenied"),
+                "{report}"
+            );
+            assert!(
+                waited >= bound && waited < Duration::from_secs(4),
+                "the guard polled for {waited:?} against a bound of {bound:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused() {
+        const ID: &str =
+            "sys::tests::a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        proc_root_open_is_refused();
+        let again = kept_threads::descriptor::of_child(gate.id()).map(drop);
+        let bound = Duration::from_secs(20);
+        let opened =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
+        let running = opened.as_ref().map(|process| process.reap());
+        gate.kill().unwrap();
+        gate.wait().unwrap();
+        let again = again.expect_err("premise: the filter refuses a second open of `/proc`");
+        assert!(
+            again
+                .to_string()
+                .starts_with("check `/proc`: open `/proc`: "),
+            "{again}"
+        );
+        assert!(
+            matches!(running, Ok(Ok(None))),
+            "the gate opens beneath the checked root and runs: {running:?}"
+        );
+    }
+
+    /// A gate whose process descriptor does not open is ended and reaped
+    /// before the open's error returns: its standard input is closed and
+    /// no child of this process stands at its PID.
+    #[test]
+    fn a_gate_whose_descriptor_is_refused_is_reaped() {
+        const ID: &str = "sys::tests::a_gate_whose_descriptor_is_refused_is_reaped";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = gate.id();
+        assert!(!super::exited(pid).unwrap(), "premise: the gate runs");
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        pidfd_open_returns_zero();
+        let bound = Duration::from_secs(20);
+        let refused =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(
+            refused.error.kind(),
+            io::ErrorKind::InvalidData,
+            "{refused:?}"
+        );
+        assert!(refused.reaped, "a killed gate is reported as unreaped");
+        assert!(gate.stdin.is_none(), "the gate's standard input stays open");
+        let waited = super::exited(pid).expect_err("the gate is still a child of this process");
+        assert_eq!(waited.raw_os_error(), Some(libc::ECHILD), "{waited}");
+    }
+
+    /// The filter refuses the cleanup's `kill` call, so the gate keeps
+    /// running.
+    #[test]
+    fn a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later() {
+        const ID: &str =
+            "sys::tests::a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("120")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = gate.id();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        pidfd_open_returns_zero();
+        answers(
+            libc::SYS_kill,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        );
+        let bound = Duration::from_millis(200);
+        let begun = Instant::now();
+        let refused =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
+        let waited = begun.elapsed();
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(
+            refused.error.kind(),
+            io::ErrorKind::InvalidData,
+            "{refused:?}"
+        );
+        assert!(!refused.reaped, "a gate that runs on is reported as reaped");
+        assert!(
+            waited >= bound && waited < Duration::from_secs(20),
+            "the cleanup waited {waited:?} against a bound of {bound:?}"
+        );
+        assert!(gate.stdin.is_none(), "the gate's standard input stays open");
+        assert!(!super::exited(pid).unwrap(), "premise: the gate runs on");
+
+        let mut kept = vec![gate];
+        super::reap_ended(&mut kept);
+        assert_eq!(kept.len(), 1, "a running gate leaves the kept gates");
+        let thread = libc::c_long::from(libc::pid_t::try_from(pid).unwrap());
+        // SAFETY: `tgkill` takes a thread group, a thread and a signal by
+        // value. The gate is unreaped, so `pid` names it.
+        let sent = unsafe {
+            let kill = super::Word::from(libc::SIGKILL);
+            super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
+        };
+        assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+        let until = Instant::now() + Duration::from_secs(20);
+        while !kept.is_empty() {
+            assert!(Instant::now() < until, "the ended gate stays kept");
+            std::thread::sleep(Duration::from_millis(1));
+            super::reap_ended(&mut kept);
+        }
+        let waited = super::exited(pid).expect_err("the gate is still a child of this process");
+        assert_eq!(waited.raw_os_error(), Some(libc::ECHILD), "{waited}");
+    }
+
+    /// `pass` preserves the moved descriptor's number in the selected child.
+    /// The isolated child runs this case alone, so its next open takes each
+    /// closed stream's number.
+    #[test]
+    fn a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str = "sys::tests::\
+            a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let file = |file: &std::fs::File| {
+            let status = file.metadata().unwrap();
+            format!("{}:{}", status.dev(), status.ino())
+        };
+        for stream in [libc::STDERR_FILENO, libc::STDIN_FILENO] {
+            // SAFETY: The isolated test child has finished using `stream`
+            // for standard I/O.
+            assert_eq!(unsafe { libc::close(stream) }, 0);
+            let low = std::fs::File::open("/bin/true").unwrap();
+            let premise = "premise: the open took the stream's number";
+            assert_eq!(low.as_raw_fd(), stream, "{premise}");
+            let opened = file(&low);
+            let moved = super::above_stdio(low).unwrap();
+            assert!(moved.as_raw_fd() > libc::STDERR_FILENO, "stream {stream}");
+            assert_eq!(file(&moved), opened, "the moved descriptor's file");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let low = unsafe { libc::fcntl(stream, libc::F_GETFD) };
+            assert_eq!(low, -1, "stream {stream}: the low number stays open");
+            let kept = super::above_stdio(moved).unwrap();
+            let (number, moved) = (kept.as_raw_fd(), std::sync::Arc::new(kept));
+            let held = || {
+                let mut command = Command::new("stat");
+                command
+                    .args(["-L", "-c", "%d:%i"])
+                    .arg(format!("/proc/self/fd/{number}"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                command
+            };
+            let mut passed = held();
+            super::pass(&mut passed, std::sync::Arc::clone(&moved));
+            let passed = passed.output().unwrap();
+            assert!(passed.status.success(), "stream {stream}: {passed:?}");
+            let inherited = String::from_utf8(passed.stdout).unwrap();
+            assert_eq!(inherited.trim_end(), opened, "stream {stream}");
+            let unpassed = held().output().unwrap();
+            let unpassed = String::from_utf8(unpassed.stdout).unwrap();
+            assert_ne!(unpassed.trim_end(), opened, "stream {stream}: unpassed");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
+        }
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_standard_stream_s_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str =
+            "sys::tests::a_duplication_answered_with_a_standard_stream_s_number_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        answers(libc::SYS_fcntl, libc::SECCOMP_RET_ERRNO);
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_raw_open_succeeds_with_one_free_descriptor_number() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_raw_open_succeeds_with_one_free_descriptor_number";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let free = std::fs::File::open("/dev/null")
+            .expect("premise: a file opens")
+            .as_raw_fd();
+        super::restrict_descriptor_limit(u64::try_from(free).unwrap() + 1)
+            .expect("premise: the soft descriptor limit lowers");
+        let opened = super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd());
+        assert_eq!(
+            opened.map_err(|error| error.raw_os_error()),
+            Ok(free),
+            "the open's result with one free number below the limit"
+        );
+    }
+
+    #[test]
+    fn a_raw_open_closes_no_descriptor() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ID: &str = "sys::tests::a_raw_open_closes_no_descriptor";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let closes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&closes);
+        reported(libc::SYS_close, move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let opened = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+        assert_eq!(
+            closes.load(Ordering::SeqCst),
+            0,
+            "a raw open closed a descriptor, which releases the process's record locks on \
+             that descriptor's file"
+        );
+    }
+
+    #[test]
+    fn an_identity_answered_with_success_and_no_status_is_refused() {
+        const ID: &str = "sys::tests::an_identity_answered_with_success_and_no_status_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        for call in [libc::SYS_fstat, libc::SYS_newfstatat] {
+            answers(call, libc::SECCOMP_RET_ERRNO);
+        }
+        let refused = super::identity(&root, c"etc")
+            .expect_err("a status that the call did not write is read as an identity");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_with_more_bytes_than_its_buffer_is_refused() {
+        const ID: &str =
+            "sys::tests::a_listing_answered_with_more_bytes_than_its_buffer_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(4097));
+        let mut buffer = [0; 4096];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a count past the buffer's length is returned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_read_count_carries_lengths_through_the_largest_int_and_refuses_longer_ones() {
+        let largest = usize::try_from(libc::c_int::MAX).unwrap();
+        assert_eq!(super::read_count(4096).unwrap(), 4096);
+        assert_eq!(
+            super::read_count(largest).unwrap(),
+            libc::c_long::from(libc::c_int::MAX)
+        );
+        for length in [largest + 1, 1 << 32] {
+            assert!(super::read_count(length).is_err(), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_listing_passes_its_buffer_s_length_as_its_count() {
+        const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let (given, taken) = std::sync::mpsc::channel();
+        answered(libc::SYS_getdents64, move |data| {
+            let _ = given.send(data.args[2]);
+            Some(0)
+        });
+        let mut buffer = [0; 4096];
+        let filled = super::entries(&root, &mut buffer).expect("the listener answers 0");
+        assert_eq!(
+            (filled, taken.try_recv()),
+            (0, Ok(4096)),
+            "the count word of a 4096-byte buffer"
+        );
+        for length in [8192_u64, 32768] {
+            let mut buffer = vec![0; usize::try_from(length).unwrap()];
+            let filled = super::entries(&root, &mut buffer).expect("the listener answers 0");
+            assert_eq!(
+                (filled, taken.try_recv()),
+                (0, Ok(length)),
+                "the count word of a {length}-byte buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_whose_length_exceeds_the_largest_int_is_refused_ahead_of_its_write_and_call() {
+        use crate::step::{self, Script};
+        const ID: &str = "sys::tests::\
+            a_listing_whose_length_exceeds_the_largest_int_is_refused_ahead_of_its_write_and_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let (given, taken) = std::sync::mpsc::channel();
+        answered(libc::SYS_getdents64, move |data| {
+            let _ = given.send(data.args[2]);
+            Some(0)
+        });
+        let mut buffer = [0xA5_u8; 4096];
+        let listed = super::entries(&root, &mut buffer).ok();
+        let zeroed = buffer.iter().all(|byte| *byte == 0);
+        assert_eq!(
+            (listed, taken.try_recv(), zeroed),
+            (Some(0), Ok(4096), true),
+            "premise: an unscripted listing zeroes its buffer and reaches the listener"
+        );
+        buffer.fill(0xA5);
+        step::install(Some(Script {
+            overlong_listing: true,
+            ..Script::default()
+        }));
+        let refused = super::entries(&root, &mut buffer);
+        step::install(None);
+        let refused = refused.expect_err("a length past the largest int is listed");
+        assert_eq!(refused.kind(), io::ErrorKind::Other, "{refused}");
+        assert_eq!(
+            taken.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "the refused listing called `getdents64`"
+        );
+        assert!(
+            buffer.iter().all(|byte| *byte == 0xA5),
+            "the refused listing wrote its buffer"
+        );
+    }
+
+    /// Sets this thread's `errno`, as an earlier failed call leaves it.
+    fn stale(errno: libc::c_int) {
+        // SAFETY: the location is this thread's own `errno`.
+        unsafe { *libc::__errno_location() = errno };
+    }
+
+    #[test]
+    fn an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path() {
+        const ID: &str =
+            "sys::tests::an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let absent = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOENT).unwrap();
+        answers(libc::SYS_fcntl, absent);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("premise: the probe of descriptor 0 fails");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno() {
+        const ID: &str =
+            "sys::tests::a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let probe = u64::try_from(libc::F_GETFD).unwrap();
+        answered(libc::SYS_fcntl, move |data| {
+            (data.args[0] == 0 && data.args[1] == probe).then_some(-4096)
+        });
+        stale(libc::EBADF);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("an earlier call's EBADF reads descriptor 0 as closed");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno() {
+        const ID: &str =
+            "sys::tests::a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(-4096));
+        let mut buffer = [0; 4096];
+        stale(libc::ENOENT);
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("premise: the listing is answered with -4096");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn an_open_answered_below_minus_one_is_refused_with_no_read_of_errno() {
+        const ID: &str =
+            "sys::tests::an_open_answered_below_minus_one_is_refused_with_no_read_of_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_openat2, |_| Some(-4096));
+        stale(libc::ENOENT);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("premise: the open is answered with -4096");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_with_bytes_that_are_no_records_is_refused() {
+        const ID: &str = "sys::tests::a_listing_answered_with_bytes_that_are_no_records_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(64));
+        let mut buffer = [0; 4096];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a count of bytes that hold no record is returned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled() {
+        const ID: &str = "sys::tests::\
+            a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let mut buffer = [0; 4096];
+        let first = super::entries(&root, &mut buffer).expect("premise: the root lists");
+        assert!(first > 0, "premise: the first call fills records");
+        let count = i64::try_from(first).unwrap();
+        answered(libc::SYS_getdents64, move |_| Some(count));
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("the records of the earlier call are returned again");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_limit_query_answered_with_no_status_keeps_an_os_code() {
+        const ID: &str = "sys::tests::a_limit_query_answered_with_no_status_keeps_an_os_code";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_prlimit64, |_| Some(5));
+        let failed = super::dispatch_limits(1, 1).expect_err("premise: the query fails");
+        assert!(
+            failed.raw_os_error().is_some() && failed.kind() != io::ErrorKind::InvalidInput,
+            "a failed limit query reads as a refused budget: {failed:?}"
+        );
+    }
+
+    #[test]
+    fn a_limit_query_answered_with_success_and_no_limits_is_refused() {
+        const ID: &str = "sys::tests::a_limit_query_answered_with_success_and_no_limits_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_prlimit64, |_| Some(0));
+        let code = |error: io::Error| error.raw_os_error();
+        let read = (
+            super::dispatch_limits(1, 1).map_err(code),
+            super::cpu_limit().map_err(code),
+            super::file_limit().map_err(code),
+            super::controller_file_limit().map_err(code),
+        );
+        let unwritten = Err(Some(libc::EIO));
+        assert_eq!(
+            read,
+            (Err(Some(libc::EIO)), unwritten, unwritten, unwritten),
+            "a budget of one second and one byte, the hard CPU and file limits and the \
+             controller's file limit, where each query returns 0 and writes no limit"
+        );
+    }
+
+    #[test]
+    fn a_limit_pair_is_refused_where_it_is_the_pair_the_query_s_storage_held() {
+        let hard = |soft, hard| {
+            let pair = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: hard,
+            };
+            super::overwritten(pair)
+                .map(|pair| pair.rlim_max)
+                .map_err(|error| error.raw_os_error())
+        };
+        let unlimited = libc::RLIM_INFINITY;
+        assert_eq!(
+            (
+                hard(0, 0),
+                hard(1, 2),
+                hard(unlimited, unlimited),
+                hard(11, 10),
+                hard(super::UNWRITTEN.rlim_cur, super::UNWRITTEN.rlim_max),
+            ),
+            (Ok(0), Ok(2), Ok(unlimited), Ok(10), Err(Some(libc::EIO))),
+            "the hard limit of a pair of zeros, of an ordered pair, of an unlimited pair, of a \
+             soft limit one above the hard one, and of the pair a query's storage holds ahead \
+             of the call"
+        );
+    }
+
+    thread_local! {
+        static LIMITS: std::cell::RefCell<Vec<(u64, (u64, u64))>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn scripted_limit(resource: u64, limit: &mut libc::rlimit) {
+        LIMITS.with_borrow(|pairs| {
+            if let Some(&(_, (soft, hard))) = pairs.iter().find(|pair| pair.0 == resource) {
+                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
+            }
+        });
+    }
+
+    #[test]
+    fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
+        const ID: &str = "sys::tests::\
+            a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let setters = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let set = std::sync::Arc::clone(&setters);
+        answered(libc::SYS_prlimit64, move |data| {
+            (data.args[2] != 0).then(|| {
+                set.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                0
+            })
+        });
+        LIMITS.with_borrow_mut(|pairs| {
+            pairs.push((libc::RLIMIT_CPU as u64, (11, 10)));
+            pairs.push((libc::RLIMIT_FSIZE as u64, (33, 32)));
+        });
+        let code = |error: io::Error| error.raw_os_error();
+        let read = (
+            super::dispatch_limits(1, 1).map_err(code),
+            super::cpu_limit().map_err(code),
+            super::file_limit().map_err(code),
+            super::controller_file_limit().map_err(code),
+            setters.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        assert_eq!(
+            read,
+            (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
+            "a budget of one second and one byte, the hard CPU and file limits, the \
+             controller's file limit and the count of calls that set a limit, where each \
+             query's pair is replaced by a soft limit of 11 above a hard CPU limit of 10 and \
+             a soft limit of 33 above a hard file limit of 32"
+        );
+    }
+
+    #[test]
+    fn a_wrapper_answered_below_minus_one_is_refused_with_no_read_of_errno() {
+        const ID: &str =
+            "sys::tests::a_wrapper_answered_below_minus_one_is_refused_with_no_read_of_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let signals = super::Signals::open().expect("premise: the signal descriptor opens");
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        #[cfg(target_arch = "x86_64")]
+        let polls = [libc::SYS_ppoll, libc::SYS_poll];
+        #[cfg(not(target_arch = "x86_64"))]
+        let polls = [libc::SYS_ppoll];
+        let calls = [
+            libc::SYS_fgetxattr,
+            libc::SYS_fcntl,
+            libc::SYS_rt_sigtimedwait,
+            libc::SYS_wait4,
+        ];
+        let calls = [calls.as_slice(), polls.as_slice()].concat();
+        let flags = u64::try_from(libc::F_GETFL).unwrap();
+        answered_each(&calls, move |data| {
+            let other = i64::from(data.nr) == libc::SYS_fcntl && data.args[1] != flags;
+            (!other).then_some(-4096)
+        });
+        let kind = |error: io::Error| error.kind();
+        let group = std::process::id();
+        stale(libc::ENODATA);
+        let acl = super::has_default_acl(&root).map_err(kind);
+        stale(libc::EBADF);
+        let status = super::nonblocking(&root).map_err(kind);
+        stale(libc::EAGAIN);
+        let signal = super::interruption(Duration::ZERO).map_err(kind);
+        stale(libc::ECHILD);
+        let reaped = super::reap_group(group).map_err(kind);
+        stale(libc::EINTR);
+        let polled = super::PollSet::new(&signals)
+            .poll(Duration::ZERO)
+            .map_err(kind);
+        let refused = io::ErrorKind::InvalidData;
+        assert_eq!(
+            (acl, status, signal, reaped, polled),
+            (
+                Err(refused),
+                Err(refused),
+                Err(refused),
+                Err(refused),
+                Err(refused)
+            ),
+            "`has_default_acl`, `nonblocking`, `interruption`, `reap_group` and \
+             `PollSet::poll`, each answered with -4096 while errno holds an error the \
+             wrapper reads as an answer"
+        );
+    }
+
+    #[test]
+    fn a_status_code_reads_errno_for_minus_one_alone() {
+        let code = |code| {
+            stale(libc::ENOENT);
+            super::result(code).map_err(|error| error.raw_os_error())
+        };
+        assert_eq!(
+            (code(0), code(-1), code(5), code(-2)),
+            (
+                Ok(()),
+                Err(Some(libc::ENOENT)),
+                Err(Some(libc::EIO)),
+                Err(Some(libc::EIO))
+            ),
+            "the codes 0, -1, 5 and -2 while errno holds ENOENT"
+        );
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_closed_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_duplication_answered_with_a_closed_number_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let dead = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+        // SAFETY: `dead` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        let shut = unsafe { libc::close(dead) };
+        assert!(dead >= 1000 && shut == 0, "premise: a closed number");
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        let duplication = u64::try_from(libc::F_DUPFD_CLOEXEC).unwrap();
+        answered(libc::SYS_fcntl, move |data| {
+            (data.args[1] == duplication).then_some(dead.into())
+        });
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns a closed number is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
+    }
+
+    /// An `exec` in place of the process that called `pass` fails with
+    /// `EINVAL` from the hook, ahead of the program's lookup, and leaves
+    /// that process's descriptor close-on-exec.
+    #[test]
+    fn a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        const ID: &str =
+            "sys::tests::a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let file = std::sync::Arc::new(std::fs::File::open("/bin/true").unwrap());
+        let number = file.as_raw_fd();
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let flags = || unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert_eq!(flags(), libc::FD_CLOEXEC, "premise: the open sets the flag");
+        let mut command = Command::new("/absent/program");
+        super::pass(&mut command, std::sync::Arc::clone(&file));
+        let refused = command.exec();
+        assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
+        assert_eq!(flags(), libc::FD_CLOEXEC, "this process's flag");
+        let mut spawned = Command::new(format!("/proc/self/fd/{number}"));
+        super::pass(&mut spawned, file);
+        let ran = spawned.status().unwrap();
+        assert!(ran.success(), "a spawn of a passed command: {ran}");
+    }
+
+    #[test]
+    fn a_gate_whose_exec_fails_reads_the_error() {
+        const ID: &str = "sys::tests::a_gate_whose_exec_fails_reads_the_error";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let failed = super::exec_gated(Command::new("/nonexistent/program"));
+        assert_eq!(failed.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error() {
+        const ID: &str =
+            "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error";
+        let _processes = processes();
+        let child = crate::store::fixture::is_child_alone(ID);
+        if crate::sys::euid() == 0 {
+            return;
+        }
+        assert_eq!(std::thread::current().name(), Some(ID));
+        if !child {
+            let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
+            let outcome =
+                ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])
+                    .unwrap()
+                    .finish(Instant::now() + CHILD_DEADLINE);
+            assert!(child::credited(ID, &outcome), "{outcome:?}");
+            return;
+        }
+        child::report(&child::entered(ID));
+        let root = Path::new("/");
+        let orphan = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, ABOVE_EVERY_PID);
+        assert_eq!(code(orphan), Some(127));
+        let refused = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, std::process::id())
+            .unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[test]
+    fn a_failed_spawn_returns_its_error_and_each_form_consumes_its_command() {
+        let _processes = processes();
+        let _: fn(Command, &Path) -> io::Result<Child> = super::spawn_contained;
+        let _: fn(Command) -> io::Result<Child> = super::spawn_leader;
+        let _: fn(Command, &Path) -> io::Result<Child> = super::spawn_hardware;
+        let _: fn(Command, &Path, u64, u64) -> io::Result<Child> = super::spawn_gate;
+        let _: fn(Command) -> io::Error = super::exec_gated;
+        let root = Path::new("/");
+        let kinds = [
+            super::spawn_contained(missing(), root).map(drop),
+            super::spawn_leader(missing()).map(drop),
+            super::spawn_hardware(missing(), root).map(drop),
+            super::spawn_gate(missing(), root, 1 << 20, 5).map(drop),
+        ]
+        .map(|spawned| spawned.unwrap_err().kind());
+        assert_eq!(kinds, [io::ErrorKind::NotFound; 4]);
+    }
+
+    #[test]
+    fn limits_past_their_bounds_are_refused_before_the_launch() {
+        let _processes = processes();
+        let absent = Path::new("/nonexistent/directory");
+        let kind = |file_bytes, cpu_seconds| {
+            super::spawn_gate(exits_7(), absent, file_bytes, cpu_seconds)
+                .unwrap_err()
+                .kind()
+        };
+        let (refused, launched) = (io::ErrorKind::InvalidInput, io::ErrorKind::NotFound);
+        assert_eq!(kind(1 << 20, u64::MAX), refused);
+        assert_eq!(kind(1 << 20, super::CPU_HARD_MAX), refused);
+        assert_eq!(kind(1 << 20, super::CPU_HARD_MAX - 1), launched);
+        assert_eq!(kind(super::LIMIT_MAX + 1, 5), refused);
+        assert_eq!(kind(super::LIMIT_MAX, 5), launched);
     }
 
     use std::fs::File;
@@ -978,28 +3171,15 @@ mod tests {
 
     #[test]
     fn signals_keep_the_mask_and_queued_interruptions_after_drop() {
+        const ID: &str = "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop";
         let _processes = crate::store::fixture::processes();
-        if std::env::var_os("CAMPAIGN_SIGNAL_MASK_CHILD").is_none() {
-            // The child's libtest lines stay in the captured output, so the parent run reports
-            // one summary per target.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop",
-                    "--nocapture",
-                ])
-                .env("CAMPAIGN_SIGNAL_MASK_CHILD", "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "{output:?}"
-            );
+        if !enters(ID) {
             return;
         }
         assert_eq!(
-            super::parent_death(u32::MAX).unwrap_err().raw_os_error(),
+            super::before_exec(std::process::id(), ABOVE_EVERY_PID, || Ok(()))
+                .unwrap_err()
+                .raw_os_error(),
             Some(libc::ESRCH)
         );
         fn current() -> libc::sigset_t {

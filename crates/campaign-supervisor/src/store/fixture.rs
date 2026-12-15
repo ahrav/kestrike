@@ -1,7 +1,7 @@
 //! Test state directories under the build's target directory, a recursive
-//! snapshot of their contents, and the fault-script runners. Store tests
-//! run on the target directory's filesystem, which must meet the
-//! [store's durability contract](super#durability).
+//! snapshot of their contents, a socket bound in one, and the fault-script
+//! runners. Store tests run on the target directory's filesystem, which
+//! must meet the [store's durability contract](super#durability).
 //!
 //! A child process holds a copy of every descriptor of the test process
 //! from its fork until its exec, the store's locked directory handles
@@ -14,9 +14,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::marker::PhantomData;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,17 +43,15 @@ pub(crate) fn scripted<T>(
     at: impl IntoIterator<Item = (usize, Outcome)>,
     op: impl FnOnce() -> T,
 ) -> (Option<T>, Vec<Step>) {
-    step::install(Some(Script {
+    let script = Script {
         at: at.into_iter().collect(),
         ..Script::default()
-    }));
-    let result = catch_unwind(AssertUnwindSafe(op));
-    let script = step::install(None).expect("the script stays installed");
-    match result {
-        Ok(value) => (Some(value), script.reached),
-        Err(payload) => {
+    };
+    match caught(script, op) {
+        (Ok(value), reached) => (Some(value), reached),
+        (Err(payload), reached) => {
             assert!(payload.is::<Killed>(), "the operation panicked");
-            (None, script.reached)
+            (None, reached)
         }
     }
 }
@@ -59,16 +59,41 @@ pub(crate) fn scripted<T>(
 /// Runs `op` under the scan bound `bound`, returning its result and trace.
 /// The prior script is restored before a panic propagates.
 pub(crate) fn bounded<T>(bound: usize, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
-    let prior = step::install(Some(Script {
-        scan_bound: Some(bound),
-        ..Script::default()
-    }));
+    under(
+        Script {
+            scan_bound: Some(bound),
+            ..Script::default()
+        },
+        op,
+    )
+}
+
+/// `stamped` runs `op` with `changed` as this thread's status-change time
+/// override. A fixture runner called inside `op` installs its own script
+/// and restores `changed` when the runner exits.
+pub(crate) fn stamped<T>(changed: (i64, i64), op: impl FnOnce() -> T) -> T {
+    under(
+        Script {
+            changed: Some(changed),
+            ..Script::default()
+        },
+        op,
+    )
+    .0
+}
+
+fn under<T>(script: Script, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    match caught(script, op) {
+        (Ok(value), reached) => (value, reached),
+        (Err(payload), _) => std::panic::resume_unwind(payload),
+    }
+}
+
+fn caught<T>(script: Script, op: impl FnOnce() -> T) -> (std::thread::Result<T>, Vec<Step>) {
+    let prior = step::install(Some(script));
     let result = catch_unwind(AssertUnwindSafe(op));
     let script = step::install(prior).expect("the script stays installed");
-    match result {
-        Ok(value) => (value, script.reached),
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
+    (result, script.reached)
 }
 
 static CASES: AtomicUsize = AtomicUsize::new(0);
@@ -113,6 +138,60 @@ impl Drop for Processes {
     fn drop(&mut self) {
         SPAWNING.set(false);
     }
+}
+
+/// Returns whether the libtest arguments select `id` alone: `id` once,
+/// `--exact` and `--test-threads=1` each at least once, and any remaining
+/// arguments drawn from `--nocapture` and `--include-ignored`.
+pub(crate) fn selects_alone(id: &str, arguments: &[String]) -> bool {
+    let own = |word: &str| {
+        arguments
+            .iter()
+            .filter(|argument| *argument == word)
+            .count()
+    };
+    let known = [
+        "--exact",
+        "--test-threads=1",
+        "--nocapture",
+        "--include-ignored",
+    ];
+    own(id) == 1
+        && own("--exact") > 0
+        && own("--test-threads=1") > 0
+        && arguments
+            .iter()
+            .all(|argument| argument == id || known.contains(&argument.as_str()))
+}
+
+/// As [`kept_threads::child::enters`], for a case whose body changes its
+/// whole process, such as its descriptor 0 or its seccomp filter.
+///
+/// # Panics
+///
+/// [`kept_threads::child::enters`] can propagate a panic. If it returns
+/// `true`, [`selects_alone`] must also return `true`.
+pub(crate) fn enters_alone(id: &str, deadline: std::time::Duration) -> bool {
+    alone(id, kept_threads::child::enters(id, deadline))
+}
+
+/// As [`kept_threads::child::is_child`], for a case that branches into
+/// a child body that changes or replaces its whole process.
+///
+/// # Panics
+///
+/// If the marker names `id`, [`selects_alone`] must return `true`.
+pub(crate) fn is_child_alone(id: &str) -> bool {
+    alone(id, kept_threads::child::is_child(id))
+}
+
+fn alone(id: &str, child: bool) -> bool {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    assert!(
+        !child || selects_alone(id, &arguments),
+        "the marker names {id} in a process that runs other cases: {arguments:?}"
+    );
+    child
 }
 
 /// A test's own directory, removed on drop, and its mode-0700 `state`
@@ -171,6 +250,18 @@ impl Drop for Case {
     }
 }
 
+/// Binds a Unix socket at `name` in the directory `dir`. A socket address
+/// holds a path shorter than 108 bytes, and a case's directory lies under
+/// the target directory, whose path alone can be longer. The address
+/// therefore names `dir` through a descriptor of it,
+/// `/proc/self/fd/<descriptor>/<name>`, and its length follows from the
+/// descriptor's digits and `name` wherever `dir` lies.
+pub(crate) fn bind(dir: &Path, name: &str) -> UnixListener {
+    let handle = File::open(dir).expect("the socket's directory opens");
+    UnixListener::bind(format!("/proc/self/fd/{}/{name}", handle.as_raw_fd()))
+        .expect("the socket is bound")
+}
+
 /// The most reads one [`reread`] call makes.
 const REREADS: usize = 16;
 
@@ -192,13 +283,26 @@ pub(crate) fn reread<T>(mut read: impl FnMut() -> T, accepted: impl Fn(&T) -> bo
 /// Runs `op` with `observe` called at each step it reaches, as another
 /// controller acting at that moment would, and no scripted fault.
 pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce() -> T) -> T {
-    step::install(Some(Script {
+    let script = Script {
         observe: Some(Box::new(observe)),
         ..Script::default()
-    }));
-    let result = op();
-    step::install(None);
-    result
+    };
+    under(script, op).0
+}
+
+/// [`observed`] with `changed` as the status-change time every identity
+/// reports, as under [`stamped`].
+pub(crate) fn observed_stamped<T>(
+    changed: (i64, i64),
+    observe: impl FnMut(Step) + 'static,
+    op: impl FnOnce() -> T,
+) -> T {
+    let script = Script {
+        changed: Some(changed),
+        observe: Some(Box::new(observe)),
+        ..Script::default()
+    };
+    under(script, op).0
 }
 
 /// Moves the state directory at `state` to `old` and makes an empty
@@ -219,6 +323,16 @@ pub(crate) fn recovered(state: &Path, context: &str) -> Snapshot {
     drop(super::Store::open(state).expect("a second recovery opens"));
     assert_eq!(snapshot(state), once, "{context}");
     once
+}
+
+/// `file` identifies its target by device and inode, so the target's open
+/// descriptors still match after a rename or an unlink.
+pub(crate) fn descriptors_of(file: (u64, u64)) -> usize {
+    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    descriptors
+        .filter_map(|entry| fs::metadata(entry.expect("the entry reads").path()).ok())
+        .filter(|status| (status.dev(), status.ino()) == file)
+        .count()
 }
 
 /// Every entry under `path` by relative path: a file's bytes, or `None`
@@ -242,4 +356,18 @@ pub(crate) fn snapshot(path: &Path) -> Snapshot {
         }
     }
     entries
+}
+
+/// [`bind`] makes a socket entry in a directory whose path alone is longer
+/// than a socket address holds: one component of 108 bytes passes the
+/// limit wherever the case's directory lies.
+#[test]
+fn a_socket_binds_in_a_directory_whose_path_is_longer_than_a_socket_address() {
+    use std::os::unix::fs::FileTypeExt;
+    let case = Case::new();
+    let long = case.root.join("d".repeat(108));
+    fs::create_dir(&long).expect("the long directory is made");
+    let _socket = bind(&long, "socket");
+    let entry = fs::symlink_metadata(long.join("socket")).expect("the entry exists");
+    assert!(entry.file_type().is_socket());
 }

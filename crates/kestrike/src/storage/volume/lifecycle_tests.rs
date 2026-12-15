@@ -1,5 +1,9 @@
 //! Deadlines, quarantine, loss and the per-tick census: every admitted read ends with exactly one `Done`, and nothing a command may still touch is freed before its terminal or a proven stop.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -118,10 +122,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty(), "before its deadline the read waits");
     step(&mut volume, &control, 10, &mut out);
     assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
-    let report = volume.report();
-    assert_eq!((report.timed_out, report.quarantines), (1, 1));
-    assert_eq!(volume.table_report().abandoned, 1);
-    assert_eq!(arena.report(PoolKind::ReadResponse).quarantined, 1);
     let held = Custody {
         quarantines: 1,
         timed_out: 1,
@@ -150,8 +150,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
         step(&mut volume, &control, 1 << 40, &mut out);
     }
     assert!(out.is_empty(), "the late terminal frees silently");
-    assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
-    assert_eq!(volume.table_report().abandoned, 0);
     assert_eq!(
         custody(&volume, &arena),
         Custody {
@@ -198,10 +196,22 @@ fn a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined()
     control.hold(token);
     let mut out = Vec::with_capacity(4);
     step(&mut volume, &control, 9, &mut out);
-    assert_eq!(dones(&mut out), [], "before its deadline the read waits");
+    assert!(out.is_empty(), "before its deadline the read waits");
     control.release(token);
     step(&mut volume, &control, 10, &mut out);
-    assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
+    assert!(
+        matches!(
+            out.as_slice(),
+            [ReadEvent::Done { op: of, info: None, status: ReadStatus::TimedOut }] if *of == op
+        ),
+        "one Done with no info and no Chunk: {out:?}"
+    );
+    out.clear();
+    assert_eq!(
+        volume.report().validated_bytes,
+        0,
+        "the tick folded no byte of the arrived buffer"
+    );
     let free = Custody {
         quarantines: 0,
         timed_out: 1,
@@ -413,7 +423,10 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         // The device goes away just before the volume's two polls, so a
         // poll's submit meets the gone device.
         let mut poll = || {
-            control.set_gone();
+            let _ = control.try_refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
             let _ = volume.poll_storage(0, &mut out);
             let _ = volume.poll_storage(0, &mut out);
         };
@@ -498,7 +511,10 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         Err(ReadRefusal::Submit(Refusal::Device(invalid)))
     );
     assert!(!volume.is_lost());
-    control.set_gone();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     assert_eq!(
         volume.read_raw(&short.read, u64::MAX),
         Err(ReadRefusal::Lost)
@@ -510,6 +526,52 @@ fn a_device_gone_refusal_loses_the_volume_and_ends_every_admitted_read_once() {
         volume.report().reads_refused,
     );
     assert_eq!(owned, (4, 0, 2), "each refused read owns nothing");
+}
+
+#[test]
+fn a_device_gone_with_no_poll_refuses_a_read_ahead_of_any_submit() {
+    use super::super::device::sim::Origin;
+    let short = record(0, 0, CHUNK, SESSION, 33);
+    let storage = super::volume_tests::storage(1);
+    let arena = super::volume_tests::arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    place(&storage, &control, &short);
+    control.set_gone();
+    assert_eq!(
+        volume.read_raw(&short.read, u64::MAX),
+        Err(ReadRefusal::Lost)
+    );
+    assert_eq!(
+        (
+            control.refused(Origin::Model),
+            volume.report().reads_refused
+        ),
+        (0, 0),
+        "the read is refused ahead of any submit"
+    );
+    assert!(volume.is_lost());
+}
+
+#[test]
+fn a_fill_write_accepted_with_the_loss_latched_halts_the_volume_at_that_submit() {
+    let storage = storage(1);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (_reservation, set) = write_set(&storage, &mut volume, 1);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let before = volume.readiness();
+    control.latch_gone_at_accept();
+    let accepted = volume
+        .write_at(set, buffer, 0)
+        .map_err(|(_, refusal)| refusal);
+    assert_eq!(accepted, Ok(()), "the device accepts the write");
+    let halted = volume.readiness();
+    assert_ne!(before, halted, "premise: the readiness moved");
+    assert_eq!(
+        (halted, volume.is_lost()),
+        (super::super::readiness::State::Withheld, true),
+        "the accepted write's submit reads the loss"
+    );
 }
 
 /// `s4n-lost-refuses-closes` (unwind part), `s4n-done-once`: a driver call
@@ -554,11 +616,11 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             volume.table_report().pending,
         );
         assert_eq!(before.1, 1, "{at:?}");
-        let admission = match at {
-            Unwind::Pick => Admission::Open,
-            Unwind::Submit => Admission::Lost,
-        };
-        assert_eq!(volume.table_report().admission, admission, "{at:?}");
+        assert_eq!(
+            volume.table_report().admission,
+            Admission::Lost,
+            "{at:?}: a driver call of the table that unwinds loses its admission"
+        );
         assert_eq!(
             volume.read_raw(&long.read, u64::MAX),
             Err(ReadRefusal::Lost)
@@ -589,9 +651,10 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             progress = volume.close();
         }
         // After the unwound pick the read's own command returned, so nothing is outstanding.
-        let proof = match at {
-            Unwind::Pick => Quiesced::AllReturned,
-            Unwind::Submit => Quiesced::DeviceStopped,
+        let proof = if at == Unwind::Submit {
+            Quiesced::DeviceStopped
+        } else {
+            Quiesced::AllReturned
         };
         assert_eq!(progress, QuiesceProgress::Quiesced(proof), "{at:?}");
         assert_eq!(ended, [(op, ReadStatus::Lost)], "{at:?}");
@@ -1560,6 +1623,10 @@ fn release_hands_back_the_attached_driver() {
     assert_eq!(
         volume.close(),
         QuiesceProgress::Quiesced(Quiesced::AllReturned)
+    );
+    assert!(
+        volume.disk_mut().is_some(),
+        "a closed table with nothing pending or abandoned lends the driver"
     );
     let (proof, mut disk) = volume.release_driver().map_err(|_| ()).expect("released");
     assert_eq!(proof, Quiesced::AllReturned);

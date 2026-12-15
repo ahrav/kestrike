@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+cat >/dev/null; printf '\034\n \342\200\203\n\302\205\t"WANT"\342\200\250 1\r\n\343\200\200\n'

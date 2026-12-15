@@ -15,7 +15,8 @@ const USAGE: &str = "usage: mutants-diff [-h] [--base REV] [--head REV] [--max-m
                      [--tests=ARGS] [--artifacts DIR] [--cargo PATH]";
 const OPTIONS_HELP: &str = "options:
   -h, --help        show this help and exit
-  --base REV        default: the merge base of the head with origin/main
+  --base REV        default: the merge base of the head with the remote-tracking ref
+                    refs/remotes/origin/main
   --head REV        default: HEAD
   --max-mutants N   default: 40
   --shard K/N       passed to the tool unchanged

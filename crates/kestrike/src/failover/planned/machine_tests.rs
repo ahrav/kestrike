@@ -1379,7 +1379,7 @@ fn control_a_wait_on_blockers_never_reaches_the_transfer() {
     assert_eq!(
         held,
         (None, State::Sealed),
-        "#120 R11: the planted wait reached the transfer or resumed"
+        "takeover R11: the planted wait reached the transfer or resumed"
     );
 }
 

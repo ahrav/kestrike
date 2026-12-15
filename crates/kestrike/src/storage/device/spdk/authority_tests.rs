@@ -47,7 +47,10 @@ fn authority() -> AttachAuthority {
     };
     let pair = own();
     let record = LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
-    AttachAuthority { record }
+    AttachAuthority::of(
+        record,
+        crate::bind::mappings_tests::sample(None).nvme.unwrap(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +181,9 @@ fn scenario(step: Step) -> Seen {
         && disk
             .stop_proof()
             .is_some_and(|proof| registration.device_stopped(proof).is_ok())
-        && disk.detach(&registration_tests::undone(registration));
+        && disk
+            .detach(&registration_tests::undone(registration))
+            .is_ok();
     Seen {
         own_pair,
         withheld,

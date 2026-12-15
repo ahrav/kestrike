@@ -18,7 +18,7 @@ use super::fresh::tests::{shard_record, store, volume_record};
 use super::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use super::records::{Host, Namespace, ShardRecord, VolumeId, VolumeRecord};
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
-use crate::net::ownership::ShardGeneration;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{SPARE, client, shard};
@@ -258,10 +258,29 @@ fn after_flip(record: &ShardRecord) -> ShardRecord {
     flipped(record).unwrap()
 }
 
+/// `record` naming the shard: the value each round's write of the spare's record stores, and the value the first
+/// round's write of the displaced volume's record stores, which later rounds find and leave.
+fn named(record: &VolumeRecord) -> VolumeRecord {
+    VolumeRecord {
+        shard: Some(shard()),
+        ..record.clone()
+    }
+}
+
+/// The displaced volume's record after a call whose first round reached it: one write on, naming the shard.
+fn displaced(before: &Records) -> (u64, VolumeRecord) {
+    (before.first.0 + 1, named(&before.first.1))
+}
+
+/// The spare's record after `rounds` rounds of a call wrote it: one write a round, naming the shard.
+fn activated(before: &Records, rounds: u64) -> (u64, VolumeRecord) {
+    (before.spare.0 + rounds, named(&before.spare.1))
+}
+
 /// A request flips a record that holds its exact `(g, owner, E)`, and a recovering request also the record
 /// its bump left at `E + 1`. The flip conditions on the one shard read: the shard record becomes the flip of
-/// that read at the next version, the spare's unchanged volume record is rewritten once before it, and the
-/// displaced volume's record, already active, is left as it is.
+/// that read at the next version, the spare's volume record is rewritten once before it, naming the shard and
+/// otherwise unchanged, and the displaced volume's record, already active, takes one write that names the shard.
 #[test]
 fn a_request_the_read_record_admits_flips_the_shard_to_its_spare() {
     let exact = Target::of(&shard_record(1));
@@ -293,8 +312,8 @@ fn a_request_the_read_record_admits_flips_the_shard_to_its_spare() {
         let read = seen.before.shard.1;
         let flipped = Records {
             shard: (seen.before.shard.0 + 1, after_flip(&read)),
-            first: seen.before.first.clone(),
-            spare: (seen.before.spare.0 + 1, seen.before.spare.1.clone()),
+            first: displaced(&seen.before),
+            spare: activated(&seen.before, 1),
         };
         let holds = seen.admission == Ok(())
             && seen.ending == Ending::Flipped(read.generation.get() + 1)
@@ -453,9 +472,9 @@ fn a_record_past_the_request_generation_is_past_with_no_write() {
 /// A rival write lands between the reconciler's shard read and its flip write, so the flip loses its version
 /// condition and the next round judges the request on a fresh read. An `E` bump or a takeover there leaves a
 /// record the ordinary request no longer admits: `Stale` with no shard write of the reconciler's, the record
-/// holding the rival's tenure with its active volume and spare, after the earlier round rewrote the spare's
-/// volume record. A recovering request admits one bump and flips the bumped record, and is `Stale` after a
-/// second bump or a takeover.
+/// holding the rival's tenure with its active volume and spare, after each earlier round rewrote the spare's
+/// volume record and the first named the shard on both volume records. A recovering request admits one bump and
+/// flips the bumped record, and is `Stale` after a second bump or a takeover.
 #[test]
 fn a_tenure_change_between_a_read_and_its_flip_write_is_judged_on_the_fresh_read() {
     let exact = Target::of(&shard_record(1));
@@ -518,11 +537,8 @@ fn a_tenure_change_between_a_read_and_its_flip_write_is_judged_on_the_fresh_read
                         seen.before.shard.0 + lost_writes + 1,
                         after_flip(&rival_left),
                     ),
-                    first: seen.before.first.clone(),
-                    spare: (
-                        seen.before.spare.0 + lost_writes + 1,
-                        seen.before.spare.1.clone(),
-                    ),
+                    first: displaced(&seen.before),
+                    spare: activated(&seen.before, lost_writes + 1),
                 },
                 (lost + 1, lost + 1),
             )
@@ -531,11 +547,8 @@ fn a_tenure_change_between_a_read_and_its_flip_write_is_judged_on_the_fresh_read
                 Ending::Stale,
                 Records {
                     shard: (seen.before.shard.0 + lost_writes, rival_left),
-                    first: seen.before.first.clone(),
-                    spare: (
-                        seen.before.spare.0 + lost_writes,
-                        seen.before.spare.1.clone(),
-                    ),
+                    first: displaced(&seen.before),
+                    spare: activated(&seen.before, lost_writes),
                 },
                 (lost + 1, *lost),
             )
@@ -558,7 +571,7 @@ fn a_tenure_change_between_a_read_and_its_flip_write_is_judged_on_the_fresh_read
 /// loses its condition and the next round reads again. After three losses the fourth round flips the record
 /// it read, at the version after the three designations; after four losses the call ends in `Retry` with four
 /// shard reads, four refused shard writes and the tenure, active volume and spare in place, and a later call
-/// flips.
+/// flips. Either way each round wrote the spare's volume record and the first round alone the displaced volume's.
 #[test]
 fn version_condition_losses_reread_and_end_in_retry_after_four() {
     let exact = Target::of(&shard_record(1));
@@ -579,12 +592,8 @@ fn version_condition_losses_reread_and_end_in_retry_after_four() {
                 three.before.shard.0 + ROUNDS as u64,
                 after_flip(&three.before.shard.1),
             )
-        && three.after.first == three.before.first
-        && three.after.spare
-            == (
-                three.before.spare.0 + ROUNDS as u64,
-                three.before.spare.1.clone(),
-            )
+        && three.after.first == displaced(&three.before)
+        && three.after.spare == activated(&three.before, ROUNDS as u64)
         && (three.shard_reads, three.shard_writes) == (ROUNDS, ROUNDS);
 
     let four = serve(
@@ -599,12 +608,8 @@ fn version_condition_losses_reread_and_end_in_retry_after_four() {
     };
     let four_holds = four.ending == Ending::Retry
         && four.after.shard == (four.before.shard.0 + ROUNDS as u64, last_designated)
-        && four.after.first == four.before.first
-        && four.after.spare
-            == (
-                four.before.spare.0 + ROUNDS as u64,
-                four.before.spare.1.clone(),
-            )
+        && four.after.first == displaced(&four.before)
+        && four.after.spare == activated(&four.before, ROUNDS as u64)
         && (four.shard_reads, four.shard_writes) == (ROUNDS, ROUNDS);
 
     // The same reconciler serves the request again once the rival is quiet.
@@ -650,6 +655,8 @@ fn version_condition_losses_reread_and_end_in_retry_after_four() {
 
 /// A rival that names another spare, or none, between two rounds ends the call in `Conflict`: the reconciler
 /// makes no shard write that commits, and the record keeps its tenure and active volume with the rival's spare.
+/// The one round ahead of the rival's write named the shard on the first spare's volume record and on the
+/// displaced volume's.
 #[test]
 fn a_spare_that_changes_between_rounds_is_a_conflict() {
     let exact = Target::of(&shard_record(1));
@@ -673,7 +680,8 @@ fn a_spare_that_changes_between_rounds_is_a_conflict() {
         };
         let holds = seen.ending == Ending::Conflict
             && seen.after.shard == (seen.before.shard.0 + 1, renamed)
-            && seen.after.first == seen.before.first
+            && seen.after.first == displaced(&seen.before)
+            && seen.after.spare == activated(&seen.before, 1)
             && (seen.shard_reads, seen.shard_writes) == (2, 1);
         if !holds {
             wrong.push(format!("{seen:?}"));
@@ -699,5 +707,46 @@ fn a_request_for_the_spare_role_is_a_conflict_before_any_request() {
     assert!(
         holds,
         "flip_for served or read for a request of the spare role: {seen:#?}"
+    );
+}
+
+/// Names the shard after [`shard`] on the record of `volume`, as another writer of the table.
+fn name_another_shard(store: &Shared, volume: VolumeId) {
+    let mut writer = client(store);
+    let read = writer.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
+    let next = VolumeRecord {
+        shard: Shard::new(shard().get() + 1),
+        ..read.value().clone()
+    };
+    writer.replace(&read, next).unwrap();
+}
+
+/// `flip_for` serves no request over a volume whose record names another shard (NAME-UNDER-NAMED-SHARD): it
+/// refuses `ForeignVolume` before any write, after the shard read and the spare's read where the spare's record
+/// names the other shard, and after the displaced volume's read too where that record does. The table stands as it
+/// was. [`a_request_the_read_record_admits_flips_the_shard_to_its_spare`] holds the same request over records that
+/// name no shard, which flips.
+#[test]
+fn a_volume_record_that_names_another_shard_refuses_the_request_before_any_write() {
+    let request = ordinary(Target::of(&shard_record(0)));
+    let cases = [
+        ("the spare", spare_volume(), 2),
+        ("the displaced volume", first_volume(), 3),
+    ];
+    let mut wrong = Vec::new();
+    for (what, foreign, reads) in cases {
+        let named = |store: &Shared| name_another_shard(store, foreign);
+        let seen = serve(shard_record(0), named, &request, None);
+        let holds = seen.admission == Ok(())
+            && seen.ending == Ending::Other("ForeignVolume".to_owned())
+            && seen.after == seen.before
+            && (seen.reads, seen.writes) == (reads, 0);
+        if !holds {
+            wrong.push(format!("{what}: {seen:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "flip_for did not refuse a volume whose record names another shard before any write: {wrong:#?}"
     );
 }

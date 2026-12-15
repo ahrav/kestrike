@@ -35,7 +35,7 @@ struct State {
     step: Cell<u64>,
     readings: Cell<usize>,
     failing: Cell<bool>,
-    failing_once: Cell<bool>,
+    failing_at: Cell<Option<usize>>,
     sleeps: RefCell<Vec<Duration>>,
     signal: Cell<Option<(u64, Signal, &'static Delivered)>>,
     still: Cell<(u64, u32)>,
@@ -80,6 +80,9 @@ impl Clock {
             .set(u64::try_from(step.as_nanos()).expect("a step fits"));
     }
 
+    /// `held` runs `body` with the clock's ceiling set to `until` and then restores the previous
+    /// ceiling. While a ceiling stands, `capped` limits each move of the clock to the later of the
+    /// ceiling and the current reading.
     pub(crate) fn held<T>(&self, until: u64, body: impl FnOnce() -> T) -> T {
         let outer = self.0.ceiling.replace(Some(until));
         let made = body();
@@ -110,7 +113,14 @@ impl Clock {
 
     /// `fail_once` makes the next reading fail with `EIO`.
     pub(crate) fn fail_once(&self) {
-        self.0.failing_once.set(true);
+        self.fail_behind(0);
+    }
+
+    /// `fail_behind` lets the next `passed` readings return the clock's time and makes the reading
+    /// behind them fail with `EIO` once. The clock holds one chosen reading: a later call replaces
+    /// the reading an earlier call chose.
+    pub(crate) fn fail_behind(&self, passed: usize) {
+        self.0.failing_at.set(Some(self.readings() + passed + 1));
     }
 
     /// Delivers `signal` to `delivered` once the clock passes `seconds`.
@@ -213,8 +223,13 @@ impl Clock {
 
 impl Clocks for Clock {
     fn monotonic_ns(&self) -> io::Result<u64> {
-        self.0.readings.set(self.0.readings.get() + 1);
-        if self.0.failing.get() || self.0.failing_once.replace(false) {
+        let reading = self.0.readings.get() + 1;
+        self.0.readings.set(reading);
+        let chosen = self.0.failing_at.get() == Some(reading);
+        if chosen {
+            self.0.failing_at.set(None);
+        }
+        if chosen || self.0.failing.get() {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let now = self.now();

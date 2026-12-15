@@ -16,8 +16,10 @@
 //! Controls take the same steps without the held count. In the first the device reports no count (`None`) for the
 //! same `HELD` steps: the rate stays R at each of them, so the raise belongs to the held count and not to the passing
 //! of control periods, and the rise after them lowers R itself by an eighth. In the second the count never rises:
-//! the same held counts leave the unshaped core unshaped. A last test takes the same steps on a bare `Shaper`,
-//! charging egress through `Shaper::take`.
+//! the same held counts leave the unshaped core unshaped. A fourth test takes the same steps on a bare `Shaper`,
+//! charging egress through `Shaper::take`. The last test checks the raise against the ceiling of the quoted sentence:
+//! a bare `Shaper` shaped half a step under [`Shaper::CEILING`] rises to the ceiling at the first held count and
+//! stays there at the second.
 //!
 //! Each test records what it sees into a value and asserts once at its end.
 
@@ -35,7 +37,7 @@ use super::session::Admitted;
 type Chunk = Box<[u8]>;
 
 /// Full 8 KiB fragments each of the two GETs retains: together about 17 MB on the wire, which leaves within one
-/// control interval and measures about 858 MB/s.
+/// control interval and measures about 863 MB/s.
 const FRAGMENTS: u32 = 1024;
 
 /// Control steps over which the device's count holds.
@@ -238,6 +240,31 @@ fn a_held_count_raises_a_shapers_rate_by_the_step_at_each_control_step() {
                 .map(|step| 875_000_000 + step * Shaper::STEP)
                 .collect(),
             raised - raised / 8,
+        )
+    );
+}
+
+/// A held count raises the rate to `Shaper::CEILING` and no further. One take of 285.6 MB over the interval before
+/// the rise measures 14.28 GB/s and shapes the shaper at seven eighths of it, 12.495 GB/s, which is half a step under
+/// the ceiling: the first held count adds that half step, and the second, from the ceiling, adds nothing.
+#[test]
+fn a_held_count_raises_a_shapers_rate_to_the_ceiling_and_no_further() {
+    let mut shaper = Shaper::new(0);
+    shaper.control(Shaper::CONTROL_US, Some(0));
+    let taken = shaper.take(Shaper::CONTROL_US, 285_600_000);
+    shaper.control(2 * Shaper::CONTROL_US, Some(1));
+    let shaped = shaper.rate();
+    shaper.control(3 * Shaper::CONTROL_US, Some(1));
+    let held_once = shaper.rate();
+    shaper.control(4 * Shaper::CONTROL_US, Some(1));
+    let held_twice = shaper.rate();
+    assert_eq!(
+        (taken, shaped, held_once, held_twice),
+        (
+            true,
+            Shaper::CEILING - Shaper::STEP / 2,
+            Shaper::CEILING,
+            Shaper::CEILING,
         )
     );
 }

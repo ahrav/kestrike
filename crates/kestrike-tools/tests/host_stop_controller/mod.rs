@@ -14,13 +14,15 @@ mod before_stop;
 mod command_line;
 mod kept_defects;
 mod late_reads;
+mod link_states;
+mod linked;
 mod locks;
 mod marks;
 mod plane;
 mod refusals;
 mod restore;
 mod restoring;
-mod script;
+pub(crate) mod script;
 mod sealed;
 mod sealing;
 mod signals;
@@ -33,7 +35,7 @@ mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -334,6 +336,20 @@ impl Case {
 
     pub(crate) fn stderr(&self) -> String {
         self.stderr.text()
+    }
+
+    /// The lengths of standard output and standard error, which [`Case::since`] takes.
+    pub(crate) fn lengths(&self) -> (usize, usize) {
+        (self.stdout().len(), self.stderr().len())
+    }
+
+    /// `at` must contain valid UTF-8 byte offsets in stdout and stderr, respectively; otherwise
+    /// `since` panics.
+    pub(crate) fn since(&self, at: (usize, usize)) -> (String, String) {
+        (
+            self.stdout()[at.0..].to_owned(),
+            self.stderr()[at.1..].to_owned(),
+        )
     }
 
     pub(crate) fn ops(&self) -> Vec<String> {
@@ -707,22 +723,40 @@ pub(crate) fn killed_run(name: &str, label: &str) -> (Scratch, PathBuf) {
 /// holds its token, by which [`started_again`] recognizes it.
 pub(crate) const CHILD: &str = "HOST_STOP_CONTROLLER_CHILD";
 
-/// Runs the case `name` of this module again in a process of its own, with an environment that
-/// holds [`CHILD`] set to `place`, `TMPDIR` and `extra` alone, and returns its exit status and its
-/// output. It creates in `place` the token by which the started process recognizes itself, and
-/// fails where the process has ended and the token still stands. The process ends within
-/// [`started::LIMIT`] or is killed.
+/// Runs the case `name` of this module again in a process of its own, as [`children`] runs its
+/// cases, and returns its exit status and its output.
 pub(crate) fn child(
     name: &str,
     place: &Path,
     extra: &[(&str, &str)],
 ) -> (std::process::ExitStatus, String) {
-    expect_child(place);
     let case = format!("host_stop_controller::{name}");
+    let extra: Vec<(&str, &OsStr)> = extra
+        .iter()
+        .map(|(name, value)| (*name, OsStr::new(value)))
+        .collect();
+    let (output, shown) = children(&[&case], place, &extra);
+    (output.status, shown)
+}
+
+/// Runs the cases `cases`, each named by its whole id, in one process started from this test
+/// executable, with an environment that holds [`CHILD`] and `TMPDIR` both set to `place`, and
+/// `extra`, alone; an entry of `extra` replaces a variable of its name. It returns the process's
+/// output and the text of its status and both streams. It creates in `place` the token by which
+/// the started process recognizes itself, and fails where the process has ended and the token
+/// still stands. The process ends within [`started::LIMIT`] or is killed.
+pub(crate) fn children(
+    cases: &[&str],
+    place: &Path,
+    extra: &[(&str, &OsStr)],
+) -> (std::process::Output, String) {
+    expect_child(place);
     let mut command =
         std::process::Command::new(std::env::current_exe().expect("the test executable"));
     command
-        .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
+        .arg("--exact")
+        .args(cases)
+        .args(["--nocapture", "--test-threads", "1"])
         .env_clear()
         .env(CHILD, place)
         .env("TMPDIR", place)
@@ -735,5 +769,5 @@ pub(crate) fn child(
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!unclaimed(place), "the child left its token: {shown}");
-    (output.status, shown)
+    (output, shown)
 }

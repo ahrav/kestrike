@@ -1,0 +1,285 @@
+{
+  "command": "python3 -I -B <tool> <args> from the top of a scratch tree that holds the scripts, the ledger and the evidence of the row's base at the commit, with the row's listed files beside the judge and, for a row whose start names sources, one empty file for each name of each round in the directory it names, planted round by round in the order of the names, under the address space limit of the row's start in kibibytes; each row ran twice and gave the same bytes",
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "python": "3.9.25",
+  "blobs": {
+    "chaos/judges/core/common.py": "a7facccc7f455507071019019c40569512ce19d2",
+    "chaos/judges/core/validity.py": "e14cb77c58b2e268eae6242e28cec680886a5511"
+  },
+  "rows": [
+    {
+      "id": "cluster-stale-read.ks-cluster-link-faults.listed-100000.lc_all-c.address-space-32000",
+      "rule": "sound: 100000 empty files beside the judge and an address space limit of 32000 KiB, which refuses the listing of the judge's directory",
+      "tool": "chaos/judges/core/validity.py",
+      "base": "stored:cluster-stale-read",
+      "edits": [
+        {
+          "path": "chaos/runs/cluster-stale-read/run.json",
+          "splice": [
+            [
+              3855,
+              63,
+              "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+            ]
+          ]
+        }
+      ],
+      "args": [
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "chaos/judges/core/validity.py",
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "cwd": "<scratch>",
+      "env": {
+        "LC_ALL": "C"
+      },
+      "start": {
+        "address_space": 32000,
+        "listed": {
+          "in": "chaos/judges/core",
+          "count": 100000,
+          "name": "planted-%06d.txt",
+          "bytes": 0
+        }
+      },
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<scratch>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<scratch>/chaos/judges/core/common.py\", line 1047, in main\n    loaded = sources(script)\n  File \"<scratch>/chaos/judges/core/common.py\", line 934, in sources\n    for entry in sorted(os.scandir(handle), key=lambda entry: entry.name):\nMemoryError\n",
+      "exit": 1,
+      "written": []
+    },
+    {
+      "id": "cluster-stale-read.ks-cluster-link-faults.listed-100000.lc_all-c.address-space-48000",
+      "rule": "sound: 100000 empty files beside the judge and an address space limit of 48000 KiB, which refuses the read of a judge file",
+      "tool": "chaos/judges/core/validity.py",
+      "base": "stored:cluster-stale-read",
+      "edits": [
+        {
+          "path": "chaos/runs/cluster-stale-read/run.json",
+          "splice": [
+            [
+              3855,
+              63,
+              "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+            ]
+          ]
+        }
+      ],
+      "args": [
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "chaos/judges/core/validity.py",
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "cwd": "<scratch>",
+      "env": {
+        "LC_ALL": "C"
+      },
+      "start": {
+        "address_space": 48000,
+        "listed": {
+          "in": "chaos/judges/core",
+          "count": 100000,
+          "name": "planted-%06d.txt",
+          "bytes": 0
+        }
+      },
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<scratch>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<scratch>/chaos/judges/core/common.py\", line 1047, in main\n    loaded = sources(script)\n  File \"<scratch>/chaos/judges/core/common.py\", line 938, in sources\n    data = read_regular(entry.name, SOURCE_BYTES, dir_fd=handle)\n  File \"<scratch>/chaos/judges/core/common.py\", line 173, in read_regular\n    data = file.read(bound + 1)\nMemoryError\n",
+      "exit": 1,
+      "written": []
+    },
+    {
+      "id": "cluster-stale-read.ks-cluster-link-faults.listed-100000.lc_all-c.address-space-72000",
+      "rule": "sound: 100000 empty files beside the judge and an address space limit of 72000 KiB, which refuses a name and a digest of the judge map",
+      "tool": "chaos/judges/core/validity.py",
+      "base": "stored:cluster-stale-read",
+      "edits": [
+        {
+          "path": "chaos/runs/cluster-stale-read/run.json",
+          "splice": [
+            [
+              3855,
+              63,
+              "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+            ]
+          ]
+        }
+      ],
+      "args": [
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "chaos/judges/core/validity.py",
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "cwd": "<scratch>",
+      "env": {
+        "LC_ALL": "C"
+      },
+      "start": {
+        "address_space": 72000,
+        "listed": {
+          "in": "chaos/judges/core",
+          "count": 100000,
+          "name": "planted-%06d.txt",
+          "bytes": 0
+        }
+      },
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<scratch>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<scratch>/chaos/judges/core/common.py\", line 1047, in main\n    loaded = sources(script)\n  File \"<scratch>/chaos/judges/core/common.py\", line 939, in sources\n    digests[(folder / entry.name).relative_to(ROOT).as_posix()] = hashlib.sha256(data).hexdigest()\nMemoryError\n",
+      "exit": 1,
+      "written": []
+    },
+    {
+      "id": "cluster-stale-read.ks-cluster-link-faults.listed-100000.lc_all-c.address-space-90000",
+      "rule": "sound: 100000 empty files beside the judge and an address space limit of 90000 KiB, which refuses the second pass over the judge's directory",
+      "tool": "chaos/judges/core/validity.py",
+      "base": "stored:cluster-stale-read",
+      "edits": [
+        {
+          "path": "chaos/runs/cluster-stale-read/run.json",
+          "splice": [
+            [
+              3855,
+              63,
+              "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+            ]
+          ]
+        }
+      ],
+      "args": [
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "chaos/judges/core/validity.py",
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "cwd": "<scratch>",
+      "env": {
+        "LC_ALL": "C"
+      },
+      "start": {
+        "address_space": 90000,
+        "listed": {
+          "in": "chaos/judges/core",
+          "count": 100000,
+          "name": "planted-%06d.txt",
+          "bytes": 0
+        }
+      },
+      "stdout": "",
+      "stderr": "ks-cluster-link-faults: cannot report the verdict: MemoryError\n",
+      "exit": 2,
+      "written": []
+    },
+    {
+      "id": "cluster-stale-read.ks-cluster-link-faults.listed-100000.sources-60000.lc_all-c.address-space-36000",
+      "rule": "sound: 100000 empty files beside the judge, 60000 rounds of three empty files in the source directory of the Rust judges and an address space limit of 36000 KiB, which refuses the listing of the judge's directory, and under which the built judge tool's listing of that source directory is refused",
+      "tool": "chaos/judges/core/validity.py",
+      "base": "stored:cluster-stale-read",
+      "edits": [
+        {
+          "path": "chaos/runs/cluster-stale-read/run.json",
+          "splice": [
+            [
+              3855,
+              63,
+              "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+            ]
+          ]
+        }
+      ],
+      "args": [
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "command": [
+        "python3",
+        "-I",
+        "-B",
+        "chaos/judges/core/validity.py",
+        "ks-cluster-link-faults",
+        "--evidence",
+        "chaos/runs/cluster-stale-read",
+        "--receipt",
+        "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+      ],
+      "cwd": "<scratch>",
+      "env": {
+        "LC_ALL": "C"
+      },
+      "start": {
+        "address_space": 36000,
+        "listed": {
+          "in": "chaos/judges/core",
+          "count": 100000,
+          "name": "planted-%06d.txt",
+          "bytes": 0
+        },
+        "sources": {
+          "in": "crates/kestrike-tools/src/chaos_judges",
+          "rounds": 60000,
+          "names": [
+            "planted-%06d-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.txt",
+            "planted-%06d-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.rs",
+            "planted-%06d-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.rs"
+          ]
+        }
+      },
+      "stdout": "",
+      "stderr": "Traceback (most recent call last):\n  File \"<scratch>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<scratch>/chaos/judges/core/common.py\", line 1047, in main\n    loaded = sources(script)\n  File \"<scratch>/chaos/judges/core/common.py\", line 934, in sources\n    for entry in sorted(os.scandir(handle), key=lambda entry: entry.name):\nMemoryError\n",
+      "exit": 1,
+      "written": []
+    }
+  ]
+}

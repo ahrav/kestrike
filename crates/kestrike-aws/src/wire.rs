@@ -65,6 +65,8 @@ pub struct Reply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostAt {
     /// A refused request or a failed name lookup, connect or TLS handshake.
+    /// `Connect` marks a send that ended before its first request byte.
+    /// The store classifies such a write as `Refusal::Unsent`.
     Connect,
     /// The send may have written request bytes, so the request may have
     /// reached the service.
@@ -100,6 +102,7 @@ pub trait Wire {
     /// # Errors
     ///
     /// `send` returns `Lost` if it ends before receiving a complete reply.
+    /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
 }
 
@@ -112,8 +115,9 @@ pub trait Wire {
 /// ureq gives each socket write of a body larger than the socket buffer
 /// the time left when the body write began.
 ///
-/// The agent resolves the host through `Lookup`, on a helper thread with at
-/// most `LOOKUPS` alive, a send that reuses the idle connection included.
+/// The agent resolves the host through `Lookup`, on one of its at most
+/// `LOOKUPS` helper threads, a send that reuses the idle connection
+/// included.
 /// Each new connection builds its own TLS client configuration and runs a
 /// full handshake.
 ///

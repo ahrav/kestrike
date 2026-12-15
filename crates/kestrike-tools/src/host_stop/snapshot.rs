@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::checked::{get, list, member, number_at, object, object_at, text, text_at};
+use super::checked::{get, list, number_at, object, object_at, text, text_at};
 use super::constants::health;
 use super::forms::instance_id;
 use super::inputs::read_bytes;
@@ -240,7 +240,7 @@ fn shard_lines(
             unreachable!("the shard line's schema is an object")
         };
         let shard = text_at(&row, "shard").clone();
-        need(member(&records, &shard).is_none(), || {
+        need(records.get_text(&shard).is_none(), || {
             sentence!(what, " repeats shard ", shard)
         })?;
         times.add(fresh.check(number_at(&row, "time"), sentence!(what, " time"))?);
@@ -257,7 +257,7 @@ fn shard_lines(
     let missing: BTreeSet<&Text> = shards
         .iter()
         .copied()
-        .filter(|shard| member(&records, shard).is_none())
+        .filter(|shard| records.get_text(shard).is_none())
         .collect();
     let extra = records.iter().any(|(shard, _)| !shards.contains(shard));
     need(missing.is_empty() && !extra, || {
@@ -381,7 +381,7 @@ pub fn build_roles(
     let target = text_at(object_at(package, "target"), "host");
     let mut standbys = Object::new();
     for shard in list(get(package, "shards")).iter().map(text) {
-        if let Some(Value::Object(version)) = member(records, shard)
+        if let Some(Value::Object(version)) = records.get_text(shard)
             && version
                 .get("owner")
                 .is_some_and(|owner| is_text(owner, target))
@@ -410,7 +410,11 @@ pub fn build_roles(
 }
 
 fn version<'a>(records: &'a Object, shard: &Text) -> &'a Object {
-    object(member(records, shard).unwrap_or_else(|| panic!("the records hold the shard {shard}")))
+    object(
+        records
+            .get_text(shard)
+            .unwrap_or_else(|| panic!("the records hold the shard {shard}")),
+    )
 }
 
 fn owner<'a>(records: &'a Object, shard: &Text) -> &'a Value {

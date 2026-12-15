@@ -15,9 +15,10 @@ fn reaped_behind_the_launcher() -> (LaneCase, libc::pid_t) {
         "/usr/bin/sleep 20 & exit 0",
     ]
     .map(OsString::from);
-    let case = LaneStart::new(Vec::new())
+    let case = LaneStart
         .start(&Launch {
             words: &words,
+            base: &[],
             environment: &[],
             log: &log,
             reservation: None,

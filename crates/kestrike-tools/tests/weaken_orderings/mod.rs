@@ -4,14 +4,17 @@
 #![cfg(target_os = "linux")]
 
 mod check;
+mod check_guard;
+mod configuration;
 mod drift;
 mod fixture;
 mod genmc;
 mod kept;
 mod loom;
+mod record;
 mod refusals;
 mod signals;
-mod standins;
+pub(crate) mod standins;
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -36,7 +39,7 @@ pub struct Scratch(pub PathBuf);
 impl Scratch {
     pub fn new(label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let parent = crate::scratch_support::scratch_root();
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("weaken-{label}-{}-{at}", std::process::id()));

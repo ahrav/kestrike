@@ -275,8 +275,11 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Takes an exclusive lock on `path`, created with mode 0600 when absent,
-/// and returns the file that holds it; the lock lasts until the file is
-/// dropped. The descriptor is close-on-exec, so no child keeps the lock.
+/// and returns the file that holds it. The lock belongs to the open file
+/// and lasts until every descriptor on it is closed. A forked child
+/// shares the descriptor from its fork until its exec closes it, since
+/// the descriptor is close-on-exec, so the lock can outlast the returned
+/// file while such a child holds its inherited descriptor.
 /// Another holder makes this fail at once with `WouldBlock`.
 pub fn lock(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()

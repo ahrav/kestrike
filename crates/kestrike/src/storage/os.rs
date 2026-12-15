@@ -22,7 +22,7 @@
 //! Kernel requirement: population requires `MADV_POPULATE_WRITE` (Linux
 //! 5.14); an older kernel's `EINVAL` fails initialization. Placement needs
 //! `CONFIG_NUMA`: it calls `mbind` and `get_mempolicy` directly through
-//! `libc::syscall`,
+//! [`crate::bind::raw`],
 //! since the C library exposes no wrappers for them, and reads node topology
 //! from sysfs into a stack buffer. A kernel without NUMA support has neither
 //! the sysfs node directory nor the system calls, and initialization fails
@@ -42,6 +42,7 @@ use std::ptr::NonNull;
 use super::init::InitPhase;
 use super::mapping::Region;
 use super::placement::{MAX_NODES, NodeMask, Topology};
+use crate::bind::{Word, raw};
 
 /// An `errno` value from a failed kernel call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,6 +521,9 @@ pub(crate) fn order_loads() {
 #[cfg(all(test, target_os = "linux"))]
 mod fault_tests;
 
+#[cfg(test)]
+mod raw_words_tests;
+
 #[inline(always)]
 fn linux_open(path: &CStr, flags: i32) -> i32 {
     #[cfg(all(test, target_os = "linux"))]
@@ -621,6 +625,14 @@ const MPOL_MF_STRICT: libc::c_long = 1 << 0;
 /// bits, so one more than the mask width covers every bit of the mask.
 const MAXNODE: libc::c_long = MAX_NODES as libc::c_long + 1;
 
+const MASK_WORDS: usize = (MAXNODE as usize - 1).div_ceil(64);
+
+const MBIND_WORDS: usize = (MAXNODE as usize - 1) / 64 + 1;
+
+const _: () = assert!(MBIND_WORDS == MASK_WORDS + 1);
+const _: fn(&NodeMask) -> &[u64; MBIND_WORDS] = NodeMask::words;
+const _: fn(&mut NodeMask) -> &mut [u64; MASK_WORDS] = NodeMask::words_mut;
+
 /// Largest sysfs node list accepted; sysfs attributes never exceed one page.
 const NODE_LIST_BUFFER: usize = 4096;
 
@@ -718,22 +730,27 @@ fn ticks_of(spec: &libc::timespec) -> Option<u64> {
 
 /// Reads into `bytes` from offset `at` of `file` with one `pread64` system
 /// call; the byte count, or `None` when the call fails or `at` exceeds
-/// `i64::MAX`. The call goes through `libc::syscall` because glibc's `pread`
-/// is a thread cancellation point and wraps its system call in per-call
-/// cancellation bookkeeping; `libc::syscall` invokes the kernel directly.
+/// `Word::MAX`. The call goes through [`raw`]; glibc's `pread` is a thread
+/// cancellation point that wraps the same system call in per-call
+/// cancellation bookkeeping.
 #[inline]
 pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option<usize> {
-    let at = libc::c_long::try_from(at).ok()?;
-    // SAFETY: `bytes` is writable for its length and the kernel writes at
-    // most that many bytes through its pointer; `file` keeps the descriptor
-    // open for the call. Every argument is passed at register width.
+    let at = Word::try_from(at).ok()?;
+    // SAFETY: the kernel reads the descriptor, which `file` keeps open for
+    // the call, and writes at most the third word's count of bytes through
+    // the second, the address of `bytes`, which is writable for that
+    // length. The kernel takes the fourth word, the offset, by value.
     let read = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_pread64,
-            libc::c_long::from(std::os::fd::AsRawFd::as_raw_fd(file)),
-            bytes.as_mut_ptr(),
-            bytes.len(),
-            at,
+            [
+                Word::from(std::os::fd::AsRawFd::as_raw_fd(file)),
+                bytes.as_mut_ptr().expose_provenance() as Word,
+                bytes.len() as Word,
+                at,
+                0,
+                0,
+            ],
         )
     };
     usize::try_from(read).ok()
@@ -765,24 +782,36 @@ fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> 
 /// # Safety
 ///
 /// `base..base + len` is a live mapping.
+///
+/// The mask's [`MBIND_WORDS`] words cover every word the kernel reads. A
+/// kernel with the `get_nodes` indexing defect reads mask word
+/// `(MAXNODE - 1) / 64` first, immediately after the [`MASK_WORDS`] node
+/// words. The kernel returns `EINVAL` if that word is nonzero or `EFAULT`
+/// if it is unmapped. A `NodeMask` holds that word at zero.
 unsafe fn mbind(
     base: NonNull<u8>,
     len: usize,
     nodes: &NodeMask,
     flags: libc::c_long,
 ) -> Result<(), OsCode> {
-    // SAFETY: the caller guarantees a live mapping at `base..base + len`;
-    // the mask buffer holds `MAX_NODES` bits, one fewer than `MAXNODE`.
-    // Every argument is passed at register width.
+    // SAFETY: the caller guarantees a live mapping at `base..base + len`.
+    // The kernel reads the mask through its address: the `MASK_WORDS` node
+    // words and, with the `get_nodes` indexing defect, mask word
+    // `(MAXNODE - 1) / 64`. `nodes.words()` spans those `MBIND_WORDS`
+    // words. The kernel takes the mode, the bit count and the flags by
+    // value. The policy the call installs governs later faults on that
+    // mapping alone.
     let result = unsafe {
-        libc::syscall(
+        raw(
             libc::SYS_mbind,
-            base.as_ptr(),
-            len,
-            libc::c_long::from(libc::MPOL_BIND),
-            nodes.words().as_ptr(),
-            MAXNODE,
-            flags,
+            [
+                base.as_ptr().expose_provenance() as Word,
+                len as Word,
+                Word::from(libc::MPOL_BIND),
+                nodes.words().as_ptr().expose_provenance() as Word,
+                MAXNODE,
+                flags,
+            ],
         )
     };
     if result == 0 {
@@ -888,17 +917,21 @@ unsafe impl Platform for LinuxPlatform {
         let possible = read_node_list(POSSIBLE_NODES_PATH)?;
         let has_memory = read_node_list(MEMORY_NODES_PATH)?;
         let mut allowed = NodeMask::default();
-        // SAFETY: the mask buffer holds `MAX_NODES` bits, one fewer than
-        // `MAXNODE`, and the mode and address arguments are null, which this
-        // flag permits. Every argument is passed at register width.
+        // SAFETY: `MPOL_F_MEMS_ALLOWED` permits a null mode and a null
+        // address. The kernel writes `MAXNODE - 1` bits, rounded up to whole
+        // words, into `allowed`, whose `MAX_NODES` bits hold them; it takes
+        // `MAXNODE` and the flag by value.
         let result = unsafe {
-            libc::syscall(
+            raw(
                 libc::SYS_get_mempolicy,
-                std::ptr::null_mut::<libc::c_int>(),
-                allowed.words_mut().as_mut_ptr(),
-                MAXNODE,
-                std::ptr::null::<libc::c_void>(),
-                MPOL_F_MEMS_ALLOWED,
+                [
+                    0,
+                    allowed.words_mut().as_mut_ptr().expose_provenance() as Word,
+                    MAXNODE,
+                    0,
+                    MPOL_F_MEMS_ALLOWED,
+                    0,
+                ],
             )
         };
         if result != 0 {
@@ -949,18 +982,20 @@ unsafe impl Platform for LinuxPlatform {
 
     unsafe fn page_node(&self, page: NonNull<u8>) -> Result<usize, OsCode> {
         let mut node: libc::c_int = -1;
-        // SAFETY: the caller guarantees a page start inside a live readable
-        // mapping; with these flags the kernel writes only the node integer
-        // and ignores the null mask. Every argument is passed at register
-        // width.
+        // SAFETY: the caller guarantees that `page` is a page start in a
+        // live readable mapping. With `MPOL_F_NODE | MPOL_F_ADDR` the kernel
+        // accepts a null mask and writes only the page's node into `node`.
         let result = unsafe {
-            libc::syscall(
+            raw(
                 libc::SYS_get_mempolicy,
-                &mut node,
-                std::ptr::null_mut::<libc::c_ulong>(),
-                0 as libc::c_long,
-                page.as_ptr(),
-                MPOL_F_NODE | MPOL_F_ADDR,
+                [
+                    (&raw mut node).expose_provenance() as Word,
+                    0,
+                    0,
+                    page.as_ptr().expose_provenance() as Word,
+                    MPOL_F_NODE | MPOL_F_ADDR,
+                    0,
+                ],
             )
         };
         if result != 0 {
@@ -998,7 +1033,6 @@ mod tests {
     /// identify the path any one call took, and nothing here tests a sample
     /// against an atomic access.
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call clock_getres")]
     fn the_linux_clock_is_monotonic_with_a_positive_resolution() {
         let resolution = LinuxPlatform.clock_resolution().unwrap();
         assert!(resolution > 0);
@@ -1045,7 +1079,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot call syscall(SYS_pread64)")]
     fn positioned_reads_count_their_bytes_and_refuse_failed_calls() {
         let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-read-at", 0o777);
         let path = dir.join("file");

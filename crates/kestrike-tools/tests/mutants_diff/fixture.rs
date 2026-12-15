@@ -6,6 +6,12 @@
 //! gone. No case changes the process's directory, environment or signal dispositions. Each start gets the
 //! test process's environment without `GIT_*`, `CARGO_MUTANTS_*`, `CARGO_PROFILE_*` and `*RUSTFLAGS`,
 //! with SIGINT, SIGTERM and SIGHUP at their default dispositions.
+//! Fixture Git defaults to the files ref store, uses a `HOME` inside the state directory and skips
+//! system and user configuration. The fixture gives `git init` an explicit object format, branch and
+//! empty template setting. Its `PATH` is [`anchored_path`](crate::main_ref_support::anchored_path), so
+//! the fixture's setup, the tool and the stand-ins find one `git` from every directory where each entry
+//! has an absolute form that `PATH` can hold. `PATH` treats a colon as an entry separator even when a
+//! directory name holds one, so such an entry stays relative.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -25,11 +31,25 @@ use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::text::Text;
 
 use super::standins::{CARGO, GIT, RECORDED, SLEEPER};
+use crate::main_ref_support::on_path;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const SOURCE: &str = "crates/kestrike/src";
-pub const DEFAULT_TESTS: [&str; 8] = [
-    "--lib", "--", "--skip", "bind::", "--skip", "native::", "--skip", "soak",
+pub const DEFAULT_TESTS: [&str; 14] = [
+    "--lib",
+    "--test",
+    "net_unit",
+    "--test",
+    "failover_unit",
+    "--test",
+    "storage_unit",
+    "--",
+    "--skip",
+    "bind::",
+    "--skip",
+    "native::",
+    "--skip",
+    "soak",
 ];
 pub const DIFF: [&str; 2] = ["diff", "--full-index"];
 pub const CONFIG: &str = "# Tool pin: cargo-mutants 27.1.0
@@ -52,19 +72,8 @@ pub type Env = Vec<(OsString, OsString)>;
 
 static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// `on_path` returns the first executable file named `program` in a `PATH` entry.
-fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|entry| entry.join(program))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
-        })
-}
-
 /// `prepare_host` sets the umask and the subreaper flag and checks the host programs and the scratch
-/// directory once; it returns the real `git` or fails the case with the reason.
+/// directory once; it returns the real `git` by an absolute path or fails the case with the reason.
 fn prepare_host() -> PathBuf {
     let prepared = HOST.get_or_init(|| {
         // SAFETY: `umask` takes and returns a mode and touches no memory of the caller.
@@ -83,8 +92,7 @@ fn prepare_host() -> PathBuf {
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
         }
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+        let scratch = crate::scratch_support::scratch_root();
         let shared = shared_directories(scratch).map_err(|error| error.to_string())?;
         if !shared.is_empty() {
             return Err(format!(
@@ -322,12 +330,16 @@ fn reader(stream: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
 }
 
 /// A tool started in the background. Dropping it kills a tool that still runs and a sleeper of the
-/// stand-in that `grandchild.pid` names while `/proc/<pid>/cmdline` still names the sleeper.
+/// stand-in that `grandchild.pid` names while `/proc/<pid>/cmdline` still names the sleeper. A tool
+/// started by [`Start::own_group`] leads a process group. When `try_wait` returns `Ok(None)`,
+/// [`Runner::kill`] sends SIGKILL to that group, which holds the tool and the Git children of its input
+/// checks.
 pub struct Runner {
     child: Option<Child>,
     stdout: Option<JoinHandle<Vec<u8>>>,
     stderr: Option<JoinHandle<Vec<u8>>>,
     state: PathBuf,
+    group: bool,
 }
 
 impl Runner {
@@ -353,7 +365,16 @@ impl Runner {
     }
 
     pub fn kill(&mut self) {
-        if let Some(child) = self.child.as_mut() {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes two integers. `try_wait` found the runner still running, so it is
+        // unreaped and its id still names the process group it leads.
+        let grouped = self.group
+            && matches!(child.try_wait(), Ok(None))
+            && unsafe { libc::kill(-pid, libc::SIGKILL) } == 0;
+        if !grouped {
             let _ = child.kill();
         }
     }
@@ -404,10 +425,8 @@ pub fn names_sleeper(pid: libc::pid_t) -> bool {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut()
-            && matches!(child.try_wait(), Ok(None))
-        {
-            let _ = child.kill();
+        self.kill();
+        if let Some(child) = self.child.as_mut() {
             let _ = child.wait();
         }
         let pid = fs::read_to_string(self.state.join("grandchild.pid"))
@@ -493,31 +512,13 @@ fn parse_calls(bytes: &[u8]) -> Vec<Call> {
     calls
 }
 
-/// `executable` writes the stand-in at `path` through a child, the one process that holds the file open
-/// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a
-/// child that another test thread forks inherits every descriptor of this process until its own
-/// `execve`, so no descriptor of the stand-in is ever open in this process.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `limit_file_size` makes the process `command` starts run with SIGXFSZ at its default action, not
 /// blocked, and a soft file size limit of `bytes`.
 pub fn limit_file_size(command: &mut Command, bytes: u64) {
     // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, `sigemptyset`,
-    // `sigaddset`, `sigprocmask`, `getrlimit` and `setrlimit`, which are async-signal-safe; it writes only
+    // `sigaddset`, `sigprocmask`, `getrlimit64` and `setrlimit64`, which are async-signal-safe; it writes only
     // locals that it initializes first.
     unsafe {
         command.pre_exec(move || {
@@ -526,12 +527,12 @@ pub fn limit_file_size(command: &mut Command, bytes: u64) {
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, libc::SIGXFSZ);
             libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+            let mut limit: libc::rlimit64 = std::mem::zeroed();
+            if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             limit.rlim_cur = bytes.min(limit.rlim_max);
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+            if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -545,6 +546,8 @@ struct Launch {
     ignore_hangup: bool,
     blocked: bool,
     file_limit: Option<u64>,
+    file_size_ignored: Option<bool>,
+    own_group: bool,
 }
 
 /// `start_tool` starts the binary as `kestrike-tools <top> mutants-diff ARGS` in `cwd` with `env`.
@@ -553,6 +556,8 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
         ignore_hangup,
         blocked,
         file_limit,
+        file_size_ignored,
+        own_group,
     } = launch;
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(BINARY);
@@ -580,6 +585,14 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
             if ignore_hangup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
             }
+            if let Some(ignored) = file_size_ignored {
+                let disposition = if ignored {
+                    libc::SIG_IGN
+                } else {
+                    libc::SIG_DFL
+                };
+                libc::signal(libc::SIGXFSZ, disposition);
+            }
             let how = if blocked {
                 libc::SIG_BLOCK
             } else {
@@ -592,6 +605,9 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
     if let Some(bytes) = file_limit {
         limit_file_size(&mut command, bytes);
     }
+    if own_group {
+        command.process_group(0);
+    }
     let mut child = command.spawn().expect("the tool starts");
     let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
     Runner {
@@ -599,6 +615,7 @@ fn start_tool(args: &[OsString], cwd: &Path, env: &Env, launch: Launch, state: &
         stdout: Some(stdout),
         stderr: Some(stderr),
         state: state.to_path_buf(),
+        group: own_group,
     }
 }
 
@@ -616,6 +633,8 @@ pub struct Start<'a> {
     ignore_hangup: bool,
     blocked: bool,
     file_limit: Option<u64>,
+    file_size_ignored: Option<bool>,
+    own_group: bool,
 }
 
 impl Start<'_> {
@@ -673,6 +692,18 @@ impl Start<'_> {
         self
     }
 
+    pub fn file_size_ignored(mut self, ignored: bool) -> Self {
+        self.file_size_ignored = Some(ignored);
+        self
+    }
+
+    /// `own_group` configures `spawn` to start the tool as the leader of a new process group, so a run
+    /// that passes its limit is killed together with the Git child it waits on.
+    pub fn own_group(mut self) -> Self {
+        self.own_group = true;
+        self
+    }
+
     fn argv(&self) -> Vec<OsString> {
         if self.raw {
             return self.args.clone();
@@ -709,6 +740,8 @@ impl Start<'_> {
             ignore_hangup: self.ignore_hangup,
             blocked: self.blocked,
             file_limit: self.file_limit,
+            file_size_ignored: self.file_size_ignored,
+            own_group: self.own_group,
         };
         start_tool(&self.argv(), &cwd, &env, launch, &fixture.state)
     }
@@ -719,8 +752,9 @@ impl Start<'_> {
     }
 }
 
-/// The worktree listing, the bytes of every file outside `.git` and `target`, and the index bytes.
-pub type Snapshot = (String, BTreeMap<PathBuf, Vec<u8>>, Vec<u8>);
+/// The worktree listing, the refs with `HEAD`, the bytes of every file outside `.git` and `target`, and
+/// the index bytes.
+pub type Snapshot = (String, String, BTreeMap<PathBuf, Vec<u8>>, Vec<u8>);
 
 fn files(root: &Path, directory: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
     let mut entries: Vec<_> = fs::read_dir(directory)
@@ -810,13 +844,18 @@ pub fn lib_rs() -> String {
 
 impl Fixture {
     /// `new` builds the fixture of the case `name`: a repository whose base adds `lib.rs` with `one` and
-    /// whose head adds `two`, an untracked `Cargo.lock`, and the `cargo` stand-in.
+    /// whose head adds `two`, an untracked `Cargo.lock`, and the `cargo` stand-in. Its object IDs are
+    /// SHA-1.
     pub fn new(name: &str) -> Self {
+        Self::hashed(name, "sha1")
+    }
+
+    /// `hashed` builds the fixture of [`Fixture::new`] in a repository of the object format `format`.
+    pub fn hashed(name: &str, format: &str) -> Self {
         let real_git = prepare_host();
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mutants-diff");
-        fs::create_dir_all(&parent).expect("the scratch parent is made");
-        let prefix = format!("{name}-");
-        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, &parent)
+        let prefix = format!("mutants-diff-{name}-");
+        let root = crate::scratch_support::scratch_root();
+        let state = kestrike_tools::temp_dir::make_temp_dir(&prefix, root)
             .expect("the state directory is made");
         let cargo = state.join("cargo");
         executable(&cargo, CARGO);
@@ -832,12 +871,20 @@ impl Fixture {
             })
             .collect();
         let gitconfig = state.join("gitconfig");
+        let xdg = state.join("xdg");
+        let home = state.join("home");
+        fs::create_dir(&home).expect("the home directory is made");
         env = with(
             &env,
             &[
                 ("FAKE_STATE", state.as_os_str()),
+                ("HOME", home.as_os_str()),
+                ("PATH", &crate::main_ref_support::anchored_path()),
+                ("GIT_DEFAULT_REF_FORMAT", OsStr::new("files")),
                 ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
                 ("GIT_CONFIG_GLOBAL", gitconfig.as_os_str()),
+                ("GIT_ATTR_NOSYSTEM", OsStr::new("1")),
+                ("XDG_CONFIG_HOME", xdg.as_os_str()),
                 ("GIT_AUTHOR_NAME", OsStr::new("t")),
                 ("GIT_AUTHOR_EMAIL", OsStr::new("t@t")),
                 ("GIT_COMMITTER_NAME", OsStr::new("t")),
@@ -854,7 +901,14 @@ impl Fixture {
             head: String::new(),
             real_git,
         };
-        fixture.git(&["init", "-q"]);
+        let format = format!("--object-format={format}");
+        fixture.git(&["init", "-q", "-b", "main", "--template=", &format]);
+        // After `git init --template=`, the fixture creates `.git/info` and `.git/hooks` so tests can
+        // write attributes and hooks.
+        for directory in ["info", "hooks"] {
+            fs::create_dir_all(fixture.repo.join(".git").join(directory))
+                .expect("the directory is made");
+        }
         fixture.write(".gitignore", "/target\nCargo.lock\n");
         fixture.write("Cargo.toml", "[workspace]\n");
         fixture.write(".cargo/mutants.toml", CONFIG);
@@ -874,7 +928,7 @@ impl Fixture {
     /// `git_in` runs Git with `args` in `cwd` and returns its standard output, failing the case on an
     /// exit other than 0.
     pub fn git_in<S: AsRef<OsStr>>(&self, cwd: &Path, args: &[S]) -> String {
-        let output = Command::new("git")
+        let output = Command::new(&self.real_git)
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -931,19 +985,18 @@ impl Fixture {
             ignore_hangup: false,
             blocked: false,
             file_limit: None,
+            file_size_ignored: None,
+            own_group: false,
         }
     }
 
-    /// `git_wrapper` returns an environment whose `git` is the wrapper in `mode`.
+    /// `git_wrapper` returns an environment whose `git` is the wrapper in `mode`, with the real Git's
+    /// path in `REAL_GIT`.
     pub fn git_wrapper(&self, mode: &str) -> Env {
         let bin = self.state.join("bin");
         if !bin.exists() {
             fs::create_dir(&bin).expect("the wrapper directory is made");
-            let real = self
-                .real_git
-                .to_str()
-                .expect("the real git's path is UTF-8");
-            executable(&bin.join("git"), &GIT.replace("__REAL__", real));
+            executable(&bin.join("git"), GIT);
         }
         let path = self
             .env
@@ -956,15 +1009,30 @@ impl Fixture {
         joined.push(path);
         with(
             &self.env,
-            &[("PATH", &joined), ("FAKE_GIT_MODE", OsStr::new(mode))],
+            &[
+                ("PATH", &joined),
+                ("FAKE_GIT_MODE", OsStr::new(mode)),
+                ("REAL_GIT", self.real_git.as_os_str()),
+            ],
         )
+    }
+
+    pub fn real_git(&self) -> &Path {
+        &self.real_git
     }
 
     pub fn snapshot(&self) -> Snapshot {
         let mut found = BTreeMap::new();
         files(&self.repo, &self.repo, &mut found);
         let index = fs::read(self.repo.join(".git/index")).expect("the index is readable");
-        (self.git(&["worktree", "list", "--porcelain"]), found, index)
+        let head = self.git(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]);
+        let refs = format!("{}{head}", self.git(&crate::main_ref_support::REFS));
+        (
+            self.git(&["worktree", "list", "--porcelain"]),
+            refs,
+            found,
+            index,
+        )
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -1102,10 +1170,12 @@ pub fn two_mutants() -> Vec<(Text, Text)> {
     listed(&lib_rs(), &names)
 }
 
-/// `registered` counts the worktrees the fixture repository's listing names.
+/// `registered` counts the fields of the NUL-separated listing that open with the key `worktree`, one
+/// a registered worktree of the fixture repository, so text inside a path adds none.
 pub fn registered(fixture: &Fixture) -> usize {
     fixture
-        .git(&["worktree", "list", "--porcelain"])
-        .matches("worktree ")
+        .git(&["worktree", "list", "--porcelain", "-z"])
+        .split('\0')
+        .filter(|field| field.starts_with("worktree "))
         .count()
 }

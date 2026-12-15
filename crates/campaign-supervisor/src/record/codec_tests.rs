@@ -89,6 +89,20 @@ fn hardware_disposition_wire_requires_nonempty_evidence_and_a_run() {
     }
 }
 
+#[test]
+fn stored_hardware_kind_labels_decode_to_their_kinds() {
+    use super::HardwareKind::*;
+    for (label, kind) in [("sweep", Sweep), ("fleet", Fleet), ("episode", Episode)] {
+        let bytes = changed_record(&hardware(), |value| value["kind"] = label.into());
+        assert_eq!(
+            decode::<super::Hardware>(&bytes)
+                .expect("a stored label decodes")
+                .kind,
+            kind
+        );
+    }
+}
+
 fn hardware() -> super::Hardware {
     super::Hardware {
         argv: vec![text("python3"), text("lane.py"), text("sweep")],

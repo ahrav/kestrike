@@ -1,5 +1,5 @@
 //! Native callers of three production barrier sites, kept in the linked
-//! library-test executable for `scripts/scan-barriers.py`: the sequence
+//! library-test executable for `scan-barriers`: the sequence
 //! bracket's begin and the shard's terminal store, each followed by a
 //! release fence, and the fill run's acquire fence after an occupied word.
 //!
@@ -16,6 +16,10 @@
 //! terminal path beside the callers. The scan declares no site for it,
 //! because `remove_exact` also holds the bracket's fence and a
 //! function-level scan of it would pass with the terminal fence deleted.
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
 
 use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};

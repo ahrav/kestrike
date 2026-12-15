@@ -27,6 +27,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 
+use super::super::contain;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::arena::BufferArena;
@@ -186,7 +187,7 @@ pub struct PollReport {
 pub enum Quiesced {
     /// Every accepted command reached its terminal event.
     AllReturned,
-    /// The driver proved a stop and every outstanding record has been delivered.
+    /// The driver that ran the table's commands proved a stop, and the table delivered every outstanding record.
     DeviceStopped,
 }
 
@@ -499,6 +500,7 @@ pub struct CommandTable<'a, D: Disk> {
     free: Vec<u16>,
     scratch: Vec<Completion>,
     admission: Admission,
+    gone: bool,
     /// Detached records; the attached count is the depth less the free, released, retired and detached slots, so the conservation equation holds by construction.
     abandoned: u32,
     retired: u32,
@@ -665,6 +667,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
             admission: Admission::Open,
+            gone: false,
             abandoned: 0,
             retired: 0,
             stale: 0,
@@ -718,7 +721,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// pending or abandoned; `None` otherwise. A driver swapped in while a
     /// command is outstanding could prove a stop for it while the original
     /// device still writes its buffer, so the loan waits until every buffer's
-    /// device lifetime has ended.
+    /// device lifetime has ended. A table that reached `Stopped` reports
+    /// `Quiesced::DeviceStopped` for the driver its commands ran on, so a
+    /// caller that swaps a driver in through the loan quiesces that driver
+    /// itself.
     pub fn disk_mut(&mut self) -> Option<&mut D> {
         (self.admission != Admission::Open && self.pending() + self.abandoned == 0)
             .then_some(&mut self.disk)
@@ -774,6 +780,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .iter()
             .map(|record| (record.token, record.command.is_some()))
             .collect()
+    }
+
+    #[inline]
+    pub(crate) fn pools(&self) -> &'a Pools {
+        self.pools
     }
 
     pub fn report(&self) -> TableReport {
@@ -882,6 +893,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.reservation_limits()
     }
 
+    pub fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
+        custody::admits_submit(self.admission)
+            .then(|| self.disk.single_reach())
+            .flatten()
+    }
+
     /// The bytes of a successful, certified Report whose identity check passed, held until buffer reuse. A stale token or a failed, identity-refused, timed-out or quiesced Report returns `None`. Parse before the next reservation submission.
     pub fn reservation_report(&self, token: CommandToken) -> Option<&[u8]> {
         self.report_bytes(token, false)
@@ -943,21 +960,28 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             command.buffer,
             ending,
         );
+        let mut unwound = false;
         let report_error = report.and_then(|_| {
-            self.disk
-                .check_reservation_report(
-                    &entry
-                        .buffer
-                        .as_ref()
-                        .expect("a successful attached Report returns its buffer")
-                        .bytes()[..self.reservation_bytes as usize],
-                )
-                .err()
+            let bytes = &entry
+                .buffer
+                .as_ref()
+                .expect("a successful attached Report returns its buffer")
+                .bytes()[..self.reservation_bytes as usize];
+            match contain(|| self.disk.check_reservation_report(bytes)) {
+                Ok(checked) => checked.err(),
+                Err(_) => {
+                    unwound = true;
+                    Some(super::reservation::ReportError::Unchecked)
+                }
+            }
         });
         entry.report = report.map(|token| Snapshot {
             token,
             refused: report_error.is_some(),
         });
+        if unwound {
+            self.record_loss();
+        }
         report_error
     }
 
@@ -1121,6 +1145,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
+                self.admission = custody::relayed(self.admission, self.reported_loss());
                 Ok(token)
             }
             Err(refusal) => {
@@ -1207,6 +1232,40 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
+    /// `reported_loss` queries [`Disk::lost`] inside an unwind boundary after the driver accepts a submit and before quiesce requests a stop.
+    /// A query that unwinds records a loss and then resumes its unwind into the table's caller. The accepted command is already in its record, so custody stays whole and every later call reads the table lost.
+    #[inline]
+    fn reported_loss(&mut self) -> bool {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.disk.lost())) {
+            Ok(lost) => lost,
+            Err(payload) => {
+                self.record_loss();
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
+    /// `lost()` returns `true` when `self.gone` is set, admission is `Lost`, or admission is `Open` and the driver reports device loss.
+    pub fn lost(&self) -> bool {
+        let latched = custody::admits_submit(self.admission) && self.disk.lost();
+        self.gone || custody::relayed(self.admission, latched) == Admission::Lost
+    }
+
+    /// Whether the table recorded a device loss: `self.gone` is set or admission is `Lost`. The answer reads the table's own fields and makes no driver call.
+    /// A poll records the loss its driver reports behind the pick, an accepted submit the loss reported behind the driver's accept, a quiesce the loss reported ahead of the stop request, and a refused or unwound submit the loss its outcome carries, each before the call returns.
+    /// A loss the driver latches in its housekeeping reaches the record at the next of those calls; [`lost`](Self::lost) asks the driver for it.
+    #[inline]
+    pub(crate) fn recorded_loss(&self) -> bool {
+        self.gone || self.admission == Admission::Lost
+    }
+
+    /// Records a loss the driver reported: an open table's admission becomes `Lost`, and a table that left `Open` keeps its admission beside the record.
+    #[cold]
+    fn record_loss(&mut self) {
+        self.gone = true;
+        self.admission = custody::relayed(self.admission, true);
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
@@ -1235,15 +1294,29 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if !self.scratch.is_empty() {
             self.scratch.clear();
         }
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-        if self.scratch.is_empty() {
-            return PollReport {
+        let recorded = self.recorded_loss();
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.disk
+                .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+            // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
+            !recorded && self.disk.lost()
+        }));
+        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick or the loss query unwinds.
+        if !matches!(picked, Ok(false)) {
+            self.record_loss();
+        }
+        let report = if self.scratch.is_empty() {
+            PollReport {
                 delivered: 0,
                 stale: 0,
-            };
+            }
+        } else {
+            self.deliver(out)
+        };
+        if let Err(payload) = picked {
+            std::panic::resume_unwind(payload);
         }
-        self.deliver(out)
+        report
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.
@@ -1435,6 +1508,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             if self.pending() + self.abandoned == 0 {
                 return QuiesceProgress::Quiesced(Quiesced::AllReturned);
             }
+            if !self.recorded_loss() {
+                self.gone = self.reported_loss();
+            }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {
                     return QuiesceProgress::Draining {
@@ -1447,7 +1523,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                         code,
                     };
                 }
-                QuiesceStatus::Stopped => self.admission = Admission::Stopped,
+                QuiesceStatus::Stopped => {
+                    self.gone |= self.recorded_loss();
+                    self.admission = Admission::Stopped;
+                }
             }
         }
         self.deliver_stopped(out);

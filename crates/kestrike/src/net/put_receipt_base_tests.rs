@@ -7,8 +7,8 @@
 //!
 //! - `a_fragment_ahead_of_a_missing_one_leaves_the_base_below_it`: the client supplies fragment 1
 //!   alone. The scene turns until the owner validated fragment 1 and a later poll of the client took
-//!   the owner's reply; only then the client supplies fragments 0 and 2, and the upload runs to its
-//!   end. The client's receipt base must be 0 while fragment 0 is missing.
+//!   the owner's PUT ACK of the upload; only then the client supplies fragments 0 and 2, and the
+//!   upload runs to its end. The client's receipt base must be 0 while fragment 0 is missing.
 //! - `fragments_in_order_raise_the_base_one_by_one`: the sibling. The same steps with fragment 0
 //!   supplied first, then 1 and 2. Here the owner's reply to the first fragment must raise the client's
 //!   base to 1, which also shows that the wait both tests make is long enough to see an ACK applied.
@@ -19,15 +19,18 @@
 //! the rows `Attempt::observe` recorded, one observation after each turn.
 //!
 //! A turn here is the turn `adapters::drive` makes, one client poll and one controller round, with the
-//! poll's report kept so that a test can tell when the client received a datagram.
+//! link toward the client read before and after the poll, so that a test can tell when the poll took a
+//! PUT ACK of the upload and dropped no datagram.
 //!
 //! Each test decides what it saw into plain values inside the scene, lets the scene's fixtures go, and
 //! asserts afterwards, premises apart from judgments, so a failure ends in the test's own result line.
 
 use crate::oracle::{Label, Obligation, Recorder, check};
 use crate::sim::round::Actor;
+use crate::storage::Crc32c;
 
 use super::adapters::{Attempt, FRAGMENT, LEN, owner_validated, tenures};
+use super::frame::{Kind, parse};
 use super::owner_tests::PRINCIPALS;
 use super::put_tests::{Scene, scene};
 use super::upload::UploadOutcome;
@@ -47,8 +50,8 @@ const RUN_TURNS: u64 = 600;
 
 const READY: &str = "the client holds the owner's READY with a grant over every fragment";
 const FIRST: &str = "the client took the first fragment of the test's order";
-const ANSWERED: &str =
-    "the owner validated that fragment and a later poll of the client received a datagram";
+const ANSWERED: &str = "the owner validated that fragment and a later poll of the client took the \
+     owner's PUT ACK of the upload and dropped nothing";
 const REST: &str = "the client took the other two fragments";
 
 /// What a test saw, decided while the scene held its fixtures and judged after it let them go.
@@ -88,14 +91,30 @@ impl Seen {
     }
 }
 
-/// One turn of the scene with client 0 polled first, as `adapters::drive` turns it, and the datagrams
-/// that poll received.
-fn turn(scene: &mut Scene<'_, '_>) -> u32 {
-    let mut received = 0;
-    scene.turn_with(&mut [(Actor::Client(0), &mut |clients, _, now| {
-        received += clients[0].poll(now).received;
+/// One turn of the scene with client 0 polled first, as `adapters::drive` turns it. Returns whether
+/// that poll took a PUT ACK of the upload off the link and dropped no datagram: its report counts no
+/// drop, and fewer PUT ACKs that carry the upload's wire request `wire` are in flight toward the
+/// client after the poll than before it. With no `wire`, no datagram is such an ACK.
+fn turn(scene: &mut Scene<'_, '_>, wire: Option<u64>) -> bool {
+    let crc = Crc32c::detect();
+    let mut took = false;
+    scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+        let acks = || {
+            let mut count = 0;
+            nets[0].borrow_mut().retain(0, |bytes| {
+                count += u32::from(parse(crc, bytes, false).is_ok_and(|frame| {
+                    let header = frame.header();
+                    header.kind == Kind::PutAck && Some(header.request) == wire
+                }));
+                true
+            });
+            count
+        };
+        let before = acks();
+        let report = clients[0].poll(now);
+        took = report.dropped == 0 && acks() < before;
     })]);
-    received
+    took
 }
 
 /// The fragments of the attempt the owner validated so far, in the order it validated them.
@@ -110,16 +129,18 @@ fn leading(indexes: &[u32]) -> u32 {
     (0..).find(|index| !indexes.contains(index)).unwrap_or(0)
 }
 
-/// Turns the scene once, judges the receipt the client then holds, and records the turn. Returns the
-/// datagrams the client's poll received, or `None` once the receipt's base passed the leading
-/// fragments the owner validated: the breach is in `seen` and the turn is left unrecorded.
+/// Turns the scene once, judges the receipt the client then holds, and records the turn. Returns
+/// whether the client's poll took a PUT ACK of the upload and dropped nothing, or `None` once the
+/// receipt's base passed the leading fragments the owner validated: the breach is in `seen` and the
+/// turn is left unrecorded.
 fn step(
     scene: &mut Scene<'_, '_>,
     attempt: &mut Attempt<'_>,
     rec: &mut Recorder,
     seen: &mut Seen,
-) -> Option<u32> {
-    let received = turn(scene);
+) -> Option<bool> {
+    let wire = scene.clients[0].put_wire(attempt.id);
+    let took = turn(scene, wire);
     let held = leading(&validated(scene, attempt));
     if let Some((_, base, _)) = scene.clients[0].put_receipt(attempt.id)
         && base > held
@@ -128,7 +149,7 @@ fn step(
         return None;
     }
     attempt.observe(scene, rec);
-    Some(received)
+    Some(took)
 }
 
 /// Uploads the object with its fragments supplied in `order`: the first alone, the other two once
@@ -156,14 +177,14 @@ fn upload_in(order: [u32; 3]) -> Seen {
         if !seen.premise(took, FIRST) {
             return;
         }
-        // The owner's reply follows its validation, so only a datagram the client receives in a turn
-        // after the validation was seen counts as that reply.
+        // The owner's ACK follows its validation, so only a PUT ACK of the upload that the client's
+        // poll takes in a turn after the validation was seen counts as the reply to that fragment.
         let (mut reached, mut answered) = (false, false);
         for _ in 0..SETTLE_TURNS {
-            let Some(received) = step(&mut scene, &mut attempt, &mut rec, &mut seen) else {
+            let Some(took) = step(&mut scene, &mut attempt, &mut rec, &mut seen) else {
                 return;
             };
-            if reached && received > 0 {
+            if reached && took {
                 answered = true;
                 break;
             }

@@ -99,9 +99,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::fixture::{Case, processes};
+    use crate::store::fixture::{Case, bind, processes};
     use std::fs;
-    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn metadata_census_counts_ipc_and_unreadable_entries_without_opening_their_data() {
@@ -109,7 +109,7 @@ mod tests {
         let case = Case::new();
         let store = Store::open(&case.state).unwrap();
         let before = store.usage(crate::scan_bound()).unwrap();
-        let socket = UnixListener::bind(case.state.join("socket")).unwrap();
+        let socket = bind(&case.state, "socket");
         assert!(
             std::process::Command::new("mkfifo")
                 .arg(case.state.join("fifo"))

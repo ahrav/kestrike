@@ -1,4 +1,4 @@
-//! The readiness machine over a RESET attach: the word moves from `Detached` to `Loading` only when the attach gate passes, fills open only at `Live`, a mismatched subscription withholds, withdrawal closes fill admission while a granted lease keeps its right, and close drains to `Closed`.
+//! The readiness machine over a RESET attach: the word moves from `Detached` to `Loading` only when the attach gate passes, fills open only at `Live`, a mismatched subscription withholds, withdrawal closes fill admission while lookups and granted read rights keep working, and close drains to `Closed`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
@@ -6,14 +6,15 @@ use std::sync::atomic::Ordering;
 use super::super::device::BufferArena;
 use super::super::device::sim::{SimControl, Unwind};
 use super::super::ledger::EngineBudget;
+use super::super::lookup_tests::lookup;
 use super::super::maintain::Maintained;
 use super::super::owner::Storage;
-use super::super::publication_tests::{DEADLINE, filled, publish};
-use super::super::publish_tests::{TRIES, key};
+use super::super::publication_tests::{DEADLINE, payload, publish, reserved};
+use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::readiness::{ReadinessError, State};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, DEPTH, Device, TICK, TestVolume, arena_with, device_with,
+    BUFFER, DEPTH, Device, TICK, TestVolume, ample_io, arena_with, device_with,
 };
 use super::super::writable::FillReserveError;
 use super::super::{FeedContract, MetadataOutcome, budget::WorkBudget};
@@ -104,13 +105,21 @@ fn a_reset_attach_opens_fills_only_at_begin_replay() {
         Err(ReadinessError::AlreadyLive)
     );
     assert!(super::super::publication_tests::reserved(&storage, &key(2), &[1; 8]).is_ok());
-    // Later polls keep the volume `Live` and fills admitted. The refused
-    // and the dropped attempt each keep a fill record until fill service
-    // returns it, so one funded pass runs first.
-    let _ = storage.service_fills(
-        crate::index::ShardIndex(0),
-        1,
-        &mut WorkBudget::new(1 << 20),
+    // Later polls keep the volume `Live` and fills admitted. The maintenance
+    // calls above ran the Fills stage and returned the refused attempt's
+    // record, and the dropped attempt of `key(2)` keeps the table's other
+    // record until fill service returns it.
+    let served = storage
+        .service_fills(
+            crate::index::ShardIndex(0),
+            TRIES,
+            &mut super::super::publish_tests::budget(),
+        )
+        .unwrap();
+    assert_eq!(
+        (served.released, served.retained),
+        (1, 0),
+        "fill service returns the dropped attempt's record alone"
     );
     poll_unsubscribed(&mut volume, &control);
     assert_eq!(volume.readiness(), State::Live);
@@ -155,53 +164,177 @@ fn a_mismatched_subscription_withholds_for_the_attempt() {
     }
 }
 
-/// Withdrawal at `Live` closes fill admission before it returns, while a published lease keeps its right and an in-flight fill keeps its reservation; close then moves the word to `Closed`.
+/// Withdrawal at `Live` closes fill admission before it returns: a new fill refuses `Closed`, and again after the in-flight fill published. The leased slot's word is unchanged, the lease granted before the withdrawal and a lease a lookup grants after it read the object's bytes, and the in-flight fill publishes and reads back. An invalidation after the withdrawal submits no metadata command, and close then moves the word to `Closed`.
+///
+/// The fill in flight takes two forms. One received its whole payload and had its write end before the withdrawal, so after it the fill only publishes. The other received the first four of its twenty-four payload bytes, with no write submitted: after the withdrawal it receives the rest, the record's one write is submitted and ends as written, and the fill is ready before it publishes.
 #[test]
 fn withdrawal_closes_fills_and_keeps_granted_rights() {
+    for before in [payload(&key(2), &[2; 20]).len(), 4] {
+        withdrawal_closes_fills_around_a_fill_that_received(before);
+    }
+}
+
+/// The check of [`withdrawal_closes_fills_and_keeps_granted_rights`] for an in-flight fill that received `before` bytes of its payload ahead of the withdrawal and receives the rest after it.
+fn withdrawal_closes_fills_around_a_fill_that_received(before: usize) {
+    let case = format!("{before} payload bytes received before the withdrawal");
     let storage = storage_with(|_| {});
     let buffers = arena_with(4, 5);
     let mut dev = Device::new(&storage, &buffers);
     let lease = publish(&storage, &mut dev, &key(1), &[1; 20]).unwrap();
     storage
-        .service_fills(
-            crate::index::ShardIndex(0),
-            4,
-            &mut super::super::publish_tests::budget(),
-        )
+        .service_fills(crate::index::ShardIndex(0), 4, &mut budget())
         .unwrap();
-    let in_flight = filled(&storage, &mut dev, &key(2), &[2; 20]);
-    let refs = storage.live_pool().unwrap().word(lease.id().slot_index());
-    assert_eq!(storage.withdraw(), State::Withheld);
+    let streamed = payload(&key(2), &[2; 20]);
+    let submitted = dev.volume.report().writes_submitted;
+    let mut in_flight = reserved(&storage, &key(2), &[2; 20]).unwrap();
+    if before == streamed.len() {
+        dev.fill(&mut in_flight, &streamed);
+        assert!(
+            in_flight.is_ready(&dev.volume),
+            "premise, {case}: the fill's write ended before the withdrawal"
+        );
+    } else {
+        assert_eq!(
+            in_flight.receive(&mut dev.volume, &streamed[..before], &mut ample_io()),
+            Ok(before)
+        );
+        assert_eq!(
+            dev.volume.report().writes_submitted,
+            submitted,
+            "premise, {case}: the fill's first bytes submit no write"
+        );
+    }
+    let slot = lease.id().slot_index();
+    let refs = storage.live_pool().unwrap().word(slot);
     assert_eq!(
-        storage.live_pool().unwrap().word(lease.id().slot_index()),
-        refs
+        dev.volume.readiness(),
+        State::Live,
+        "premise, {case}: the volume is Live before the withdrawal"
     );
     assert_eq!(
-        super::super::publication_tests::reserved(&storage, &key(3), &[3; 8]).err(),
-        Some(FillReserveError::Closed)
+        storage.withdraw(),
+        State::Withheld,
+        "{case}: the withdrawal moves the word to Withheld"
     );
-    assert_eq!(dev.read(&lease), [&key(1)[..4], &[1; 20]].concat());
-    let second = in_flight
-        .publish(
-            &mut dev.volume,
-            DEADLINE,
-            TRIES,
-            &mut super::super::publish_tests::budget(),
+    assert_eq!(dev.volume.readiness(), State::Withheld, "{case}");
+    assert_eq!(
+        storage.live_pool().unwrap().word(slot),
+        refs,
+        "{case}: the withdrawal changes no count of the leased slot"
+    );
+    if before < streamed.len() {
+        dev.fill(&mut in_flight, &streamed[before..]);
+        assert_eq!(
+            dev.volume.report().writes_submitted,
+            submitted + 1,
+            "{case}: the record's one write was submitted after the withdrawal"
+        );
+        assert!(
+            in_flight.is_ready(&dev.volume),
+            "{case}: the write submitted after the withdrawal ended as written"
+        );
+    }
+    assert_eq!(
+        reserved(&storage, &key(3), &[3; 8]).err(),
+        Some(FillReserveError::Closed),
+        "{case}: fill admission withdrew for the rest of the attach"
+    );
+    assert_eq!(
+        storage.live_pool().unwrap().word(slot),
+        refs,
+        "{case}: the refused reservation changes no count of the leased slot"
+    );
+    assert_eq!(
+        dev.read(&lease),
+        payload(&key(1), &[1; 20]),
+        "{case}: a granted read right keeps working"
+    );
+    let mut reader = storage.register().unwrap();
+    let found = lookup(&mut reader, &key(1), RETRIES).unwrap_or_else(|refusal| {
+        panic!(
+            "{case}: a lookup of a published key keeps working after the withdrawal: {refusal:?}"
         )
-        .expect("an in-flight fill keeps its reservation across withdrawal");
-    assert_eq!(dev.read(&second), [&key(2)[..4], &[2; 20]].concat());
-    let submitted = dev.volume.report().metadata_submitted;
-    let _ = storage.invalidate(&key(1), TRIES, &mut super::super::publish_tests::budget());
+    });
+    assert_eq!(
+        dev.read(&found),
+        payload(&key(1), &[1; 20]),
+        "{case}: a lease granted after the withdrawal reads the object"
+    );
+    drop(found);
+    let second = in_flight
+        .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+        .unwrap_or_else(|refusal| {
+            panic!("{case}: an in-flight fill keeps its reservation across withdrawal: {refusal:?}")
+        });
+    assert_eq!(dev.read(&second), streamed, "{case}");
+    // The fixture holds two fill records; fill service frees the records of the refused attempt and of the
+    // published fill, so the next attempt begins and meets the reservation's own refusal.
+    storage
+        .service_fills(crate::index::ShardIndex(0), 4, &mut budget())
+        .unwrap();
+    assert_eq!(
+        reserved(&storage, &key(5), &[5; 8]).err(),
+        Some(FillReserveError::Closed),
+        "{case}: the in-flight fill's publication reopens nothing"
+    );
+    let metadata = dev.volume.report().metadata_submitted;
+    let _ = storage.invalidate(&key(1), TRIES, &mut budget());
     let mut out = Vec::with_capacity(16);
     for _ in 0..8 {
         dev.control.tick(64);
         let _ = dev.volume.poll_storage(0, &mut out);
     }
-    assert_eq!(dev.volume.report().metadata_submitted, submitted);
+    assert_eq!(dev.volume.report().metadata_submitted, metadata, "{case}");
     drop((lease, second));
     let _ = dev.volume.close();
-    assert_eq!(dev.volume.readiness(), State::Closed);
-    assert_eq!(storage.withdraw(), State::Closed);
+    assert_eq!(dev.volume.readiness(), State::Closed, "{case}");
+    assert_eq!(storage.withdraw(), State::Closed, "{case}");
+}
+
+/// The counterpart without the withdrawal, for both forms of the in-flight fill: the same lease and in-flight
+/// fill, which receives the rest of its payload where the withdrawal would stand, and the new key's reservation
+/// is admitted.
+#[test]
+fn without_a_withdrawal_the_live_volume_admits_the_new_fill() {
+    for before in [payload(&key(2), &[2; 20]).len(), 4] {
+        let case = format!("{before} payload bytes received first");
+        let storage = storage_with(|_| {});
+        let buffers = arena_with(4, 5);
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = publish(&storage, &mut dev, &key(1), &[1; 20]).unwrap();
+        storage
+            .service_fills(crate::index::ShardIndex(0), 4, &mut budget())
+            .unwrap();
+        let streamed = payload(&key(2), &[2; 20]);
+        let mut in_flight = reserved(&storage, &key(2), &[2; 20]).unwrap();
+        if before == streamed.len() {
+            dev.fill(&mut in_flight, &streamed);
+        } else {
+            assert_eq!(
+                in_flight.receive(&mut dev.volume, &streamed[..before], &mut ample_io()),
+                Ok(before)
+            );
+        }
+        assert_eq!(dev.volume.readiness(), State::Live, "{case}");
+        if before < streamed.len() {
+            dev.fill(&mut in_flight, &streamed[before..]);
+        }
+
+        let admitted = reserved(&storage, &key(3), &[3; 8]);
+        assert!(
+            admitted.is_ok(),
+            "{case}: a Live volume admits a new fill: {:?}",
+            admitted.as_ref().err()
+        );
+        drop(admitted);
+        assert_eq!(dev.read(&lease), payload(&key(1), &[1; 20]), "{case}");
+        let second = in_flight
+            .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+            .unwrap_or_else(|refusal| panic!("{case}: the in-flight fill publishes: {refusal:?}"));
+        assert_eq!(dev.read(&second), streamed, "{case}");
+        assert_eq!(dev.volume.readiness(), State::Live, "{case}");
+        drop((lease, second));
+    }
 }
 
 /// Withdrawal on an idle open volume halts its metadata: later ticks publish `halted`, and a retirement parked behind a

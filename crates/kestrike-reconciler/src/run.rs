@@ -239,7 +239,7 @@ where
             }
         };
         let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
-        let status = &tick.survey.status;
+        let status = tick.survey.status();
         let document = status::document(status, &context);
         let alarm = context.alarm;
         match status::publish(state, &document, sealed.as_deref().ok()) {
@@ -252,7 +252,7 @@ where
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
-        if let Some(Source::Succession(refusal)) = tick.survey.observation.unobserved() {
+        if let Some(Source::Succession(refusal)) = tick.survey.observation().unobserved() {
             cli::report(format_args!(
                 "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
                  read no store record; the loop admits that listing and its report and request keys at its `version`, \
@@ -264,7 +264,7 @@ where
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us)",
-                tick.survey.status.tick,
+                tick.survey.status().tick,
                 context.duration_us()
             ));
         }

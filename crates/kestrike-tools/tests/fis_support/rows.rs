@@ -27,7 +27,7 @@ pub(crate) const ABSENT: &str = "<absent>";
 
 /// The groups of the file, each a function and a case, as the cases of `tests/fis_controller/` read
 /// them.
-pub(crate) const GROUPS: [(&str, &str); 22] = [
+pub(crate) const GROUPS: [(&str, &str); 23] = [
     ("acknowledged", "readers"),
     ("bound", "binding"),
     ("faulting", "readers"),
@@ -48,6 +48,7 @@ pub(crate) const GROUPS: [(&str, &str); 22] = [
     ("validate", "mode"),
     ("validate", "multi"),
     ("validate", "one-answer"),
+    ("validate", "record"),
     ("validate", "refuses"),
     ("validate", "standard"),
 ];

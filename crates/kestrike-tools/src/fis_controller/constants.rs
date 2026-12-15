@@ -51,4 +51,7 @@ pub const OPERATOR_KEYS: [&str; 7] = [
 /// The attachment modes the controller implements, in the order a rejection lists them: `single` admits a
 /// volume with Multi-Attach disabled and at most one attachment, and `multi-attach-one` a volume with
 /// Multi-Attach enabled and exactly one settled attachment, the declared one.
-pub const ATTACHMENT_MODES: [&str; 2] = ["single", "multi-attach-one"];
+pub const ATTACHMENT_MODES: [&str; 2] = ["single", MULTI_ATTACH_ONE];
+
+/// The mode of a profile that admits exactly the one declared attachment.
+pub(super) const MULTI_ATTACH_ONE: &str = "multi-attach-one";

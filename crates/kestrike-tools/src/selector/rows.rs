@@ -1,0 +1,971 @@
+//! `judge_rows` returns the verdict of each row of a qualified lane from the lane's run output: the row's
+//! id and kind, whether the run credits it, and the reasons it does not.
+//!
+//! [`test_outputs`] gives each case of the run its output lines, each stripped. A header line, a
+//! `test result:` line and a `running N tests` banner end the case in progress and drop the lines
+//! waiting for an outcome. A case's outcome on its start line takes the waiting lines where the lane's
+//! target runs its own harness, which prints a case's lines ahead of its outcome, and takes none where
+//! the target runs libtest. A case that starts and prints its outcome alone on a later line takes the
+//! text behind its start and the lines up to its last such outcome; a start with no outcome gives its
+//! case nothing. [`libtest_lane`] tells the two kinds of target apart by [`custom_harnesses`], the
+//! `[[test]]` targets with `harness = false` in the manifest of the lane's crate.
+//!
+//! A row's lines are the lines of its `tests`, in the order of that list. [`judge_rows`] adds a reason
+//! for the tests that no summary records as `ok`, for those recorded more than once, for a `bound` or a
+//! witness that other than one line matches, and for the members that the `member` pattern's group 1
+//! names on no line, outside `members`, or on more than one line. It then adds the reasons of the
+//! row's fleet judge, for each id of [`FLEET_JUDGES`]: [`judge_fleet_scenarios`],
+//! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. It searches a line with [`Pattern`], and
+//! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
+//! unmatched whatever its text.
+//!
+//! [`test_outputs`], [`judge_rows`] and the two cycle judges return [`Error::Fault`] for a line that
+//! holds a lone surrogate. [`judge_rows`], [`libtest_lane`] and [`judge_fleet_cycle_set`] return it for
+//! a lane, row or member that its rule cannot read. The error message identifies the line by its
+//! number from 1, or the value and either its type or that it is absent. A pattern that is no string
+//! or lies outside the grammar of [`Pattern`], a search that exceeds the matcher's step limit and a
+//! `member` pattern without a capturing group are faults where the row has a line to search. The gap
+//! list of the census line is JSON as [`json::parse`] reads it: nesting past [`json::MAX_DEPTH`] and
+//! an integer of more than [`json::MAX_INTEGER_DIGITS`] digits make the list unreadable, which the
+//! reason writes as `None`. A reason writes a test, a pattern, a member name and the gap list as
+//! [`python::repr`] writes them, with a code point that Unicode 13.0 leaves unassigned written as it
+//! is.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+use super::fleet_scenarios::{
+    closing_line, counts_of, digits, judge_fleet_scenarios, member, member_of, unreadable,
+};
+use super::summaries::{FINISHED, OUTCOME, STARTED, Summary, target_of};
+use super::{Error, Group, Match, Pattern, members_of, read};
+use crate::classes::compiled;
+use crate::json::{self, Object, Value};
+use crate::python;
+use crate::text::{Text, strip_str};
+
+/// The host rounds for which the drawn cycles' link delay holds a pair of hosts delayed. A root line
+/// of the delay set lists the rounds each of its delays held, each at least this many.
+pub const FLEET_LINK_ROUNDS: u64 = 40;
+
+/// The rounds one run of the drawn cycles draws. Each set's closing line names this count, and a
+/// root line fails the fault-count check when it draws more faults than this.
+pub const FLEET_CYCLE_ROUNDS: u64 = 16;
+
+/// The count of zones in the layout the drawn cycles run on. One run draws at most this many
+/// control-plane outages.
+pub const FLEET_CYCLE_ZONES: u64 = 2;
+
+/// Each zone in the drawn cycles of the reconcilers set has this many reconcilers, and a root line of
+/// that set ticks every reconciler of every zone.
+pub const FLEET_CYCLE_RECONCILERS: u64 = 2;
+
+/// The ids of the rows a fleet judge reads, beside the rules every row holds.
+pub const FLEET_JUDGES: [&str; 5] = [
+    "fleet-scenarios",
+    "fleet-cycles",
+    "fleet-cycles-delay",
+    "fleet-cycles-errors",
+    "fleet-cycles-reconcilers",
+];
+
+const FLEET_CYCLE_LINE: &str = "fleet: cycles root ";
+const FLEET_CYCLE_CENSUS_LINE: &str = "fleet: cycles census: ";
+const FLEET_CYCLE_COMPOSED: &str = "fleet: cycles composed: ";
+const FLEET_CYCLE_COUNT: &str = "fleet: cycles: ";
+
+/// The most rounds of a kind that one run of the drawn cycles draws: one zone loss, one volume loss
+/// and one control-plane outage a zone.
+const FLEET_CYCLE_MOST: [(&str, u64); 3] = [
+    ("zone-loss", 1),
+    ("volume-loss-released", 1),
+    ("control-plane-outage", FLEET_CYCLE_ZONES),
+];
+
+/// The sites the crash-window census requires, as its gap list names them.
+const FLEET_CYCLE_SITES: [&str; 2] = [
+    "HostOrDevice/qualified-persistence",
+    "HostOrDevice/external-response-observation",
+];
+
+/// A run line of the drawn cycles that passed under the legal profile; group 1 holds its verdicts.
+/// Each pattern that ends in `\n?\z` holds its form to the line's end or to one final line feed.
+static FLEET_CYCLE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"\Afleet: cycles root [0-9]+ profile legal: (.*); credit pass; situations [0-9]+ of [0-9]+; identity [0-9a-f]{16}\n?\z",
+    )
+});
+
+static FLEET_CYCLE_CENSUS: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"\Afleet: cycles census: covered ([0-9]{1,9}) gap ([0-9]{1,9}) undecided [0-9]+ not-required [0-9]+; gaps (\[.*\])\n?\z",
+    )
+});
+
+static FLEET_CYCLE_TOTALS: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"\Afleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,9}) rounds passed and replayed; .*; untouched shards passed in ([0-9]{1,9}) runs; ",
+    )
+});
+
+/// The line a harness prints before a target's first case.
+static BANNER: LazyLock<Regex> = LazyLock::new(|| compiled(r"\Arunning [0-9]+ tests?\z"));
+
+static TABLE_START: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^\["));
+static TARGET_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(r#"(?m)^name = "([^"]+)"$"#));
+static CUSTOM_HARNESS: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^harness = false$"));
+
+/// One set of the drawn cycles that runs under one change, with the forms of its lines.
+struct CycleSet {
+    id: &'static str,
+    prefix: &'static str,
+    /// A root line: group 1 is the root, and each later group is a count, or under the name `held`
+    /// a comma-separated list of counts that may be empty. The brackets sit outside `held`.
+    root: Regex,
+    /// The closing line: group 1 is the count of runs, and each later group is a total.
+    closing: Regex,
+    /// Whether a root's counts and its `held` list keep the set's rule.
+    keeps: fn(&[u32], &[u32]) -> bool,
+    /// The place among a root's counts of the faults it drew, which [`FLEET_CYCLE_ROUNDS`] bounds.
+    drawn: usize,
+    /// The places among a root's counts that the closing line's totals sum, in the totals' order.
+    summed: &'static [usize],
+    /// The places among the closing line's totals that are at least 1.
+    nonzero: &'static [usize],
+}
+
+static FLEET_CYCLE_SETS: LazyLock<[CycleSet; 3]> = LazyLock::new(|| {
+    let count = "([0-9]{1,9})";
+    let counts = r"\[(?P<held>(?:[0-9]{1,9}(?:, [0-9]{1,9})*)?)\]";
+    let identity = r"identity [0-9a-f]{16}\n?\z";
+    let rounds = FLEET_CYCLE_ROUNDS;
+    [
+        CycleSet {
+            id: "fleet-cycles-delay",
+            prefix: "fleet: cycles-delay",
+            root: compiled(&format!(
+                r"\Afleet: cycles-delay root {count}: credit pass; link delays {count}; delayed rounds {count} messages {count}; rounds by delay {counts}; {identity}"
+            )),
+            closing: compiled(&format!(
+                r"\Afleet: cycles-delay: {count} runs of {rounds} rounds under link delays passed and replayed; link delays {count}; delayed rounds {count}; messages sent under a delay {count}\n?\z"
+            )),
+            keeps: delay_keeps,
+            drawn: 0,
+            summed: &[0, 1, 2],
+            nonzero: &[0, 1, 2],
+        },
+        CycleSet {
+            id: "fleet-cycles-errors",
+            prefix: "fleet: cycles-errors",
+            root: compiled(&format!(
+                r"\Afleet: cycles-errors root {count}: credit pass; error windows {count}; failed commands {count}; {identity}"
+            )),
+            closing: compiled(&format!(
+                r"\Afleet: cycles-errors: {count} runs of {rounds} rounds under device-error windows passed and replayed; error windows {count}; failed commands {count}\n?\z"
+            )),
+            keeps: errors_keep,
+            drawn: 0,
+            summed: &[0, 1],
+            nonzero: &[0, 1],
+        },
+        CycleSet {
+            id: "fleet-cycles-reconcilers",
+            prefix: "fleet: cycles-reconcilers",
+            root: compiled(&format!(
+                r"\Afleet: cycles-reconcilers root {count}: credit pass; reconcilers ticked {count}; reconciler faults {count} reached {count}; {identity}"
+            )),
+            closing: compiled(&format!(
+                r"\Afleet: cycles-reconcilers: {count} runs of {rounds} rounds on two reconcilers a zone passed and replayed; reconciler faults {count}, each reaching its named reconciler\n?\z"
+            )),
+            keeps: reconcilers_keep,
+            drawn: 1,
+            summed: &[1],
+            nonzero: &[0],
+        },
+    ]
+});
+
+/// Each drawn delay held its own window for at least [`FLEET_LINK_ROUNDS`] rounds, the windows sum to
+/// the delayed rounds, and the run sent a message under a delay; a run that drew no delay delayed
+/// neither a round nor a message and lists no window.
+fn delay_keeps(counts: &[u32], held: &[u32]) -> bool {
+    let (drawn, rounds, messages) = (counts[0], counts[1], counts[2]);
+    if drawn == 0 {
+        return rounds == 0 && messages == 0 && held.is_empty();
+    }
+    held.len() as u64 == u64::from(drawn)
+        && held
+            .iter()
+            .all(|&window| u64::from(window) >= FLEET_LINK_ROUNDS)
+        && held.iter().map(|&window| u64::from(window)).sum::<u64>() == u64::from(rounds)
+        && messages > 0
+}
+
+fn errors_keep(counts: &[u32], _held: &[u32]) -> bool {
+    let (windows, commands) = (counts[0], counts[1]);
+    if windows == 0 {
+        commands == 0
+    } else {
+        commands >= 1
+    }
+}
+
+fn reconcilers_keep(counts: &[u32], _held: &[u32]) -> bool {
+    let (ticked, faults, reached) = (counts[0], counts[1], counts[2]);
+    u64::from(ticked) == FLEET_CYCLE_RECONCILERS * FLEET_CYCLE_ZONES && reached == faults
+}
+
+/// `readable` returns each line as a `str`, in order.
+///
+/// # Errors
+///
+/// [`Error::Fault`] names the first line that holds a lone surrogate, by its number from 1.
+fn readable(lines: &[Text]) -> Result<Vec<&str>, Error> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(at, line)| {
+            line.to_str().ok_or_else(|| {
+                Error::Fault(Text::from(format!(
+                    "the judge cannot read line {}: it holds a lone surrogate",
+                    at + 1
+                )))
+            })
+        })
+        .collect()
+}
+
+/// # Panics
+///
+/// `scalar` panics for a line that holds a surrogate. Its callers pass lines that [`readable`]
+/// accepted.
+fn scalar(line: &Text) -> &str {
+    line.to_str().expect("each line passed the surrogate check")
+}
+
+fn bracketed(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
+}
+
+/// `judge_fleet_cycles` returns the reasons that `lines`, the output lines of the `fleet-cycles` row's
+/// own tests, disagree, in this order: the count of root-prefixed lines that fail to match a passing
+/// legal run; a duplicate totals line; a duplicate composed line; a totals line whose `runs` differs
+/// from the count of matching root lines, or whose untouched passes differ from the count of those
+/// lines with the verdict `untouched shards pass`; composed kinds with a missing item count or a
+/// count sum unequal to `runs * rounds`; a [`FLEET_CYCLE_MOST`] kind whose total count exceeds `runs`
+/// times its per-run limit; a duplicate census line; and a census whose `covered + gap` differs from
+/// `FLEET_CYCLE_SITES.len()`, or whose gap list is unreadable, holds a count of items other than
+/// `gap`, or names a count of required sites other than `gap`. The totals and composed content checks
+/// require one totals line that matches `FLEET_CYCLE_TOTALS`. The composed content checks also require
+/// exactly one composed line. Census content checks apply only to one line that matches
+/// `FLEET_CYCLE_CENSUS`.
+///
+/// # Errors
+///
+/// [`Error::Fault`] names the first line that holds a lone surrogate, by its number from 1.
+pub fn judge_fleet_cycles(lines: &[Text]) -> Result<Vec<Text>, Error> {
+    let read = readable(lines)?;
+    let (mut judged, mut untouched, mut unread) = (0usize, 0usize, 0usize);
+    for line in &read {
+        match FLEET_CYCLE.captures(line) {
+            Some(found) => {
+                judged += 1;
+                if found[1]
+                    .split("; ")
+                    .any(|verdict| verdict == "untouched shards pass")
+                {
+                    untouched += 1;
+                }
+            }
+            None if line.starts_with(FLEET_CYCLE_LINE) => unread += 1,
+            None => {}
+        }
+    }
+    let mut reasons = Vec::new();
+    if unread > 0 {
+        reasons.push(Text::from(format!(
+            "{unread} cycles lines are outside the form of a passing legal run"
+        )));
+    }
+    let totals = closing_line(lines, FLEET_CYCLE_COUNT, &mut reasons).and_then(|line| {
+        FLEET_CYCLE_TOTALS
+            .captures(scalar(line))
+            .map(|found| [1, 2, 3].map(|at| digits(&found[at])))
+    });
+    let composed = closing_line(lines, FLEET_CYCLE_COMPOSED, &mut reasons);
+    if let Some([runs, rounds, passed]) = totals {
+        if (runs as usize, passed as usize) != (judged, untouched) {
+            reasons.push(Text::from(format!(
+                "the totals line names {runs} runs and {passed} untouched passes, the lines {judged} and {untouched}"
+            )));
+        }
+        if let Some(composed) = composed {
+            composed_reasons(composed, runs, rounds, &mut reasons);
+        }
+    }
+    let census = closing_line(lines, FLEET_CYCLE_CENSUS_LINE, &mut reasons)
+        .and_then(|line| FLEET_CYCLE_CENSUS.captures(scalar(line)));
+    if let Some(census) = census {
+        reasons.extend(census_reason(&census));
+    }
+    Ok(reasons)
+}
+
+/// `composed_reasons` appends a reason when the composed counts lack a sum or their sum differs from
+/// `runs * rounds`. For each [`FLEET_CYCLE_MOST`] kind, the limit across all matching items is `runs`
+/// times its per-run limit.
+fn composed_reasons(composed: &Text, runs: u32, rounds: u32, reasons: &mut Vec<Text>) {
+    let counted = counts_of(composed, FLEET_CYCLE_COMPOSED)
+        .map(|counts| counts.into_iter().map(u128::from).sum::<u128>());
+    if counted != Some(u128::from(runs) * u128::from(rounds)) {
+        let counted = counted.map_or_else(|| "None".to_owned(), |sum| sum.to_string());
+        reasons.push(Text::from(format!(
+            "the composed kinds count {counted} rounds, {runs} runs of {rounds} rounds"
+        )));
+    }
+    if counted.is_none() {
+        return;
+    }
+    let line = scalar(composed);
+    let drawn = |kind: &str| -> u128 {
+        line[FLEET_CYCLE_COMPOSED.len()..]
+            .split(", ")
+            .filter_map(|item| item.rsplit_once(' '))
+            .filter(|(named, _)| *named == kind)
+            .map(|(_, count)| u128::from(digits(count)))
+            .sum()
+    };
+    let over: Vec<&str> = FLEET_CYCLE_MOST
+        .iter()
+        .filter(|(kind, most)| drawn(kind) > u128::from(*most) * u128::from(runs))
+        .map(|(kind, _)| *kind)
+        .collect();
+    if !over.is_empty() {
+        let over = bracketed(over.iter().map(|kind| Text::from(*kind).repr()));
+        reasons.push(Text::from(format!(
+            "the composed kinds {over} count more rounds than the {runs} runs draw at most"
+        )));
+    }
+}
+
+/// `census_reason` returns `None` when `covered + gap` equals the required site count and the gap
+/// list contains exactly `gap` distinct required sites and nothing else. A [`json::parse`] error
+/// produces a reason that displays the gap list as `None`, even when `gap` is zero.
+fn census_reason(census: &Captures<'_>) -> Option<Text> {
+    let (covered, gap) = (digits(&census[1]), digits(&census[2]));
+    let gaps = json::parse(&census[3]).ok();
+    let listed = matches!(&gaps, Some(Value::Array(items)) if {
+        let required = FLEET_CYCLE_SITES
+            .iter()
+            .filter(|site| {
+                items
+                    .iter()
+                    .any(|item| matches!(item, Value::String(name) if *name == **site))
+            })
+            .count();
+        items.len() == gap as usize && required == gap as usize
+    });
+    if u64::from(covered) + u64::from(gap) == FLEET_CYCLE_SITES.len() as u64 && listed {
+        return None;
+    }
+    let gaps = gaps.map_or_else(|| "None".to_owned(), |gaps| python::repr(&gaps));
+    Some(Text::from(format!(
+        "the census places {covered} covered and {gap} gap of {} sites and lists gaps {gaps}",
+        FLEET_CYCLE_SITES.len()
+    )))
+}
+
+/// `cycle_counts` returns the counts behind the root of a root line that `form` matched, and the
+/// items of its `held` group.
+fn cycle_counts(form: &Regex, found: &Captures<'_>) -> (Vec<u32>, Vec<u32>) {
+    let (mut counts, mut held) = (Vec::new(), Vec::new());
+    for (name, group) in form.capture_names().zip(found.iter()).skip(2) {
+        let group = group
+            .expect("every group of a root line's form takes part in its match")
+            .as_str();
+        match name {
+            Some(_) => held.extend(
+                group
+                    .split(", ")
+                    .filter(|item| !item.is_empty())
+                    .map(digits),
+            ),
+            None => counts.push(digits(group)),
+        }
+    }
+    (counts, held)
+}
+
+/// `judge_fleet_cycle_set` returns the reasons that `lines`, the output lines of the row's own tests,
+/// disagree with the set of the drawn cycles that `row`'s `id` names. The set's lines start with its
+/// prefix followed by a blank, a colon or the line's end. The reasons, in order: the count of the
+/// set's lines that neither match the root form nor start with the prefix and a colon; the roots
+/// whose drawn faults exceed [`FLEET_CYCLE_ROUNDS`] or whose counts fail the set's rule; a duplicate
+/// closing line; a missing closing line; one closing line that fails to match the closing form; a
+/// closing line whose `runs` differs from the count of root lines or whose totals differ from the
+/// sums of the root counts; and a closing line with a total below 1 at a place of the set's `nonzero`.
+///
+/// # Errors
+///
+/// [`Error::Fault`] names the first line that holds a lone surrogate, by its number from 1; a `row`
+/// that is no object or holds no `id`; and an `id` that names no set of the drawn cycles.
+pub fn judge_fleet_cycle_set(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
+    let read = readable(lines)?;
+    let id = member_of(row, "id")?;
+    let set = FLEET_CYCLE_SETS
+        .iter()
+        .find(|set| matches!(id, Value::String(name) if *name == set.id))
+        .ok_or_else(|| {
+            Error::Fault(Text::from(format!(
+                "the judge cannot read `id` of the row: {} names no set of the drawn cycles",
+                python::repr(id)
+            )))
+        })?;
+    let prefix = set.prefix;
+    let mut reasons = Vec::new();
+    let named: Vec<&str> = read
+        .iter()
+        .copied()
+        .filter(|line| {
+            line.strip_prefix(prefix)
+                .is_some_and(|rest| matches!(rest.chars().next(), None | Some(' ' | ':')))
+        })
+        .collect();
+    let roots: Vec<Captures<'_>> = named
+        .iter()
+        .filter_map(|line| set.root.captures(line))
+        .collect();
+    let candidates = named
+        .iter()
+        .filter(|line| line[prefix.len()..].starts_with(':'))
+        .count();
+    // A root line holds a blank behind the prefix and a candidate a colon, so no line is both.
+    let unread = named.len() - roots.len() - candidates;
+    if unread > 0 {
+        reasons.push(Text::from(format!(
+            "{unread} {prefix} lines are neither root lines in the form nor its closing line"
+        )));
+    }
+    let counts: Vec<(Vec<u32>, Vec<u32>)> = roots
+        .iter()
+        .map(|found| cycle_counts(&set.root, found))
+        .collect();
+    let kept = roots
+        .iter()
+        .zip(&counts)
+        .filter(|(_, (of, held))| {
+            u64::from(of[set.drawn]) > FLEET_CYCLE_ROUNDS || !(set.keeps)(of, held)
+        })
+        .map(|(found, _)| Text::from(&found[1]).repr())
+        .collect::<Vec<_>>();
+    if !kept.is_empty() {
+        reasons.push(Text::from(format!(
+            "roots {} do not hold their drawn faults",
+            bracketed(kept)
+        )));
+    }
+    closing_reasons(set, lines, candidates, &counts, &mut reasons);
+    Ok(reasons)
+}
+
+/// `closing_reasons` appends the reasons of a set's closing line. A closing-line candidate starts
+/// with the set's prefix and a colon; `candidates` counts them, and `counts` holds the counts of each
+/// root line. The content checks apply to exactly one candidate that matches the set's closing form.
+fn closing_reasons(
+    set: &CycleSet,
+    lines: &[Text],
+    candidates: usize,
+    counts: &[(Vec<u32>, Vec<u32>)],
+    reasons: &mut Vec<Text>,
+) {
+    let prefix = set.prefix;
+    let line = closing_line(lines, &format!("{prefix}:"), reasons);
+    let totals = line.and_then(|line| set.closing.captures(scalar(line)));
+    if candidates == 0 {
+        reasons.push(Text::from(format!("no {prefix} closing line")));
+    }
+    let Some(totals) = totals else {
+        if line.is_some() {
+            reasons.push(Text::from(format!(
+                "the {prefix} closing line is outside the form"
+            )));
+        }
+        return;
+    };
+    let runs = digits(&totals[1]);
+    let summed: Vec<u32> = totals
+        .iter()
+        .skip(2)
+        .map(|group| {
+            digits(
+                group
+                    .expect("every group of a closing line's form takes part in its match")
+                    .as_str(),
+            )
+        })
+        .collect();
+    let expected: Vec<u128> = set
+        .summed
+        .iter()
+        .map(|&at| counts.iter().map(|(of, _)| u128::from(of[at])).sum())
+        .collect();
+    let written = bracketed(summed.iter().map(u32::to_string));
+    if runs as usize != counts.len()
+        || !summed
+            .iter()
+            .map(|&total| u128::from(total))
+            .eq(expected.iter().copied())
+    {
+        reasons.push(Text::from(format!(
+            "the closing line names {runs} runs and totals {written}, the root lines {} and {}",
+            counts.len(),
+            bracketed(expected.iter().map(u128::to_string))
+        )));
+    }
+    if set.nonzero.iter().any(|&at| summed[at] < 1) {
+        reasons.push(Text::from(format!(
+            "the closing line's totals {written} hold no drawn fault"
+        )));
+    }
+}
+
+/// `custom_harnesses` returns the names of the `[[test]]` targets that declare `harness = false` in
+/// `crates/<krate>/Cargo.toml` under `top`, read through [`read`]. A target's table runs from a
+/// line that starts with `[[test]]` to the next line that starts with `[`, and its name is the first
+/// `name = "..."` that starts a line of the table and ends one.
+///
+/// # Errors
+///
+/// `custom_harnesses` propagates manifest errors from [`read`]. It returns [`Error::Fault`] when
+/// `krate` contains a surrogate outside U+DC80 through U+DCFF, the surrogate range for undecodable
+/// path bytes.
+pub fn custom_harnesses(top: &Path, krate: &Text) -> Result<BTreeSet<Text>, Error> {
+    let name = krate.to_os().ok_or_else(|| {
+        Error::Fault(Text::from(format!(
+            "the crate name {} is no path",
+            krate.repr()
+        )))
+    })?;
+    let manifest = read(&top.join("crates").join(name).join("Cargo.toml"))?;
+    let manifest = manifest
+        .to_str()
+        .expect("`read` decodes its text from UTF-8");
+    let mut found = BTreeSet::new();
+    for table in TABLE_START.split(manifest) {
+        if table.starts_with("[test]]")
+            && CUSTOM_HARNESS.is_match(table)
+            && let Some(name) = TARGET_NAME.captures(table)
+        {
+            found.insert(Text::from(&name[1]));
+        }
+    }
+    Ok(found)
+}
+
+/// `libtest_lane` tells whether the target of the qualified lane `declared` runs libtest's harness.
+/// With one test thread and capture disabled, libtest prints `test NAME ... ` before each case. The
+/// function returns `false` for a `target` among the [`custom_harnesses`] of the lane's `crate` and
+/// `true` for every other string, number, boolean or null.
+///
+/// # Errors
+///
+/// `libtest_lane` propagates errors from [`custom_harnesses`]. It returns [`Error::Fault`] for a
+/// non-object `declared`, a missing `target` or `crate`, a non-string `crate`, or an array or object
+/// `target`.
+pub fn libtest_lane(top: &Path, declared: &Value) -> Result<bool, Error> {
+    let lane = lane_of(declared)?;
+    let target = member(lane, "target", LANE)?;
+    let krate = match member(lane, "crate", LANE)? {
+        Value::String(name) => name,
+        other => return Err(unreadable("`crate` of the lane", Some(other))),
+    };
+    let custom = custom_harnesses(top, krate)?;
+    match target {
+        Value::String(target) => Ok(!custom.contains(target)),
+        Value::Array(_) | Value::Object(_) => Err(unreadable("`target` of the lane", Some(target))),
+        _ => Ok(true),
+    }
+}
+
+const LANE: &str = "the lane";
+
+fn lane_of(declared: &Value) -> Result<&Object, Error> {
+    match declared {
+        Value::Object(lane) => Ok(lane),
+        other => Err(unreadable(LANE, Some(other))),
+    }
+}
+
+/// A case that printed its start line: its name, the lines printed since, and the count of those
+/// lines that stood ahead of its latest lone outcome.
+struct Started<'a> {
+    name: &'a str,
+    body: Vec<&'a str>,
+    kept: Option<usize>,
+}
+
+/// The cases of a run in the order of their first record, each with its output lines.
+#[derive(Default)]
+struct Outputs<'a> {
+    cases: Vec<(Text, Vec<Text>)>,
+    /// `index` maps each case's name to its position in `cases`.
+    index: HashMap<&'a str, usize>,
+}
+
+impl<'a> Outputs<'a> {
+    /// `lines` returns the lines of the case `name`, which it records at the end of `cases` on the
+    /// name's first use.
+    fn lines(&mut self, name: &'a str) -> &mut Vec<Text> {
+        let at = *self.index.entry(name).or_insert_with(|| {
+            self.cases.push((Text::from(name), Vec::new()));
+            self.cases.len() - 1
+        });
+        &mut self.cases[at].1
+    }
+
+    /// `commit` gives a started case the lines ahead of its latest lone outcome. A case without such
+    /// an outcome stays unrecorded.
+    fn commit(&mut self, started: Option<Started<'a>>) {
+        if let Some(Started {
+            name,
+            body,
+            kept: Some(kept),
+        }) = started
+        {
+            self.lines(name)
+                .extend(body[..kept].iter().map(|line| Text::from(*line)));
+        }
+    }
+}
+
+/// `test_outputs` returns each case of the run `text` in the order of its first record, with its
+/// output lines, each stripped. The first rule that holds decides a stripped line. A header, a
+/// `test result:` line and a `running N tests` banner commit the started case and drop the waiting
+/// lines. An outcome on a case's own line commits the started case, records its case with the waiting
+/// lines when `preceding` and with none otherwise, and drops the waiting lines. A lone outcome behind
+/// a start marks the lines the started case keeps. A start commits the started case, drops the
+/// waiting lines and starts its case with the text behind `... `. Any other line joins the started
+/// case's lines, or the waiting lines when no case is started. The end of the text commits the started
+/// case. Committing records a case that holds a lone outcome with the lines ahead of its latest one.
+///
+/// # Errors
+///
+/// [`Error::Fault`] names the first line that holds a lone surrogate, by its number from 1.
+pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>)>, Error> {
+    let mut outputs = Outputs::default();
+    let mut pending: Vec<&str> = Vec::new();
+    let mut started: Option<Started<'_>> = None;
+    for (at, range) in text.line_ranges().enumerate() {
+        let Ok(line) = std::str::from_utf8(&text.as_bytes()[range]) else {
+            return Err(Error::Fault(Text::from(format!(
+                "the judge cannot read line {} of the run: it holds a lone surrogate",
+                at + 1
+            ))));
+        };
+        let stripped = strip_str(line);
+        if target_of(stripped).is_some()
+            || stripped.starts_with("test result:")
+            || BANNER.is_match(stripped)
+        {
+            outputs.commit(started.take());
+            pending.clear();
+        } else if let Some(outcome) = OUTCOME.captures(stripped) {
+            outputs.commit(started.take());
+            let name = outcome
+                .get(1)
+                .expect("an outcome line names its case")
+                .as_str();
+            let lines = outputs.lines(name);
+            if preceding {
+                lines.extend(pending.iter().map(|line| Text::from(*line)));
+            }
+            pending.clear();
+        } else if let Some(case) = started.as_mut().filter(|_| FINISHED.is_match(stripped)) {
+            case.kept = Some(case.body.len());
+        } else if let Some(begun) = STARTED.captures(stripped) {
+            outputs.commit(started.take());
+            pending.clear();
+            started = Some(Started {
+                name: begun.get(1).expect("a start line names its case").as_str(),
+                body: begun
+                    .get(3)
+                    .map(|rest| rest.as_str())
+                    .filter(|rest| !rest.is_empty())
+                    .into_iter()
+                    .collect(),
+                kept: None,
+            });
+        } else if let Some(case) = started.as_mut() {
+            case.body.push(stripped);
+        } else {
+            pending.push(stripped);
+        }
+    }
+    outputs.commit(started.take());
+    Ok(outputs.cases)
+}
+
+/// `judge_rows` returns the verdict of each row of the qualified lane `declared`, in the rows' order:
+/// an object of the row's `id` and `kind`, `credited`, which is true for a row without reasons, and
+/// `reasons`. `text` is the lane's run output and `summaries` its parsed summaries, whose `ok` names
+/// over all targets count how often each test passed. `judge_rows` reads each case's lines from
+/// [`test_outputs`], with `preceding` set for a lane whose target runs a custom harness and cleared
+/// for a lane whose target runs libtest.
+///
+/// # Errors
+///
+/// `judge_rows` propagates the errors of [`libtest_lane`], [`test_outputs`], [`members_of`] and the
+/// row's fleet judge. It returns [`Error::Fault`] for a `rows`, `tests` or `witnesses` that is a
+/// number, a boolean or null; a row that is no object or lacks `tests`, `id` or `kind`; an array or
+/// object among the `tests` or as the `id`; and, for a row with a line, a `bound`, witness or `member`
+/// that is no string of scalar values, that [`Pattern::compile`] refuses or whose search exceeds the
+/// step limit, a missing `member` beside `members`, a `member` without a capturing group, and member
+/// names that mix a match with group 1 unset and a named one in one reason.
+pub fn judge_rows(
+    top: &Path,
+    declared: &Value,
+    text: &Text,
+    summaries: &[(String, Summary)],
+) -> Result<Vec<Value>, Error> {
+    let outputs = test_outputs(text, !libtest_lane(top, declared)?)?;
+    let outputs: HashMap<&Text, &[Text]> = outputs
+        .iter()
+        .map(|(name, lines)| (name, lines.as_slice()))
+        .collect();
+    let mut passed: HashMap<&str, usize> = HashMap::new();
+    for name in summaries.iter().flat_map(|(_, summary)| summary.ok()) {
+        *passed.entry(name).or_default() += 1;
+    }
+    let rows = member(lane_of(declared)?, "rows", LANE)?;
+    let rows =
+        python::iterated(rows).ok_or_else(|| unreadable("`rows` of the lane", Some(rows)))?;
+    rows.iter()
+        .map(|row| verdict(row, &outputs, &passed))
+        .collect()
+}
+
+const ROW: &str = "the row";
+
+fn verdict(
+    row: &Value,
+    outputs: &HashMap<&Text, &[Text]>,
+    passed: &HashMap<&str, usize>,
+) -> Result<Value, Error> {
+    let tests = member_of(row, "tests")?;
+    let tests =
+        python::iterated(tests).ok_or_else(|| unreadable("`tests` of the row", Some(tests)))?;
+    let Value::Object(object) = row else {
+        unreachable!("`member_of` read a member of the row");
+    };
+    let mut lines: Vec<&Text> = Vec::new();
+    for test in tests.iter() {
+        match test {
+            Value::String(name) => lines.extend(outputs.get(name).copied().unwrap_or_default()),
+            Value::Array(_) | Value::Object(_) => {
+                return Err(unreadable("a test of the row", Some(test)));
+            }
+            _ => {}
+        }
+    }
+    let passes = |test: &Value| match test {
+        Value::String(name) => name
+            .to_str()
+            .and_then(|name| passed.get(name))
+            .copied()
+            .unwrap_or(0),
+        _ => 0,
+    };
+    let mut reasons = Vec::new();
+    for (words, listed) in [
+        (
+            "did not pass",
+            passes_where(&tests, |count| count == 0, passes),
+        ),
+        (
+            "ran more than once",
+            passes_where(&tests, |count| count > 1, passes),
+        ),
+    ] {
+        if !listed.is_empty() {
+            reasons.push(Text::from(format!("tests {} {words}", bracketed(listed))));
+        }
+    }
+    let witnesses = match object.get("witnesses") {
+        None => Cow::Borrowed(&[][..]),
+        Some(listed) => python::iterated(listed)
+            .ok_or_else(|| unreadable("`witnesses` of the row", Some(listed)))?,
+    };
+    let bound = object.get("bound").map(|pattern| (pattern, true));
+    for (pattern, bounds) in bound
+        .into_iter()
+        .chain(witnesses.iter().map(|witness| (witness, false)))
+    {
+        let found = searched(pattern, &lines)?.len();
+        let pattern = python::repr(pattern);
+        match (found, bounds) {
+            (1, _) => {}
+            (_, true) => reasons.push(Text::from(format!(
+                "bound incomplete: {found} lines match {pattern}"
+            ))),
+            (0, false) => reasons.push(Text::from(format!("missing witness {pattern}"))),
+            (_, false) => reasons.push(Text::from(format!("repeated witness {pattern}"))),
+        }
+    }
+    if object.get("members").is_some() {
+        member_reasons(row, object, &lines, &mut reasons)?;
+    }
+    let id = member(object, "id", ROW)?;
+    match id {
+        Value::String(name) => {
+            if let Some(judged) = name
+                .to_str()
+                .and_then(|name| fleet_reasons(name, row, &lines))
+            {
+                reasons.extend(judged?);
+            }
+        }
+        Value::Array(_) | Value::Object(_) => {
+            return Err(unreadable("`id` of the row", Some(id)));
+        }
+        _ => {}
+    }
+    let mut verdict = Object::new();
+    verdict.insert("id", id.clone());
+    verdict.insert("kind", member(object, "kind", ROW)?.clone());
+    verdict.insert("credited", Value::Bool(reasons.is_empty()));
+    verdict.insert(
+        "reasons",
+        Value::Array(reasons.into_iter().map(Value::String).collect()),
+    );
+    Ok(Value::Object(verdict))
+}
+
+fn passes_where(
+    tests: &[Value],
+    holds: impl Fn(usize) -> bool,
+    passes: impl Fn(&Value) -> usize,
+) -> Vec<String> {
+    tests
+        .iter()
+        .filter(|test| holds(passes(test)))
+        .map(python::repr)
+        .collect()
+}
+
+/// `searched` returns the match of `pattern` on each of `lines` that holds one, in the lines' order.
+/// It reads and compiles `pattern` once `lines` holds a line, so with no line every `pattern` gives
+/// an empty list.
+fn searched(pattern: &Value, lines: &[&Text]) -> Result<Vec<Match>, Error> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fault = |reason: &dyn std::fmt::Display| {
+        Error::Fault(Text::from(format!(
+            "the judge cannot search with the pattern {}: {reason}",
+            python::repr(pattern)
+        )))
+    };
+    let text = match pattern {
+        Value::String(text) => text
+            .to_str()
+            .ok_or_else(|| fault(&"it holds a lone surrogate"))?,
+        other => {
+            return Err(fault(&format_args!(
+                "it is of type {}",
+                python::type_name(other)
+            )));
+        }
+    };
+    let compiled = Pattern::compile(text).map_err(|refusal| fault(&refusal))?;
+    let mut found = Vec::new();
+    for line in lines {
+        let line = line
+            .to_str()
+            .expect("a line of `test_outputs` holds scalar values");
+        found.extend(compiled.search(line).map_err(|exceeded| fault(&exceeded))?);
+    }
+    Ok(found)
+}
+
+/// `member_reasons` adds the reasons the names that group 1 of the row's `member` captures on `lines`
+/// disagree with [`members_of`] the row: the members no line names, the names outside the members,
+/// and the names on more than one line, each list sorted. A match that leaves group 1 unset counts
+/// under the name `None`.
+fn member_reasons(
+    row: &Value,
+    object: &Object,
+    lines: &[&Text],
+    reasons: &mut Vec<Text>,
+) -> Result<(), Error> {
+    let mut named: BTreeMap<Option<Text>, usize> = BTreeMap::new();
+    if !lines.is_empty() {
+        let pattern = member(object, "member", ROW)?;
+        for found in searched(pattern, lines)? {
+            let name = match found.group() {
+                Group::Absent => {
+                    return Err(Error::Fault(Text::from(format!(
+                        "the judge cannot read a member with the pattern {}: it holds no capturing group",
+                        python::repr(pattern)
+                    ))));
+                }
+                Group::Unset => None,
+                Group::Set { text, .. } => Some(Text::from(text.as_str())),
+            };
+            *named.entry(name).or_default() += 1;
+        }
+    }
+    let members: BTreeSet<Text> = members_of(row)?.into_iter().collect();
+    let skipped = members
+        .iter()
+        .filter(|name| !named.contains_key(&Some((*name).clone())))
+        .map(Some)
+        .collect::<Vec<_>>();
+    let outside = |name: &Option<Text>| name.as_ref().is_none_or(|name| !members.contains(name));
+    let unexpected = named.keys().filter(|name| outside(name));
+    let repeated = named
+        .iter()
+        .filter(|(_, count)| **count > 1)
+        .map(|(name, _)| name);
+    for (verb, names) in [
+        ("skipped", skipped),
+        ("unexpected", unexpected.map(Option::as_ref).collect()),
+        ("repeated", repeated.map(Option::as_ref).collect()),
+    ] {
+        if names.is_empty() {
+            continue;
+        }
+        // Group 1 unset orders against no name, so it stands in a reason alone.
+        if names.len() > 1 && names.contains(&None) {
+            return Err(Error::Fault(Text::from(format!(
+                "the judge cannot sort the {verb} members: a match that names none stands beside names"
+            ))));
+        }
+        let names = names
+            .into_iter()
+            .map(|name| name.map_or_else(|| "None".to_owned(), Text::repr));
+        reasons.push(Text::from(format!("{verb} members {}", bracketed(names))));
+    }
+    Ok(())
+}
+
+/// `fleet_reasons` returns the reasons of the fleet judge of the row `id`, or `None` for an id
+/// outside [`FLEET_JUDGES`].
+fn fleet_reasons(id: &str, row: &Value, lines: &[&Text]) -> Option<Result<Vec<Text>, Error>> {
+    if !FLEET_JUDGES.contains(&id) {
+        return None;
+    }
+    let lines: Vec<Text> = lines.iter().map(|line| (*line).clone()).collect();
+    Some(match id {
+        "fleet-scenarios" => judge_fleet_scenarios(row, &lines),
+        "fleet-cycles" => judge_fleet_cycles(&lines),
+        _ => judge_fleet_cycle_set(row, &lines),
+    })
+}
+
+#[cfg(test)]
+#[path = "rows_tests.rs"]
+mod tests;

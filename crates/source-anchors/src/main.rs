@@ -1,7 +1,7 @@
-//! Lists the declarations of one Rust source file for
-//! `scripts/measurement-frame.py`, which resolves a frame source's
-//! `{path, symbol}` anchor against them, and for
-//! `scripts/sizing-worksheet.py`, which evaluates a structural input's
+//! Lists the declarations of one Rust source file for the library
+//! `kestrike_tools::measurement_frame`, which resolves a frame source's
+//! `{path, symbol}` anchor against them, and for the library
+//! `kestrike_tools::sizing_worksheet`, which evaluates a structural input's
 //! constant from them.
 //!
 //! The file arrives on standard input. Each output line is
@@ -16,12 +16,13 @@
 //!   `path = "file"` attribute gives the `mod name;` line listed before it,
 //!   or `value` for the initializer of the `const` listed on the line
 //!   before. A `mod name;` line with a `path` attribute that can hold in a
-//!   build without `test` is an `item`. A `path` line is `production` when
-//!   its attribute holds in every such build and its line is in production,
-//!   and `gated` when its attribute stands under a `cfg_attr` whose predicate
-//!   is false without `test`; an attribute that another option decides has
-//!   no `path` line, and then the line's other attributes have none in
-//!   production either.
+//!   build without `test`, and a gated one with any `path` attribute, is an
+//!   `item`. A `path` line is `production` when its attribute holds in every
+//!   such build and its line is in production, and `gated` when its line is
+//!   gated or its attribute stands under a `cfg_attr` whose predicate is
+//!   false without `test`. A line with a `path` attribute that another
+//!   option decides, or with one that holds without `test` and names no
+//!   file the lister reads, has no `path` line at all.
 //! - `text` is the declaration's visibility, keyword and name
 //!   (`pub(crate) fn moved`), a named field's visibility and name
 //!   (`pub held_units`), a variant's name, a `module`'s text, ` = ` and the

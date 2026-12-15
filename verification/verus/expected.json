@@ -23,7 +23,7 @@
     "--no-cheating",
     "src/lib.rs"
   ],
-  "verified": 243,
+  "verified": 244,
   "sources": [
     "crates/kestrike/src/failover/window.rs",
     "crates/kestrike/src/failover/route_merge.rs",
@@ -69,6 +69,7 @@
     "custody::next_incarnation": "a freed buffer starts the next incarnation, or retires when the count would wrap",
     "custody::next_token": "below the maximum generation a free slot's next token keeps its slot, advances its generation by one and exceeds the last",
     "custody::reaches_driver": "poll, quiesce, service and medium admission reach the driver only while admission is not Stopped",
+    "custody::relayed": "an open table whose driver reports device loss becomes lost, and every other admission stays as it is",
     "custody::retires": "a slot retires exactly when its last token carries the maximum generation",
     "custody::returns": "a raw device return acts only on the buffer's current incarnation with a positive count",
     "custody::source_frees": "a held source slot frees only once its upload's retention ended and no device reads it",

@@ -1,0 +1,3717 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{Loaded, load, problems, put_census_problems};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout resolves")
+}
+
+/// `Top` is a scratch top whose inventory, registry, catalog, hardware profiles and lane script are
+/// copies of the checkout's, which a case may edit, and whose `crates`, `quint` and three directories of
+/// `verification` are links to the checkout's.
+struct Top {
+    scratch: Scratch,
+}
+
+impl Top {
+    fn new() -> Self {
+        let scratch = Scratch::new("selector-check");
+        for directory in ["scripts", "verification"] {
+            fs::create_dir(scratch.0.join(directory)).expect("the directory is made");
+        }
+        for file in [
+            "scripts/test-inventory.json",
+            "scripts/test-registry.json",
+            "verification/obligations.json",
+            "scripts/hardware-profiles.json",
+            "scripts/rust-lane.sh",
+        ] {
+            fs::copy(top().join(file), scratch.0.join(file)).expect("the file is copied");
+        }
+        for linked in [
+            "crates",
+            "quint",
+            "verification/barriers",
+            "verification/orderings",
+            "verification/plants",
+        ] {
+            symlink(top().join(linked), scratch.0.join(linked)).expect("the link is made");
+        }
+        Self { scratch }
+    }
+
+    fn edit(&self, file: &str, change: impl FnOnce(&mut Value)) {
+        let path = self.scratch.0.join(file);
+        let mut value =
+            json::parse(&fs::read_to_string(&path).expect("the file reads")).expect("JSON");
+        change(&mut value);
+        fs::write(&path, json::indented_in_order(&value)).expect("the file is written");
+    }
+
+    fn loaded(&self) -> Loaded<'_> {
+        load(&self.scratch.0).unwrap_or_else(|error| panic!("the scratch top loads: {error}"))
+    }
+}
+
+fn rows(registry: &mut Value) -> &mut Vec<Value> {
+    match registry {
+        Value::Object(object) => match object.get_mut("rows") {
+            Some(Value::Array(rows)) => rows,
+            _ => panic!("the registry holds rows"),
+        },
+        _ => panic!("the registry is an object"),
+    }
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    match row {
+        Value::Object(object) => match object.get(key) {
+            Some(Value::String(text)) => text.to_str().expect("UTF-8"),
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+fn set(row: &mut Value, key: &str, text: &str) {
+    if let Value::Object(object) = row {
+        object.insert(key, Value::String(Text::from(text)));
+    }
+}
+
+fn shown(found: &[Text]) -> Vec<String> {
+    found.iter().map(ToString::to_string).collect()
+}
+
+fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
+    let mut out = Vec::new();
+    let code = crate::selector::serve(top, &["check".into()], &mut out, err);
+    (code, out)
+}
+
+#[test]
+fn the_checkout_holds_every_rule() {
+    let mut err = Vec::new();
+    let (code, out) = checked(&top(), &mut err);
+    assert_eq!(
+        (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
+        (0, &b""[..], "")
+    );
+}
+
+/// A writer whose every write fails.
+struct Failing;
+
+impl std::io::Write for Failing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn check_writes_each_problem_on_standard_error_and_exits_2() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    let err = String::from_utf8(err).expect("UTF-8");
+    let expected: Vec<String> = shown(&problems(&scratch.scratch.0))
+        .into_iter()
+        .map(|problem| format!("select-tests: {problem}"))
+        .collect();
+    assert!(expected.len() >= 2, "{expected:?}");
+    assert_eq!(err.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("select-tests: ordinary: the registry's cause ")),
+        "{err}"
+    );
+    assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
+}
+
+#[test]
+fn a_registry_the_load_refuses_is_the_one_problem() {
+    let scratch = Top::new();
+    fs::write(scratch.scratch.0.join("scripts/test-registry.json"), "{").expect("written");
+    let found = shown(&problems(&scratch.scratch.0));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("unreadable registry "), "{found:?}");
+}
+
+/// A control sequence that the lane's reader removes stands in the bytes `check` parses.
+#[test]
+fn a_control_sequence_in_a_committed_document_is_the_one_problem() {
+    for (file, kind) in [
+        ("scripts/test-inventory.json", "inventory"),
+        ("scripts/test-registry.json", "registry"),
+        ("verification/obligations.json", "catalog"),
+    ] {
+        let scratch = Top::new();
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the file reads");
+        fs::write(&path, text.replacen('{', "{\x1b[0m", 1)).expect("written");
+        let found = shown(&problems(&scratch.scratch.0));
+        assert_eq!(found.len(), 1, "{file}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("unreadable {kind} ")),
+            "{file}: {found:?}"
+        );
+    }
+}
+
+fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
+    shown(&rule(&top.loaded()).expect("the rule reads its inputs"))
+}
+
+fn first_row<'a>(registry: &'a mut Value, cfg: &str, target: &str) -> &'a mut Value {
+    rows(registry)
+        .iter_mut()
+        .find(|row| field(row, "cfg") == cfg && field(row, "target") == target)
+        .expect("the registry holds such a row")
+}
+
+#[test]
+fn a_registry_cause_that_differs_from_its_source_attribute_is_two_problems() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        id = field(row, "id").to_owned();
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let found = rule(&scratch, super::registry_causes);
+    let name = id.rsplit("::").next().expect("a name");
+    assert!(
+        found.iter().any(
+            |problem| problem.starts_with("ordinary: the registry's cause ")
+                && problem.contains(name)
+        ),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem
+            .starts_with("ordinary: the source ignore attribute of ")
+            && problem.contains(name)),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_miri_row_outside_the_interpreter_classes_is_a_problem() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = rows(registry)
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "miri" && field(row, "class") == "interpreter-exclusion"
+            })
+            .expect("an interpreter exclusion");
+        id = field(row, "id").to_owned();
+        set(row, "class", "hardware-privileged");
+    });
+    let found = rule(&scratch, super::miri_classes);
+    assert_eq!(
+        found,
+        [format!(
+            "the miri row {id} is hardware-privileged, not interpreter-exclusion or brittle-bound"
+        )]
+    );
+}
+
+fn put_row(id: &str, class: &str) -> (String, Text, String, String) {
+    (
+        "ordinary".to_owned(),
+        Text::from(id),
+        class.to_owned(),
+        "kestrike".to_owned(),
+    )
+}
+
+#[test]
+fn a_put_row_whose_id_holds_a_lone_surrogate_stands_in_the_census() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let mut row = rows
+            .iter()
+            .find(|row| field(row, "cfg") == "ordinary" && field(row, "target") == "kestrike")
+            .expect("an ordinary row of kestrike")
+            .clone();
+        let codes = "net::put_tests::zz".chars().map(u32::from).chain([0xdcff]);
+        let id = Text::from_code_points(codes).expect("code points of a text");
+        if let Value::Object(object) = &mut row {
+            object.insert("id", Value::String(id));
+        }
+        set(&mut row, "class", "flaky-quarantine");
+        set(&mut row, "cause", "flaky: the PUT races its own retry");
+        rows.push(row);
+    });
+    let found = rule(&scratch, super::put_census);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the registry [") && found[0].contains("'net::put_tests::zz\\udcff'"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_put_census_names_an_unregistered_ignore_a_bare_ignore_and_a_class_outside_the_quarantine() {
+    let cause = "flaky: the PUT races its own retry";
+    let registry = [put_row(
+        "net::put_tests::a_put_that_flakes",
+        "flaky-quarantine",
+    )];
+    let held = [
+        (
+            "net::put_tests::",
+            format!("#[test]\n#[ignore = \"{cause}\"]\nfn a_put_that_flakes() {{}}\n"),
+        ),
+        ("net::upload_tests::", String::new()),
+    ];
+    assert_eq!(put_census_problems(&registry, &held), Vec::<String>::new());
+    let unregistered = [
+        held[0].clone(),
+        (
+            "net::upload_tests::",
+            format!("#[ignore = \"{cause}\"]\nfn an_upload_that_flakes() {{}}\n"),
+        ),
+    ];
+    assert_eq!(
+        put_census_problems(&registry, &unregistered),
+        [
+            "the registry ['net::put_tests::a_put_that_flakes'] and the source ['net::put_tests::a_put_that_flakes', 'net::upload_tests::an_upload_that_flakes'] disagree"
+        ]
+    );
+    let bare = [
+        held[0].clone(),
+        (
+            "net::upload_tests::",
+            "#[ignore]\nfn an_upload_that_flakes() {}\n".to_owned(),
+        ),
+    ];
+    assert_eq!(
+        put_census_problems(&registry, &bare),
+        ["net::upload_tests:: carries an ignore attribute without cause text on a test fn"]
+    );
+    let replay = "replays a captured trace; run on demand";
+    let outside = [put_row(
+        "net::put_tests::a_put_that_replays",
+        "diagnostic-replay",
+    )];
+    let source = [
+        (
+            "net::put_tests::",
+            format!("#[test]\n#[ignore = \"{replay}\"]\nfn a_put_that_replays() {{}}\n"),
+        ),
+        ("net::upload_tests::", String::new()),
+    ];
+    assert_eq!(
+        put_census_problems(&outside, &source),
+        [
+            "net::put_tests::a_put_that_replays is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"
+        ]
+    );
+}
+
+const CELL: &str = "storage::device::spdk::hardware_tests::cell::";
+
+#[test]
+fn a_missing_cell_row_and_swapped_cell_causes_are_problems() {
+    let scratch = Top::new();
+    let measure = format!("{CELL}measure::measure");
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry)
+            .retain(|row| !(field(row, "cfg") == "ordinary" && field(row, "id") == measure));
+    });
+    let found = rule(&scratch, super::cell_rows);
+    assert_eq!(
+        found,
+        [format!(
+            "the cell commands' registry lacks the ordinary row of {measure} in kestrike"
+        )]
+    );
+
+    let scratch = Top::new();
+    let pair = [
+        format!("{CELL}commands::owner"),
+        format!("{CELL}binding::kinds::owner"),
+    ];
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let causes: Vec<String> = pair
+            .iter()
+            .map(|id| {
+                let row = rows(registry)
+                    .iter()
+                    .find(|row| field(row, "id") == id)
+                    .expect("the row");
+                field(row, "cause").to_owned()
+            })
+            .collect();
+        assert_ne!(causes[0], causes[1]);
+        for row in rows(registry).iter_mut() {
+            if let Some(at) = pair.iter().position(|id| field(row, "id") == id) {
+                set(row, "cause", &causes[1 - at]);
+            }
+        }
+    });
+    let found = rule(&scratch, super::cell_rows);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|problem| problem.ends_with("does not repeat its fn's one ignore cause")),
+        "{found:?}"
+    );
+}
+
+fn records(catalog: &mut Value) -> &mut Vec<Value> {
+    match catalog {
+        Value::Object(object) => match object.get_mut("records") {
+            Some(Value::Array(records)) => records,
+            _ => panic!("the catalog holds records"),
+        },
+        _ => panic!("the catalog is an object"),
+    }
+}
+
+#[test]
+fn a_torn_row_record_of_another_job_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("verification/obligations.json", |catalog| {
+        let record = records(catalog)
+            .iter_mut()
+            .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
+            .expect("the record");
+        set(record, "job", "campaigns");
+    });
+    let found = rule(&scratch, super::torn_row_record);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the catalog's records that name cycles::torn_row_units"),
+        "{found:?}"
+    );
+}
+
+fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
+    path.iter().fold(value, |value, key| match value {
+        Value::Object(object) => object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} stands")),
+        other => panic!("{other:?} is no object"),
+    })
+}
+
+fn push_name(value: &mut Value, path: &[&str], name: &str) {
+    push_text(value, path, Text::from(name));
+}
+
+fn push_text(value: &mut Value, path: &[&str], name: Text) {
+    match at_mut(value, path) {
+        Value::Array(items) => items.push(Value::String(name)),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_loom_test_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = "storage::stray_model::a_case";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["loom", "credit_model", "tests"], stray);
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+fn surrogate_bearing(name: &str) -> Text {
+    let codes = name.chars().map(u32::from).chain([0xdcff]);
+    Text::from_code_points(codes).expect("code points of a text")
+}
+
+#[test]
+fn a_loom_test_with_no_utf_8_spelling_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("storage::stray_model::a_case");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_text(inventory, &["loom", "credit_model", "tests"], stray.clone());
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let judge = surrogate_bearing("native::chain_tests::a_judge");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["asan", "required", "kestrike", "tests"];
+        push_text(inventory, &path, judge.clone());
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    let unspelled = format!("the native-chain judge {judge} has no UTF-8 spelling");
+    assert_eq!(found[1], unspelled);
+}
+
+#[test]
+fn a_failover_unit_test_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("failover::route_tests::a_case_no_record_cites");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["ordinary", "kestrike", "required", "failover_unit", "tests"];
+        push_text(inventory, &path, stray.clone());
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+#[test]
+fn a_workspace_citation_with_no_utf_8_spelling_is_a_problem_of_net_unit() {
+    let scratch = Top::new();
+    let cited = surrogate_bearing("net::cited_case");
+    scratch.edit("verification/obligations.json", |catalog| {
+        let tests = records(catalog)
+            .iter_mut()
+            .filter(|record| matches!(super::at(record, &["job"]), Some(Value::String(job)) if *job == "workspace"))
+            .find_map(|record| match record {
+                Value::Object(record) => match record.get_mut("tests") {
+                    Some(Value::Array(tests)) => Some(tests),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a workspace record cites tests");
+        tests.push(Value::String(cited.clone()));
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {cited} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+}
+
+#[test]
+fn a_required_worker_module_with_no_case_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["ordinary", "kestrike", "required", "sim_worker", "modules"],
+            "nowhere",
+        );
+    });
+    let found = rule(&scratch, super::worker_witnesses);
+    assert_eq!(
+        found,
+        ["the required worker module nowhere names no case of crates/kestrike/src/worker.rs"]
+    );
+}
+
+#[test]
+fn a_required_worker_name_with_no_utf_8_spelling_is_a_missing_witness() {
+    for (kind, name) in [
+        ("modules", "worker"),
+        (
+            "tests",
+            "branch::forked_suffixes_keep_the_pending_put_prefix",
+        ),
+    ] {
+        for surrogate in [None, Some(0xdcff)] {
+            let codes = name.chars().map(u32::from).chain(surrogate);
+            let added = Text::from_code_points(codes).expect("code points of a text");
+            let scratch = Top::new();
+            scratch.edit("scripts/test-inventory.json", |inventory| {
+                let path = ["ordinary", "kestrike", "required", "sim_worker", kind];
+                match at_mut(inventory, &path) {
+                    Value::Array(items) => {
+                        let at = items
+                            .iter()
+                            .position(|item| *item == Value::String(Text::from(name)));
+                        items[at.expect("the name stands")] = Value::String(added.clone());
+                    }
+                    other => panic!("{other:?} is no list"),
+                }
+            });
+            let found = rule(&scratch, super::worker_witnesses);
+            let singular = kind.trim_end_matches('s');
+            let missing = format!(
+                "the required worker {singular} {added} names no case of crates/kestrike/src/worker.rs"
+            );
+            match surrogate {
+                None => assert_eq!(found, Vec::<String>::new()),
+                Some(_) => assert_eq!(found, [missing]),
+            }
+        }
+    }
+}
+
+#[test]
+fn an_asan_entry_with_another_module_is_two_problems() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["asan", "required", "kestrike", "modules"],
+            "nowhere",
+        );
+    });
+    let found = rule(&scratch, super::asan_entry);
+    assert_eq!(
+        found,
+        [
+            "the asan entry's modules of kestrike are other than ['bind', 'native', 'index']",
+            "the asan entry's module nowhere is not declared in crates/kestrike/src/mod.rs",
+        ]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_the_asan_entry_leaves_out_is_a_problem() {
+    let scratch = Top::new();
+    let judge = "native::chain_tests::real::the_real_case_inventory_is_frozen";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &["asan", "required", "kestrike", "tests"]) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == judge));
+        }
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    assert_eq!(
+        rule(&scratch, super::real_native_chain),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_real_native_chain_case_without_its_asan_row_is_a_problem() {
+    let scratch = Top::new();
+    let text = fs::read_to_string(top().join(super::REAL)).expect("the real cases read");
+    let case = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("run(\"")?.split('"').next())
+        .expect("a real case")
+        .to_owned();
+    let id = format!("native::chain_tests::real::{case}");
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !(field(row, "cfg") == "asan" && field(row, "id") == id));
+    });
+    let found = rule(&scratch, super::real_native_chain);
+    assert_eq!(
+        found,
+        [format!("the real case {id} has no asan row of kestrike")]
+    );
+}
+
+fn committed_names(path: &[&str]) -> Vec<String> {
+    let text =
+        fs::read_to_string(top().join("scripts/test-inventory.json")).expect("the inventory reads");
+    let inventory = json::parse(&text).expect("JSON");
+    super::names(&inventory, path)
+}
+
+#[test]
+fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
+    let scratch = Top::new();
+    let path = ["ordinary", "kestrike", "required", "net_unit", "tests"];
+    let cited = super::cited(&Top::new().loaded());
+    let dropped = committed_names(&path)
+        .into_iter()
+        .find(|test| cited.contains(&Text::from(test.as_str())))
+        .expect("a cited net_unit test");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &path) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {dropped} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+}
+
+const STORAGE_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "storage_unit", "tests"];
+
+/// A test of `storage` that `storage_unit` builds.
+const MOVED: &str = "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication";
+
+/// A scratch top is no Git checkout, so the check of one holds the measure tick rule's fault beside
+/// the problems of the other rules.
+fn checked_problems(scratch: &Top) -> Vec<String> {
+    shown(&problems(&scratch.scratch.0))
+}
+
+#[test]
+fn a_cited_test_of_storage_unit_missing_from_its_entry_is_a_problem_of_the_check() {
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    let dropped = committed_names(&STORAGE_UNIT_TESTS)
+        .into_iter()
+        .find(|test| cited.contains(&Text::from(test.as_str())))
+        .expect("a cited storage_unit test");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &STORAGE_UNIT_TESTS) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    let found = checked_problems(&scratch);
+    let missing = format!(
+        "the cited test {dropped} of storage_unit is missing from storage_unit's tests in scripts/test-inventory.json"
+    );
+    assert!(found.contains(&missing), "{found:?}");
+}
+
+/// The hardware runner starts each `id` of a role's `cases` in the library's test executable, so a
+/// profile that names a test `storage_unit` builds names a test that executable does not list.
+#[test]
+fn a_hardware_case_that_storage_unit_builds_is_a_problem_of_the_check() {
+    let scratch = Top::new();
+    let kept = "storage::portable::segment_v2_tests::the_host_daemon_segment_reads_trusted_within_its_bound";
+    scratch.edit("scripts/hardware-profiles.json", |profiles| {
+        let cases = at_mut(
+            profiles,
+            &["profiles", "clockbound-host", "roles", "host", "cases"],
+        );
+        let Value::Array(cases) = cases else {
+            panic!("the role holds its cases");
+        };
+        assert_eq!(field(&cases[0], "id"), kept);
+        set(&mut cases[0], "id", MOVED);
+    });
+    let found = checked_problems(&scratch);
+    let stray = format!(
+        "the test {MOVED} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    assert!(found.contains(&stray), "{found:?}");
+}
+
+#[test]
+fn an_uncited_test_in_failover_unit_s_entry_is_a_problem() {
+    let scratch = Top::new();
+    let stray = "failover::route_tests::a_case_no_record_cites";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["ordinary", "kestrike", "required", "failover_unit", "tests"],
+            stray,
+        );
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+/// `write_plants` isolates each case's plant records from the checkout by replacing the scratch
+/// store's link.
+fn write_plants(scratch: &Top, plants: &[(&str, &str, Option<&str>)]) {
+    let store = scratch.scratch.0.join("verification/plants");
+    fs::remove_file(&store).expect("the link goes");
+    for (name, proof, target) in plants {
+        fs::create_dir_all(store.join(name)).expect("the plant's directory is made");
+        let target = target.map_or(String::new(), |target| {
+            format!(", \"target\": \"{target}\"")
+        });
+        let record = format!("{{\"proof\": \"{proof}\"{target}}}\n");
+        fs::write(store.join(name).join("plant.json"), record).expect("the record is written");
+    }
+}
+
+#[test]
+fn a_plant_that_names_another_target_than_its_proof_s_is_a_problem() {
+    let scratch = Top::new();
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            (
+                "b-failover",
+                "failover::route_tests::a_case",
+                Some("failover_unit"),
+            ),
+            ("c-moved", "failover::route_tests::another_case", None),
+            (
+                "d-storage",
+                "storage::hit_tests::a_case",
+                Some("storage_unit"),
+            ),
+            ("e-kept", "storage::gate::tests::a_case", None),
+            (
+                "f-kept-named",
+                "storage::readiness::authority_model::a_case",
+                Some("storage_unit"),
+            ),
+            ("g-net-moved", "net::put_tests::a_case", Some("net_unit")),
+        ],
+    );
+    let found = rule(&scratch, super::plant_targets);
+    assert_eq!(
+        found,
+        [
+            "the plant c-moved names another test target than the one that builds its proof failover::route_tests::another_case",
+            "the plant f-kept-named names another test target than the one that builds its proof storage::readiness::authority_model::a_case"
+        ]
+    );
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir(to).expect("the directory is made");
+    for entry in fs::read_dir(from).expect("the directory lists") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("the entry's type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("the file is copied");
+        }
+    }
+}
+
+/// `with_storage` gives the scratch top a `crates` directory of its own, which every case may edit
+/// independently of the checkout.
+fn with_storage(scratch: &Top) -> PathBuf {
+    with_module(scratch, "storage")
+}
+
+fn with_module(scratch: &Top, module: &str) -> PathBuf {
+    let crates = scratch.scratch.0.join("crates");
+    fs::remove_file(&crates).expect("the link is removed");
+    let source = crates.join("kestrike/src");
+    fs::create_dir_all(&source).expect("the source directory is made");
+    let copy = source.join(module);
+    copy_tree(&top().join("crates/kestrike/src").join(module), &copy);
+    let keyops = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    fs::create_dir_all(crates.join("kestrike-tools/src/quint_check"))
+        .expect("the directory is made");
+    fs::copy(top().join(keyops), scratch.scratch.0.join(keyops)).expect("the driver is copied");
+    copy
+}
+
+fn replace_in(path: &Path, text: &str, by: &str) {
+    let source = fs::read_to_string(path).expect("the source reads");
+    assert_eq!(source.matches(text).count(), 1, "{}", path.display());
+    fs::write(path, source.replace(text, by)).expect("the source is written");
+}
+
+#[test]
+fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    replace_in(
+        &storage.join("gate.rs"),
+        "$crate::library_unit_test! {",
+        "$crate::storage_unit_test! {",
+    );
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0].starts_with(
+            "the modules of storage that define their own unit_test! are ['barrier_tests.rs', "
+        ) && found[0].contains("'litmus_tests.rs', 'lookup_model.rs', 'parked_model.rs'")
+            && found[0].contains(", not ['barrier_tests.rs', ")
+            && found[0].contains("'lookup_model.rs', 'lookup_tests.rs', 'parked_model.rs'"),
+        "{found:?}"
+    );
+    assert_eq!(
+        found[1],
+        "the unit_test! of crates/kestrike/src/storage/gate.rs hands its tests to another macro than library_unit_test!"
+    );
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("mod.rs"),
+        "$crate::storage_unit_test! {",
+        "$crate::library_unit_test! {",
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "the unit_test! of crates/kestrike/src/storage/mod.rs hands its tests to another macro than storage_unit_test!"
+        ]
+    );
+    replace_in(
+        &storage.join("mod.rs"),
+        UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "crates/kestrike/src/storage/mod.rs defines no unit_test! of the modules declared below it"
+        ]
+    );
+}
+
+/// A test of `storage` that the library's target keeps and no record names.
+const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
+
+#[test]
+fn a_name_that_reaches_a_test_of_storage_in_another_target_than_its_own_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    type Change = fn(&mut Value);
+    let rows: [(&str, Change, String); 7] = [
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["asan", "required", "kestrike", "tests"], MOVED),
+            format!(
+                "the library's asan tests in scripts/test-inventory.json name {MOVED}, which storage_unit builds"
+            ),
+        ),
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "miri", "kestrike").clone();
+                set(&mut row, "id", MOVED);
+                rows(registry).push(row);
+            },
+            format!(
+                "the registry's miri row of {MOVED} binds a test of storage_unit to the library's target"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &STORAGE_UNIT_TESTS, KEPT),
+            format!(
+                "storage_unit's tests in scripts/test-inventory.json name {KEPT}, which the target does not build"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED);
+            },
+            format!(
+                "the library's tests in scripts/test-inventory.json name {MOVED}, which storage_unit builds"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+                push_name(inventory, &path, "storage::oracle_custody_tests");
+            },
+            "the library's modules in scripts/test-inventory.json name storage::oracle_custody_tests, which storage_unit builds".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "storage_unit", "modules"];
+                push_name(inventory, &path, "storage::hit_tests");
+            },
+            "storage_unit's modules in scripts/test-inventory.json are ['storage', 'storage::oracle_custody_tests', 'storage::hit_tests'], not ['storage', 'storage::oracle_custody_tests']".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri_sweep", "tests"], MOVED),
+            format!(
+                "the test {MOVED} of storage that a lane runs in the library's target by name builds in storage_unit"
+            ),
+        ),
+    ];
+    for (file, change, problem) in rows {
+        let scratch = Top::new();
+        scratch.edit(file, change);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [problem]);
+    }
+}
+
+#[test]
+fn a_storage_unit_entry_of_cited_tests_alone_and_a_keeper_no_lane_names_are_problems() {
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &STORAGE_UNIT_TESTS) {
+            tests.retain(|test| matches!(test, Value::String(name) if cited.contains(name)));
+        }
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites"
+        ]
+    );
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+    });
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(
+        found,
+        [
+            "the module storage::churn_tests:: of storage keeps its tests in the library's target and no lane names one there"
+        ]
+    );
+}
+
+#[test]
+fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem() {
+    let scratch = Scratch::new("selector-measure");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+    let tracked = [
+        (
+            "crates/kestrike/src/storage/volume/warm.rs".to_owned(),
+            name.clone(),
+        ),
+        (format!("{cell}start-commit-recipe.md"), name.clone()),
+        (
+            "scripts/rust-lane.sh".to_owned(),
+            format!("export {name}=shipped\n"),
+        ),
+        (
+            ".cargo/config.toml".to_owned(),
+            format!("[env]\n{name} = \"shipped\"\n"),
+        ),
+        (
+            ".github/workflows/ci.yml".to_owned(),
+            format!("env:\n  {name}: shipped\n"),
+        ),
+        ("crates/kestrike/target/kept.rs".to_owned(), name.clone()),
+        ("docs/unnamed.md".to_owned(), "no name\n".to_owned()),
+    ];
+    for (path, text) in &tracked {
+        let file = scratch.0.join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+        fs::write(&file, text).expect("the file is written");
+    }
+    fs::write(scratch.0.join("untracked.md"), &name).expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let mut add = vec!["add", "-f", "--"];
+    add.extend(tracked.iter().map(|(path, _)| path.as_str()));
+    git(&add);
+    let listed = super::tracked(&scratch.0).expect("the listing reads");
+    assert_eq!(listed.len(), 7, "{listed:?}");
+    assert!(!listed.iter().any(|path| path == "untracked.md"));
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(!found.contains("untracked.md"), "{found:?}");
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
+    assert_eq!(
+        shown(&found),
+        [
+            ".cargo/config.toml names the measure tick's variable outside the seam, the rig and the registry",
+            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig and the registry",
+            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig and the registry",
+            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry",
+        ]
+    );
+}
+
+#[test]
+fn a_link_to_a_holder_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-link");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    symlink(&held, scratch.0.join("link.md")).expect("the link is made");
+    assert!(super::regular_bytes(&held).expect("read").is_some());
+    assert_eq!(
+        super::regular_bytes(&scratch.0.join("link.md")).expect("read"),
+        None
+    );
+    assert_eq!(
+        super::regular_bytes(&scratch.0.join("absent.md")).expect("read"),
+        None
+    );
+}
+
+#[test]
+fn a_lost_holder_and_another_registry_row_are_problems() {
+    let warm = "crates/kestrike/src/storage/volume/warm.rs".to_owned();
+    let recipe =
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let probes = [probe.to_owned(), probe.to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &probes)),
+        Vec::<String>::new()
+    );
+    let alone: std::collections::BTreeSet<String> = [warm].into();
+    assert_eq!(
+        shown(&super::measure_problems(&alone, &probes)),
+        [format!(
+            "{recipe} no longer names the measure tick's variable"
+        )]
+    );
+    let other = [probe.to_owned(), "a::stray".to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &other)),
+        [format!(
+            "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
+        )]
+    );
+}
+
+fn lane_row<'a>(inventory: &'a mut Value, lane: &str, id: &str) -> &'a mut Value {
+    match at_mut(inventory, &["qualified", lane, "rows"]) {
+        Value::Array(rows) => rows
+            .iter_mut()
+            .find(|row| field(row, "id") == id)
+            .expect("the lane holds the row"),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_test_row_without_sample_lines_and_lines_of_no_row_are_problems() {
+    let scratch = Top::new();
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_rows),
+        Vec::<String>::new()
+    );
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        set(
+            lane_row(inventory, "search", "serve-search-shallow"),
+            "id",
+            "a-row-with-no-samples",
+        );
+    });
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_rows),
+        [
+            "the qualified row a-row-with-no-samples has no sample lines",
+            "the sample lines of serve-search-shallow name no qualified test row",
+        ]
+    );
+}
+
+#[test]
+fn a_bound_the_sample_lines_miss_leaves_its_lane_and_row_uncredited() {
+    let scratch = Top::new();
+    assert_eq!(
+        rule(&scratch, super::super::samples::sampled_runs),
+        Vec::<String>::new()
+    );
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        set(
+            lane_row(inventory, "search", "serve-search-shallow"),
+            "bound",
+            "^serve-search-shallow: Exhaustive Totals \\{ .*, depth: 9 \\}$",
+        );
+    });
+    let found = rule(&scratch, super::super::samples::sampled_runs);
+    assert!(
+        found[0].starts_with("the sample run of the qualified lane search is not credited: "),
+        "{found:?}"
+    );
+    assert_eq!(
+        found[1..],
+        [
+            "the sample run of the qualified lane search leaves its row serve-search-shallow uncredited"
+        ]
+    );
+}
+
+#[test]
+fn a_control_sequence_in_a_cohort_member_reaches_the_judge_as_a_lane_run_reads_it() {
+    for planted in ["", "\x1b[1m"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            let row = lane_row(inventory, "campaigns", "history-cohorts");
+            match at_mut(row, &["members"]) {
+                Value::Array(members) => {
+                    members[0] = Value::String(Text::from(format!("c1{planted}").as_str()));
+                }
+                other => panic!("{other:?} is no list"),
+            }
+        });
+        let found = rule(&scratch, super::super::samples::sampled_runs);
+        let refused = "the sample run of the qualified lane campaigns is not credited: ";
+        match planted {
+            "" => assert_eq!(found, Vec::<String>::new()),
+            _ => assert!(
+                found
+                    .first()
+                    .is_some_and(|first| first.starts_with(refused)),
+                "{found:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_torn_row_record_whose_tests_hold_more_than_the_case_is_a_problem() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::torn_row_record), Vec::<String>::new());
+    scratch.edit("verification/obligations.json", |catalog| {
+        let record = records(catalog)
+            .iter_mut()
+            .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
+            .expect("the record");
+        match at_mut(record, &["tests"]) {
+            Value::Array(tests) => tests.push(Value::String("cycles::another_case".into())),
+            other => panic!("{other:?} is no list"),
+        }
+    });
+    let found = rule(&scratch, super::torn_row_record);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the catalog's records that name cycles::torn_row_units"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_inventory_without_the_worker_s_witnesses_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Object(required) = at_mut(inventory, &["ordinary", "kestrike", "required"]) {
+            required.remove("sim_worker");
+        }
+    });
+    let found = rule(&scratch, super::worker_witnesses);
+    assert_eq!(
+        found,
+        ["the ordinary kestrike entry requires no sim_worker witnesses"]
+    );
+}
+
+#[test]
+fn a_registry_id_with_a_lone_surrogate_is_a_problem_of_the_causes() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join("scripts/test-registry.json");
+    let text = fs::read_to_string(&path).expect("the registry reads");
+    let (id, cause) = {
+        let mut registry = json::parse(&text).expect("JSON");
+        let row = first_row(&mut registry, "ordinary", "kestrike");
+        (field(row, "id").to_owned(), field(row, "cause").to_owned())
+    };
+    let name = id.rsplit("::").next().expect("a name");
+    let surrogate = format!("{}\\udc80", &id[..id.len() - name.len()]);
+    let quoted = format!(
+        "\"id\": {}",
+        json::line(&Value::String(Text::from(id.as_str())))
+    );
+    assert!(text.contains(&quoted), "{quoted}");
+    let edited = text.replacen(&quoted, &format!("\"id\": \"{surrogate}\""), 1);
+    fs::write(&path, edited).expect("the registry is written");
+    let found = rule(&scratch, super::registry_causes);
+    let shown_cause = Text::from(cause.as_str()).repr();
+    assert!(
+        found.iter().any(|problem| problem.contains(&format!(
+            "the source ignore attribute of {name} with cause {shown_cause} has no registry row"
+        ))),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem.contains("\\udc80")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_socket_at_a_tracked_path_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-socket");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "held.md"]);
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["held.md"]);
+    fs::remove_file(&held).expect("the file goes");
+    let _socket = std::os::unix::net::UnixListener::bind(&held).expect("the socket is bound");
+    assert_eq!(super::regular_bytes(&held).expect("read"), None);
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn an_entry_under_a_regular_file_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-under");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, "text").expect("the file is written");
+    assert_eq!(
+        super::regular_bytes(&held.join("child")).expect("read"),
+        None
+    );
+}
+
+#[test]
+fn a_source_reads_its_line_ends_as_python_does_and_refuses_a_pipe() {
+    let scratch = Scratch::new("selector-source");
+    let crlf = scratch.0.join("crlf.rs");
+    fs::write(&crlf, "a\r\nb\rc\n").expect("the file is written");
+    assert_eq!(super::source(&crlf).expect("read"), "a\nb\nc\n");
+    let pipe = scratch.0.join("pipe.rs");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).expect("a path");
+    // SAFETY: `name` is a NUL-terminated path that stays alive through the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let refused = super::source(&pipe).expect_err("a pipe is no regular file");
+    assert!(
+        refused.to_string().ends_with("no regular file"),
+        "{refused}"
+    );
+    symlink(&crlf, scratch.0.join("link.rs")).expect("the link is made");
+    assert!(super::source(&scratch.0.join("link.rs")).is_err());
+}
+
+#[test]
+fn a_linked_directory_is_no_failover_module() {
+    let scratch = Scratch::new("selector-failover-walk");
+    let directory = scratch.0.join("failover");
+    fs::create_dir_all(directory.join("sub")).expect("the directory is made");
+    let own = "macro_rules! unit_test { () => {}; }\n";
+    fs::write(directory.join("mod.rs"), own).expect("written");
+    fs::write(directory.join("sub/own.rs"), own).expect("written");
+    let files = || -> Vec<String> {
+        let own = super::own_unit_tests(&directory, |_| Ok(true)).expect("the walk reads");
+        own.into_iter().map(|(file, _)| file).collect()
+    };
+    assert_eq!(files(), ["sub/own.rs"]);
+    symlink(directory.join("sub"), directory.join("alias")).expect("the link is made");
+    assert_eq!(files(), ["sub/own.rs"]);
+}
+
+/// `with_plants` replaces the scratch top's link to the plant store with a directory of copies of each
+/// plant's record, so a case may add a record.
+fn with_plants(scratch: &Top) -> PathBuf {
+    let store = scratch.scratch.0.join("verification/plants");
+    fs::remove_file(&store).expect("the link is removed");
+    fs::create_dir(&store).expect("the store is made");
+    for entry in fs::read_dir(top().join("verification/plants")).expect("listed") {
+        let entry = entry.expect("an entry");
+        let record = entry.path().join("plant.json");
+        if record.is_file() {
+            let copy = store.join(entry.file_name());
+            fs::create_dir(&copy).expect("the plant is made");
+            fs::copy(&record, copy.join("plant.json")).expect("the record is copied");
+        }
+    }
+    store
+}
+
+#[test]
+fn a_plant_with_no_proof_or_a_target_that_is_no_text_is_a_problem() {
+    let scratch = Top::new();
+    let store = with_plants(&scratch);
+    assert_eq!(rule(&scratch, super::plant_targets), Vec::<String>::new());
+    for (name, record) in [
+        ("zz-no-proof", "{\"target\": null}"),
+        (
+            "zz-numbered",
+            "{\"proof\": \"storage::a_case\", \"target\": 7}",
+        ),
+        ("zz-list", "[]"),
+        ("zz-null", "{\"proof\": \"bind::a_case\", \"target\": null}"),
+        (
+            "zz-twice",
+            "{\"proof\": \"storage::hit_tests::a_case\", \"target\": null, \"target\": \"storage_unit\"}",
+        ),
+    ] {
+        fs::create_dir(store.join(name)).expect("the plant is made");
+        fs::write(store.join(name).join("plant.json"), record).expect("written");
+    }
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            "the plant zz-list holds no proof",
+            "the plant zz-no-proof holds no proof",
+            "the plant zz-null names a target that is no text",
+            "the plant zz-numbered names a target that is no text",
+            "the plant zz-twice holds the member target twice",
+        ]
+    );
+}
+
+#[test]
+fn a_directory_or_a_dangling_link_at_a_plant_record_s_path_is_that_plant_s_problem() {
+    let record = "{\"proof\": \"bind::a_case\"}";
+    for arm in ["regular", "directory", "dangling"] {
+        let scratch = Top::new();
+        let plant = with_plants(&scratch).join("zz-planted");
+        fs::create_dir(&plant).expect("the plant is made");
+        let path = plant.join("plant.json");
+        match arm {
+            "regular" => fs::write(&path, record).expect("written"),
+            "directory" => fs::create_dir(&path).expect("the directory is made"),
+            _ => symlink(plant.join("absent"), &path).expect("the link is made"),
+        }
+        let found = super::plant_targets(&scratch.loaded()).map(|found| shown(&found));
+        match found {
+            Ok(found) => assert_eq!((arm, found), ("regular", Vec::new())),
+            Err(error) => {
+                let words = shown(&[super::problem_of(&error)]).join("");
+                assert_ne!(arm, "regular", "{words}");
+                let named = format!("unexpected {}: ", path.display());
+                assert!(words.starts_with(&named), "{arm}: {words}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_miri_row_of_another_cause_than_its_ordinary_row_is_a_problem() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let ordinary: Vec<String> = rows
+            .iter()
+            .filter(|row| field(row, "cfg") == "ordinary" && field(row, "target") == "kestrike")
+            .map(|row| field(row, "id").to_owned())
+            .collect();
+        let row = rows
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "miri" && ordinary.iter().any(|id| id == field(row, "id"))
+            })
+            .expect("a miri row with an ordinary twin");
+        id = field(row, "id").to_owned();
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let found = rule(&scratch, super::miri_classes);
+    assert_eq!(
+        found,
+        [format!(
+            "the miri row {id} takes another class or cause than its ordinary row"
+        )]
+    );
+}
+
+#[test]
+fn a_miri_row_whose_id_holds_a_lone_surrogate_finds_its_ordinary_twin() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let twin = |row: &Value, cfg: &str| {
+            field(row, "cfg") == cfg
+                && !["interpreter-exclusion", "brittle-bound"].contains(&field(row, "class"))
+        };
+        let ordinary: Vec<String> = rows
+            .iter()
+            .filter(|row| twin(row, "ordinary") && field(row, "target") == "kestrike")
+            .map(|row| field(row, "id").to_owned())
+            .collect();
+        let id = rows
+            .iter()
+            .find(|row| twin(row, "miri") && ordinary.iter().any(|id| id == field(row, "id")))
+            .map(|row| field(row, "id").to_owned())
+            .expect("a miri row of another class with an ordinary twin");
+        let codes = id.chars().map(u32::from).chain([0xdcff]);
+        let renamed = Text::from_code_points(codes).expect("code points of a text");
+        for row in rows.iter_mut().filter(|row| field(row, "id") == id) {
+            if let Value::Object(object) = row {
+                object.insert("id", Value::String(renamed.clone()));
+            }
+        }
+    });
+    assert_eq!(rule(&scratch, super::miri_classes), Vec::<String>::new());
+}
+
+type Form = Result<super::Build, &'static str>;
+
+fn selected(text: &str) -> Vec<(Option<String>, Form, bool)> {
+    super::unit_tests(Path::new("a.rs"), text)
+        .expect("the text reads")
+        .into_iter()
+        .map(|item| {
+            let rules = if item.form.is_ok() { "()=>{};" } else { "" };
+            assert_eq!(item.rules, rules);
+            let leads = !(item.after_module || item.after_test);
+            (item.module, item.form, leads)
+        })
+        .collect()
+}
+
+#[test]
+fn unit_tests_reads_each_definition_s_form_its_module_and_its_place() {
+    use super::Build::{Loom, Ordinary};
+    use super::{OTHER_ATTRIBUTE, OTHER_MODULE, RAW};
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows: [(String, Option<&str>, Form, bool); 31] = [
+        (ITEM.to_owned(), None, Ok(Ordinary), true),
+        (format!("#[cfg(test)]\n{ITEM}"), None, Ok(Ordinary), true),
+        (format!("#[cfg( test )]\n{ITEM}"), None, Ok(Ordinary), true),
+        (
+            format!("#[cfg(/* a */ test)]\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            true,
+        ),
+        (format!("/// A line.\n{ITEM}"), None, Ok(Ordinary), true),
+        (
+            format!("fn helper() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    {ITEM}\n}}"),
+            Some("tests"),
+            Ok(Ordinary),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\nmod r#tests {{\n    {ITEM}\n}}"),
+            Some("tests"),
+            Ok(Ordinary),
+            true,
+        ),
+        (
+            format!("#[cfg(all(test, loom))]\npub(crate) mod authority_model {{ {ITEM} }}"),
+            Some("authority_model"),
+            Ok(Loom),
+            true,
+        ),
+        (format!("mod before;\n{ITEM}"), None, Ok(Ordinary), false),
+        (
+            format!("#[tokio::test]\nasync fn early() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            false,
+        ),
+        (
+            format!("#[/* a */ test]\nfn early() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            false,
+        ),
+        (
+            format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            false,
+        ),
+        (
+            format!(
+                "#[cfg_attr(all(test, unix), allow(dead_code), tokio::test)]\nasync fn early() {{}}\n{ITEM}"
+            ),
+            None,
+            Ok(Ordinary),
+            false,
+        ),
+        (
+            format!("#[cfg_attr(unix, cfg_attr(test, test))]\nfn early() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            false,
+        ),
+        (
+            format!("#[cfg_attr(test, allow(dead_code))]\nfn early() {{}}\n{ITEM}"),
+            None,
+            Ok(Ordinary),
+            true,
+        ),
+        (
+            format!("#[cfg(not(test))]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[allow(unused_macros)]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\n#[cfg(not(test))]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[cfg_attr(test, cfg(any()))]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[cfg(all(test, loom))]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#![cfg(not(test))]\n{ITEM}"),
+            None,
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    #![cfg(not(test))]\n    {ITEM}\n}}"),
+            Some("tests"),
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    #[cfg(test)]\n    {ITEM}\n}}"),
+            Some("tests"),
+            Err(OTHER_ATTRIBUTE),
+            true,
+        ),
+        (
+            format!("mod tests {{ {ITEM} }}"),
+            Some("tests"),
+            Err(OTHER_MODULE),
+            true,
+        ),
+        (
+            format!("#[cfg(not(test))]\nmod tests {{ {ITEM} }}"),
+            Some("tests"),
+            Err(OTHER_MODULE),
+            true,
+        ),
+        (
+            format!("#[cfg(all(loom, test))]\nmod tests {{ {ITEM} }}"),
+            Some("tests"),
+            Err(OTHER_MODULE),
+            true,
+        ),
+        (
+            format!("#[cfg(test)]\nmod outer {{ mod inner {{ {ITEM} }} }}"),
+            None,
+            Err(OTHER_MODULE),
+            true,
+        ),
+        (
+            format!("fn holder() {{ {ITEM} }}"),
+            None,
+            Err(OTHER_MODULE),
+            true,
+        ),
+        (
+            "macro_rules! r#unit_test { () => {}; }".to_owned(),
+            None,
+            Err(RAW),
+            true,
+        ),
+        (
+            "#[cfg(test)]\nmod tests { macro_rules! r#unit_test { () => {}; } }".to_owned(),
+            Some("tests"),
+            Err(RAW),
+            true,
+        ),
+    ];
+    for (text, module, form, leads) in rows {
+        assert_eq!(
+            selected(&text),
+            [(module.map(str::to_owned), form, leads)],
+            "{text}"
+        );
+    }
+    assert_eq!(
+        selected(&format!("{ITEM}\n#[cfg(test)]\nmod tests {{ {ITEM} }}")),
+        [
+            (None, Ok(Ordinary), true),
+            (Some("tests".to_owned()), Ok(Ordinary), true)
+        ]
+    );
+    for text in [
+        format!("// {ITEM}"),
+        format!("/* {ITEM} */"),
+        format!("const TEXT: &str = \"{ITEM}\";"),
+        "macro_rules! other_test { () => {}; }".to_owned(),
+    ] {
+        assert_eq!(selected(&text), [], "{text}");
+    }
+    assert!(super::unit_tests(Path::new("a.rs"), UNIT_TEST).is_err());
+}
+
+/// A refused definition keeps an empty `rules`, so a chain of nested definitions holds one spelled
+/// copy of its text, in the accepted outermost definition.
+#[test]
+fn a_refused_unit_test_keeps_no_copy_of_its_body() {
+    use super::Build::Ordinary;
+    use super::OTHER_MODULE;
+    let chain = (0..4).fold("()=>{};".to_owned(), |inner, _| {
+        format!("() => {{ macro_rules! unit_test {{ {inner} }} }};")
+    });
+    let text = format!("macro_rules! unit_test {{ {chain} }}");
+    let found: Vec<(Form, usize)> = super::unit_tests(Path::new("a.rs"), &text)
+        .expect("the text reads")
+        .into_iter()
+        .map(|item| (item.form, item.rules.len()))
+        .collect();
+    let spelled: String = chain.split_whitespace().collect();
+    let mut expected = vec![(Ok(Ordinary), spelled.len())];
+    expected.extend([(Err(OTHER_MODULE), 0); 4]);
+    assert_eq!(found, expected);
+}
+
+const UNIT_TEST: &str = "macro_rules! unit_test {";
+
+const KEEPER: &str = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+
+fn keeper_problem(words: &str) -> String {
+    format!("the unit_test! of crates/kestrike/src/storage/lookup_tests.rs{words}")
+}
+
+#[test]
+fn a_keeper_whose_unit_test_stands_in_a_comment_is_no_keeper() {
+    let commented: String = KEEPER.lines().map(|line| format!("// {line}\n")).collect();
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(&storage.join("lookup_tests.rs"), KEEPER, &commented);
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (own, expected) = found[0].split_once(", not ").expect("the two lists");
+    assert!(
+        own.starts_with("the modules of storage that define their own unit_test! are [")
+            && !own.contains("'lookup_tests.rs'")
+            && expected.contains("'lookup_tests.rs'"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_keeper_s_unit_test_in_a_form_outside_the_tree_s_is_a_problem_by_its_form() {
+    use super::{OTHER_ATTRIBUTE, OTHER_MODULE, RAW, SEVERAL};
+    let rows = [
+        (format!("#[cfg(not(test))]\n{KEEPER}"), OTHER_ATTRIBUTE),
+        (format!("#[cfg(loom)]\n{KEEPER}"), OTHER_ATTRIBUTE),
+        (
+            format!("#[cfg(feature = \"absent\")]\n{KEEPER}"),
+            OTHER_ATTRIBUTE,
+        ),
+        (
+            format!("#[cfg(test)]\n#[cfg(not(test))]\n{KEEPER}"),
+            OTHER_ATTRIBUTE,
+        ),
+        (
+            format!("#[cfg_attr(test, cfg(any()))]\n{KEEPER}"),
+            OTHER_ATTRIBUTE,
+        ),
+        (format!("mod inner {{\n{KEEPER}}}\n"), OTHER_MODULE),
+        (
+            format!("#[cfg(test)]\nmod outer {{\nmod inner {{\n{KEEPER}}}\n}}\n"),
+            OTHER_MODULE,
+        ),
+        (KEEPER.replace("! unit_test {", "! r#unit_test {"), RAW),
+        (format!("{KEEPER}{KEEPER}"), SEVERAL),
+        (
+            format!("#[test]\nfn early() {{}}\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("#[/* a */ test]\nfn early() {{}}\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("mod early;\n{KEEPER}"),
+            " stands behind a module or a test of its module",
+        ),
+        (
+            format!("#[cfg(test)]\nmod inner {{\n{KEEPER}}}\n"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+        (
+            format!("#[cfg(test)]\nmod lookup_tests {{\n{KEEPER}}}\n"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+    ];
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join("lookup_tests.rs"), KEEPER, &to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [keeper_problem(words)],
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn the_root_s_unit_test_in_a_form_outside_the_tree_s_is_the_one_problem() {
+    use super::{OTHER_ATTRIBUTE, OTHER_MODULE, RAW, SEVERAL};
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let rows = [
+        (
+            format!("#[cfg(not(test))]\n{UNIT_TEST}"),
+            OTHER_ATTRIBUTE,
+        ),
+        (
+            format!("#[cfg(all(test, loom))]\n{UNIT_TEST}"),
+            OTHER_ATTRIBUTE,
+        ),
+        ("#[cfg(test)]\nmacro_rules! r#unit_test {".to_owned(), RAW),
+        (
+            format!("#[cfg(test)]\nmacro_rules! unit_test {{ () => {{}}; }}\n{root}"),
+            SEVERAL,
+        ),
+        (
+            "#[cfg(test)]\nmod inner { macro_rules! unit_test { () => {}; } }\n#[cfg(test)]\nmacro_rules! other_test {"
+                .to_owned(),
+            OTHER_MODULE,
+        ),
+        (
+            format!("#[test]\nfn early() {{}}\n{root}"),
+            " stands behind a test of its module",
+        ),
+    ];
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join("mod.rs"), &root, &to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [format!(
+                "the unit_test! of crates/kestrike/src/storage/mod.rs{words}"
+            )],
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn a_failover_keeper_line_the_ordinary_build_leaves_out_is_a_problem() {
+    let line = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\nmod tenure_replay_tests;\n";
+    let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]";
+    let rows = [
+        "#[cfg(any())]\nmod tenure_replay_tests;\n".to_owned(),
+        format!("{ordinary}\nmod tenure_replay_tests {{\n    #![cfg(any())]\n}}\n"),
+        format!("{ordinary}\nmod tenure_replay_tests {{\n    #![r#cfg(any())]\n}}\n"),
+        "#[cfg(any())]\nunsafe mod tenure_replay_tests;\n".to_owned(),
+    ];
+    let unread = "crates/kestrike/src/failover/mod.rs declares the keeper tenure_replay_tests under attributes outside the forms this check reads";
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for to in rows {
+        let scratch = Top::new();
+        let failover = with_module(&scratch, "failover");
+        assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+        replace_in(&failover.join("mod.rs"), line, &to);
+        found.push((to.clone(), rule(&scratch, super::failover_unit_cited)));
+        expected.push((to, vec![unread.to_owned()]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_storage_keeper_declared_inline_beside_its_mod_line_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    let line = "#[cfg(all(test, loom))]\nmod credit_model;\n";
+    let inline = "#[cfg(all(test, not(loom)))]\nmod credit_model {}\n";
+    replace_in(&storage.join("mod.rs"), line, &format!("{line}{inline}"));
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            "crates/kestrike/src/storage/mod.rs declares the keeper credit_model in several mod lines"
+        ]
+    );
+}
+
+/// `with_net` isolates each case's edits of `net` from the checkout. Its plant store holds a plant whose
+/// proof `net::client` keeps in the library's target and one whose proof builds in `net_unit`.
+fn with_net(scratch: &Top) -> PathBuf {
+    let crates = scratch.scratch.0.join("crates");
+    fs::remove_file(&crates).expect("the link is removed");
+    let net = crates.join("kestrike/src/net");
+    fs::create_dir_all(&net).expect("the source directory is made");
+    for entry in fs::read_dir(top().join("crates/kestrike/src/net")).expect("the directory lists") {
+        let entry = entry.expect("an entry");
+        if entry.file_type().expect("the entry's type").is_file() {
+            fs::copy(entry.path(), net.join(entry.file_name())).expect("the file is copied");
+        }
+    }
+    write_plants(
+        scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            ("b-net-moved", "net::put_tests::a_case", Some("net_unit")),
+        ],
+    );
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    net
+}
+
+fn net_rules(loaded: &Loaded) -> (Vec<String>, Vec<String>) {
+    let read = |rule: super::Rule| shown(&rule(loaded).expect("the rule reads its inputs"));
+    (read(super::net_unit_cited), read(super::plant_targets))
+}
+
+fn cite(scratch: &Top, test: &str) {
+    scratch.edit("verification/obligations.json", |catalog| {
+        let Value::Array(records) = at_mut(catalog, &["records"]) else {
+            panic!("the catalog holds its records");
+        };
+        let record = records
+            .iter_mut()
+            .find(|record| field(record, "job") == "workspace")
+            .expect("a record of the workspace job");
+        push_name(record, &["tests"], test);
+    });
+}
+
+fn add_plant(scratch: &Top, name: &str, proof: &str) {
+    let plant = scratch.scratch.0.join("verification/plants").join(name);
+    fs::create_dir(&plant).expect("the plant's directory is made");
+    fs::write(
+        plant.join("plant.json"),
+        format!("{{\"proof\": \"{proof}\"}}\n"),
+    )
+    .expect("the record is written");
+}
+
+fn plant_problem(name: &str, proof: &str) -> String {
+    format!("the plant {name} names another test target than the one that builds its proof {proof}")
+}
+
+/// When the tests under `under` and outside `kept` build in `net_unit`, `net_unit_cited` requires
+/// `net_unit`'s entry to list each of them that a record of the workspace job cites.
+fn moved(loaded: &Loaded, under: &[&str], kept: &[&str]) -> Vec<String> {
+    let found: Vec<String> = super::cited(loaded)
+        .iter()
+        .map(ToString::to_string)
+        .filter(|test| {
+            under.iter().any(|prefix| test.starts_with(prefix))
+                && !kept.iter().any(|prefix| test.starts_with(prefix))
+        })
+        .map(|test| {
+            format!("the cited test {test} of net_unit is missing from net_unit's tests in scripts/test-inventory.json")
+        })
+        .collect();
+    assert!(
+        !found.is_empty(),
+        "a record of the workspace job cites a test under {under:?} outside {kept:?}"
+    );
+    found
+}
+
+const LEFT_OUT: &str = "the net modules that stay in the library's target leave out net::client";
+
+fn client_moved(loaded: &Loaded) -> Vec<String> {
+    [
+        vec![LEFT_OUT.to_owned()],
+        moved(loaded, &["net::client::"], &[]),
+    ]
+    .concat()
+}
+
+const CLIENT_PLANT: &str = "the plant a-net names another test target than the one that builds its proof net::client::tests::a_case";
+
+/// Where a comment or a string literal holds the `unit_test!` of `net/client.rs`, the rules assign the
+/// tests of `net::client` to `net_unit`.
+#[test]
+fn a_keeper_of_net_client_in_a_comment_or_a_string_leaves_its_cited_tests_under_net_unit_s_entry() {
+    let lines: String = KEEPER.lines().map(|line| format!("// {line}\n")).collect();
+    let forms = [
+        lines,
+        format!("/* {KEEPER} */\n"),
+        format!("/* /* */\n{KEEPER} */\n"),
+        format!("const _: &str = \"{KEEPER}\";\n"),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for form in forms {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), KEEPER, &form);
+        let loaded = scratch.loaded();
+        found.push((form.clone(), net_rules(&loaded)));
+        let plants = vec![CLIENT_PLANT.to_owned()];
+        expected.push((form, (client_moved(&loaded), plants)));
+    }
+    assert_eq!(found, expected);
+}
+
+/// When the case removes the `unit_test!` of `net/client.rs` and writes `mod client;` inside a comment
+/// or a string literal above the root's `unit_test!`, the rules assign the tests of `net::client` to
+/// `net_unit`.
+#[test]
+fn a_mod_line_in_a_comment_or_a_string_above_the_root_s_unit_test_keeps_no_test_of_net() {
+    let forms = [
+        "/*\nmod client;\n*/\n",
+        "/* /* */\nmod client;\n*/\n",
+        "const _: &str = \"\nmod client;\n\";\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for form in forms {
+        let scratch = Top::new();
+        above_the_root(&scratch, form, false);
+        let loaded = scratch.loaded();
+        found.push((form, net_rules(&loaded)));
+        let plants = vec![CLIENT_PLANT.to_owned()];
+        expected.push((form, (client_moved(&loaded), plants)));
+    }
+    assert_eq!(found, expected);
+}
+
+/// The fixture removes the `unit_test!` from `net/client.rs` to isolate the effect of `line`, which it
+/// writes above the root's `unit_test!`. Where `moves` is true, it also drops the `mod client;` below
+/// the root, so `line` holds the one declaration of `client`.
+fn above_the_root(scratch: &Top, line: &str, moves: bool) {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let net = with_net(scratch);
+    replace_in(
+        &net.join("client.rs"),
+        &format!("#[cfg(test)]\n{KEEPER}"),
+        "",
+    );
+    if moves {
+        replace_in(&net.join("mod.rs"), "\nmod client;\n", "\n");
+    }
+    replace_in(&net.join("mod.rs"), &root, &format!("{line}{root}"));
+}
+
+#[test]
+fn a_mod_line_above_the_root_s_unit_test_under_another_attribute_keeps_no_test_of_net() {
+    let unread = "crates/kestrike/src/net/mod.rs declares the module client above its unit_test! under attributes outside the forms this check reads";
+    let rows = [
+        "#[cfg(any())]\nmod client;\n",
+        "#[cfg(not(test))]\nmod client;\n",
+        "#[cfg(all(test, loom))]\nmod client;\n",
+        "#[cfg(test)]\n#[path = \"client.rs\"]\nmod client;\n",
+        "#[cfg(all(test, target_os = \"lin ux\", target_pointer_width = \"64\"))]\nmod client;\n",
+        "#[cfg(any())]\nmod client {}\n",
+        "mod client {\n    #![cfg(any())]\n}\n",
+        "mod client {\n    #![cfg_attr(test, cfg(any()))]\n}\n",
+        "mod client {\n    #![r#cfg(any())]\n}\n",
+        "#[cfg(any())]\nunsafe mod client;\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for line in rows {
+        let scratch = Top::new();
+        above_the_root(&scratch, line, false);
+        let loaded = scratch.loaded();
+        found.push((line, net_rules(&loaded)));
+        let cited = [vec![unread.to_owned()], client_moved(&loaded)].concat();
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_module_file_with_an_inner_cfg_above_the_root_s_unit_test_keeps_no_test_of_net() {
+    let unread = "crates/kestrike/src/net/mod.rs declares the module client above its unit_test! under attributes outside the forms this check reads";
+    let rows = ["#![cfg(any())]\n", "# /* a */ ! [cfg(any())]\n"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for inner in rows {
+        let scratch = Top::new();
+        above_the_root(&scratch, "mod client;\n", true);
+        let client = scratch.scratch.0.join("crates/kestrike/src/net/client.rs");
+        let source = fs::read_to_string(&client).expect("the source reads");
+        fs::write(&client, format!("{inner}{source}")).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((inner, net_rules(&loaded)));
+        let cited = [vec![unread.to_owned()], client_moved(&loaded)].concat();
+        expected.push((inner, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+/// The check uses the root's `unit_test!` as the boundary for module declarations, even when an
+/// earlier line comment contains `macro_rules! unit_test {`.
+#[test]
+fn a_mod_line_above_the_root_s_unit_test_in_a_form_the_check_reads_keeps_its_module_s_tests() {
+    let rows = [
+        "mod client;\n",
+        "#[cfg(test)]\npub(crate) mod client;\n",
+        "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\nmod client;\n",
+        "#[cfg(/* a */ test)]\nmod client;\n",
+        "mod r#client;\n",
+        "// macro_rules! unit_test {\nmod client;\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for line in rows {
+        let scratch = Top::new();
+        above_the_root(&scratch, line, true);
+        found.push((line, net_rules(&scratch.loaded())));
+        expected.push((line, (Vec::new(), Vec::new())));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A test in an inline module above the root's `unit_test!` satisfies a targetless plant's proof
+/// requirement.
+#[test]
+fn an_inline_module_above_the_root_s_unit_test_keeps_its_tests() {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let line = "#[cfg(test)]\nmod inline_tests {\n    #[test]\n    fn a_case() {}\n}\n";
+    replace_in(&net.join("mod.rs"), &root, &format!("{line}{root}"));
+    add_plant(&scratch, "c-inline", "net::inline_tests::a_case");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+/// The check reports `client` as declared on both sides of the root's `unit_test!` even when the
+/// declarations have mutually exclusive `cfg` conditions.
+#[test]
+fn a_module_declared_above_and_below_the_root_s_unit_test_keeps_no_test_of_net() {
+    let above = "#[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\nmod client;\n";
+    let both = "crates/kestrike/src/net/mod.rs declares the module client both above and below its unit_test!";
+    let rows = [
+        "\n#[cfg(target_arch = \"x86_64\")]\nmod client;\n",
+        "\n#[cfg(target_arch = \"x86_64\")]\nmod client {}\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for below in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), "\nmod client;\n", below);
+        let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+        replace_in(&net.join("mod.rs"), &root, &format!("{above}{root}"));
+        replace_in(
+            &net.join("client.rs"),
+            &format!("#[cfg(test)]\n{KEEPER}"),
+            "",
+        );
+        let loaded = scratch.loaded();
+        found.push((below, net_rules(&loaded)));
+        let cited = [vec![both.to_owned()], client_moved(&loaded)].concat();
+        expected.push((below, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_of_net_client_in_a_refused_form_is_its_problem_and_keeps_no_test() {
+    use super::{BEHIND, ELSEWHERE, OTHER_ATTRIBUTE, OTHER_BUILD, OTHER_MODULE, RAW, SEVERAL};
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let elsewhere = kept.replace("library_unit_test", "net_unit_test");
+    let rows = [
+        (
+            format!("#[cfg(not(test))]\n{KEEPER}"),
+            vec![OTHER_ATTRIBUTE],
+        ),
+        (format!("#![cfg(test)]\n{kept}"), vec![OTHER_ATTRIBUTE]),
+        (kept.replace("! unit_test {", "! r#unit_test {"), vec![RAW]),
+        (format!("mod inner {{\n{KEEPER}}}\n"), vec![OTHER_MODULE]),
+        (
+            format!("#[cfg(test)]\nmod outer {{\nmod inner {{\n{KEEPER}}}\n}}\n"),
+            vec![OTHER_MODULE],
+        ),
+        (format!("{kept}{KEEPER}"), vec![SEVERAL]),
+        (format!("mod early;\n{kept}"), vec![BEHIND]),
+        (format!("#[test]\nfn early() {{}}\n{kept}"), vec![BEHIND]),
+        (
+            format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{kept}"),
+            vec![BEHIND],
+        ),
+        (
+            format!("#[/* a */ test]\nfn early() {{}}\n{kept}"),
+            vec![BEHIND],
+        ),
+        (format!("#[r#test]\nfn early() {{}}\n{kept}"), vec![BEHIND]),
+        (format!("#[test()]\nfn early() {{}}\n{kept}"), vec![BEHIND]),
+        (
+            format!("#[test = \"a\"]\nfn early() {{}}\n{kept}"),
+            vec![BEHIND],
+        ),
+        (
+            format!("#[cfg_attr(test, r#test)]\nfn early() {{}}\n{kept}"),
+            vec![BEHIND],
+        ),
+        (
+            format!("#[r#cfg_attr(test, test)]\nfn early() {{}}\n{kept}"),
+            vec![BEHIND],
+        ),
+        (elsewhere.clone(), vec![ELSEWHERE]),
+        (
+            format!("#[cfg(all(test, loom))]\nmod tests {{\n{KEEPER}}}\n"),
+            vec![OTHER_BUILD],
+        ),
+        (format!("mod early;\n{elsewhere}"), vec![ELSEWHERE, BEHIND]),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, &to);
+        let loaded = scratch.loaded();
+        found.push((to.clone(), net_rules(&loaded)));
+        let refused = words
+            .iter()
+            .map(|words| format!("the unit_test! of crates/kestrike/src/net/client.rs{words}"));
+        let cited = refused.chain(client_moved(&loaded)).collect();
+        expected.push((to, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+/// `net_rules` recognizes the `net/client.rs` keeper under `#[cfg(/* a */ test)]`. It also
+/// recognizes the keeper when an earlier function's `cfg_attr` installs `test::helper`, or both
+/// `allow(dead_code)` and `helper::test::thing`.
+#[test]
+fn a_comment_inside_the_attribute_of_a_keeper_of_net_client_keeps_its_tests() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let rows = [
+        format!("#[cfg(/* a */ test)]\n{KEEPER}"),
+        format!("#[cfg_attr(test, test::helper)]\nfn early() {{}}\n{kept}"),
+        format!(
+            "#[cfg_attr(test, allow(dead_code), helper::test::thing)]\nfn early() {{}}\n{kept}"
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for to in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, &to);
+        found.push((to.clone(), net_rules(&scratch.loaded())));
+        expected.push((to, (Vec::new(), Vec::new())));
+    }
+    assert_eq!(found, expected);
+}
+
+/// The keeper covers only tests in its module, whose listed name keeps `r#` for a reserved word
+/// alone.
+#[test]
+fn a_keeper_inside_a_test_module_of_net_client_keeps_that_module_s_tests_alone() {
+    let rows = [
+        ("kept_tests", "kept_tests"),
+        ("r#kept_tests", "kept_tests"),
+        ("r#yield", "r#yield"),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (name, listed) in rows {
+        let kept = format!("net::client::{listed}::a_case");
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(
+            &net.join("client.rs"),
+            &format!("#[cfg(test)]\n{KEEPER}"),
+            &format!(
+                "#[cfg(test)]\nmod {name} {{\n{KEEPER}    #[test]\n    fn a_case() {{}}\n}}\n"
+            ),
+        );
+        cite(&scratch, &kept);
+        add_plant(&scratch, "c-kept", &kept);
+        let loaded = scratch.loaded();
+        assert!(super::cited(&loaded).contains(&Text::from(kept.as_str())));
+        found.push((name, net_rules(&loaded)));
+        let module = format!("net::client::{listed}::");
+        let moved = moved(&loaded, &["net::client::"], &[module.as_str()]);
+        let cited = [vec![LEFT_OUT.to_owned()], moved].concat();
+        expected.push((name, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_below_a_directory_of_net_keeps_its_own_module_s_tests() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    replace_in(&net.join("client.rs"), &kept, "");
+    fs::create_dir(net.join("client")).expect("the directory is made");
+    fs::write(net.join("client/route.rs"), kept).expect("the file is written");
+    let route = Text::from("net::client::route::");
+    let loaded = scratch.loaded();
+    assert!(
+        super::cited(&loaded)
+            .iter()
+            .any(|test| test.starts_with(&route)),
+        "a record of the workspace job cites a test of net::client::route"
+    );
+    let moved = moved(&loaded, &["net::client::"], &["net::client::route::"]);
+    let cited = [vec![LEFT_OUT.to_owned()], moved].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn a_keeper_in_the_mod_rs_of_a_directory_of_net_keeps_its_directory_s_tests() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    fs::create_dir(net.join("client")).expect("the directory is made");
+    fs::rename(net.join("client.rs"), net.join("client/mod.rs")).expect("the file moves");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_keeper_in_a_directory_named_mod_keeps_its_own_module_s_tests_alone() {
+    const CHILD: &str = "net::client::r#mod::a_case";
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    replace_in(&net.join("client.rs"), &kept, "");
+    replace_in(
+        &net.join("client.rs"),
+        "pub mod route;\n",
+        "pub mod route;\n#[cfg(test)]\nmod r#mod;\n",
+    );
+    fs::create_dir_all(net.join("client/mod")).expect("the directory is made");
+    let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
+    fs::write(net.join("client/mod/mod.rs"), source).expect("the file is written");
+    cite(&scratch, CHILD);
+    add_plant(&scratch, "c-mod", CHILD);
+    let loaded = scratch.loaded();
+    assert!(super::cited(&loaded).contains(&Text::from(CHILD)));
+    let moved = moved(&loaded, &["net::client::"], &["net::client::r#mod::"]);
+    let cited = [vec![LEFT_OUT.to_owned()], moved].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn a_keeper_in_a_file_its_parent_mounts_under_another_path_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let live = fs::read_to_string(net.join("client.rs")).expect("the source reads");
+    fs::write(net.join("client_live.rs"), live.replace(&kept, "")).expect("the file is written");
+    replace_in(
+        &net.join("mod.rs"),
+        "\nmod client;\n",
+        "\n#[path = \"client_live.rs\"]\nmod client;\n",
+    );
+    let loaded = scratch.loaded();
+    let mount = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
+    let cited = [vec![mount.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn a_keeper_in_a_nested_file_no_mod_line_mounts_keeps_no_test() {
+    const STALE: &str = "net::fetch::close_tests::a_case";
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    fs::create_dir(net.join("fetch")).expect("the directory is made");
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    fs::write(net.join("fetch/close_tests.rs"), kept).expect("the file is written");
+    cite(&scratch, STALE);
+    add_plant(&scratch, "c-close", STALE);
+    let cited = vec![
+        "crates/kestrike/src/net/fetch.rs declares the keeper close_tests under attributes outside the forms this check reads".to_owned(),
+        format!("the cited test {STALE} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"),
+    ];
+    let plants = vec![plant_problem("c-close", STALE)];
+    assert_eq!(net_rules(&scratch.loaded()), (cited, plants));
+}
+
+#[test]
+fn a_file_no_mod_line_reaches_keeps_no_test_and_is_no_problem() {
+    const STALE: &str = "net::stale_tests::a_case";
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let raw = kept.replace("! unit_test {", "! r#unit_test {");
+    let rows = [
+        ("stale_tests.rs", kept.clone()),
+        ("put_replay_fixtures/stale_tests.rs", raw),
+        ("put_replay_fixtures/torn.rs", format!("// A line.\r{kept}")),
+        ("put_replay_fixtures/open.rs", format!("/*\n{kept}")),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, source) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        fs::create_dir_all(net.join("put_replay_fixtures")).expect("the directory is made");
+        fs::write(net.join(file), source).expect("the file is written");
+        cite(&scratch, STALE);
+        add_plant(&scratch, "c-stale", STALE);
+        found.push((file, net_rules(&scratch.loaded())));
+        let cited = vec![format!(
+            "the cited test {STALE} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+        )];
+        expected.push((file, (cited, vec![plant_problem("c-stale", STALE)])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_in_a_file_another_file_mounts_through_path_keeps_no_test_and_is_a_problem() {
+    const CLOSE: &str = "net::fetch::close_tests::a_case";
+    const PROBE: &str = "net::fetch::probe::a_case";
+    let renamed = |parent: &str, keeper: &str| {
+        format!(
+            "crates/kestrike/src/net/{parent} declares the keeper {keeper} under another name through #[path]"
+        )
+    };
+    let rows = [
+        (
+            "owner_tenure_tests",
+            "",
+            renamed("owner.rs", "owner_tenure_tests"),
+            None,
+        ),
+        (
+            "fetch_close_tests",
+            "",
+            renamed("fetch.rs", "fetch_close_tests"),
+            Some(CLOSE),
+        ),
+        (
+            "kept_probe",
+            "#[cfg(test)]\n#[path = \"./kept_probe.rs\"]\nmod probe;\n",
+            renamed("fetch.rs", "kept_probe"),
+            Some(PROBE),
+        ),
+        (
+            "raw_probe",
+            "#[cfg_attr(test, path = r#\"raw_probe.rs\"#)]\nmod probe;\n",
+            renamed("fetch.rs", "raw_probe"),
+            Some(PROBE),
+        ),
+        (
+            "macro_probe",
+            "#[path = concat!(\"macro_probe.rs\")]\nmod probe;\n",
+            "crates/kestrike/src/net/fetch.rs holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper macro_probe".to_owned(),
+            Some(PROBE),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (keeper, mount, problem, test) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        let path = net.join(format!("{keeper}.rs"));
+        let source = if mount.is_empty() {
+            fs::read_to_string(&path).expect("the source reads")
+        } else {
+            let parent = fs::read_to_string(net.join("fetch.rs")).expect("the parent reads");
+            fs::write(net.join("fetch.rs"), format!("{parent}{mount}"))
+                .expect("the parent is written");
+            String::new()
+        };
+        fs::write(&path, format!("#[cfg(test)]\n{KEEPER}{source}")).expect("the file is written");
+        let mut cited = vec![problem];
+        let mut plants = Vec::new();
+        if let Some(test) = test {
+            cite(&scratch, test);
+            add_plant(&scratch, "c-close", test);
+            cited.push(format!(
+                "the cited test {test} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+            ));
+            plants.push(plant_problem("c-close", test));
+        }
+        found.push((keeper, net_rules(&scratch.loaded())));
+        expected.push((keeper, (cited, plants)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_file_mounted_through_path_that_does_not_read_is_the_fault_of_each_rule() {
+    let rows: [&[u8]; 2] = [b"// A line.\r", b"\xff"];
+    let mut found = Vec::new();
+    for prefix in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        let path = net.join("owner_tenure_tests.rs");
+        let source = fs::read(&path).expect("the source reads");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(&path, [prefix, keeper.as_bytes(), &source].concat())
+            .expect("the file is written");
+        let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+        let loaded = scratch.loaded();
+        for read in rules {
+            let fault = read(&loaded)
+                .err()
+                .map(|error| shown(&[super::problem_of(&error)]).join(""));
+            let opens = format!("unexpected {}: ", path.display());
+            let refused = fault
+                .as_deref()
+                .is_some_and(|words| words.starts_with(&opens));
+            found.push((prefix, refused, fault));
+        }
+    }
+    assert!(found.iter().all(|(_, refused, _)| *refused), "{found:#?}");
+}
+
+#[test]
+fn a_keeper_in_a_file_whose_name_keeps_r_hash_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let source = fs::read_to_string(net.join("client.rs")).expect("the source reads");
+    fs::write(net.join("r#client.rs"), &source).expect("the file is written");
+    replace_in(
+        &net.join("client.rs"),
+        &format!("#[cfg(test)]\n{KEEPER}"),
+        "",
+    );
+    let loaded = scratch.loaded();
+    assert_eq!(
+        net_rules(&loaded),
+        (client_moved(&loaded), vec![CLIENT_PLANT.to_owned()])
+    );
+}
+
+#[test]
+fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
+    let path = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
+    let inner = "crates/kestrike/src/net/client.rs declares the keeper inner under attributes outside the forms this check reads";
+    let rows = [
+        (
+            "#[cfg(all(test, loom))]\nmod client;\n",
+            "pub mod route;\n",
+            loom,
+        ),
+        (
+            "#[path = \"client.rs\"]\nmod client;\n",
+            "pub mod route;\n",
+            path,
+        ),
+        (
+            "mod client;\n",
+            "#[cfg(test)]\nmod inner {\n    #![cfg(any())]\n    pub mod route;\n}\n",
+            inner,
+        ),
+        (
+            "mod client;\n",
+            "#[cfg(test)]\nmod inner {\n    #![path = \"elsewhere\"]\n    pub mod route;\n}\n",
+            inner,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (client, route, problem) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, "");
+        replace_in(
+            &net.join("mod.rs"),
+            "\nmod client;\n",
+            &format!("\n{client}"),
+        );
+        replace_in(&net.join("client.rs"), "pub mod route;\n", route);
+        let below = if route.contains("inner") {
+            "client/inner"
+        } else {
+            "client"
+        };
+        fs::create_dir_all(net.join(below)).expect("the directory is made");
+        fs::write(net.join(below).join("route.rs"), &kept).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((client, net_rules(&loaded)));
+        let cited = [vec![problem.to_owned()], client_moved(&loaded)].concat();
+        expected.push((client, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_below_a_module_file_with_an_inner_cfg_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    replace_in(&net.join("client.rs"), &kept, "");
+    let source = fs::read_to_string(net.join("client.rs")).expect("the source reads");
+    fs::write(net.join("client.rs"), format!("#![cfg(any())]\n{source}"))
+        .expect("the file is written");
+    fs::create_dir(net.join("client")).expect("the directory is made");
+    fs::write(net.join("client/route.rs"), &kept).expect("the file is written");
+    let loaded = scratch.loaded();
+    let inner = "crates/kestrike/src/net/client.rs declares the keeper route under attributes outside the forms this check reads";
+    let cited = [vec![inner.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn a_file_no_mod_line_reaches_below_a_refused_ancestor_is_no_problem() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
+    let rows = [
+        kept.clone(),
+        format!("/*\n{kept}"),
+        "// A line.\r".to_owned(),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for source in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(
+            &net.join("mod.rs"),
+            "\nmod client;\n",
+            "\n#[cfg(all(test, loom))]\nmod client;\n",
+        );
+        fs::create_dir(net.join("client")).expect("the directory is made");
+        fs::write(net.join("client/stale.rs"), &source).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((source.clone(), net_rules(&loaded)));
+        let cited = [vec![loom.to_owned()], client_moved(&loaded)].concat();
+        expected.push((source, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_below_an_inline_module_keeps_its_own_module_s_tests() {
+    const KEPT: &str = "net::client::inner::kept::a_case";
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    replace_in(&net.join("client.rs"), &kept, "");
+    replace_in(
+        &net.join("client.rs"),
+        "pub mod route;\n",
+        "pub mod route;\n#[cfg(test)]\nmod inner {\n    mod kept;\n}\n",
+    );
+    fs::create_dir_all(net.join("client/inner")).expect("the directory is made");
+    let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
+    fs::write(net.join("client/inner/kept.rs"), source).expect("the file is written");
+    cite(&scratch, KEPT);
+    add_plant(&scratch, "c-inner", KEPT);
+    let loaded = scratch.loaded();
+    let moved = moved(&loaded, &["net::client::"], &["net::client::inner::kept::"]);
+    let cited = [vec![LEFT_OUT.to_owned()], moved].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn a_keeper_file_of_net_client_mounted_twice_or_by_an_unread_line_keeps_no_test() {
+    let shown = "crates/kestrike/src/net/mod.rs declares the keeper client";
+    let aarch64 =
+        "#[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]";
+    let rows = [
+        (
+            format!(
+                "\n{aarch64}\nmod client;\n#[cfg(target_arch = \"x86_64\")]\nmod client {{}}\n"
+            ),
+            " in several mod lines",
+        ),
+        (
+            "\nmod client;\n#[cfg(test)]\n#[path = \"client.rs\"]\nmod client_again;\n".to_owned(),
+            " under another name through #[path]",
+        ),
+        (
+            "\n#[cfg(any())]\nunsafe mod client;\n".to_owned(),
+            " under attributes outside the forms this check reads",
+        ),
+        (
+            "\nmod client;\n#[cfg_attr(test, path = \"client.rs\")]\nmod client_again;\n"
+                .to_owned(),
+            " under another name through #[path]",
+        ),
+        (
+            "\nmod client;\n#[path = r\"client.rs\"]\nmod client_again;\n".to_owned(),
+            " under another name through #[path]",
+        ),
+        (
+            "\nmod client;\n#[path = \"./client.rs\"]\nmod client_again;\n".to_owned(),
+            " under another name through #[path]",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (lines, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), "\nmod client;\n", &lines);
+        let loaded = scratch.loaded();
+        found.push((lines.clone(), net_rules(&loaded)));
+        let cited = [vec![format!("{shown}{words}")], client_moved(&loaded)].concat();
+        expected.push((lines, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
+    let unread = |keeper: &str| {
+        format!(
+            "crates/kestrike/src/net/mod.rs holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper {keeper}"
+        )
+    };
+    let rows = [
+        "#[path = concat!(\"client.rs\")]\nmod client_again;\n",
+        "#[path = \"client\\x2ers\"]\nmod client_again;\n",
+        "#[path = \"/client.rs\"]\nmod client_again;\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for line in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(
+            &net.join("mod.rs"),
+            "\nmod client;\n",
+            &format!("\nmod client;\n{line}"),
+        );
+        let loaded = scratch.loaded();
+        found.push((line, net_rules(&loaded)));
+        let cited = [
+            vec![unread("client"), unread("owner"), LEFT_OUT.to_owned()],
+            moved(&loaded, &["net::client::", "net::owner::"], &[]),
+        ]
+        .concat();
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn an_inline_module_under_a_path_attribute_is_no_second_mount_of_a_keeper_file() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    replace_in(
+        &net.join("mod.rs"),
+        "\nmod client;\n",
+        "\nmod client;\n#[path = \"client.rs\"]\nmod client_again {}\n",
+    );
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_keeper_in_a_file_its_parent_mounts_for_the_loom_build_alone_keeps_no_test() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    replace_in(&net.join("client.rs"), &kept, "");
+    replace_in(
+        &net.join("client.rs"),
+        "pub mod route;\n",
+        "pub mod route;\n#[cfg(all(test, loom))]\nmod loom_only;\n",
+    );
+    fs::create_dir(net.join("client")).expect("the directory is made");
+    let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
+    fs::write(net.join("client/loom_only.rs"), source).expect("the file is written");
+    cite(&scratch, "net::client::loom_only::a_case");
+    let loaded = scratch.loaded();
+    let loom = "crates/kestrike/src/net/client.rs declares the keeper loom_only for the Loom build alone, and the ordinary build compiles its tests";
+    let cited = [vec![loom.to_owned()], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+#[test]
+fn the_refused_keepers_of_two_net_files_stand_in_the_order_of_their_paths() {
+    use super::{RAW, SEVERAL};
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let raw = kept.replace("! unit_test {", "! r#unit_test {");
+    replace_in(&net.join("owner.rs"), &kept, &format!("{kept}{KEEPER}"));
+    replace_in(&net.join("client.rs"), &kept, &raw);
+    let loaded = scratch.loaded();
+    let cited = [
+        vec![
+            format!("the unit_test! of crates/kestrike/src/net/client.rs{RAW}"),
+            format!("the unit_test! of crates/kestrike/src/net/owner.rs{SEVERAL}"),
+            LEFT_OUT.to_owned(),
+        ],
+        moved(&loaded, &["net::client::", "net::owner::"], &[]),
+    ]
+    .concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+}
+
+/// `net_unit_cited` and `plant_targets` each report one problem for a missing, repeated or refused
+/// root `unit_test!` of `net/mod.rs`.
+#[test]
+fn the_net_root_s_unit_test_in_a_refused_form_is_the_one_problem_of_each_rule() {
+    use super::{OTHER_ATTRIBUTE, OTHER_MODULE, RAW, SEVERAL};
+    const ROOT: &str = "crates/kestrike/src/net/mod.rs";
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let whole = format!(
+        "#[cfg(test)]\n{}",
+        KEEPER.replace("library_unit_test", "net_unit_test")
+    );
+    let commented: String = whole.lines().map(|line| format!("// {line}\n")).collect();
+    let other = "#[cfg(test)]\nmacro_rules! other_test {";
+    let none = format!("{ROOT} defines no unit_test! of the modules declared below it");
+    let rows = [
+        (
+            root.clone(),
+            format!("#[cfg(not(test))]\n{UNIT_TEST}"),
+            format!("the unit_test! of {ROOT}{OTHER_ATTRIBUTE}"),
+        ),
+        (
+            root.clone(),
+            "#[cfg(test)]\nmacro_rules! r#unit_test {".to_owned(),
+            format!("the unit_test! of {ROOT}{RAW}"),
+        ),
+        (
+            root.clone(),
+            format!("#[cfg(test)]\nmacro_rules! unit_test {{ () => {{}}; }}\n{root}"),
+            format!("the unit_test! of {ROOT}{SEVERAL}"),
+        ),
+        (
+            root.clone(),
+            format!(
+                "#[cfg(test)]\nmod inner {{ macro_rules! unit_test {{ () => {{}}; }} }}\n{other}"
+            ),
+            format!("the unit_test! of {ROOT}{OTHER_MODULE}"),
+        ),
+        (whole, commented, none.clone()),
+        (root.clone(), other.to_owned(), none),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (from, to, problem) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), &from, &to);
+        found.push((to.clone(), net_rules(&scratch.loaded())));
+        expected.push((to, (vec![problem.clone()], vec![problem])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_net_root_s_unit_test_that_hands_its_tests_elsewhere_or_stands_behind_a_test_is_a_problem() {
+    let whole = format!(
+        "#[cfg(test)]\n{}",
+        KEEPER.replace("library_unit_test", "net_unit_test")
+    );
+    let rows = [
+        (
+            whole.replace("net_unit_test", "library_unit_test"),
+            " hands its tests to another macro than net_unit_test!",
+        ),
+        (
+            format!("#[test]\nfn early() {{}}\n{whole}"),
+            " stands behind a test of its module",
+        ),
+        (
+            format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{whole}"),
+            " stands behind a test of its module",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), &whole, &to);
+        found.push((to.clone(), net_rules(&scratch.loaded())));
+        let problem = format!("the unit_test! of crates/kestrike/src/net/mod.rs{words}");
+        expected.push((to, (vec![problem], Vec::new())));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let lex = crate::rust_tokens::Reason::Lex.to_string();
+    let rows = [
+        (
+            "client.rs",
+            KEEPER.to_owned(),
+            format!("// A line.\r{KEEPER}"),
+            crate::text::LONE_RETURN,
+        ),
+        (
+            "client.rs",
+            KEEPER.to_owned(),
+            format!("/*\n{KEEPER}"),
+            lex.as_str(),
+        ),
+        ("mod.rs", root.clone(), format!("/*\n{root}"), lex.as_str()),
+    ];
+    let mut found = Vec::new();
+    for (file, from, to, ends) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        let path = net.join(file);
+        replace_in(&path, &from, &to);
+        let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+        let loaded = scratch.loaded();
+        for read in rules {
+            let fault = read(&loaded)
+                .err()
+                .map(|error| shown(&[super::problem_of(&error)]).join(""));
+            let opens = format!("unexpected {}: line ", path.display());
+            let refused = fault
+                .as_deref()
+                .is_some_and(|words| words.starts_with(&opens) && words.ends_with(ends));
+            found.push((file, refused, fault));
+        }
+    }
+    assert!(found.iter().all(|(_, refused, _)| *refused), "{found:#?}");
+}
+
+fn own_copy(scratch: &Top, directory: &str) {
+    let path = scratch.scratch.0.join(directory);
+    fs::remove_file(&path).expect("the link is removed");
+    copy_tree(&top().join(directory), &path);
+}
+
+const NO_LANE: &str = " keeps its tests in the library's target and no lane names one there";
+
+#[test]
+fn a_barrier_symbol_under_a_keeper_names_no_test_a_lane_runs_there() {
+    let scratch = Top::new();
+    own_copy(&scratch, "verification/barriers");
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        let Value::Array(sites) = at_mut(barriers, &["sites"]) else {
+            panic!("the record holds its sites");
+        };
+        let mut site = sites[0].clone();
+        set(
+            &mut site,
+            "symbol",
+            "kestrike::storage::churn_tests::a_symbol",
+        );
+        sites.push(site);
+    });
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!(
+            "the module storage::churn_tests:: of storage{NO_LANE}"
+        )]
+    );
+}
+
+#[test]
+fn a_barrier_caller_that_is_no_test_fn_of_its_keeper_is_a_problem() {
+    const KEEPER: &str = "storage::barrier_tests::";
+    let rows = [
+        ("", "sequence_begin", false),
+        ("", "a_case_the_file_lacks", false),
+        (
+            "#[test]\nfn the_caf\u{e9}_caller() {}\n",
+            "the_caf\u{e9}_caller",
+            false,
+        ),
+        (
+            "mod inner {\n    #[test]\n    fn a_nested_case() {}\n}\n",
+            "a_nested_case",
+            false,
+        ),
+        (
+            "/*\n#[test]\nfn a_commented_case() {}\n*/\n",
+            "a_commented_case",
+            false,
+        ),
+        ("#[cfg(test)]\nfn a_helper() {}\n", "a_helper", false),
+        (
+            "#[test]\n#[ignore = \"a reason\"]\npub(crate) fn a_visible_case() {}\n",
+            "a_visible_case",
+            true,
+        ),
+        ("#[test]\nfn r#a_raw_case() {}\n", "a_raw_case", true),
+        ("#[test]\nfn r#a_raw_case() {}\n", "r#a_raw_case", false),
+        ("#[test]\nfn a_plain_case() {}\n", "r#a_plain_case", false),
+        ("#[test]\nfn r#type() {}\n", "type", false),
+        ("#[test]\nfn r#type() {}\n", "r#type", true),
+    ];
+    for (added, name, test) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let path = storage.join("barrier_tests.rs");
+        let source = fs::read_to_string(&path).expect("the keeper reads");
+        fs::write(&path, format!("{source}{added}")).expect("the keeper is written");
+        let caller = Text::from(format!("{KEEPER}{name}"));
+        scratch.edit("verification/barriers/expected.json", |barriers| {
+            push_text(barriers, &["callers"], caller.clone());
+        });
+        let expected = if test {
+            Vec::new()
+        } else {
+            vec![format!(
+                "verification/barriers/expected.json names the caller {}, which is no test of a module that keeps its tests in the library's target",
+                caller.repr()
+            )]
+        };
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            expected,
+            "{name}"
+        );
+    }
+    let scratch = Top::new();
+    own_copy(&scratch, "verification/barriers");
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        push_name(
+            barriers,
+            &["callers"],
+            "storage::gate::tests::gate_is_exclusive_and_reopens_on_release",
+        );
+    });
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    let scratch = Top::new();
+    own_copy(&scratch, "verification/barriers");
+    let storage = with_storage(&scratch);
+    replace_in(&storage.join("gate.rs"), "mod tests {", "mod r#tests {");
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        push_name(
+            barriers,
+            &["callers"],
+            "storage::gate::tests::gate_is_exclusive_and_reopens_on_release",
+        );
+    });
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+}
+
+fn parsed(text: &str) -> Value {
+    json::parse(text).expect("JSON")
+}
+
+#[test]
+fn a_record_of_another_shape_than_its_lane_reads_is_a_problem() {
+    type Change = fn(&mut Value);
+    const PROFILES: &str = "scripts/hardware-profiles.json";
+    const HOST: [&str; 5] = ["profiles", "clockbound-host", "roles", "host", "cases"];
+    let rows: [(&str, Change, &str); 24] = [
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                if let Value::Object(row) = &mut rows[0] {
+                    row.insert("kill", parsed("[{\"lane\": \"loom\"}]"));
+                }
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                if let Value::Object(row) = &mut rows[0] {
+                    row.insert(
+                        "survives",
+                        parsed("{\"passed\": [{\"lane\": \"loom\"}], \"reason\": \"a reason\"}"),
+                    );
+                }
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/barriers/expected.json",
+            |barriers| {
+                let Value::Array(callers) = at_mut(barriers, &["callers"]) else {
+                    panic!("the record holds its callers");
+                };
+                callers[0] = Value::String(Text::from("storage::barrier_tests::"));
+            },
+            "verification/barriers/expected.json names the caller 'storage::barrier_tests::', which is no test of a module that keeps its tests in the library's target",
+        ),
+        (
+            "verification/barriers/expected.json",
+            |barriers| {
+                let Value::Array(callers) = at_mut(barriers, &["callers"]) else {
+                    panic!("the record holds its callers");
+                };
+                let Value::String(caller) = &callers[0] else {
+                    panic!("a caller is a text");
+                };
+                callers[0] = Value::String(Text::from(format!("{caller}\n")));
+            },
+            "verification/barriers/expected.json names the caller 'storage::barrier_tests::the_sequence_callers_bracket_and_terminate_a_shard\\n', which is no test of a module that keeps its tests in the library's target",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &HOST) = parsed("[]"),
+            "the role host of the profile clockbound-host of scripts/hardware-profiles.json holds an empty list of cases",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                *at_mut(&mut rows[0], &["unrun", "needs"]) = parsed("[{\"lane\": \"loom\"}]");
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                if let Value::Object(row) = &mut rows[0] {
+                    row.insert("twin", parsed("[{\"lane\": \"loom\", \"steps\": 1}]"));
+                }
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &["profiles"]) = parsed("[]"),
+            "scripts/hardware-profiles.json holds no object of profiles",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &HOST[..3]) = parsed("[]"),
+            "the profile clockbound-host of scripts/hardware-profiles.json holds no object of roles",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &HOST[..2]) = parsed("7"),
+            "the profile clockbound-host of scripts/hardware-profiles.json holds no object of roles",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &HOST) = parsed("{}"),
+            "the role host of the profile clockbound-host of scripts/hardware-profiles.json holds no list of cases",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &HOST[..4]) = parsed("{}"),
+            "the role host of the profile clockbound-host of scripts/hardware-profiles.json holds no list of cases",
+        ),
+        (
+            PROFILES,
+            |manifest| {
+                let Value::Array(cases) = at_mut(manifest, &HOST) else {
+                    panic!("the role holds its cases");
+                };
+                *at_mut(&mut cases[0], &["id"]) = parsed("7");
+            },
+            "the role host of the profile clockbound-host of scripts/hardware-profiles.json holds a case whose id is no text",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &["packages"]) = parsed("[]"),
+            "scripts/hardware-profiles.json holds no object of packages",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &["packages", "packages"]) = parsed("[]"),
+            "scripts/hardware-profiles.json holds no object of packages",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &["packages", "packages", "CR-1", "case"]) = parsed("7"),
+            "the package CR-1 of scripts/hardware-profiles.json names a case that is no text",
+        ),
+        (
+            PROFILES,
+            |manifest| *at_mut(manifest, &["packages", "packages", "CR-1"]) = parsed("{}"),
+            "the package CR-1 of scripts/hardware-profiles.json names a case that is no text",
+        ),
+        (
+            "verification/barriers/expected.json",
+            |barriers| *at_mut(barriers, &["callers"]) = parsed("[7]"),
+            "verification/barriers/expected.json holds no list of callers that are text",
+        ),
+        (
+            "verification/barriers/expected.json",
+            |barriers| *at_mut(barriers, &["callers"]) = parsed("{}"),
+            "verification/barriers/expected.json holds no list of callers that are text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                *at_mut(&mut rows[0], &["unrun", "needs"]) = parsed("[{\"tests\": [7]}]");
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                *at_mut(&mut rows[0], &["unrun"]) = parsed("{\"reason\": \"a reason\"}");
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                set(&mut rows[0], "survives", "a text");
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| {
+                let Value::Array(rows) = at_mut(orderings, &["rows"]) else {
+                    panic!("the record holds its rows");
+                };
+                if let Value::Object(row) = &mut rows[0] {
+                    row.insert("kill", parsed("{\"lane\": \"loom\"}"));
+                }
+            },
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+        (
+            "verification/orderings/expected.json",
+            |orderings| *at_mut(orderings, &["rows"]) = parsed("{}"),
+            "verification/orderings/expected.json holds no list of rows whose lane entries name their tests as text",
+        ),
+    ];
+    for (file, change, problem) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        own_copy(&scratch, "verification/orderings");
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+        scratch.edit(file, change);
+        let found = rule(&scratch, super::storage_unit_cited);
+        assert!(
+            found.iter().any(|line| line == problem)
+                && found
+                    .iter()
+                    .all(|line| line == problem || line.ends_with(NO_LANE)),
+            "{problem}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_miri_control_of_another_shape_is_a_problem() {
+    type Change = fn(&mut Value);
+    let rows: [(Change, &str); 4] = [
+        (
+            |inventory| *at_mut(inventory, &["miri", "controls"]) = parsed("[]"),
+            "miri in scripts/test-inventory.json holds an empty list of controls",
+        ),
+        (
+            |inventory| {
+                let Value::Array(controls) = at_mut(inventory, &["miri", "controls"]) else {
+                    panic!("miri holds its controls");
+                };
+                if let Value::Object(control) = &mut controls[0] {
+                    control.remove("diagnostic");
+                }
+            },
+            "a control of miri in scripts/test-inventory.json names a diagnostic that is no text",
+        ),
+        (
+            |inventory| {
+                let Value::Array(controls) = at_mut(inventory, &["miri", "controls"]) else {
+                    panic!("miri holds its controls");
+                };
+                *at_mut(&mut controls[0], &["test"]) = parsed("7");
+            },
+            "a control of miri in scripts/test-inventory.json names a test that is no text",
+        ),
+        (
+            |inventory| *at_mut(inventory, &["miri", "controls"]) = parsed("{}"),
+            "miri in scripts/test-inventory.json holds no list of controls",
+        ),
+    ];
+    for (change, problem) in rows {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", change);
+        let found = rule(&scratch, super::storage_unit_cited);
+        assert!(
+            found.iter().any(|line| line == problem)
+                && found
+                    .iter()
+                    .all(|line| line == problem || line.ends_with(NO_LANE)),
+            "{problem}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loom_entry_with_another_target_than_its_crate_s_library_is_a_problem() {
+    for (model, target, krate) in [
+        ("credit_model", "storage_unit", "kestrike"),
+        ("route_model", "net_unit", "kestrike"),
+    ] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            set(at_mut(inventory, &["loom", model]), "target", target);
+        });
+        let loaded = super::load(&scratch.scratch.0);
+        let found = match &loaded {
+            Ok(loaded) => shown(&super::loom_keys(loaded).expect("the rule reads its inputs")),
+            Err(error) => vec![shown(&[super::problem_of(error)]).join("")],
+        };
+        assert_eq!(
+            found,
+            [format!(
+                "loom module {model}'s target {target} is another target than the library's of crate {krate}, which the Loom lane runs alone"
+            )]
+        );
+    }
+    assert_eq!(rule(&Top::new(), super::loom_keys), [""; 0]);
+}
+
+const LOOM_ALONE: &str = " of storage that a lane runs in the library's target by name builds there in the Loom build alone";
+
+#[test]
+fn a_keeper_the_loom_build_alone_compiles_keeps_the_loom_tests_alone() {
+    let scratch = Top::new();
+    let stray = "storage::readiness::authority_model::a_case_no_loom_entry_names";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["miri_sweep", "tests"], stray);
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!("the test {stray}{LOOM_ALONE}")]
+    );
+}
+
+#[test]
+fn a_name_in_a_comment_of_the_lane_script_or_of_the_keyops_driver_is_no_name_a_lane_runs() {
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    for (file, comment) in [
+        ("scripts/rust-lane.sh", "# storage::churn_tests::a_name\n"),
+        (
+            "scripts/rust-lane.sh",
+            "  # A lane runs storage::churn_tests::a_name here.\n",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "// storage::churn_tests::a_name\n",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "/* \"storage::churn_tests::a_name\" */\n",
+        ),
+    ] {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        scratch.edit("scripts/test-registry.json", |registry| {
+            rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+        });
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the file reads");
+        fs::write(&path, format!("{text}{comment}")).expect("the file is written");
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            std::slice::from_ref(&unnamed),
+            "{file}: {comment}"
+        );
+        let named = match file {
+            "scripts/rust-lane.sh" => "TSAN_EXTRA=storage::churn_tests::a_name\n",
+            _ => "const EXTRA: &str = \"storage::churn_tests::a_name\";\n",
+        };
+        fs::write(&path, format!("{text}{named}")).expect("the file is written");
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [""; 0],
+            "{file}: {named}"
+        );
+    }
+}
+
+#[test]
+fn a_moved_test_the_catalog_adds_to_the_asan_entry_s_library_tests_is_a_problem() {
+    let scratch = Top::new();
+    let mut loaded = scratch.loaded();
+    assert_eq!(
+        shown(&super::storage_unit_cited(&loaded).expect("the rule reads its inputs")),
+        [""; 0]
+    );
+    push_name(
+        &mut loaded.declared,
+        &["asan", "required", "kestrike", "tests"],
+        MOVED,
+    );
+    assert_eq!(
+        shown(&super::storage_unit_cited(&loaded).expect("the rule reads its inputs")),
+        [format!(
+            "the library's asan tests in scripts/test-inventory.json name {MOVED}, which storage_unit builds"
+        )]
+    );
+}
+
+#[test]
+fn the_root_s_module_order_is_read_from_its_tokens() {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("mod.rs"),
+        &root,
+        &format!("/*\nmod early;\n*/\n{root}"),
+    );
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("mod.rs"),
+        &root,
+        &format!("mod early {{}}\n{root}"),
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        ["crates/kestrike/src/storage/mod.rs declares a module above its unit_test!"]
+    );
+}
+
+#[test]
+fn a_lone_carriage_return_in_a_keeper_s_source_is_the_rule_s_fault() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    let path = storage.join("lookup_tests.rs");
+    replace_in(&path, KEEPER, &format!("// A line.\r{KEEPER}"));
+    let error = super::storage_unit_cited(&scratch.loaded()).expect_err("the source is refused");
+    let words = shown(&[super::problem_of(&error)]).join("");
+    assert!(
+        words.starts_with(&format!("unexpected {}: line ", path.display()))
+            && words.ends_with(crate::text::LONE_RETURN),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        KEEPER,
+        "macro_rules! unit_test {\n    // A line.\n    ( $( $test:tt )* ) => {\n        $crate::library_unit_test! { $($test)* } /* A note. */\n    };\n}\n",
+    );
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        KEEPER,
+        &KEEPER.replace(
+            "{ $crate::library_unit_test!",
+            "{ /* $crate::library_unit_test! */ $crate::storage_unit_test!",
+        ),
+    );
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [keeper_problem(
+            " hands its tests to another macro than library_unit_test!"
+        )]
+    );
+}
+
+#[test]
+fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
+    const ROOT: &str = "crates/kestrike/src/storage/mod.rs";
+    const LITMUS: &str = "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod litmus_tests;";
+    const CREDIT: &str = "#[cfg(all(test, loom))]\nmod credit_model;";
+    const GATE: &str =
+        "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod gate;";
+    const OUTSIDE: &str = " under attributes outside the forms this check reads";
+    const LOOM: &str = " for the Loom build alone, and the ordinary build compiles its tests";
+    const ORDINARY: &str = " for the ordinary build, and the Loom build alone compiles its tests";
+    let keeper = |parent: &str, name: &str, words: &str| {
+        format!("crates/kestrike/src/storage/{parent} declares the keeper {name}{words}")
+    };
+    let rows = [
+        (
+            "mod.rs",
+            LITMUS,
+            "#[cfg(not(test))]\nmod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            "mod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            format!("#[cfg(test)]\n{LITMUS}"),
+            keeper("mod.rs", "litmus_tests", OUTSIDE),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            "#[cfg(all(test, loom))]\nmod litmus_tests;".to_owned(),
+            keeper("mod.rs", "litmus_tests", LOOM),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            String::new(),
+            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            LITMUS.replace("mod litmus_tests;", "mod litmus_tests {}"),
+            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            LITMUS.replace(
+                "mod litmus_tests;",
+                "#[path = \"litmus_tests.rs\"]\nmod other_tests;",
+            ),
+            keeper(
+                "mod.rs",
+                "litmus_tests",
+                " under another name through #[path]",
+            ),
+        ),
+        (
+            "mod.rs",
+            LITMUS,
+            format!("{LITMUS}\n{LITMUS}"),
+            keeper("mod.rs", "litmus_tests", " in several mod lines"),
+        ),
+        (
+            "mod.rs",
+            CREDIT,
+            "#[cfg(test)]\nmod credit_model;".to_owned(),
+            keeper("mod.rs", "credit_model", ORDINARY),
+        ),
+        (
+            "mod.rs",
+            CREDIT,
+            LITMUS.replace("litmus_tests", "credit_model"),
+            keeper("mod.rs", "credit_model", ORDINARY),
+        ),
+        (
+            "mod.rs",
+            GATE,
+            "#[cfg(test)]\nmod gate;".to_owned(),
+            keeper("mod.rs", "gate", OUTSIDE),
+        ),
+        (
+            "device/mod.rs",
+            "#[cfg(test)]\nmod arena_tests;",
+            "#[cfg(not(test))]\nmod arena_tests;".to_owned(),
+            keeper("device/mod.rs", "arena_tests", OUTSIDE),
+        ),
+        (
+            "device/spdk/statistics.rs",
+            "#[cfg(all(test, loom))]\nmod statistics_model;",
+            "#[cfg(test)]\nmod statistics_model;".to_owned(),
+            keeper("device/spdk/statistics.rs", "statistics_model", ORDINARY),
+        ),
+    ];
+    for (parent, line, to, problem) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(parent), line, &to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [problem],
+            "{parent}: {to}"
+        );
+    }
+}
+
+#[test]
+fn a_keeper_inside_its_file_under_another_build_than_its_own_is_a_problem() {
+    for (file, module, to) in [
+        (
+            "readiness.rs",
+            "#[cfg(all(test, loom))]\nmod authority_model {",
+            "#[cfg(test)]\nmod authority_model {",
+        ),
+        (
+            "gate.rs",
+            "#[cfg(test)]\nmod tests {",
+            "#[cfg(all(test, loom))]\nmod tests {",
+        ),
+    ] {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(file), module, to);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [format!(
+                "the unit_test! of crates/kestrike/src/storage/{file} stands in a module of another build than the one that compiles its tests"
+            )],
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn each_file_counted_for_the_loom_build_is_a_keeper() {
+    for file in super::STORAGE_LOOM {
+        assert!(
+            super::STORAGE_LIBRARY.iter().any(|(kept, _)| *kept == file),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_module_witness_of_the_library_above_a_keeper_is_the_library_s() {
+    const MODULES: [&str; 5] = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+    for witness in ["storage::device", "storage::gate", "storage::gate::tests"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &MODULES, witness);
+        });
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [""; 0],
+            "{witness}"
+        );
+    }
+    for witness in ["storage::hit_tests", "storage::device::fidelity_tests"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &MODULES, witness);
+        });
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [format!(
+                "the library's modules in scripts/test-inventory.json name {witness}, which storage_unit builds"
+            )]
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_or_asan_ignore_of_a_unit_test_target_is_the_asan_entry_s() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
+    for (cfg, target) in [
+        ("asan", "storage_unit"),
+        ("asan", "failover_unit"),
+        ("asan", "net_unit"),
+        ("ordinary", "storage_unit"),
+        ("ordinary", "failover_unit"),
+    ] {
+        let id = format!("{target}::a_case_the_sanitizer_skips");
+        let scratch = Top::new();
+        scratch.edit("scripts/test-registry.json", |registry| {
+            let from = if cfg == "asan" {
+                "kestrike"
+            } else {
+                "net_unit"
+            };
+            let mut row = first_row(registry, cfg, from).clone();
+            set(&mut row, "target", target);
+            set(&mut row, "id", &id);
+            rows(registry).push(row);
+        });
+        let loaded = super::load(&scratch.scratch.0);
+        let found = match &loaded {
+            Ok(loaded) => {
+                let ignored = super::names(&loaded.declared, &["asan", "ignored", target]);
+                assert!(ignored.contains(&id), "{cfg} {target}: {ignored:?}");
+                shown(&super::asan_entry(loaded).expect("the rule reads its inputs"))
+            }
+            Err(error) => vec![shown(&[super::problem_of(error)]).join("")],
+        };
+        assert_eq!(found, [""; 0], "{cfg} {target}");
+    }
+}
+
+#[test]
+fn a_record_that_repeats_a_member_is_the_rule_s_fault() {
+    for (file, member) in [
+        ("scripts/hardware-profiles.json", "profiles"),
+        ("verification/barriers/expected.json", "callers"),
+        ("verification/orderings/expected.json", "rows"),
+    ] {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        own_copy(&scratch, "verification/orderings");
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the record reads");
+        let repeated = text.replacen('{', &format!("{{\"{member}\": null, "), 1);
+        fs::write(&path, repeated).expect("the record is written");
+        let error =
+            super::storage_unit_cited(&scratch.loaded()).expect_err("the record is refused");
+        let words = shown(&[super::problem_of(&error)]).join("");
+        assert_eq!(
+            words,
+            format!("unexpected {}: repeated member {member}", path.display())
+        );
+    }
+}
+
+fn without_catalog_jobs(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("catalog");
+            let names: Vec<String> = object
+                .iter()
+                .filter_map(|(name, _)| name.to_str().map(str::to_owned))
+                .collect();
+            for name in names {
+                without_catalog_jobs(object.get_mut(&name).expect("the member stands"));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_catalog_jobs),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_catalog_record_of_the_wrong_shape_is_refused_where_no_target_names_a_catalog_job() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", without_catalog_jobs);
+    assert!(load(&scratch.scratch.0).is_ok());
+    scratch.edit("verification/obligations.json", |catalog| {
+        let Some(Value::Array(records)) = (match catalog {
+            Value::Object(catalog) => catalog.get_mut("records"),
+            _ => None,
+        }) else {
+            panic!("the catalog holds a list of records");
+        };
+        let record = r#"{"id": "lacking", "job": "workspace", "tests": ["net::a_test"]}"#;
+        records.insert(0, json::parse(record).expect("the record is JSON"));
+    });
+    let refused = "malformed catalog record 0 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    assert_eq!(shown(&problems(&scratch.scratch.0)), [refused]);
+}

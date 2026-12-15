@@ -202,8 +202,7 @@ impl Drop for Repo {
 
 impl Repo {
     fn new(name: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(root).expect("the scratch root is made");
+        let root = crate::scratch_support::scratch_root();
         let temp = (0..1000)
             .map(|at| root.join(format!("kestrike-scan-{name}-{}-{at}", std::process::id())))
             .find(|temp| DirBuilder::new().mode(0o700).create(temp).is_ok())

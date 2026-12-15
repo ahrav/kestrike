@@ -2,17 +2,18 @@
 //! fragments, and its bytes wait in the request's own buffer until the grant reaches them.
 //!
 //! The history runs on the owner's transfer core reading one command ahead. One command is two
-//! fragments of 8192 bytes. The GET grants fragments 0 and 1, the first command's. Both commands'
-//! chunks arrive, so the second command's bytes are in the request's buffer while the grant stops
-//! at fragment 2. The scenario judges first sends only: every poll is at time 0, before any retry
-//! interval, so no frame is a retransmission.
+//! fragments of 8192 bytes. The session's window is four fragments, so it admits both commands,
+//! and the GET grants fragments 0 and 1, the first command's. Both commands' chunks arrive, so the
+//! second command's bytes are in the request's buffer while the grant stops at fragment 2. Each
+//! ACK then names a grant below its base plus the window, so a frame the grant holds back is one
+//! the window would admit. The scenario judges first sends only: every poll is at time 0, before
+//! any retry interval, so no frame is a retransmission.
 
 use super::frame::{Header, Kind};
-use super::requests::{RequestId, RequestTable};
+use super::owner_tests::payload;
+use super::requests::RequestId;
 use super::serve::{GetOutcome, Manifest, ReadEnd};
-use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
-use super::served::Request;
-use crate::storage::EngineBudget;
+use super::serve_tests::{Core, ack, get, session};
 
 type Chunk = Box<[u8]>;
 
@@ -56,8 +57,8 @@ fn kinds(sent: &[Sent]) -> Vec<(Kind, u32)> {
     sent.iter().map(|frame| (frame.kind, frame.index)).collect()
 }
 
-/// One ACK `(base, grant)` with the frames of the poll after it and of one more poll.
-type AfterAck = ((u32, u32), Vec<Sent>, Vec<Sent>);
+/// The frames of the poll after one ACK, and of one more poll.
+type AfterAck = (Vec<Sent>, Vec<Sent>);
 
 /// What the history observed, read after it ran.
 #[derive(Debug, Default)]
@@ -78,24 +79,23 @@ struct Seen {
     /// Chunks retained after the last ACK, and whether the request ended.
     retained_at_end: usize,
     ended: bool,
+    /// ACKs the core refused and counted as stale, read after the last ACK.
+    stale_acks: u64,
 }
 
 /// Runs the history: a GET that grants `grant` fragments under a window of `window`, the command
 /// ahead granted and both chunks delivered, two polls, then each ACK of `acks` followed by two
 /// polls.
 fn history(window: u32, grant: u32, acks: &[(u32, u32)]) -> (Seen, Vec<u8>) {
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    let mut core: Core<Chunk> =
-        Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-            .expect("premise: the budget holds the core");
-    core.read_ahead(1);
+    let mut core: Core<Chunk> = Core::reading_ahead(1);
     let request: Header = get(1, 0, grant);
     let GetOutcome::Read { id, .. } = core.get(session(window), &request, 0) else {
         panic!("premise: the GET opens a new request");
     };
     let id: RequestId = id;
     core.read_started(id);
-    let data = payload(2 * COMMAND);
+    // A seeded payload: no two fragments carry the same bytes, so a fragment sent with another's shows.
+    let data = payload(2 * COMMAND, 1109);
     let mut seen = Seen {
         ahead_admitted: core.wants_grant(id),
         ..Seen::default()
@@ -126,16 +126,22 @@ fn history(window: u32, grant: u32, acks: &[(u32, u32)]) -> (Seen, Vec<u8>) {
         core.ack(session(window), &ack(&request, &MANIFEST, base, grant), 0);
         let released = poll(&mut core);
         let again = poll(&mut core);
-        seen.after_ack.push(((base, grant), released, again));
+        seen.after_ack.push((released, again));
     }
     seen.retained_at_end = core.retained(id);
     seen.ended = core.is_ended(id);
+    seen.stale_acks = core.report().stale_acks;
     (seen, data)
 }
 
-/// The premises of a history: the command ahead was admitted and both commands' bytes are in the
-/// request's buffer before the first poll.
-fn premises(seen: &Seen) {
+/// The premises of a history: the command ahead was admitted, both commands' bytes are in the
+/// request's buffer before the first poll, and each fragment of `data` differs from every other.
+fn premises(seen: &Seen, data: &[u8]) {
+    let fragments: Vec<&[u8]> = data.chunks(FRAGMENT).collect();
+    assert!(
+        (0..fragments.len()).all(|at| !fragments[at + 1..].contains(&fragments[at])),
+        "premise: no two fragments of the payload carry the same bytes"
+    );
     assert!(
         seen.ahead_admitted,
         "premise: wants_grant admits the command ahead of the first"
@@ -164,16 +170,21 @@ fn fragment(index: u32, data: &[u8]) -> Sent {
 /// With a grant that covers exactly the first command's fragments, the core sends START and
 /// fragments 0 and 1 and nothing of the command ahead, whose chunk stays retained. Each ACK that
 /// raises the grant by one fragment then releases exactly that fragment, with the bytes that
-/// waited in the buffer.
+/// waited in the buffer, and the ACK of every fragment sends COMPLETE once.
 #[test]
 fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments() {
-    let (seen, data) = history(2, 2, &[(1, 3), (2, 4), (4, 5)]);
-    premises(&seen);
+    let (seen, data) = history(4, 2, &[(1, 3), (2, 4), (4, 5)]);
+    premises(&seen, &data);
     assert_eq!(
         kinds(&seen.first),
         [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
         "under a grant of 2 the first poll sends START and the first command's two \
          fragments; a DATA frame of fragment 2 or 3 is the command ahead sent past the grant"
+    );
+    assert_eq!(
+        seen.first[1..],
+        [0, 1].map(|index| fragment(index, &data)),
+        "each fragment of the first command carries its bytes while the command ahead waits"
     );
     assert_eq!(
         kinds(&seen.second),
@@ -184,23 +195,23 @@ fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments
         seen.retained_after_polls, 2,
         "the command ahead's chunk waits in the request's buffer"
     );
-    let ((_, _), released, again) = &seen.after_ack[0];
+    let (released, again) = &seen.after_ack[0];
     assert_eq!(
         (released, kinds(again)),
         (&vec![fragment(2, &data)], vec![]),
         "the ACK that raises the grant to 3 releases fragment 2 alone, with its bytes"
     );
-    let ((_, _), released, again) = &seen.after_ack[1];
+    let (released, again) = &seen.after_ack[1];
     assert_eq!(
         (released, kinds(again)),
         (&vec![fragment(3, &data)], vec![]),
         "the ACK that raises the grant to 4 releases fragment 3 alone, with its bytes"
     );
-    let ((_, _), released, _) = &seen.after_ack[2];
+    let (released, again) = &seen.after_ack[2];
     assert_eq!(
-        kinds(released),
-        [(Kind::Complete, 4)],
-        "the ACK of every fragment completes the transfer"
+        (kinds(released), kinds(again)),
+        (vec![(Kind::Complete, 4)], vec![]),
+        "the ACK of every fragment completes the transfer, and COMPLETE leaves once"
     );
     assert_eq!(
         (seen.retained_at_end, seen.ended),
@@ -209,22 +220,41 @@ fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments
     );
 }
 
-/// One ACK that raises the grant over both waiting fragments releases both, in order.
+/// An ACK that receipts the first command's fragments and leaves the grant at 2 releases nothing,
+/// though its base plus the window reaches both waiting fragments. One ACK that then raises the
+/// grant over both releases both, in order. The core accepts both ACKs: a refused ACK releases
+/// nothing either, and leaves the base where it was.
 #[test]
 fn one_ack_that_grants_both_waiting_fragments_releases_them_in_order() {
-    let (seen, data) = history(2, 2, &[(2, 4)]);
-    premises(&seen);
+    let (seen, data) = history(4, 2, &[(2, 2), (2, 4)]);
+    premises(&seen, &data);
     assert_eq!(
         kinds(&seen.first),
         [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
         "under a grant of 2 the first poll sends nothing of the command ahead"
     );
+    assert_eq!(
+        seen.first[1..],
+        [0, 1].map(|index| fragment(index, &data)),
+        "each fragment of the first command carries its bytes while the command ahead waits"
+    );
     assert_eq!(kinds(&seen.second), [], "and the next poll nothing");
-    let ((_, _), released, again) = &seen.after_ack[0];
+    let (released, again) = &seen.after_ack[0];
+    assert_eq!(
+        (kinds(released), kinds(again)),
+        (vec![], vec![]),
+        "the ACK that receipts fragments 0 and 1 and keeps the grant at 2 releases nothing"
+    );
+    let (released, again) = &seen.after_ack[1];
     assert_eq!(
         (released, kinds(again)),
         (&vec![fragment(2, &data), fragment(3, &data)], vec![]),
         "the ACK that raises the grant to 4 releases fragments 2 and 3, in order"
+    );
+    assert_eq!(
+        seen.stale_acks, 0,
+        "the core accepted both ACKs, so the first moved the base to 2 at a grant of 2: an ACK the \
+         core refuses as stale releases nothing either"
     );
 }
 
@@ -233,7 +263,7 @@ fn one_ack_that_grants_both_waiting_fragments_releases_them_in_order() {
 #[test]
 fn the_same_steps_under_a_grant_of_both_commands_send_every_fragment_at_once() {
     let (seen, data) = history(4, 4, &[]);
-    premises(&seen);
+    premises(&seen, &data);
     assert_eq!(
         kinds(&seen.first),
         [

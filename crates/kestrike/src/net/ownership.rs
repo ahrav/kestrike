@@ -9,7 +9,7 @@
 //! - READY names an activated tenure, `a >= 2`. An envelope may name a tenure with `a = 0`, a successor whose attempt has not activated.
 //! - Decoding checks representation only. The authenticated consumer decides freshness and authority from the decoded values.
 //! - A refusal names the first failing check in the documented order, and an encoder that refuses has written no byte of its destination.
-//! - Each decoder accepts exactly the bodies its ordered checks accept. [`OwnershipBody::admits`] and [`ReadyBody::admits`] test a whole body from its loaded fields, and the ordered checks run only on a body they refuse, to name the first failure.
+//! - Each decoder accepts exactly the bodies its ordered checks accept. `OwnershipBody::admits` and `ReadyBody::admits` test a whole body from its loaded fields, and the ordered checks run only on a body they refuse, to name the first failure.
 //! - [`OwnershipBody::encode`] checks `Volume` and the destination `Length` first, then validates the typed value in decoder order. It returns the first refusal before any write and writes bytes only after all checks pass.
 
 use core::num::{NonZeroU32, NonZeroU64};
@@ -291,8 +291,10 @@ impl Validity {
     /// The named tenure was in a Serving turn at the responder.
     pub const SERVING: u8 = 2;
     /// The responder's last observation in which both the shard-record read and the own volume's read returned a
-    /// value named the tenure as the shard's current one, and no later returned read contradicted it; a read that
-    /// returned no value leaves the bit as it was.
+    /// value named the tenure as the shard's current one, and no later returned read contradicted it. A read that
+    /// returns no value leaves that observation unchanged. On
+    /// [`Basis::Record`](crate::storage::Basis::Record) the claim sets `SERVING` and `LIVE` only while the
+    /// authority admits a read.
     pub const LIVE: u8 = 4;
     /// Every defined bit.
     pub const ALL: u8 = Self::REPORT | Self::SERVING | Self::LIVE;

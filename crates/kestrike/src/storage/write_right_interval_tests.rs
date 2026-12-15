@@ -13,13 +13,16 @@
 //!
 //! In the held run the interval's first command is held on the device while the other two reach their
 //! terminals, the fill is aborted, storage service runs once and reservations are taken until one is
-//! refused; then the command is released and the device settles. In the counterpart run nothing is held: the
-//! second interval reaches its last terminal before the abort.
+//! refused; those reservations are then cancelled, so each extent returns at once and the last service has
+//! the fill's slot alone to act on; then the command is released and the device settles. In the counterpart
+//! run nothing is held: the second interval reaches its last terminal before the abort.
 //!
 //! The run reads the slot's count, the set's progress, the service report, the slot's state and the
-//! reservations' extents into a value. Every step after the second interval's first submit runs under
+//! reservations' extents into a value. Every step from the second interval's first submit on runs under
 //! `catch_unwind`, so a debug assertion of the system that fires there is part of the value, and the
-//! fixtures are left undropped in that case. The judgments follow the run.
+//! fixtures are left undropped in that case. The judgments follow the run. A test judges the first interval
+//! before it reads the second, and reads each value of the second through `Run::took`, which names the panic
+//! of the step that unwound before that value was read.
 //!
 //! Judgments:
 //! - the count is 0 before the first submit, 1 through interval one, 0 between the intervals, 1 from the
@@ -67,7 +70,9 @@ struct Second {
     pass: Option<(usize, usize, SlotState)>,
     /// Reservations taken after that service, and whether one overlapped the fill's extent.
     reservations: Option<(usize, bool)>,
-    /// The slot's count after the last terminal, and its state after one more service.
+    /// The service after the last terminal: obligations returned and slots held.
+    last_pass: Option<(usize, usize)>,
+    /// The slot's count after the last terminal, and its state after that service.
     ended: Option<(usize, SlotState)>,
 }
 
@@ -85,8 +90,24 @@ struct Run {
     /// Units completed and submitted when the first interval ended.
     first_units: (u32, u32),
     second: Second,
-    /// The panic message of a step after the second interval's first submit, if one unwound.
+    /// The panic message of a step from the second interval's first submit on, if one unwound.
     unwound: Option<String>,
+}
+
+impl Run {
+    /// A reading of the second interval. The run takes the readings in order and stops at the step that
+    /// unwinds, so a reading is absent exactly when a step before it unwound: the failure names that panic,
+    /// at the line of the reading.
+    #[track_caller]
+    fn took<T>(&self, reading: Option<T>) -> T {
+        match reading {
+            Some(reading) => reading,
+            None => panic!(
+                "a step of the second interval unwound before this reading: {:?}",
+                self.unwound
+            ),
+        }
+    }
 }
 
 fn count(storage: &Storage<TestPlatform>, slot: usize) -> usize {
@@ -175,12 +196,18 @@ fn run(held: bool) -> Run {
             others.push(other);
         }
         second.reservations = Some((others.len(), overlap));
-        drop(others);
+        // A dropped reservation is retired for service to return; a cancelled one returns here.
+        for other in others {
+            other
+                .cancel()
+                .expect("premise: a reservation nothing wrote rolls back");
+        }
 
         dev.control.release(command);
         settle(&mut dev.volume, &dev.control);
         let last = count(&storage, slot);
-        storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        second.last_pass = Some((pass.serviced, pass.held));
         second.ended = Some((last, state(&storage)));
     }));
     let unwound = outcome.err().map(|panic| {
@@ -210,9 +237,9 @@ fn run(held: bool) -> Run {
     }
 }
 
-/// The premises every test rests on: the fill reached two write intervals, the first ended with nothing
-/// outstanding and part of the record still to submit, and the second submitted its commands.
-fn premises(run: &Run) {
+/// The first interval's premises: it was one write command, and it ended with nothing outstanding and
+/// part of the record still to submit.
+fn first_premises(run: &Run) {
     assert_eq!(
         run.first_commands, 1,
         "premise: the first interval is one write command"
@@ -231,14 +258,15 @@ fn premises(run: &Run) {
         "premise: the first interval wrote part of the record and no more: {completed} completed, {submitted} submitted of {}",
         run.len_units
     );
+}
+
+/// The second interval's premises: its first submit returned, as one write command that is outstanding.
+fn second_premises(run: &Run) {
+    let opened = run.took(run.second.first_submit);
     assert_eq!(
         run.second.commands[0], 1,
         "premise: the second interval opens with one write command"
     );
-    let opened = run
-        .second
-        .first_submit
-        .expect("premise: the second interval's first submit returned");
     assert_eq!(
         opened.outstanding, 1,
         "premise: the second interval's first command is outstanding after its submit"
@@ -250,7 +278,7 @@ fn premises(run: &Run) {
 #[test]
 fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_terminal() {
     let run = run(true);
-    premises(&run);
+    first_premises(&run);
     assert_eq!(run.reserved, 0, "no right before the first submit");
     assert_eq!(
         run.first[0].count, 1,
@@ -260,41 +288,43 @@ fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_
         run.first[1].count, 0,
         "the first interval's last terminal releases the right"
     );
+    second_premises(&run);
     let second = &run.second;
     assert_eq!(
-        second.first_submit.map(|at| at.count),
-        Some(1),
+        run.took(second.first_submit).count,
+        1,
         "the second interval's first submit installs the right again"
     );
+    let all_submitted = run.took(second.all_submitted);
     assert_eq!(
         second.commands[1], 2,
         "premise: the last receive submits the last segment and the header's"
     );
     assert_eq!(
-        second.all_submitted,
-        Some(At {
+        all_submitted,
+        At {
             count: 1,
             outstanding: 3
-        }),
+        },
         "three commands outstanding count one right"
     );
     assert_eq!(
-        second.before_abort,
-        Some(At {
+        run.took(second.before_abort),
+        At {
             count: 1,
             outstanding: 1
-        }),
+        },
         "the right stays counted while the held command is outstanding"
     );
     assert_eq!(
-        second.aborted.map(|(count, _)| count),
-        Some(1),
+        run.took(second.aborted).0,
+        1,
         "the abort of the fill leaves the right of its outstanding command counted"
     );
     assert_eq!(run.unwound, None, "no step of the second interval unwinds");
     assert_eq!(
-        second.ended.map(|(count, _)| count),
-        Some(0),
+        run.took(second.ended).0,
+        0,
         "the second interval's last terminal releases the right"
     );
 }
@@ -304,20 +334,21 @@ fn the_slot_counts_one_right_from_the_second_intervals_first_submit_to_its_last_
 #[test]
 fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight() {
     let run = run(true);
-    premises(&run);
+    first_premises(&run);
+    second_premises(&run);
     let second = &run.second;
     assert_eq!(
-        second.before_abort.map(|at| at.outstanding),
-        Some(1),
+        run.took(second.before_abort).outstanding,
+        1,
         "premise: one command of the second interval is in flight at the abort"
     );
-    let (_, state) = second.aborted.expect("premise: the abort returned");
+    let (_, state) = run.took(second.aborted);
     assert_ne!(
         state,
         SlotState::Free,
         "the aborted fill's slot is not free under its write"
     );
-    let (serviced, held, state) = second.pass.expect("premise: service returned");
+    let (serviced, held, state) = run.took(second.pass);
     assert_eq!(
         (serviced, held),
         (0, 1),
@@ -328,9 +359,7 @@ fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight
         SlotState::Free,
         "service leaves the slot whose write is in flight"
     );
-    let (taken, overlap) = second
-        .reservations
-        .expect("premise: the reservations ended in a refusal");
+    let (taken, overlap) = run.took(second.reservations);
     assert!(
         taken > 0,
         "premise: the storage grants reservations beside the held extent"
@@ -341,8 +370,13 @@ fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight
     );
     assert_eq!(run.unwound, None, "no step of the second interval unwinds");
     assert_eq!(
-        second.ended,
-        Some((0, SlotState::Free)),
+        run.took(second.last_pass),
+        (1, 0),
+        "the service after the last terminal returns the fill's extent and nothing else"
+    );
+    assert_eq!(
+        run.took(second.ended),
+        (0, SlotState::Free),
         "after the last terminal the right is released and service frees the slot"
     );
 }
@@ -352,23 +386,24 @@ fn an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight
 #[test]
 fn an_aborted_fill_with_nothing_in_flight_returns_its_extent() {
     let run = run(false);
-    premises(&run);
+    first_premises(&run);
+    second_premises(&run);
     assert!(!run.held);
     let second = &run.second;
     assert_eq!(
-        second.first_submit.map(|at| at.count),
-        Some(1),
+        run.took(second.first_submit).count,
+        1,
         "the second interval's first submit installs the right again"
     );
     assert_eq!(
-        second.before_abort,
-        Some(At {
+        run.took(second.before_abort),
+        At {
             count: 0,
             outstanding: 0
-        }),
+        },
         "the second interval's last terminal releases the right"
     );
-    let (serviced, held, state) = second.pass.expect("premise: service returned");
+    let (serviced, held, state) = run.took(second.pass);
     assert_eq!(
         (serviced, held, state),
         (1, 0, SlotState::Free),
@@ -376,8 +411,13 @@ fn an_aborted_fill_with_nothing_in_flight_returns_its_extent() {
     );
     assert_eq!(run.unwound, None, "no step of the second interval unwinds");
     assert_eq!(
-        second.ended,
-        Some((0, SlotState::Free)),
+        run.took(second.last_pass),
+        (0, 0),
+        "the last service finds nothing to return: the first service returned the fill's extent and every reservation after it was cancelled"
+    );
+    assert_eq!(
+        run.took(second.ended),
+        (0, SlotState::Free),
         "the slot stays free with no right counted"
     );
 }

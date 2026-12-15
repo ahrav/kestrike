@@ -1,1238 +1,1192 @@
-//! The cases start a stand-in `python3`, a `bash` script in posix mode in a directory that is the
-//! whole `PATH`; `bash` because the answers' descriptor can have a number of two digits, which a
-//! POSIX `sh` cannot redirect. It prints one line on each of its descriptors 1 and 2, which are the
-//! standard error its case gave, moves the answers' descriptor to its descriptor 1, and writes its
-//! process id, its own record of `/proc` and its arguments beside itself. A body then prints the file
-//! `0` as the load's answer and, for request `k`, keeps the request in `request.k` and prints the
-//! file `k`. No stand-in signals another process. A child is found gone by its id together with its
-//! start time, field 22 of `/proc/<id>/stat`, or by the exit status that only the module's own wait
-//! can give.
+//! The anchor path and quote tests run in memory. The file-system tests use scratch directories and
+//! exercise swaps, links and write leases at the name of a cited file.
 
 use std::ffi::OsStr;
 use std::fs;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
-use std::time::Instant;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::time::{Duration, Instant};
 
-use super::{Definitions, ENDING, Failed, Failure, Half, Links, Source, Started, start};
-use crate::environ::Environ;
-use crate::json::Value;
+use crate::host_stop::{Disk, Files};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
-/// The stand-in's first lines.
-const PRELUDE: &str = r#"#!/bin/bash --posix
-d=${0%/*}
-printf 'on descriptor 1\n'
-printf 'on descriptor 2\n' >&2
-for a; do :; done
-eval "exec 1>&$a $a>&-" || exit 107
-printf '%s\n' "$$" > "$d/pid" || exit 101
-/bin/cat "/proc/$$/stat" > "$d/stat" || exit 101
-printf '%s\n' "$@" > "$d/args" || exit 101
-"#;
-
-/// The stand-in's answers, one file a request; it exits 0 where a request has no file, and falls
-/// through at the end of its input.
-const ANSWERS: &str = r#"/bin/cat "$d/0" || exit 102
-k=1
-while IFS= read -r request; do
-    printf '%s\n' "$request" > "$d/request.$k" || exit 103
-    [ -e "$d/$k" ] || exit 0
-    /bin/cat "$d/$k" || exit 104
-    k=$((k + 1))
-done
-"#;
-
-const KILLED: &str = "; the module sent SIGKILL to `python3` and reaped it";
-const SHAPE: &str = "an answer of `python3` has another shape than its request reads";
-const NUMBER: &str = "an answer of `python3` has another number than its request's";
-const CLOSED: &str = "`python3` closed its answers before an answer was whole";
-const UNWRITTEN: &str = "a request to `python3` cannot be written: Broken pipe (os error 32)";
-const ANSWERED_PAIR: &str =
-    "an answer of `python3` holds a surrogate pair, which its JSON would read as one character";
-const HELD: &str =
-    "`python3` ended before an answer was whole while another process held its answers open, and";
-
-/// The load's answer of a loaded root.
-const LOADED: &str = "{\"n\": 0, \"ok\": null}\n";
-
-/// A body that answers the load and one request, reads nothing more, and stays: only a signal ends it
-/// before 60 s.
-const ONE_THEN_STAY: &str =
-    "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-
-/// A stand-in in a directory of its own, the root it is started for and the environment that names it.
-struct Stand {
-    scratch: Scratch,
-    env: Environ,
+fn mkfifo(path: &std::path::Path) {
+    let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in the path");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
 }
 
-impl Stand {
-    /// `new` writes the stand-in with `body` after its first lines, and each of `answers` as the file
-    /// of its number. The directory is one entry of `PATH`, so no other `python3` can start.
-    fn new(label: &str, body: &str, answers: &[&str]) -> Self {
-        let scratch = Scratch::new(label);
-        let path = single_path(&scratch.0);
-        crate::fixtures::tests::script(&scratch.0.join("python3"), &format!("{PRELUDE}{body}"));
-        for (number, answer) in answers.iter().enumerate() {
-            fs::write(scratch.0.join(number.to_string()), answer).expect("an answer is written");
+/// The path rule refuses an empty path, which normalizes to `.`, and passes `.` itself, which a
+/// pure POSIX path keeps as its own normal form.
+#[test]
+fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
+    let spelled = |path: &str| super::anchor::spelled(&Text::from(path));
+    assert!(!spelled(""));
+    assert!(spelled("."));
+    assert!(spelled("crates/planted/item.rs"));
+    for path in [
+        "./x", "x//y", "x/", "x/./y", "x/.", "/x", "//x", "x/../y", "..",
+    ] {
+        assert!(!spelled(path), "{path}");
+    }
+}
+
+#[test]
+fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_quote() {
+    let points = |text: &str| text.chars().map(u32::from).collect::<Vec<u32>>();
+    let places = |code: &str, quote: &str| {
+        let code = points(code);
+        super::anchor::places(&code, &code, &points(quote))
+    };
+    assert_eq!(places("aaa", "aa"), [0, 1]);
+    assert_eq!(places("xya", "a"), [2]);
+    assert_eq!(places("ab", "abc"), Vec::<usize>::new());
+    let (code, masked) = (points("say(\"ok\")"), points("say(\"   )"));
+    assert_eq!(
+        super::anchor::places(&code, &masked, &points("ok")),
+        Vec::<usize>::new()
+    );
+    assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
+}
+
+#[test]
+fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("model-deep-alias");
+    let root = scratch.0.canonicalize().unwrap();
+    let tla = root.join("tla");
+    fs::create_dir(&tla).unwrap();
+    let mut dir = fs::File::open(&tla).unwrap();
+    let component = "d".repeat(220);
+    let named =
+        |dir: &fs::File| std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let mut expanded = tla.clone();
+    for length in [3, 3, 3, 3, 3, 3, 2] {
+        let mut target: std::path::PathBuf = std::iter::repeat_n(&component, length).collect();
+        target.push(if length == 2 { "." } else { "part" });
+        symlink(target, named(&dir).join("part")).unwrap();
+        for _ in 0..length {
+            expanded.push(&component);
+            let child = named(&dir).join(&component);
+            fs::create_dir(&child).unwrap();
+            dir = fs::File::open(child).unwrap();
         }
-        fs::create_dir(scratch.0.join("root")).expect("the root is made");
-        let env = vec![("PATH".into(), path)];
-        Self { scratch, env }
     }
-
-    fn start(&self) -> Result<Started, Failure> {
-        start(&self.scratch.0.join("root"), &self.env, null())
-    }
-
-    /// `identity` is the id and the start time the stand-in recorded before its first answer.
-    fn identity(&self) -> (String, String) {
-        let pid = self.read("pid").trim().to_owned();
-        let started = field_22(&self.read("stat")).expect("the stand-in recorded its start time");
-        (pid, started)
-    }
-
-    /// `loaded` starts the child, which must load, and returns its handle with its id and start time.
-    /// The control arm of every check that a child is gone: while the handle holds it, `/proc` gives
-    /// the start time the stand-in recorded.
-    fn loaded(&self) -> (Links, String, String) {
-        let Ok(Started::Loaded(links)) = self.start() else {
-            panic!("the stand-in loads");
-        };
-        let (pid, started) = self.identity();
+    fs::File::create_new(named(&dir).join("Real.tla"))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    assert!(expanded.join("Real.tla").as_os_str().as_bytes().len() > libc::PATH_MAX as usize);
+    symlink("part/Real.tla", tla.join("Relative.tla")).unwrap();
+    symlink(tla.join("part/Real.tla"), tla.join("Absolute.tla")).unwrap();
+    symlink("Absolute.tla", tla.join("LaterAbsolute.tla")).unwrap();
+    symlink(tla.join("Absolute.tla"), tla.join("TwoAbsolute.tla")).unwrap();
+    for leaf in [
+        "Relative.tla",
+        "Absolute.tla",
+        "LaterAbsolute.tla",
+        "TwoAbsolute.tla",
+    ] {
+        let path = format!("tla/{leaf}");
+        let file = super::registry::open_model(&root, std::path::Path::new(&path))
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+            .unwrap_or_else(|| panic!("{path}: refused as outside the tree"));
         assert_eq!(
-            start_time(&pid),
-            Some(started.clone()),
-            "the held child is found"
+            super::registry::model_bytes(file).unwrap(),
+            b"Next == TRUE\n",
+            "{path}"
         );
-        (links, pid, started)
     }
-
-    /// Whether the child the stand-in recorded is gone.
-    fn left(&self) -> bool {
-        let (pid, started) = self.identity();
-        gone(&pid, &started)
-    }
-
-    fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.scratch.0.join(name)).expect("the stand-in's file reads")
-    }
-}
-
-/// `single_path` panics if `dir` contains `:` because `PATH` treats `:` as an entry separator.
-fn single_path(dir: &std::path::Path) -> std::ffi::OsString {
+    let nested = root.join("short/".repeat(24));
+    fs::create_dir_all(&nested).unwrap();
+    symlink(nested, named(&dir).join("Rebase")).unwrap();
+    fs::File::create_new(root.join("Model.tla"))
+        .unwrap()
+        .write_all(b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n")
+        .unwrap();
+    symlink(
+        format!("part/Rebase/{}Model.tla", "../".repeat(24)),
+        tla.join("Lifecycle.tla"),
+    )
+    .unwrap();
+    let registry = root.join(super::registry::REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::File::create_new(registry)
+        .unwrap()
+        .write_all(ABSTRACTED.as_bytes())
+        .unwrap();
+    let case = crate::tla_check::Case::new("deep", "M.cfg", "M", "Lifecycle.tla", &["A"]);
+    assert_eq!(
+        super::check(&root, &[case], &mut || false),
+        super::Outcome::Refused(Vec::new())
+    );
+    symlink(".", root.join("same")).unwrap();
+    symlink(root.join("same/same/Model.tla"), tla.join("Twice.tla")).unwrap();
+    let twice = super::registry::open_model(&root, std::path::Path::new("tla/Twice.tla"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::registry::model_bytes(twice).unwrap(),
+        b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n"
+    );
+    symlink("Cycle", named(&dir).join("Cycle")).unwrap();
+    symlink(tla.join("part/Cycle"), tla.join("Cycle.tla")).unwrap();
     assert!(
-        !dir.as_os_str().as_bytes().contains(&b':'),
-        "{} is no single entry of `PATH`",
-        dir.display()
+        super::registry::open_model(&root, std::path::Path::new("tla/Cycle.tla"))
+            .unwrap()
+            .is_none()
     );
-    dir.as_os_str().to_owned()
 }
 
-/// `null` is the null device open for writing, the children's standard error.
-fn null() -> OwnedFd {
-    fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/null")
-        .expect("the null device opens")
-        .into()
-}
-
-/// `field_22` is the start time in a record of `/proc/<pid>/stat`.
-fn field_22(stat: &str) -> Option<String> {
-    let (_, fields) = stat.rsplit_once(')')?;
-    fields.split_whitespace().nth(19).map(str::to_owned)
-}
-
-/// `start_time` is field 22 of `/proc/<pid>/stat`, or `None` where no process has the id.
-fn start_time(pid: &str) -> Option<String> {
-    field_22(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
-}
-
-/// `gone` holds once no process has the id `pid` with the start time `started`; a zombie still has
-/// both.
-fn gone(pid: &str, started: &str) -> bool {
-    start_time(pid).as_deref() != Some(started)
-}
-
-fn text(text: &str) -> Text {
-    Text::from(text)
-}
-
-fn texts(items: &[&str]) -> Vec<Text> {
-    items.iter().copied().map(Text::from).collect()
-}
-
-fn raised(class: &str, error: &str) -> Failed {
-    Failed::Exception {
-        class: text(class),
-        text: text(error),
-    }
-}
-
-/// `sentence` is the failure's text, which is UTF-8.
-fn sentence(failure: &Failure) -> &str {
-    failure.0.to_str().expect("the sentence is UTF-8")
-}
-
-/// The stand-in sends output from descriptors 1 and 2 to the case's standard error; the question
-/// writes answers to a separate descriptor above 2.
 #[test]
-fn the_start_passes_its_arguments_the_environment_and_the_standard_error() {
-    let body = format!("export -p > \"$d/env\" || exit 105\n{ANSWERS}");
-    let mut stand = Stand::new("links-args", &body, &[LOADED]);
-    stand
-        .env
-        .push(("KESTRIKE_LINKS_PROBE".into(), "given".into()));
-    let errors = fs::File::create_new(stand.scratch.0.join("errors")).expect("the errors file");
-    let root = stand.scratch.0.join(OsStr::from_bytes(b"r\xff\xc3\xa9"));
-    fs::create_dir(&root).expect("the root is made");
-    let Ok(Started::Loaded(links)) = start(&root, &stand.env, errors.into()) else {
-        panic!("the stand-in loads");
-    };
-    assert_eq!(links.close(), Ok(()));
-    assert_eq!(stand.read("errors"), "on descriptor 1\non descriptor 2\n");
-    let args = fs::read(stand.scratch.0.join("args")).expect("the arguments read");
-    let mut fixed = format!("-I\n-B\n-c\n{}\n", super::question::QUESTION).into_bytes();
-    fixed.extend_from_slice(stand.scratch.0.as_os_str().as_bytes());
-    fixed.extend_from_slice(b"/r\xff\xc3\xa9\n");
-    let answers = args
-        .strip_prefix(fixed.as_slice())
-        .and_then(|rest| rest.strip_suffix(b"\n"))
-        .and_then(|rest| std::str::from_utf8(rest).ok())
-        .expect("the arguments are the flags, the question, the root and a descriptor");
+fn an_absolute_model_alias_preserves_its_directory_marker() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-directory-marker");
+    let root = scratch.0.canonicalize().unwrap();
+    let regular = root.join("Regular.tla");
+    fs::File::create_new(&regular).unwrap();
+    symlink(&regular, root.join("plain.tla")).unwrap();
     assert!(
-        answers.parse::<i32>().is_ok_and(|number| number > 2),
-        "{answers}"
+        super::registry::open_model(&root, Path::new("plain.tla"))
+            .unwrap()
+            .is_some()
     );
-    assert!(super::question::QUESTION.contains("answers = int(sys.argv[2])\n"));
-    assert!(super::question::QUESTION.contains("os.write(answers, data)"));
-    let exported = stand.read("env");
-    let names: Vec<&str> = exported
-        .lines()
-        .filter_map(|line| line.strip_prefix("export "))
-        .filter_map(|rest| rest.split(['=', ' ']).next())
-        .collect();
-    assert!(names.contains(&"KESTRIKE_LINKS_PROBE"), "{exported}");
-    let shell = [
-        "PATH",
-        "KESTRIKE_LINKS_PROBE",
-        "PWD",
-        "OLDPWD",
-        "SHLVL",
-        "_",
-    ];
-    assert!(names.iter().all(|name| shell.contains(name)), "{exported}");
-}
-
-fn varied(len: usize) -> String {
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            char::from(b'a' + u8::try_from((state >> 33) % 26).expect("a letter's index"))
-        })
-        .collect()
-}
-
-/// Each request goes out as one JSON line under its number, a path of bytes outside UTF-8 among
-/// them, and each answer is read to its values, one of several megabytes among them; the child is
-/// reaped at the close.
-#[test]
-fn each_request_is_answered_with_its_values() {
-    let big = varied(3 << 20);
-    let file =
-        format!("{{\"n\": 4, \"ok\": {{\"code\": \"{big}\", \"masked\": \"\\u00e9{big}\"}}}}\n");
-    let stand = Stand::new(
-        "links-values",
-        ANSWERS,
-        &[
-            LOADED,
-            "{\"n\": 1, \"ok\": {\"names\": [\"Init\", \"Next\"], \"next\": \"Init \\\\/ B\"}}\n",
-            "{\"n\": 2, \"ok\": [[\"Init\"], [], [\"B\", \"C\"]]}\n",
-            "{\"n\": 3, \"ok\": [null, [\"A\", \"B\"], null]}\n",
-            &file,
-            "{\"n\": 5, \"ok\": {\"names\": [], \"next\": null}}\n",
-        ],
-    );
-    let (mut links, pid, started) = stand.loaded();
-    assert_eq!(
-        links.definitions(&text("Next == \u{e9}")),
-        Ok(Ok(Definitions {
-            names: texts(&["Init", "Next"]),
-            next: Some(text("Init \\/ B")),
-        }))
-    );
-    assert_eq!(
-        links.identifiers(&texts(&["Init", "", "B C"])),
-        Ok(Ok(vec![texts(&["Init"]), Vec::new(), texts(&["B", "C"])]))
-    );
-    assert_eq!(
-        links.cases(&text("Lifecycle.tla")),
-        Ok(Ok(vec![None, Some(texts(&["A", "B"])), None]))
-    );
-    let resolved = stand
-        .scratch
-        .0
-        .join(OsStr::from_bytes(b"root/a\xff\xc3\xa9\".rs"));
-    let Ok(Ok(source)) = links.file(&text("src/a.rs"), &resolved) else {
-        panic!("the file request is answered");
-    };
-    assert!(
-        source
-            == Source {
-                code: text(&big),
-                masked: text(&format!("\u{e9}{big}")),
-            },
-        "the file's two texts differ from the answer"
-    );
-    assert_eq!(
-        links.definitions(&text("Init == 1")),
-        Ok(Ok(Definitions {
-            names: Vec::new(),
-            next: None,
-        }))
-    );
-    assert_eq!(links.close(), Ok(()));
-    assert!(gone(&pid, &started), "the closed child is reaped");
-    let plain = [1, 2, 3, 5].map(|k| stand.read(&format!("request.{k}")));
-    assert_eq!(
-        plain,
-        [
-            "{\"n\": 1, \"ask\": \"definitions\", \"text\": \"Next == \\u00e9\"}\n",
-            "{\"n\": 2, \"ask\": \"identifiers\", \"texts\": [\"Init\", \"\", \"B C\"]}\n",
-            "{\"n\": 3, \"ask\": \"cases\", \"name\": \"Lifecycle.tla\"}\n",
-            "{\"n\": 5, \"ask\": \"definitions\", \"text\": \"Init == 1\"}\n",
-        ]
-    );
-    let sent = stand.read("request.4");
-    assert!(sent.contains("a\\udcff\\u00e9\\\".rs\"}"), "{sent}");
-    let path = crate::json::line(&Value::String(Text::from_os(resolved.as_os_str())));
-    assert_eq!(
-        sent,
-        format!("{{\"n\": 4, \"ask\": \"file\", \"cited\": \"src/a.rs\", \"resolved\": {path}}}\n")
-    );
-}
-
-/// A request of a megabyte, more than a pipe holds, reaches a child that reads it whole before it
-/// answers, while the module reads the answers.
-#[test]
-fn a_request_longer_than_a_pipe_reaches_the_child_whole() {
-    let body = "/bin/cat \"$d/0\"\n/usr/bin/head -n 1 > \"$d/request.1\" || exit 106\n/bin/cat \"$d/1\"\nexit 0\n";
-    let stand = Stand::new(
-        "links-long",
-        body,
-        &[LOADED, "{\"n\": 1, \"ok\": [null]}\n"],
-    );
-    let (mut links, ..) = stand.loaded();
-    let long = varied(1 << 20);
-    assert_eq!(links.cases(&text(&long)), Ok(Ok(vec![None])));
-    assert_eq!(links.close(), Ok(()));
-    assert!(
-        stand.read("request.1")
-            == format!("{{\"n\": 1, \"ask\": \"cases\", \"name\": \"{long}\"}}\n"),
-        "the long request reached the child changed"
-    );
-}
-
-fn plain<T>(answer: Result<T, Failed>) -> Result<(), (Option<Half>, Failed)> {
-    answer.map(drop).map_err(|failed| (None, failed))
-}
-
-/// Each request accepts the failure kinds its step can produce. After an accepted failure, the child
-/// answers the next request.
-#[test]
-fn a_failed_step_of_each_kind_is_an_answer_and_the_child_answers_on() {
-    let named = |kind: &str| format!("{{\"kind\": \"{kind}\", \"class\": \"X\", \"text\": \"t\"}}");
-    let (class, error) = (text("X"), text("t"));
-    let kinds = [
-        (named("exception"), raised("X", "t")),
-        (
-            named("exit"),
-            Failed::Exit {
-                class: class.clone(),
-                text: error.clone(),
-            },
-        ),
-        (
-            named("rendering"),
-            Failed::Rendering {
-                class: class.clone(),
-                text: error.clone(),
-            },
-        ),
-        (
-            "{\"kind\": \"type\", \"class\": \"X\"}".to_owned(),
-            Failed::Type {
-                class: class.clone(),
-            },
-        ),
-        (named("reading"), Failed::Reading { class, text: error }),
-    ];
-    let requests = [
-        ("definitions", None, [true, true, true, true, true]),
-        ("identifiers", None, [true, true, false, true, false]),
-        ("identifiers of no text", None, [false; 5]),
-        ("cases", None, [true, true, true, false, false]),
-        ("file", Some(Half::Read), [true, true, true, true, false]),
-        ("file", Some(Half::Mask), [true, true, true, true, false]),
-    ];
-    let next = "{\"n\": 2, \"ok\": []}\n";
-    for (request, half, takes) in requests {
-        for ((kind, failed), taken) in kinds.iter().zip(takes) {
-            let step = match half {
-                Some(Half::Read) => "\"step\": \"read\", ",
-                Some(Half::Mask) => "\"step\": \"mask\", ",
-                None => "",
-            };
-            let answer = format!("{{\"n\": 1, {step}\"failed\": {kind}}}\n");
-            let body = if taken { ANSWERS } else { ONE_THEN_STAY };
-            let stand = Stand::new("links-kinds", body, &[LOADED, &answer, next]);
-            let (mut links, pid, started) = stand.loaded();
-            let path = stand.scratch.0.join("root/a.rs");
-            let outcome = match request {
-                "definitions" => links.definitions(&text("x")).map(plain),
-                "identifiers" => links.identifiers(&texts(&["x"])).map(plain),
-                "identifiers of no text" => links.identifiers(&[]).map(plain),
-                "cases" => links.cases(&text("x")).map(plain),
-                _ => links.file(&text("a.rs"), &path).map(|answer| {
-                    answer
-                        .map(drop)
-                        .map_err(|(half, failed)| (Some(half), failed))
-                }),
-            };
-            if taken {
-                assert_eq!(outcome, Ok(Err((half, failed.clone()))), "{request} {kind}");
-                assert_eq!(
-                    links.cases(&text("x")),
-                    Ok(Ok(Vec::new())),
-                    "{request} {kind}: the child answers on"
-                );
-                assert_eq!(links.close(), Ok(()));
-            } else {
-                let refusal = Failure(text(&format!("{SHAPE}{KILLED}")));
-                assert_eq!(outcome, Err(refusal.clone()), "{request} {kind}");
-                assert_eq!(
-                    links.cases(&text("x")),
-                    Err(refusal),
-                    "{request} {kind}: the handle is spent"
-                );
-            }
-            assert!(
-                gone(&pid, &started),
-                "{request} {kind}: the child is reaped"
+    for (alias, marker) in [("slash.tla", "/"), ("dot.tla", "/.")] {
+        let mut target = regular.clone().into_os_string();
+        target.push(marker);
+        symlink(target, root.join(alias)).unwrap();
+        symlink(alias, root.join("outer.tla")).unwrap();
+        for name in [alias, "outer.tla"] {
+            let found = super::registry::open_model(&root, Path::new(name)).unwrap_err();
+            assert_eq!(
+                found.kind(),
+                std::io::ErrorKind::NotADirectory,
+                "{name}: {marker}"
             );
         }
+        fs::remove_file(root.join("outer.tla")).unwrap();
     }
-    let stand = Stand::new(
-        "links-kinds",
-        ANSWERS,
-        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
+    symlink("plain.tla/", root.join("relative-slash.tla")).unwrap();
+    let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
+    assert_eq!(
+        opened("relative-slash.tla").unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
     );
-    let (mut links, ..) = stand.loaded();
-    assert_eq!(links.identifiers(&[]), Ok(Ok(Vec::new())));
-    assert_eq!(links.close(), Ok(()));
+    assert!(
+        super::registry::open_model(&root, &regular)
+            .unwrap()
+            .is_none()
+    );
+    let directory = root.join("Directory");
+    fs::create_dir(&directory).unwrap();
+    symlink(root.join("Directory/"), root.join("dir-slash.tla")).unwrap();
+    symlink(root.join("Directory/."), root.join("dir-dot.tla")).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o400)).unwrap();
+    let denied = matches!(fs::metadata(directory.join(".")), Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied);
+    let slash = opened("dir-slash.tla");
+    let dot = opened("dir-dot.tla");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        super::registry::model_bytes(slash.unwrap().unwrap())
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EISDIR)
+    );
+    if denied {
+        assert_eq!(dot.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
 }
 
-/// A failed load of the runner or of the judge is the start's answer, after the child's exit, as is
-/// a load whose error could not be rendered; the child is reaped. An exit other than 0 after it is
-/// the child's failure, a status that only the module's wait gives, and the sentence keeps the
-/// load's file and error.
 #[test]
-fn a_failed_load_of_the_runner_or_the_judge_is_the_answer_of_the_start() {
-    let after =
-        "the load of tla/check.py raised: invalid syntax; `python3` exited 3 once its input closed";
-    for (file, status, outcome) in [
-        ("tla/check.py", 0, None),
-        ("scripts/judge-verus.py", 0, None),
-        ("tla/check.py", 3, Some(after)),
+fn relative_and_absolute_model_hops_share_the_forty_link_limit() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-link-budget");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    symlink("model", root.join("hop1")).unwrap();
+    for n in 2..=40 {
+        symlink(format!("hop{}", n - 1), root.join(format!("hop{n}"))).unwrap();
+    }
+    symlink("hop40", root.join("hop41")).unwrap();
+    let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
+    assert!(opened("hop40").unwrap().is_some());
+    assert_eq!(
+        opened("hop41").unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
+    symlink(root.join("hop39"), root.join("absolute40")).unwrap();
+    symlink(root.join("hop40"), root.join("absolute41")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("absolute40"))
+            .unwrap()
+            .is_some()
+    );
+    let error = super::registry::open_model(&root, Path::new("absolute41")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ELOOP));
+    symlink(root.join("hop38"), root.join("rebase")).unwrap();
+    symlink("rebase", root.join("relative40")).unwrap();
+    symlink("absolute40", root.join("relative41")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("relative40"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        super::registry::open_model(&root, Path::new("relative41"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ELOOP)
+    );
+}
+
+#[test]
+fn a_missing_component_is_reported_after_rebasing_an_absolute_alias() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-absolute-missing");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    for (component, errno) in [
+        ("missing".to_owned(), libc::ENOENT),
+        ("a".repeat(256), libc::ENAMETOOLONG),
     ] {
-        let answer = format!(
-            "{{\"n\": 0, \"failed\": {{\"file\": \"{file}\", \"text\": \"invalid syntax\"}}}}\n"
-        );
-        let body = format!("/bin/cat \"$d/0\"\nexit {status}\n");
-        let stand = Stand::new("links-load", &body, &[&answer]);
-        match (stand.start(), outcome) {
-            (
-                Ok(Started::Refused {
-                    file: failed,
-                    error,
-                }),
-                None,
-            ) => {
-                assert_eq!((failed, error), (file, text("invalid syntax")));
-            }
-            (Err(failure), Some(sentence)) => assert_eq!(failure, Failure(text(sentence))),
-            (other, _) => panic!("{file} {status}: {other:?}"),
-        }
-        assert!(stand.left(), "the child is reaped");
+        symlink(root.join(component).join("../model"), root.join("alias")).unwrap();
+        let error = super::registry::open_model(&root, Path::new("alias")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno));
+        fs::remove_file(root.join("alias")).unwrap();
     }
-    let answer = "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
-    let stand = Stand::new("links-load", "/bin/cat \"$d/0\"\nexit 0\n", &[answer]);
-    let Ok(Started::Unrendered {
-        file,
-        class,
-        text: error,
-    }) = stand.start()
-    else {
-        panic!("the load's error was not rendered");
-    };
-    assert_eq!(
-        (file, class, error),
-        ("tla/check.py", text("ValueError"), text("bad str"))
-    );
-    assert!(stand.left(), "the child is reaped");
-    let answer = "{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"bad str\"}}\n";
-    let stand = Stand::new("links-load", "/bin/cat \"$d/0\"\nexit 3\n", &[answer]);
-    assert_eq!(
-        stand.start().map(drop),
-        Err(Failure(text(
-            "the load of scripts/judge-verus.py raised: ValueError: bad str; `python3` exited 3 \
-             once its input closed"
-        )))
-    );
-    assert!(stand.left(), "the child is reaped");
 }
 
-/// A load's answer of another number or shape is refused, and the module's SIGKILL ends the child,
-/// which reads nothing and would stay for 60 s.
 #[test]
-fn a_refused_load_answer_stops_and_reaps_the_child() {
-    for (answer, sentence) in [
-        ("{\"n\": 1, \"ok\": null}\n", NUMBER),
-        ("{\"n\": 0, \"ok\": 1}\n", SHAPE),
+fn the_confined_opener_forwards_openat2_and_six_native_words() {
+    let scratch = Scratch::new("links-openat2-forwarding");
+    let dir = fs::File::open(&scratch.0).unwrap();
+    let name = c"a-model.tla";
+    let result = super::registry::confined_with(
+        &dir,
+        name,
+        libc::O_NONBLOCK,
+        libc::RESOLVE_NO_SYMLINKS,
+        |number, fd, path, parameters, size, fifth, sixth| {
+            assert_eq!(number, libc::SYS_openat2);
+            assert_eq!(fd, libc::c_long::from(dir.as_raw_fd()));
+            assert_eq!(path as usize, name.as_ptr() as usize);
+            assert_eq!(size as usize, size_of::<libc::open_how>());
+            assert_eq!((fifth, sixth), (0, 0));
+            // SAFETY: `parameters` points to the initialized storage for the synchronous call.
+            let how = unsafe { &*(parameters as usize as *const libc::open_how) };
+            assert_eq!(
+                how.flags,
+                u64::from((libc::O_NONBLOCK | libc::O_CLOEXEC).cast_unsigned())
+            );
+            assert_eq!(how.mode, 0);
+            assert_eq!(
+                how.resolve,
+                libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_SYMLINKS
+            );
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+        },
+    );
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+    for (code, description) in [
         (
-            "{\"n\": 0, \"failed\": {\"file\": \"x.py\", \"text\": \"t\"}}\n",
-            SHAPE,
+            libc::ENOSYS,
+            "confined lookup requires openat2 (Linux 5.6 or later)",
         ),
-        (
-            "{\"n\": 0, \"failed\": {\"file\": \"tla/check.py\", \"kind\": \"exit\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        (
-            "{\"n\": 0, \"step\": \"read\", \"failed\": {\"file\": \"tla/check.py\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        (
-            "{\"n\": 0, \"failed\": {\"kind\": \"pair\"}}\n",
-            ANSWERED_PAIR,
-        ),
+        (libc::EPERM, "confined lookup with openat2 was denied"),
     ] {
-        let stand = Stand::new(
-            "links-load-refused",
-            "/bin/cat \"$d/0\"\nexec /bin/sleep 60\n",
-            &[answer],
-        );
-        let asked = Instant::now();
-        assert_eq!(
-            stand.start().map(drop),
-            Err(Failure(text(&format!("{sentence}{KILLED}"))))
-        );
-        assert!(asked.elapsed() < ENDING, "the module ends the child itself");
-        assert!(stand.left(), "the child is reaped");
+        let injected = || std::io::Error::from_raw_os_error(code);
+        let error = super::registry::confined_with(&dir, c"model", 0, 0, |_, _, _, _, _, _, _| {
+            Err(injected())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), format!("{description}: {}", injected()));
+        assert_eq!(error.kind(), injected().kind());
     }
 }
 
-/// With no `python3` on the `PATH` the start fails with one sentence and no child.
 #[test]
-fn no_python3_on_the_path_is_a_failed_start() {
-    let scratch = Scratch::new("links-none");
-    let env = vec![("PATH".into(), single_path(&scratch.0))];
-    let Err(failure) = start(&scratch.0, &env, null()) else {
-        panic!("no child starts");
+fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
+    use std::io::Write;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-read-flags");
+    let name = Path::new("Regular.tla");
+    fs::File::create_new(scratch.0.join(name))
+        .unwrap()
+        .write_all(b"Next == TRUE\n")
+        .unwrap();
+    let file = super::registry::open_model(&scratch.0, name)
+        .unwrap()
+        .unwrap();
+    let witness = file.try_clone().unwrap();
+    let flags = || {
+        // SAFETY: The witness holds the descriptor open through the call.
+        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
+        assert_ne!(found, -1, "{}", std::io::Error::last_os_error());
+        found
     };
-    assert!(
-        sentence(&failure).starts_with("`python3` cannot be started: No such file or directory"),
-        "{failure}"
-    );
-}
-
-#[test]
-fn the_ending_names_a_status_or_a_signal() {
-    use std::os::unix::process::ExitStatusExt;
-    let ending = |raw| super::child::ending(std::process::ExitStatus::from_raw(raw));
-    assert_eq!(ending(4 << 8), text("exited 4"));
-    assert_eq!(ending(libc::SIGTERM), text("was ended by signal 15"));
-}
-
-fn own(failure: &Failure, ending: &str) -> bool {
-    let failure = sentence(failure);
-    failure == format!("{CLOSED} and {ending}") || failure == format!("{HELD} {ending}")
-}
-
-#[test]
-fn a_child_that_ends_on_its_own_gives_its_status() {
-    let stand = Stand::new("links-exit", "exit 4\n", &[]);
-    let Err(failure) = stand.start() else {
-        panic!("the child ended");
-    };
-    assert!(own(&failure, "exited 4"), "{failure}");
-    assert!(stand.left(), "the child is reaped");
-    let body =
-        "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\nexit 6\n";
-    let stand = Stand::new("links-exit-input", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    let Err(failure) = links.cases(&text(&varied(1 << 20))) else {
-        panic!("the child ended");
-    };
-    assert!(own(&failure, "exited 6"), "{failure}");
-    assert!(
-        asked.elapsed() < ENDING,
-        "the child's own exit ends the wait"
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-/// The holder inherits the stand-in's answer pipe and keeps it open after the stand-in exits, until
-/// the holder reads a line from `release` or its 20 s read times out.
-const HOLD: &str = "( exec 3<>\"$d/release\"; IFS= read -r -t 20 x <&3 ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\n";
-
-struct Holder<'a> {
-    stand: &'a Stand,
-    released: std::cell::Cell<bool>,
-}
-
-impl<'a> Holder<'a> {
-    fn new(stand: &'a Stand) -> Self {
-        let made = std::process::Command::new("mkfifo")
-            .arg(stand.scratch.0.join("release"))
-            .status();
-        assert!(made.expect("mkfifo starts").success(), "the pipe is made");
-        Self {
-            stand,
-            released: std::cell::Cell::new(false),
-        }
-    }
-
-    fn release(&self) {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !self.released.get() && Instant::now() < deadline {
-            let opened = fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(self.stand.scratch.0.join("release"));
-            match opened {
-                Ok(mut pipe) => self
-                    .released
-                    .set(std::io::Write::write_all(&mut pipe, b"\n").is_ok()),
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(_) => return,
-            }
-        }
-    }
-}
-
-impl Drop for Holder<'_> {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-fn holder_ends(stand: &Stand) -> bool {
-    let pid = stand.read("holder").trim().to_owned();
-    let started = field_22(&stand.read("holder.stat")).expect("the holder's start time");
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    while !gone(&pid, &started) && state(&pid) != Some('Z') {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    true
-}
-
-#[test]
-fn a_child_whose_own_child_holds_its_answers_gives_its_status() {
-    let stand = Stand::new("links-held", &format!("{HOLD}exit 7\n"), &[]);
-    let holder = Holder::new(&stand);
-    let asked = Instant::now();
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "opened nonblocking");
     assert_eq!(
-        stand.start().map(drop),
-        Err(Failure(text(&format!("{HELD} exited 7"))))
+        super::registry::model_bytes(file).unwrap(),
+        b"Next == TRUE\n"
     );
-    assert!(
-        asked.elapsed() < ENDING,
-        "the exit is read while the answers stay open"
-    );
-    assert!(stand.left(), "the child is reaped");
-    holder.release();
-    assert!(holder_ends(&stand), "the holder ends at its release");
+    assert_ne!(flags() & libc::O_NONBLOCK, 0, "read nonblocking");
 }
 
 #[test]
-fn a_child_whose_own_child_keeps_its_answers_readable_gives_its_status() {
-    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\n( while [ $SECONDS -lt 20 ]; do printf x || exit 0; done ) &\nprintf '%s\\n' \"$!\" > \"$d/holder\"\n/bin/cat \"/proc/$!/stat\" > \"$d/holder.stat\"\nexit 7\n";
-    let stand = Stand::new("links-readable", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    assert_eq!(
-        links.cases(&text("x")),
-        Err(Failure(text(&format!("{HELD} exited 7"))))
-    );
-    assert!(
-        asked.elapsed() < ENDING,
-        "the exit is read while the answers stay readable"
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-    drop(links);
-    assert!(
-        holder_ends(&stand),
-        "the writer ends once the answers close"
-    );
-}
-
-#[test]
-fn a_hangup_with_bytes_queued_is_read_and_a_used_up_count_is_not() {
-    use super::child::readable;
-    assert!(readable(libc::POLLHUP, None), "the exit is not yet read");
-    assert!(readable(libc::POLLHUP, Some(3)), "counted bytes remain");
-    assert!(readable(libc::POLLIN | libc::POLLHUP, Some(1)));
-    assert!(!readable(libc::POLLHUP, Some(0)), "the count is used up");
-    assert!(!readable(libc::POLLIN, Some(0)), "the count is used up");
-    assert!(!readable(0, None), "no event");
-}
-
-#[test]
-fn bytes_queued_behind_an_answer_at_the_exit_are_past_it() {
-    use super::child::past;
-    assert!(past(4, 5, Some(1)), "a byte stays queued at the exit");
-    assert!(past(4, 6, None), "a byte follows the line in the buffer");
-    assert!(!past(4, 5, Some(0)), "the count is used up");
-    assert!(!past(4, 5, None), "the exit is not yet read");
-}
-
-#[test]
-fn the_close_reports_answers_another_process_holds_open() {
-    let stand = Stand::new(
-        "links-close-held",
-        &format!("{ANSWERS}{HOLD}exit 0\n"),
-        &[LOADED],
-    );
-    let holder = Holder::new(&stand);
-    let (links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    assert_eq!(
-        links.close(),
-        Err(Failure(text(
-            "`python3` exited 0 once its input closed while another process held its answers open"
-        )))
-    );
-    assert!(asked.elapsed() < ENDING, "the close reads the exit");
-    assert!(gone(&pid, &started), "the child is reaped");
-    holder.release();
-    assert!(holder_ends(&stand), "the holder ends at its release");
-}
-
-/// Once the answers end, the module closes the child's input: a child that closed its answers and
-/// reads its input to the end exits with its own status inside [`ENDING`].
-#[test]
-fn the_end_of_the_answers_closes_the_input_of_the_child() {
-    let body = "/bin/cat \"$d/0\"\nexec 1>&-\nwhile IFS= read -r request; do :; done\nexit 9\n";
-    let stand = Stand::new("links-input", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    assert_eq!(
-        links.cases(&text("x")),
-        Err(Failure(text(&format!("{CLOSED} and exited 9"))))
-    );
-    assert!(asked.elapsed() < ENDING, "the closed input ends the child");
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-/// A child that closes its answers between two requests, or ends in the middle of an answer, gives
-/// its own status; each later request and the close repeat the sentence.
-#[test]
-fn answers_closed_between_requests_or_cut_in_the_middle_give_the_status_of_the_child() {
-    let between = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nexit 5\n";
-    let cut = "/bin/cat \"$d/0\"\nIFS= read -r request\n/bin/cat \"$d/1\"\nIFS= read -r request\n/bin/cat \"$d/2\"\nexit 0\n";
-    let one = "{\"n\": 1, \"ok\": [null]}\n";
-    let cases: [(&str, &[&str], &str); 2] = [
-        (between, &[LOADED, one], "exited 5"),
-        (cut, &[LOADED, one, "{\"n\": 2, \"ok"], "exited 0"),
-    ];
-    for (body, answers, ending) in cases {
-        let stand = Stand::new("links-closed", body, answers);
-        let (mut links, pid, started) = stand.loaded();
-        assert_eq!(links.cases(&text("x")), Ok(Ok(vec![None])));
-        let Err(sentence) = links.cases(&text("x")) else {
-            panic!("the child ended");
-        };
-        assert!(own(&sentence, ending), "{sentence}");
-        assert!(gone(&pid, &started), "the child is reaped");
-        assert_eq!(links.definitions(&text("x")), Err(sentence.clone()));
-        assert_eq!(links.close(), Err(sentence));
-    }
-}
-
-/// An answer that is no JSON, repeats a key, has another shape for its request or another number,
-/// above or below, or comes twice, ends the child by the module's SIGKILL, well inside [`ENDING`],
-/// and the sentence says so; the child reads nothing more and would stay for 60 s.
-#[test]
-fn a_refused_answer_stops_and_reaps_the_child() {
-    let json = "an answer of `python3` is no JSON: ";
-    let twice = "`python3` wrote more than one answer to a request";
-    let rows = [
-        ('c', "not json\n", json),
-        ('c', "{\"n\": 1, \"ok\": [], \"ok\": []}\n", json),
-        ('c', "{\"n\": 1, \"ok\": 7}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [7]}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [[\"A\", 1]]}\n", SHAPE),
-        ('c', "{\"n\": 1}\n", SHAPE),
-        ('c', "{\"n\": \"1\", \"ok\": []}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [], \"extra\": 1}\n", SHAPE),
-        ('c', "{\"n\": 1, \"ok\": [], \"step\": \"read\"}\n", SHAPE),
-        (
-            'c',
-            "{\"n\": 1, \"ok\": [], \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\", \"text\": \"\"}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\", \"more\": 1}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"other\", \"class\": \"X\", \"text\": \"\"}}\n",
-            SHAPE,
-        ),
-        ('c', "{\"n\": 2, \"ok\": []}\n", NUMBER),
-        ('c', "{\"n\": 0, \"ok\": []}\n", NUMBER),
-        (
-            'c',
-            "{\"n\": 1, \"ok\": []}\n{\"n\": 2, \"ok\": []}\n",
-            twice,
-        ),
-        ('d', "{\"n\": 1, \"ok\": {\"names\": [\"A\"]}}\n", SHAPE),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [\"A\"], \"next\": null}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": \"A\", \"next\": null}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [], \"next\": 1}}\n",
-            SHAPE,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"ok\": {\"names\": [], \"next\": null, \"more\": 1}}\n",
-            SHAPE,
-        ),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\"]]}\n", SHAPE),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\"], [], []]}\n", SHAPE),
-        ('i', "{\"n\": 1, \"ok\": [[\"A\", 1], []]}\n", SHAPE),
-        (
-            'c',
-            "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\"}}\n",
-            SHAPE,
-        ),
-        ('c', "{\"n\": 2}\n", NUMBER),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"exception\", \"class\": \"X\", \"text\": \"t\", \"more\": 1}}\n",
-            SHAPE,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
-            ANSWERED_PAIR,
-        ),
-        (
-            'd',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\"}}\n",
-            ANSWERED_PAIR,
-        ),
-        (
-            'c',
-            "{\"n\": 1, \"failed\": {\"kind\": \"pair\", \"class\": \"X\"}}\n",
-            SHAPE,
-        ),
-    ];
-    for (request, answer, refusal) in rows {
-        let stand = Stand::new("links-refused", ONE_THEN_STAY, &[LOADED, answer]);
-        let (mut links, pid, started) = stand.loaded();
-        let asked = Instant::now();
-        let outcome = match request {
-            'c' => links.cases(&text("x")).map(drop),
-            'd' => links.definitions(&text("x")).map(drop),
-            _ => links.identifiers(&texts(&["x", "y"])).map(drop),
-        };
-        let Err(failure) = outcome else {
-            panic!("{answer:?} is refused");
-        };
-        let failure = sentence(&failure);
-        assert!(
-            failure.starts_with(refusal) && failure.ends_with(KILLED),
-            "{answer:?}: {failure}"
+fn named_model_and_registry_opens_reject_unusable_entries() {
+    const ROLE: &str = "KESTRIKE_LINKS_UNUSABLE_ENTRIES";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "named_model_and_registry_opens_reject_unusable_entries",
+            ROLE,
         );
-        assert!(asked.elapsed() < ENDING, "the module ends the child itself");
-        assert!(gone(&pid, &started), "the child is reaped");
-    }
-}
-
-/// An answer of `file` whose step is neither half, that failed without its step or with a failure of
-/// another shape, or whose texts have another shape, is refused.
-#[test]
-fn a_file_answer_without_its_half_is_refused() {
-    for answer in [
-        "{\"n\": 1, \"step\": \"other\", \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-        "{\"n\": 1, \"step\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-        "{\"n\": 1, \"failed\": {\"kind\": \"type\", \"class\": \"list\"}}\n",
-        "{\"n\": 1, \"step\": \"read\", \"failed\": {\"kind\": \"exit\", \"class\": \"X\"}}\n",
-        "{\"n\": 1, \"ok\": {\"code\": \"x\"}}\n",
-        "{\"n\": 1, \"ok\": {\"code\": 1, \"masked\": \"x\"}}\n",
-        "{\"n\": 1, \"ok\": {\"code\": \"x\", \"masked\": \"x\", \"more\": 1}}\n",
-    ] {
-        let stand = Stand::new("links-half", ONE_THEN_STAY, &[LOADED, answer]);
-        let (mut links, pid, started) = stand.loaded();
-        let path = stand.scratch.0.join("root/a.rs");
-        assert_eq!(
-            links.file(&text("a.rs"), &path),
-            Err(Failure(text(&format!("{SHAPE}{KILLED}")))),
-            "{answer:?}"
-        );
-        assert!(gone(&pid, &started), "the child is reaped");
-    }
-}
-
-/// A text that holds a high surrogate directly followed by a low one is refused before any byte of
-/// its request is written, in each request, and the child is stopped; a lone surrogate of either
-/// half goes out.
-#[test]
-fn a_request_with_a_surrogate_pair_is_refused_unwritten() {
-    let observed = "/bin/cat \"$d/0\"\n{ : > \"$d/watching\"; /bin/cat > \"$d/seen\"; : > \"$d/done\"; } <&0 >/dev/null &\nuntil [ -s \"$d/seen\" ]; do /bin/sleep 0.01; done\n/bin/sleep 0.2\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-    let watched = |stand: &Stand| {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !stand.scratch.0.join("watching").exists() {
-            assert!(Instant::now() < deadline, "the observer starts");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    };
-    let seen = |stand: &Stand| {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !stand.scratch.0.join("done").exists() {
-            assert!(Instant::now() < deadline, "the observer reads to the end");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        fs::read(stand.scratch.0.join("seen")).expect("the observer's copy reads")
-    };
-    let pair = Text::from_code_points([0x61, 0xd83d, 0xde00]).expect("code points");
-    let refusal = "a request to `python3` holds a surrogate pair, which its JSON would read as one \
-                   character, so nothing was written";
-    for request in ['d', 'i', 'c', 'f'] {
-        let stand = Stand::new("links-pair", observed, &[LOADED]);
-        let (mut links, pid, started) = stand.loaded();
-        watched(&stand);
-        let outcome = match request {
-            'd' => links.definitions(&pair).map(drop),
-            'i' => links.identifiers(&[text("x"), pair.clone()]).map(drop),
-            'c' => links.cases(&pair).map(drop),
-            _ => links.file(&pair, &stand.scratch.0.join("a.rs")).map(drop),
-        };
-        let Err(failure) = outcome else {
-            panic!("the pair is refused");
-        };
-        assert_eq!(failure, Failure(text(&format!("{refusal}{KILLED}"))));
-        assert!(gone(&pid, &started), "the child is reaped");
-        assert_eq!(seen(&stand), b"", "nothing was written");
-    }
-    let lone = Text::from_code_points([0xde00, 0x61, 0xd83d]).expect("code points");
-    let stand = Stand::new(
-        "links-lone",
-        observed,
-        &[LOADED, "{\"n\": 1, \"ok\": []}\n"],
-    );
-    let (mut links, ..) = stand.loaded();
-    assert_eq!(links.cases(&lone), Ok(Ok(Vec::new())));
-    drop(links);
-    assert_eq!(
-        seen(&stand),
-        b"{\"n\": 1, \"ask\": \"cases\", \"name\": \"\\ude00a\\ud83d\"}\n"
-    );
-}
-
-/// A request the child does not read whole ends the child by the module's SIGKILL: at once where the
-/// child answers after taking one byte of it, [`ENDING`] after the failed write where the child
-/// closed its input and stays, and at the answer where the child closed its input and answers a
-/// second later, which keeps the write's error first in the sentence.
-#[test]
-fn a_request_the_child_does_not_take_stops_and_reaps_the_child() {
-    let closed = "/bin/cat \"$d/0\"\nexec 0<&-\nexec /bin/sleep 60\n";
-    let early = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-    let late = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 1\n/bin/cat \"$d/1\"\nexec /bin/sleep 60\n";
-    let before = "`python3` answered before its request was whole";
-    let long = text(&varied(1 << 20));
-    for (body, refusal, waits) in [
-        (closed, UNWRITTEN.to_owned(), true),
-        (early, before.to_owned(), false),
-        (late, format!("{UNWRITTEN}; {before}"), false),
-    ] {
-        let stand = Stand::new("links-untaken", body, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
-        let (mut links, pid, started) = stand.loaded();
-        let asked = Instant::now();
-        assert_eq!(
-            links.cases(&long),
-            Err(Failure(text(&format!("{refusal}{KILLED}"))))
-        );
-        assert_eq!(asked.elapsed() >= ENDING, waits, "{refusal}");
-        assert!(gone(&pid, &started), "the child is reaped");
-    }
-}
-
-/// A child that closes its answers and stays running past [`ENDING`] is stopped by the module's
-/// SIGKILL, and the sentence gives no status of the child's.
-#[test]
-fn a_child_that_closes_its_answers_and_stays_is_stopped_by_the_module() {
-    let body = "/bin/cat \"$d/0\"\nIFS= read -r request\nexec 1>&-\nexec /bin/sleep 60\n";
-    let stand = Stand::new("links-stays", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    assert_eq!(
-        links.cases(&text("x")),
-        Err(Failure(text(&format!(
-            "{CLOSED} and still ran 5 s after{KILLED}"
-        ))))
-    );
-    assert!(asked.elapsed() >= ENDING, "the module waits out the bound");
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-/// After a failed write, the grace counts from that write and not from the later end of the answers:
-/// a child that closed its input, closes its answers 3 s later and stays is stopped by the module's
-/// SIGKILL near [`ENDING`] after the write, where a grace from the answers' end would take 8 s.
-#[test]
-fn the_grace_after_a_failed_write_counts_from_the_write() {
-    let body = "/bin/cat \"$d/0\"\n/bin/dd bs=1 count=1 of=/dev/null 2>/dev/null\nexec 0<&-\n/bin/sleep 3\nexec 1>&-\nexec /bin/sleep 60\n";
-    let stand = Stand::new("links-grace", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    let asked = Instant::now();
-    assert_eq!(
-        links.cases(&text(&varied(1 << 20))),
-        Err(Failure(text(&format!(
-            "{UNWRITTEN}; {CLOSED} and still ran 5 s after that write{KILLED}"
-        ))))
-    );
-    let elapsed = asked.elapsed();
-    assert!(
-        elapsed >= ENDING && elapsed < ENDING + std::time::Duration::from_secs(2),
-        "{elapsed:?}"
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-/// A handle dropped without its close stops and reaps the child it holds, which reads nothing and
-/// would stay for 60 s.
-#[test]
-fn a_dropped_handle_stops_and_reaps_its_child() {
-    let stand = Stand::new(
-        "links-drop",
-        "/bin/cat \"$d/0\"\nexec /bin/sleep 60\n",
-        &[LOADED],
-    );
-    let (links, pid, started) = stand.loaded();
-    let dropped = Instant::now();
-    drop(links);
-    assert!(
-        dropped.elapsed() < ENDING,
-        "the module ends the child itself"
-    );
-    assert!(gone(&pid, &started), "the dropped child is reaped");
-}
-
-/// The close reads the answers to their end: a child that writes once its input closed is refused,
-/// and reaped, where one that writes nothing closes clean.
-#[test]
-fn the_close_refuses_bytes_past_the_last_answer() {
-    let body = format!("{ANSWERS}printf 'late\\n'\nexit 0\n");
-    let stand = Stand::new("links-surplus", &body, &[LOADED]);
-    let (links, pid, started) = stand.loaded();
-    let Err(failure) = links.close() else {
-        panic!("the surplus is refused");
-    };
-    assert!(
-        sentence(&failure).starts_with("`python3` wrote past its last answer"),
-        "{failure}"
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-    let stand = Stand::new("links-clean", &format!("{ANSWERS}exit 0\n"), &[LOADED]);
-    let (links, ..) = stand.loaded();
-    assert_eq!(links.close(), Ok(()));
-}
-
-const SIGCHLD_ROLE: &str = "KESTRIKE_LINKS_SIGCHLD_ROLE";
-
-#[test]
-fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
-    if let Some(role) = std::env::var_os(SIGCHLD_ROLE) {
-        let (mode, dir) = role.as_bytes().split_at(
-            role.as_bytes()
-                .iter()
-                .position(|&byte| byte == b':')
-                .expect("a mode"),
-        );
-        let mode = std::str::from_utf8(mode).expect("the mode is UTF-8");
-        let dir = std::path::PathBuf::from(OsStr::from_bytes(&dir[1..]));
-        // SAFETY: all-zero bytes are a valid `sigaction`, and `sigaction` only reads the local record.
-        let set = unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            match mode {
-                "ignored" => action.sa_sigaction = libc::SIG_IGN,
-                "nocldwait" => action.sa_flags = libc::SA_NOCLDWAIT,
-                _ => {}
-            }
-            libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut())
-        };
-        assert_eq!(set, 0, "the role sets SIGCHLD");
-        let env = vec![("PATH".into(), single_path(&dir))];
-        let refusal = match mode {
-            "ignored" => Some(crate::process::SIGCHLD_IGNORED),
-            "nocldwait" => Some(crate::process::SIGCHLD_NOCLDWAIT),
-            _ => None,
-        };
-        match (start(&dir.join("root"), &env, null()), refusal) {
-            (Err(failure), Some(reason)) => assert_eq!(
-                failure,
-                Failure(text(&format!("`python3` is not started: {reason}")))
-            ),
-            (Ok(Started::Loaded(links)), None) => assert_eq!(links.close(), Ok(())),
-            (other, _) => panic!("{mode}: {other:?}"),
-        }
-        fs::write(dir.join(format!("ran.{mode}")), "").expect("the role records its run");
         return;
     }
-    for mode in ["ignored", "nocldwait", "default"] {
-        let stand = Stand::new("links-sigchld", ANSWERS, &[LOADED]);
-        let mut role = std::ffi::OsString::from(format!("{mode}:"));
-        role.push(&stand.scratch.0);
-        let output = std::process::Command::new(
-            std::env::current_exe().expect("the test executable"),
-        )
-        .args([
-            "links::tests::a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
-            "--exact",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env(SIGCHLD_ROLE, role)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role runs");
+    let root = &Scratch::new("links-unusable").0;
+    let model = std::path::Path::new("Model.tla");
+    let path = root.join(model);
+    std::os::unix::fs::symlink(root.with_extension("outside"), &path).unwrap();
+    assert!(super::registry::open_model(root, model).unwrap().is_none());
+    fs::remove_file(&path).unwrap();
+    if let Some(lease) = Lease::take(&path, "held model") {
+        let mut asked = false;
+        let mut retry = || {
+            asked = true;
+            assert!(lease.breaking());
+            lease.give_up();
+            false
+        };
+        let Ok(Ok(Some(file))) =
+            super::registry::lease::settled::<_, Text>(&mut retry, crate::process::POLL, || {
+                super::registry::open_model(root, model)
+            })
+        else {
+            panic!("the model opens after its lease breaks");
+        };
+        assert!(asked);
+        assert_eq!(super::registry::model_bytes(file).unwrap(), b"held model");
+    }
+    fs::remove_file(&path).unwrap();
+    mkfifo(&path);
+    let file = super::registry::open_model(root, model).unwrap().unwrap();
+    assert_eq!(
+        super::registry::model_bytes(file).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let registry = root.join(super::registry::REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    mkfifo(&registry);
+    assert!(matches!(super::registry::read(root, &mut || false),
+        Err(super::registry::End::Line(line)) if line == "unreadable verification/models/links.json: not a regular file"));
+}
+
+#[test]
+fn a_nonregular_model_descriptor_supplies_no_bytes() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(writer);
+    let result = super::registry::model_bytes(fs::File::from(OwnedFd::from(reader)));
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[path = "../tests/links/deadline.rs"]
+mod deadline;
+
+#[test]
+fn a_status_lookup_failure_preserves_the_os_error() {
+    use super::anchor::{Opened, opened};
+
+    let scratch = Scratch::new("links-unsearchable-parent");
+    let dir = scratch.0.join("locked");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("cited.txt");
+    std::io::Write::write_all(&mut fs::File::create_new(&path).unwrap(), b"one\n").unwrap();
+    let original = fs::metadata(&dir).unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).unwrap();
+    let lookup = fs::symlink_metadata(&path);
+    let mut reached_open = false;
+    let result = opened(&path, &mut || false, &mut |_, _| reached_open = true);
+    fs::set_permissions(&dir, original).unwrap();
+    let Err(error) = lookup else {
+        eprintln!("search permission is not enforced for this process");
+        return;
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+    assert_eq!(result, Opened::Failed(error.to_string()));
+    assert!(!reached_open);
+    assert_eq!(
+        opened(
+            &dir.join("missing.txt"),
+            &mut || false,
+            &mut |_, _| unreachable!()
+        ),
+        Opened::NoFile
+    );
+}
+
+fn cited_text(label: &str) -> (Scratch, std::path::PathBuf) {
+    let scratch = Scratch::new(label);
+    let path = scratch.0.join("cited.txt");
+    fs::write(&path, "one\n").expect("the cited file is written");
+    (scratch, path)
+}
+
+/// A `..` after `docs/loop` cannot bypass the loop: the walk must resolve `docs/loop` before it can
+/// visit the parent.
+#[test]
+fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("links-resolve");
+    let root = scratch.0.join("root");
+    fs::create_dir_all(root.join("docs")).expect("the tree is made");
+    fs::write(scratch.0.join("outside.txt"), "one\n").expect("the outside file is written");
+    fs::write(root.join("docs/in.txt"), "one\n").expect("the inside file is written");
+    symlink("loop", root.join("docs/loop")).expect("the loop is made");
+    symlink(scratch.0.join("outside.txt"), root.join("docs/out.txt")).expect("the link is made");
+    symlink("loop/../out.txt", root.join("docs/via-out.txt")).expect("the link is made");
+    symlink("loop/../in.txt", root.join("docs/via-in.txt")).expect("the link is made");
+    symlink("in.txt", root.join("docs/direct.txt")).expect("the link is made");
+    let inside = Some(root.join("docs/in.txt"));
+    let rows = [
+        ("docs/via-out.txt", false, None),
+        ("docs/via-in.txt", false, None),
+        ("docs/out.txt", true, None),
+        ("docs/direct.txt", true, inside.clone()),
+        ("docs/in.txt", true, inside),
+    ];
+    for (cited, whole, resolved) in rows {
+        let walked = crate::paths::walks_whole(root.join(cited).as_os_str().as_bytes());
+        assert_eq!(walked.expect("the path is walked"), whole, "{cited}");
+        let found = super::anchor::resolved_under(&root, &Text::from(cited)).unwrap();
+        assert_eq!(found, resolved, "{cited}");
+    }
+}
+
+/// `opened` finds a regular file at the name ahead of its open, and a writerless FIFO takes the
+/// name behind that test. The open returns for the FIFO, the test of the opened file finds no
+/// regular file, and `opened` returns before the deadline. In the control, `opened` returns the
+/// original file's text.
+#[test]
+fn a_fifo_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
+    use super::anchor::{Opened, Step, opened};
+    for swapped in [true, false] {
+        let (scratch, path) = cited_text("links-swap");
+        let fifo = scratch.0.join("fifo");
+        mkfifo(&fifo);
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if swapped && step == Step::Named {
+                fs::rename(&fifo, &path).expect("the FIFO takes the name");
+            }
+        };
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
         assert!(
-            output.status.success(),
-            "{mode}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            !released,
+            "{swapped}: the open returns with no writer opened on the FIFO, which {:?} allow",
+            deadline::DEADLINE
         );
-        assert!(
-            stand.scratch.0.join(format!("ran.{mode}")).exists(),
-            "{mode}: the role ran"
+        let expected = if swapped {
+            Opened::NoFile
+        } else {
+            Opened::Bytes(b"one\n".to_vec())
+        };
+        assert_eq!(read, expected, "{swapped}");
+    }
+}
+
+fn text_of(path: &std::path::Path) -> super::anchor::Opened {
+    super::anchor::opened(path, &mut || false, &mut |_, _| {})
+}
+
+/// A fresh `opened` call confirms that the path resolves to the replacement, so the original text
+/// distinguishes a read from the open file from a second lookup by name.
+#[test]
+fn the_read_is_of_the_tested_file_whatever_takes_its_name() {
+    use super::anchor::{Opened, Step, opened};
+    for (taken_by_fifo, at) in [
+        (true, Step::Opened),
+        (false, Step::Opened),
+        (true, Step::Tested),
+        (false, Step::Tested),
+    ] {
+        let arm = format!("FIFO {taken_by_fifo}, at {at:?}");
+        let (scratch, path) = cited_text("links-pin");
+        let other = scratch.0.join("other");
+        if taken_by_fifo {
+            mkfifo(&other);
+        } else {
+            fs::write(&other, "two\n").expect("the second file is written");
+        }
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == at {
+                fs::rename(&other, &path).expect("the other entry takes the name");
+            }
+        };
+        let (read, released) = deadline::within(&path, || opened(&path, &mut || false, &mut swap));
+        assert!(!released, "{arm}: the read opens no FIFO");
+        assert_eq!(read, Opened::Bytes(b"one\n".to_vec()), "{arm}");
+        let (anew, released) = deadline::within(&path, || text_of(&path));
+        assert!(!released, "{arm}: the new open waits on no FIFO");
+        let named = if taken_by_fifo {
+            Opened::NoFile
+        } else {
+            Opened::Bytes(b"two\n".to_vec())
+        };
+        assert_eq!(anew, named, "{arm}");
+    }
+}
+
+/// The regular-file control isolates the symlink as the cause of `Opened::NoFile`.
+#[test]
+fn a_link_that_takes_the_name_of_a_text_file_ahead_of_its_open_is_no_file() {
+    use super::anchor::{Opened, Step, opened};
+    for linked in [true, false] {
+        let (scratch, path) = cited_text("links-swapped-link");
+        let away = Scratch::new("links-swapped-link-outside");
+        let outside = away.0.join("outside.txt");
+        fs::write(&outside, "two\n").expect("the outside file is written");
+        let other = scratch.0.join("other");
+        if linked {
+            std::os::unix::fs::symlink(&outside, &other).expect("the link is made");
+        } else {
+            fs::write(&other, "two\n").expect("the second file is written");
+        }
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == Step::Named {
+                fs::rename(&other, &path).expect("the other entry takes the name");
+            }
+        };
+        let read = opened(&path, &mut || false, &mut swap);
+        let expected = if linked {
+            Opened::NoFile
+        } else {
+            Opened::Bytes(b"two\n".to_vec())
+        };
+        assert_eq!(read, expected, "{linked}");
+        assert_eq!(text_of(&outside), Opened::Bytes(b"two\n".to_vec()));
+    }
+}
+
+/// Reading each target directly confirms that the symlink accounts for `Opened::NoFile`.
+#[test]
+fn a_link_at_the_name_of_a_text_file_is_no_file() {
+    use super::anchor::Opened;
+    let (scratch, target) = cited_text("links-final-link");
+    let (away, outside) = cited_text("links-final-link-outside");
+    for (name, to) in [("beside.txt", &target), ("away.txt", &outside)] {
+        let link = scratch.0.join(name);
+        std::os::unix::fs::symlink(to, &link).expect("the link is made");
+        assert!(link.is_file(), "{name}: the link names a regular file");
+        assert_eq!(text_of(&link), Opened::NoFile, "{name}");
+        assert_eq!(text_of(to), Opened::Bytes(b"one\n".to_vec()), "{name}");
+    }
+    drop(away);
+}
+
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// [`Lease::over`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
+const LEASE_WAIT: Duration = Duration::from_secs(2);
+
+/// The [`Lease`] watchdog requests an unlock if its wait on `ended` times out after `LEASE_RESCUE`.
+const LEASE_RESCUE: Duration = Duration::from_secs(20);
+
+/// `Lease` owns the descriptor that holds the process's write lease. The kernel signals a lease break
+/// with `SIGURG`, which the process ignores by default. The watchdog requests an unlock if its wait on
+/// `ended` times out after [`LEASE_RESCUE`]. If the watchdog times out, `Lease::drop` panics unless
+/// the dropping thread is already panicking. Dropping `Lease` ends the watchdog and closes the
+/// descriptor.
+struct Lease {
+    file: std::sync::Arc<fs::File>,
+    done: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl Lease {
+    /// `take` creates `path` with `text` and takes the lease through that same open file description,
+    /// so a child forked by another test thread shares the leased open file description.
+    /// `take` is `None` where `F_SETLEASE` fails with `EINVAL`, or still answers `EAGAIN` after
+    /// [`LEASE_WAIT`] for a file on NFS or SMB.
+    ///
+    /// # Panics
+    ///
+    /// `take` panics if the create, the write or `F_SETSIG` fails, `F_SETLEASE` fails with another
+    /// error, or `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`] on another file system.
+    fn take(path: &std::path::Path, text: &str) -> Option<Self> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("the leased file is created");
+        Self::over(file, text, path)
+    }
+
+    /// `unnamed` creates a file that no directory entry names, on the file system of the directory
+    /// `dir`, writes `text` to it and takes the lease through that same open file description.
+    /// [`Lease::name`] gives the file its first directory entry. `unnamed` is `None` where
+    /// [`Lease::take`] is, and where the open with `O_TMPFILE` fails with `EOPNOTSUPP`, the error of
+    /// a file system without unnamed files, or with `EISDIR`, the error of a kernel without
+    /// `O_TMPFILE`.
+    ///
+    /// # Panics
+    ///
+    /// `unnamed` panics if the open fails with another error, and where [`Lease::take`] panics
+    /// after its create.
+    fn unnamed(dir: &std::path::Path, text: &str) -> Option<Self> {
+        let file = match Disk.open_unnamed(dir) {
+            Ok(file) => file,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => {
+                return None;
+            }
+            Err(error) => panic!("{}: O_TMPFILE: {error}", dir.display()),
+        };
+        Self::over(file, text, dir)
+    }
+
+    /// `over` writes `text` to `file` and takes the write lease through its open file description.
+    /// The `F_SETLEASE` panic message includes `shown`.
+    fn over(mut file: fs::File, text: &str, shown: &std::path::Path) -> Option<Self> {
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
+        // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+        let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG as libc::c_ulong) };
+        assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
+        let begun = Instant::now();
+        loop {
+            // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+            if unsafe {
+                libc::fcntl(
+                    file.as_raw_fd(),
+                    libc::F_SETLEASE,
+                    libc::F_WRLCK as libc::c_ulong,
+                )
+            } == 0
+            {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINVAL) => return None,
+                Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(libc::EAGAIN) if on_a_network_file_system(&file) => return None,
+                _ => panic!("{}: F_SETLEASE: {error}", shown.display()),
+            }
+        }
+        let file = std::sync::Arc::new(file);
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::clone(&file);
+        let watchdog = std::thread::spawn(move || {
+            let late =
+                ended.recv_timeout(LEASE_RESCUE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            if late {
+                // SAFETY: `held` keeps the descriptor open, and the command takes an integer argument.
+                unsafe {
+                    libc::fcntl(
+                        held.as_raw_fd(),
+                        libc::F_SETLEASE,
+                        libc::F_UNLCK as libc::c_ulong,
+                    )
+                };
+            }
+            late
+        });
+        Some(Self {
+            file,
+            done: Some(done),
+            watchdog: Some(watchdog),
+        })
+    }
+
+    /// # Panics
+    ///
+    /// `breaking` panics if `F_GETLEASE` fails.
+    fn breaking(&self) -> bool {
+        // SAFETY: `self.file` holds the descriptor open through the call.
+        let held =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE, 0 as libc::c_ulong) };
+        assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
+        held != libc::F_WRLCK
+    }
+
+    /// `name` links the leased file as `name` in the open `directory`, which lies on the file's own
+    /// file system. Linking preserves the write lease; opening or truncating the file triggers a
+    /// lease break.
+    fn name(&self, directory: &fs::File, name: &str) {
+        Disk.link(&self.file, directory, OsStr::new(name))
+            .expect("the leased file is linked");
+    }
+
+    fn names(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let status = self
+            .file
+            .metadata()
+            .expect("the leased file's status reads");
+        status.nlink()
+    }
+
+    fn give_up(&self) {
+        // SAFETY: the value keeps the descriptor open, and the command takes an integer argument.
+        let removed = unsafe {
+            libc::fcntl(
+                self.file.as_raw_fd(),
+                libc::F_SETLEASE,
+                libc::F_UNLCK as libc::c_ulong,
+            )
+        };
+        assert_eq!(
+            removed,
+            0,
+            "F_SETLEASE: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        let late = self
+            .watchdog
+            .take()
+            .is_some_and(|watchdog| watchdog.join().unwrap_or(false));
+        if late && !std::thread::panicking() {
+            panic!("the write lease stood for {LEASE_RESCUE:?}, and its watchdog removed it");
+        }
+    }
+}
+
+/// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
+/// server grants no delegation.
+fn on_a_network_file_system(file: &fs::File) -> bool {
+    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
+    // of `file`.
+    let kind = unsafe {
+        let mut status: libc::statfs = std::mem::zeroed();
+        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
+        status.f_type
+    };
+    [0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind)
+}
+
+fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
+    let scratch = Scratch::new(label);
+    let path = scratch.0.join("cited.txt");
+    let Some(lease) = Lease::take(&path, "one\n") else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return None;
+    };
+    Some((scratch, path, lease))
+}
+
+/// A descriptor of this process holds a write lease on the cited file. The first open begins the
+/// lease break and fails with `EWOULDBLOCK`. The probe checks `lease.breaking()` before releasing the
+/// lease to verify that the open triggered the break.
+#[test]
+fn a_text_file_under_a_write_lease_is_read_once_the_lease_breaks() {
+    use super::anchor::{Opened, opened};
+    let Some((_scratch, path, lease)) = leased("links-lease") else {
+        return;
+    };
+    let mut broken = Vec::new();
+    let mut probe = || {
+        broken.push(lease.breaking());
+        lease.give_up();
+        false
+    };
+    let read = opened(&path, &mut probe, &mut |_, _| {});
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
+    assert_eq!(
+        broken,
+        [true],
+        "the probe is asked once, under the broken lease"
+    );
+}
+
+#[test]
+fn a_write_lease_that_stands_across_two_retries_is_waited_out() {
+    use super::anchor::{Opened, Step, opened};
+    let Some((_scratch, path, lease)) = leased("links-lease-held") else {
+        return;
+    };
+    let opens = std::cell::Cell::new(0_usize);
+    let mut broken = Vec::new();
+    let mut probe = || {
+        broken.push((opens.get(), lease.breaking()));
+        if broken.len() == 3 {
+            lease.give_up();
+        }
+        false
+    };
+    let mut count = |step: Step, _: Option<&fs::File>| {
+        if step == Step::Named {
+            opens.set(opens.get() + 1);
+        }
+    };
+    let read = opened(&path, &mut probe, &mut count);
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
+    assert_eq!(
+        broken,
+        [(1, true), (2, true), (3, true)],
+        "each ask follows an open of its own under the breaking lease"
+    );
+    assert_eq!(opens.get(), 4, "the fourth open reads the file");
+}
+
+#[test]
+fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
+    use super::anchor::{Opened, opened};
+    let Some((_scratch, path, lease)) = leased("links-lease-stop") else {
+        return;
+    };
+    let read = opened(&path, &mut || true, &mut |_, _| {});
+    assert!(lease.breaking(), "the open breaks the lease");
+    assert_eq!(read, Opened::Stopped);
+}
+
+const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a"}]}"#;
+
+/// The registry's open fails with `EWOULDBLOCK` under a write lease, and the check asks its probe
+/// before each retry for up to one second. If the probe releases the lease on its first call, the
+/// check returns `Outcome::Refused(Vec::new())`. If the probe returns `true`, the check returns
+/// `Outcome::Stopped`. If the lease stands, the check returns `Outcome::Ended` with the open's
+/// error after one second.
+#[test]
+fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
+    for arm in ["given up", "stopped", "held"] {
+        let scratch = Scratch::new("links-lease-registry");
+        let root = scratch.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        let root = fs::canonicalize(root).expect("the root resolves");
+        for dir in ["verification/models", "tla"] {
+            fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
+        }
+        fs::write(
+            root.join("tla/Lifecycle.tla"),
+            "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
+        )
+        .expect("written");
+        let registry = root.join("verification/models/links.json");
+        let Some(lease) = Lease::take(&registry, ABSTRACTED) else {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+            return;
+        };
+        let mut asks = 0_usize;
+        let mut stop = || {
+            if asks == 0 {
+                assert!(
+                    lease.breaking(),
+                    "{arm}: the registry's open breaks the lease"
+                );
+            }
+            asks += 1;
+            if arm == "given up" && asks == 1 {
+                lease.give_up();
+            }
+            arm == "stopped"
+        };
+        let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+        let begun = Instant::now();
+        let outcome = super::check(&root, &[case], &mut stop);
+        let waited = begun.elapsed();
+        match arm {
+            "given up" => {
+                assert_eq!(outcome, super::Outcome::Refused(Vec::new()), "{arm}");
+                assert_eq!(
+                    asks, 5,
+                    "one ask under the lease, one after the registry's read and three ahead of \
+                     the model's steps"
+                );
+            }
+            "stopped" => {
+                assert_eq!(outcome, super::Outcome::Stopped, "{arm}");
+                assert_eq!(asks, 1, "{arm}");
+            }
+            _ => {
+                assert_eq!(
+                    outcome,
+                    super::Outcome::Ended(Text::from(
+                        "unreadable verification/models/links.json: Resource temporarily \
+                         unavailable (os error 11)"
+                    )),
+                    "{arm}"
+                );
+                assert!(asks > 1, "{arm}: {asks} asks");
+                assert!(
+                    (Duration::from_secs(1)..LEASE_RESCUE).contains(&waited),
+                    "{arm}: the check ended after {waited:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.
+const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}]}]}"#;
+
+/// The probe answers with the lease's state, so it says stop at the one ask that `check` makes while
+/// the cited file's lease is breaking. In the control the probe gives the lease up at that ask and
+/// returns `false`; `check` returns `Outcome::Refused(Vec::new())`.
+///
+/// Where the file system makes an unnamed file, the probe asserts a zero link count at each of the
+/// first four readings and links the cited file into the tree after the fourth, at the last ask
+/// before `check` opens the file. Those readings therefore hold whatever another process opens by
+/// a name of the tree. From the link on, whichever conflicting open comes first begins the lease
+/// break, and the check's open fails with `EWOULDBLOCK` in either order. With `ahead`, the probe
+/// attempts a conflicting open before `check` through a second open file description, and the
+/// readings and both outcomes are the same.
+///
+/// The last reading is `true` from the first conflicting open, whichever process makes it. A run
+/// shows that the last ask follows the check's own failed open only where that open is the first:
+/// in the arms without `ahead`, with no open of the linked file by another process.
+///
+/// Where the file system makes no unnamed file, the cited file has its name from the start, and an
+/// open by another process before the fourth reading fails the case.
+#[test]
+fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
+    const READINGS: [bool; 5] = [false, false, false, false, true];
+    for (stopping, ahead) in [(true, false), (false, false), (true, true), (false, true)] {
+        let scratch = Scratch::new("links-lease-check");
+        let root = scratch.0.join("root");
+        fs::create_dir(&root).expect("the root is made");
+        let root = fs::canonicalize(root).expect("the root resolves");
+        for dir in ["verification/models", "tla", "docs"] {
+            fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
+        }
+        fs::write(root.join("verification/models/links.json"), CITING).expect("written");
+        fs::write(
+            root.join("tla/Lifecycle.tla"),
+            "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
+        )
+        .expect("written");
+        let cited = root.join("docs/cited.txt");
+        let docs = fs::File::open(root.join("docs")).expect("the cited file's directory opens");
+        let unnamed = Lease::unnamed(&root.join("docs"), "one\n");
+        let links_late = unnamed.is_some();
+        let Some(lease) = unnamed.or_else(|| Lease::take(&cited, "one\n")) else {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+            return;
+        };
+        if !links_late {
+            eprintln!(
+                "the filesystem makes no unnamed file, so the cited file has its name from the start"
+            );
+        }
+        let mut asked = Vec::new();
+        let mut stop = || {
+            let breaking = lease.breaking();
+            asked.push(breaking);
+            if links_late && asked.len() < READINGS.len() {
+                assert_eq!(
+                    lease.names(),
+                    0,
+                    "ask {}: the cited file has no name",
+                    asked.len()
+                );
+            }
+            if asked.len() == READINGS.len() - 1 {
+                if links_late {
+                    lease.name(&docs, "cited.txt");
+                }
+                if ahead {
+                    let first = fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NONBLOCK)
+                        .open(&cited);
+                    assert_eq!(
+                        first.map(drop).map_err(|error| error.raw_os_error()),
+                        Err(Some(libc::EWOULDBLOCK)),
+                        "an open ahead of the check's own finds the lease"
+                    );
+                }
+            }
+            if breaking && !stopping {
+                lease.give_up();
+            }
+            breaking && stopping
+        };
+        let case = crate::tla_check::Case::new("lease", "M.cfg", "M.tla", "Lifecycle.tla", &["A"]);
+        let outcome = super::check(&root, &[case], &mut stop);
+        let expected = if stopping {
+            super::Outcome::Stopped
+        } else {
+            super::Outcome::Refused(Vec::new())
+        };
+        assert_eq!(
+            outcome, expected,
+            "{stopping} {ahead}: the probe read {asked:?}"
         );
         assert_eq!(
-            stand.scratch.0.join("pid").exists(),
-            mode == "default",
-            "{mode}: whether a child started"
+            asked, READINGS,
+            "{stopping} {ahead}: one ask after the registry's read, three ahead of the model's \
+             steps, and one under the breaking lease"
         );
     }
 }
 
-/// `state` is field 3 of `/proc/<pid>/stat`, or `None` where no process has that id.
-fn state(pid: &str) -> Option<char> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(')')?;
-    fields.split_whitespace().next()?.chars().next()
-}
-
+/// A writerless FIFO takes the name at the probe's first call, while the lease is held. The name
+/// test ahead of the next open finds the FIFO, and `opened` returns `Opened::NoFile` before the
+/// deadline.
 #[test]
-fn a_refusal_after_the_child_exited_sends_no_signal() {
-    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\nexit 0\n";
-    let stand = Stand::new("links-exited", body, &[LOADED]);
-    let (mut links, pid, started) = stand.loaded();
-    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    while state(&pid) != Some('Z') {
-        assert!(Instant::now() < deadline, "the child exits unreaped");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let pair = Text::from_code_points([0xd83d, 0xde00]).expect("code points");
-    assert_eq!(
-        links.cases(&pair),
-        Err(Failure(text(
-            "a request to `python3` holds a surrogate pair, which its JSON would read as one \
-             character, so nothing was written"
-        )))
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-#[test]
-fn an_answer_queued_before_a_short_request_is_refused() {
-    let body = "/bin/cat \"$d/0\"\nuntil [ -e \"$d/go\" ]; do /bin/sleep 0.01; done\n/bin/cat \"$d/1\"\n: > \"$d/sent\"\nexec /bin/sleep 60\n";
-    let stand = Stand::new("links-queued", body, &[LOADED, "{\"n\": 1, \"ok\": []}\n"]);
-    let (mut links, pid, started) = stand.loaded();
-    fs::write(stand.scratch.0.join("go"), "").expect("the stand-in is let go");
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
-    while !stand.scratch.0.join("sent").exists() {
-        assert!(Instant::now() < deadline, "the stand-in queues its answer");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(
-        links.cases(&text("x")),
-        Err(Failure(text(&format!(
-            "`python3` answered before its request was whole{KILLED}"
-        ))))
-    );
-    assert!(gone(&pid, &started), "the child is reaped");
-}
-
-#[test]
-fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let body = format!("/bin/ls /proc/$$/fd > \"$d/fds\" || exit 105\n{ANSWERS}");
-    let stand = Stand::new("links-errors", &body, &[LOADED]);
-    let mut fds = [0; 2];
-    // SAFETY: `pipe` writes two descriptors into the local array `fds`, which outlives the call.
-    assert_eq!(
-        unsafe { libc::pipe(fds.as_mut_ptr()) },
-        0,
-        "the pipe is made"
-    );
-    // SAFETY: `pipe` made both descriptors, and each has this single owner.
-    let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let (kept, given) = (
-        reader.as_raw_fd().to_string(),
-        writer.as_raw_fd().to_string(),
-    );
-    let Ok(Started::Loaded(links)) = start(&stand.scratch.0.join("root"), &stand.env, writer)
-    else {
-        panic!("the stand-in loads");
+fn a_fifo_that_takes_the_name_of_a_leased_text_file_is_no_file() {
+    use super::anchor::{Opened, opened};
+    let Some((scratch, path, lease)) = leased("links-lease-fifo") else {
+        return;
     };
-    assert_eq!(links.close(), Ok(()));
-    let listed = stand.read("fds");
-    let numbers: Vec<&str> = listed.lines().collect();
-    assert!(numbers.contains(&kept.as_str()), "{listed}");
-    assert!(!numbers.contains(&given.as_str()), "{listed}");
-    drop(reader);
+    let fifo = scratch.0.join("fifo");
+    mkfifo(&fifo);
+    let mut broken = Vec::new();
+    let mut probe = || {
+        if broken.is_empty() {
+            fs::rename(&fifo, &path).expect("the FIFO takes the name");
+        }
+        broken.push(lease.breaking());
+        false
+    };
+    let (read, released) = deadline::within(&path, || opened(&path, &mut probe, &mut |_, _| {}));
+    assert!(!released, "no open waits on the FIFO");
+    assert_eq!(read, Opened::NoFile);
+    assert_eq!(
+        broken,
+        [true],
+        "the probe is asked once, under the broken lease"
+    );
+}
+
+/// The caller must keep the thread identified by `id` alive while `waits_in` reads its
+/// `/proc/self/task/{id}` records. `waits_in` holds where the thread sleeps and both reads of its
+/// system call, one before the `stat` read and one after, each yield a syscall number in `calls`.
+///
+/// # Panics
+///
+/// `waits_in` panics at the first read of a record that fails.
+fn waits_in(id: libc::pid_t, calls: &[libc::c_long]) -> bool {
+    let [before, stat, after] = ["syscall", "stat", "syscall"].map(|record| {
+        let path = format!("/proc/self/task/{id}/{record}");
+        fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "the thread's wait is read from /proc/self/task/{id}/syscall and \
+                 /proc/self/task/{id}/stat, and {path} cannot be read: {error}"
+            )
+        })
+    });
+    let waiting = |call: &str| {
+        let number = call.split_whitespace().next().and_then(|n| n.parse().ok());
+        number.is_some_and(|number| calls.contains(&number))
+    };
+    let asleep = stat
+        .rsplit_once(") ")
+        .is_some_and(|(_, state)| state.starts_with('S'));
+    waiting(&before) && asleep && waiting(&after)
+}
+
+/// A thread waits in its blocking open of a FIFO for writing, and any open of that FIFO for
+/// reading wakes it. With the FIFO at the cited name, `opened` returns `Opened::NoFile` and the
+/// writer still waits. In the control the FIFO takes the name behind the name test, the reading
+/// open of `opened` wakes the writer, and `opened` returns `Opened::NoFile` from the test of the
+/// opened file. After `openat` returns, the writer waits on `stays` so the test can still read the
+/// thread's records. The writer calls `openat` once, so observing `SYS_openat` both before and
+/// after the `stat` read places the sampled state within that call.
+#[test]
+fn a_fifo_at_the_name_of_a_text_file_gets_no_reading_open() {
+    use super::anchor::{Opened, Step, opened};
+    use std::os::fd::FromRawFd;
+    for at_the_name in [true, false] {
+        let (scratch, path) = cited_text("links-fifo-unopened");
+        let fifo = scratch.0.join("fifo");
+        mkfifo(&fifo);
+        let (named, name) = std::sync::mpsc::channel();
+        let (read_out, stays) = std::sync::mpsc::channel::<()>();
+        let to_open = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+        let writer = std::thread::spawn(move || {
+            // SAFETY: `sigfillset` initializes the signal set before `pthread_sigmask` reads
+            // it, and `to_open` is a NUL-terminated path that outlives `openat`.
+            let opened = unsafe {
+                let mut all: libc::sigset_t = std::mem::zeroed();
+                libc::sigfillset(&mut all);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                let _ = named.send(libc::gettid());
+                let flags = libc::O_WRONLY | libc::O_CLOEXEC;
+                libc::openat(libc::AT_FDCWD, to_open.as_ptr(), flags)
+            };
+            assert!(opened >= 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `openat` gives the caller sole ownership of `opened`.
+            drop(unsafe { OwnedFd::from_raw_fd(opened) });
+            let _ = stays.recv();
+        });
+        let id = name.recv().expect("the writer names its thread");
+        let begun = Instant::now();
+        while !waits_in(id, &[libc::SYS_openat]) {
+            let waited = begun.elapsed() < std::time::Duration::from_secs(60);
+            assert!(waited, "{at_the_name}: the writer reaches its open");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut taken = false;
+        let mut swap = |step: Step, _: Option<&fs::File>| {
+            if step == Step::Named {
+                fs::rename(&fifo, &path).expect("the FIFO takes the name");
+                taken = true;
+            }
+        };
+        if at_the_name {
+            swap(Step::Named, None);
+        }
+        let read = opened(&path, &mut || false, &mut swap);
+        let waiting = waits_in(id, &[libc::SYS_openat]);
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(if taken { &path } else { &fifo })
+            .expect("the FIFO opens for reading");
+        drop(read_out);
+        writer.join().expect("the writer's open returns");
+        drop(reader);
+        assert_eq!(read, Opened::NoFile, "{at_the_name}");
+        assert_eq!(waiting, at_the_name, "{at_the_name}: the writer waits");
+        assert!(taken, "{at_the_name}: the FIFO took the name");
+    }
+}
+
+/// `opened` clears `O_NONBLOCK` ahead of the read. In the control, a descriptor that the case
+/// opens with `OPEN_FLAGS` holds the flag.
+#[test]
+fn the_read_of_a_text_file_is_a_blocking_one() {
+    use super::anchor::{OPEN_FLAGS, Opened, Step, opened};
+    let (_scratch, path) = cited_text("links-blocking-read");
+    let nonblocking = |file: &fs::File| {
+        // SAFETY: `file` keeps the descriptor open, and `F_GETFL` touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
+        assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+        flags & libc::O_NONBLOCK != 0
+    };
+    let mut at_the_read = None;
+    let mut see = |step: Step, file: Option<&fs::File>| {
+        if step == Step::Tested {
+            at_the_read = file.map(nonblocking);
+        }
+    };
+    let read = opened(&path, &mut || false, &mut see);
+    assert_eq!(read, Opened::Bytes(b"one\n".to_vec()));
+    assert_eq!(at_the_read, Some(false), "the flag is clear at the read");
+    let control = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(&path)
+        .expect("the cited file opens");
+    assert!(nonblocking(&control), "the open sets the flag");
 }

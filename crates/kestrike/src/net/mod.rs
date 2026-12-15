@@ -52,6 +52,44 @@
 //! - Capacity gate, capacity and service owners: object and metadata caps, every initialized memory, read, slot, pool, lease and right budget, same-key and local reserves, demand and bursts, poll gap and packet rates, before production sizing.
 //! - Performance gate, performance owner: the latency, goodput, noncompletion and CPU targets and their confidence, measured on matched hardware, before production exit.
 
+// The tests of the modules declared above the `unit_test!` below build in
+// the library's test target: they reach the tree's `unit_test!`, which is
+// the one in scope there. The architecture lanes, the hardware lane, the
+// plant runner, the Quint replay and the tag comparison scan run tests of
+// these modules in the library's target by name. `client` and `owner`
+// keep their tests in that target too, each by a `unit_test!` of its own.
+#[cfg(test)]
+mod auth_tests;
+#[cfg(test)]
+mod client_tests;
+#[cfg(test)]
+mod data_hash_tests;
+#[cfg(test)]
+mod ena_hardware_tests;
+#[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
+mod host_pair_tests;
+#[cfg(test)]
+mod q1_replay_tests;
+#[cfg(test)]
+mod serve_tests;
+#[cfg(test)]
+mod sha_lanes_tests;
+#[cfg(test)]
+mod tag_compare_tests;
+#[cfg(test)]
+mod tag_group_tests;
+
+// The tests of every module declared below this macro, and of the modules
+// below those, build in the `net_unit` test target, whose root keeps what
+// `net_unit_test!` receives; the library's test target drops them. A
+// module below that defines its own `unit_test!` decides for itself.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::net_unit_test! { $($test)* } };
+}
+
 pub mod activation;
 #[cfg(test)]
 mod activation_tests;
@@ -68,8 +106,6 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
-#[cfg(test)]
-mod auth_tests;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
@@ -103,8 +139,6 @@ mod client_response_high_water_tests;
 #[cfg(test)]
 mod client_route_full_table_tests;
 #[cfg(test)]
-mod client_tests;
-#[cfg(test)]
 mod closed_put_drain_tests;
 #[cfg(test)]
 mod composed_custody_tests;
@@ -120,16 +154,12 @@ mod coverage_tests;
 mod covered_body_length_tests;
 mod data_hash;
 #[cfg(test)]
-mod data_hash_tests;
-#[cfg(test)]
 mod data_past_grant_tests;
 #[cfg(test)]
 mod data_receipt_window_tests;
 #[cfg(test)]
 mod data_tag_digest_tests;
 mod datagram;
-#[cfg(test)]
-mod ena_hardware_tests;
 #[cfg(test)]
 pub(crate) mod entropy_tests;
 pub mod envelope;
@@ -168,11 +198,7 @@ mod frame_reference;
 #[cfg(test)]
 mod frame_seed_tests;
 #[cfg(test)]
-mod frame_tests;
-#[cfg(test)]
 mod frame_vector_tests;
-#[cfg(test)]
-mod frame_version_two_tests;
 mod geometry;
 #[cfg(test)]
 mod geometry_tests;
@@ -186,8 +212,6 @@ mod hello_active_session_tests;
 mod history_tests;
 #[cfg(test)]
 mod host_loss_recovery_tests;
-#[cfg(test)]
-mod host_pair_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
 #[cfg(test)]
@@ -230,8 +254,6 @@ pub(crate) use observe::teardowns;
 mod observe_tests;
 #[cfg(test)]
 mod old_nonce_stale_tests;
-#[cfg(test)]
-mod oldest_command_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
 #[cfg(test)]
@@ -239,6 +261,8 @@ mod other_nonce_floor_tests;
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
+#[cfg(test)]
+mod owner_deep_read_tests;
 #[cfg(test)]
 mod owner_device_return_tests;
 #[cfg(test)]
@@ -284,6 +308,8 @@ mod parked_joins_off_tests;
 #[cfg(test)]
 mod parked_tests;
 #[cfg(test)]
+mod path_limit_tests;
+#[cfg(test)]
 mod peer_get_reserve_tests;
 #[cfg(test)]
 mod peer_share_tests;
@@ -325,8 +351,6 @@ mod put_terminal_window_tests;
 pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
-#[cfg(test)]
-mod q1_replay_tests;
 #[cfg(test)]
 mod read_grant_bound_tests;
 #[cfg(test)]
@@ -370,8 +394,6 @@ mod serve_logical_end_tests;
 #[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
-mod serve_tests;
-#[cfg(test)]
 mod serve_unsent_fragment_tests;
 mod served;
 pub(crate) mod serving;
@@ -393,14 +415,10 @@ mod session_repeat_confirm_tests;
 #[cfg(test)]
 mod settle_replay_tests;
 mod sha_lanes;
-#[cfg(test)]
-mod sha_lanes_tests;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
 #[cfg(test)]
 mod shaper_held_count_tests;
-#[cfg(test)]
-mod slot_close_tests;
 mod slot_index;
 #[cfg(test)]
 mod sources_refusal_tests;
@@ -408,10 +426,6 @@ mod sources_refusal_tests;
 mod stale_session_data_tests;
 #[cfg(test)]
 mod status_literal_tests;
-#[cfg(test)]
-mod tag_compare_tests;
-#[cfg(test)]
-mod tag_group_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod takeover_damaged_unit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -499,6 +513,7 @@ pub use frame::{
     MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, RETRY_DOUBLINGS, Status, VERSION, encode,
     mac_input_for, parse, seal,
 };
+pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub use geometry::{

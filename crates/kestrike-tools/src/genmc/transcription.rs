@@ -4,6 +4,7 @@
 //! and the first such call has the bound orderings and stands on the declared side of its anchors;
 //! each constant of a declared strength is bound. The sources are
 //! read as text with comments removed and literals emptied; a call is found by its callee's spelling.
+//! After reading a source, the transcription check rejects a lone `\r` and treats `\r\n` as `\n`.
 //!
 //! Each source stands under the checkout root: a declared path that is absolute, holds a `..` component
 //! or leaves the root through a link is refused before the file is read, as
@@ -17,15 +18,16 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::refusal::{
-    Error, Refusal, listed, lookup, member, openable, read_error, string, strings, text, texts,
-    tool_failure,
+    Error, Refusal, contains, listed, lookup, member, openable, read_error, string, strings, text,
+    texts, tool_failure,
 };
-use crate::classes::{compiled, is_word};
-use crate::genmc::{bodies, normalized, read_source};
+use crate::classes::compiled;
+use crate::genmc::{bodies, normalized, read_decoded};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
+use crate::orderings::sites::SourceRefusal;
 use crate::paths::{confined, joined};
-use crate::python::{WORD, equal, repr, same, str_of, truthy};
+use crate::python::{self, WORD, equal, repr, same, str_of, truthy};
 
 static ORDERING: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"^(?:{w}+::)*Ordering::({w}+)$", w = *WORD)));
@@ -70,33 +72,6 @@ fn count_is(count: usize, wanted: Option<&Value>) -> bool {
     }
 }
 
-/// `contains` is Python's `needle in container` for JSON values: an array's member by [`same`], an
-/// object's key, or a substring of a text.
-///
-/// # Errors
-///
-/// [`Error::Type`] for a number, a boolean or null as the container, an array or an object as the needle
-/// of an object, and a needle other than a text in a text.
-fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
-    match (container, needle) {
-        (Value::Array(items), _) => Ok(items.iter().any(|item| same(item, needle))),
-        (Value::Object(_), Value::Array(_) | Value::Object(_)) => {
-            Err(Error::Type("a transcribed file is unhashable".into()))
-        }
-        (Value::Object(object), Value::String(key)) => Ok(object.get_text(key).is_some()),
-        (Value::Object(_), _) => Ok(false),
-        (Value::String(text), Value::String(part)) => {
-            let (text, part): (Vec<u32>, Vec<u32>) =
-                (text.code_points().collect(), part.code_points().collect());
-            Ok(part.is_empty() || text.windows(part.len()).any(|window| window == part))
-        }
-        (Value::String(_), _) => Err(Error::Type(
-            "'in <string>' requires string as left operand".into(),
-        )),
-        _ => Err(Error::Type("the transcribed files are not iterable".into())),
-    }
-}
-
 /// The [`normalized`] form of a declared text, whose code points may include lone surrogates. A
 /// surrogate is neither white space nor a word character and opens no comment or literal, and a comment
 /// or a literal that holds one is replaced whole; a surrogate outside them stays in the result, which
@@ -105,7 +80,7 @@ fn contains(container: &Value, needle: &Value) -> Result<bool, Error> {
 /// The two forms [`normal_forms`] gives, with each surrogate read as a private-use code point of one
 /// plane and then of another, differ exactly where a surrogate stays, and there the result takes the
 /// surrogate. A private-use code point of the text itself is the same in both forms and stays.
-fn normalized_text(text: &Text) -> Text {
+pub(crate) fn normalized_text(text: &Text) -> Text {
     if let Some(plain) = text.to_str() {
         return Text::from(normalized(plain));
     }
@@ -168,7 +143,9 @@ impl Sources<'_> {
     ///
     /// # Errors
     ///
-    /// A tool failure for a path that names no file under the root, which is not read;
+    /// The method returns a tool failure before reading an absolute path, a path containing a `..`
+    /// component, or a path that escapes the root through a link. It also returns a tool failure for a
+    /// file that holds a lone `\r`, with its line;
     /// [`Error::Value`] for a path that holds a NUL byte or bytes that are no UTF-8; [`Error::Os`] for a
     /// failed read.
     fn normalized(&mut self, path: &str) -> Result<String, Error> {
@@ -180,7 +157,10 @@ impl Sources<'_> {
             let named = format!("the declared file {}", Text::from(path).repr());
             tool_failure(outside.named(named).to_string())
         })?;
-        let text = normalized(&read_source(self.root, path).map_err(read_error)?);
+        let text = read_decoded(self.root, path).map_err(read_error)?;
+        let text = SourceRefusal::lines(text)
+            .map_err(|refusal| tool_failure(format!("{path}:{}: {refusal}", refusal.line())))?;
+        let text = normalized(&text);
         self.read.insert(path.to_owned(), text.clone());
         Ok(text)
     }
@@ -231,8 +211,9 @@ struct Located {
 }
 
 /// The byte offset of the `(` after each occurrence of `call` in `scope` that no word character, `.` or
-/// `$` precedes, with an optional `::<...>` holding no `>` between the callee and the `(`. A rejected
-/// occurrence moves the search one code point on, and an accepted one past its `(`.
+/// `$` precedes, with an optional `::<...>` holding no `>` between the callee and the `(`. A word
+/// character is a member of [`WORD`]. A rejected occurrence moves the search one code point on, and an
+/// accepted one past its `(`.
 fn calls(scope: &str, call: &str) -> Vec<usize> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -243,7 +224,7 @@ fn calls(scope: &str, call: &str) -> Vec<usize> {
     {
         let before = scope[..start].chars().next_back();
         let next = start + scope[start..].chars().next().map_or(1, char::len_utf8);
-        if before.is_some_and(|c| is_word(c) || c == '.' || c == '$') {
+        if before.is_some_and(|c| python::is_word(c) || c == '.' || c == '$') {
             at = next;
             continue;
         }
@@ -460,7 +441,10 @@ fn anchor_drift(
 /// for a `matching` count that leaves no occurrence. Where it comes to read the file of a strength or of
 /// a binding's side, a path that is absolute, holds a `..` component or leaves `root` through a link is
 /// a tool failure whose completion is `tool failure`, which [`Refusal::is_drift`] tells from a drift;
-/// the file is not read.
+/// path validation fails before the read. A lone `\r` in a source triggers a tool failure of the same
+/// completion, with the path given to `Sources::normalized`, which for a strength's file and for a
+/// kernel side is `package_path(package, file)` and for a production side the declared file, and
+/// the line of that `\r` counted by line feeds.
 pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>, Error> {
     let package = string(member(declared, "package")?, "the declared package")?;
     let bindings = match lookup(declared, "bindings")? {
@@ -507,7 +491,14 @@ pub fn transcription_drift(declared: &Value, root: &Path) -> Result<Vec<String>,
                 continue;
             };
             let file = member(site, "file")?;
-            if side == "production" && !contains(member(declared, "transcribed")?, file)? {
+            if side == "production"
+                && !contains(
+                    member(declared, "transcribed")?,
+                    "the transcribed files",
+                    file,
+                    "a transcribed file",
+                )?
+            {
                 drift.push(format!(
                     "{}: {} is not among the transcribed files",
                     str_of(id),

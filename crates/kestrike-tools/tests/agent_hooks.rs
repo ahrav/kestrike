@@ -1,4 +1,5 @@
-//! Cases for the checkout's comment-marker scan, its commit hook, its ignore rules and its pre-push hook.
+//! Cases for the checkout's comment-marker scan, the tool `tracker-references`, the commit hook, the
+//! ignore rules and the pre-push hook.
 //! A pre-push case runs a copy of `.githooks/pre-push` beside a stand-in `scripts/tool.sh` that writes its
 //! arguments to `tool.args` and its standard input to `tool.input` in the repository, or beside the
 //! stand-in the case names. A stand-in of the global hook stands in the directory `shared hooks` of the
@@ -12,41 +13,186 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, cases, changed, entries, executable, finished,
-    hunks, index_and_worktree, records, scratch_root, spawn_with_input, split_hunks, top,
+    BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
+    entries, executable, finished, hunks, index_and_worktree, probed_root, records,
+    spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
 /// definition in the case file.
 const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
 
+/// `reference` writes a tracker reference to item `number`. Building it here keeps the scan from
+/// matching the case file.
+fn reference(number: u32) -> String {
+    format!("{}{number}", '#')
+}
+
+/// One tracker or review reference a line, each in another of the forms the scan reports.
+fn references() -> Vec<String> {
+    let hash = reference(1193);
+    vec![
+        format!("// fixed in {hash}"),
+        format!("  \"owner\": \"{hash}\","),
+        ["see iss", "ue 1193 for the cause"].concat(),
+        ["as pull req", "uest 2117 lists"].concat(),
+        ["merged with P", "R 12"].concat(),
+        ["blotter iss", "ue of the earlier tracker"].concat(),
+        format!("owner/repository{hash} build 12"),
+        ["https://github.com/owner/repository/pu", "ll/31"].concat(),
+        ["  \"pull_req", "uest\": 2327,"].concat(),
+        format!("fixed in v6, {hash}"),
+    ]
+}
+
+/// Lines that hold a `#` before a number and no tracker reference.
+const PLAIN: [&str; 8] = [
+    "    \"ext v8.16b, v8.16b, v8.16b, #8\\n\",",
+    "    gather_a!(\"[{data}, #32]\", \"[{keys}, #64]\", \"\"),",
+    "takes Report #1 and bumps; Reports #1 and #2 repeat the check",
+    "    \"#0 std::sync::poison::mutex::Mutex::lock\"",
+    "its Ed25519 key in PKCS #8",
+    "<R>&amp;lt; &#38;amp; &amp;#65; &#x26;#x41;</R>",
+    "    \"#10.0.1.5/24\",",
+    "the 12 issues below own the work, and 3 tickets wait",
+];
+
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
 struct Repo {
+    /// The repository's directory, or a symbolic link to it.
     path: PathBuf,
+    /// The directory that drop removes: the repository, or the one that holds it and its link.
+    made: PathBuf,
+}
+
+/// `reads_global` takes the line `git version` prints. Git reads `GIT_CONFIG_GLOBAL` from 2.32
+/// on; under an older Git a case's `git config --global` could write the user's own
+/// configuration. A line whose version is older, or cannot be read, is an error that names the
+/// line.
+fn reads_global(line: &str) -> Result<(), String> {
+    let version = line
+        .trim_end()
+        .strip_prefix("git version ")
+        .and_then(|rest| {
+            let mut fields = rest.split('.');
+            let major: u32 = fields.next()?.parse().ok()?;
+            let minor = fields.next()?;
+            let digits = minor
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(minor.len());
+            Some((major, minor[..digits].parse::<u32>().ok()?))
+        });
+    match version {
+        Some(version) if version >= (2, 32) => Ok(()),
+        _ => Err(format!(
+            "{line:?} names no Git from 2.32 on, the first that reads GIT_CONFIG_GLOBAL, so a \
+             case's `git config --global` could write the user's own configuration"
+        )),
+    }
+}
+
+/// `isolating_git` panics unless the `git` on `PATH` passes [`reads_global`]. The process runs
+/// `git version` once.
+fn isolating_git() {
+    static READ: OnceLock<Result<(), String>> = OnceLock::new();
+    let read = READ.get_or_init(|| {
+        let done = Command::new("git")
+            .arg("version")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("git version: {error}"))?;
+        reads_global(&String::from_utf8_lossy(&done.stdout))
+    });
+    if let Err(sentence) = read {
+        panic!("{sentence}");
+    }
+}
+
+#[test]
+fn a_git_that_reads_no_global_file_variable_is_refused() {
+    for taken in [
+        "git version 2.32.0\n",
+        "git version 2.50.1\n",
+        "git version 2.39.3 (Apple Git-146)\n",
+        "git version 3.0.0",
+    ] {
+        assert_eq!(reads_global(taken), Ok(()), "{taken:?}");
+    }
+    for refused in [
+        "git version 2.31.9\n",
+        "git version 1.9.5\n",
+        "git version two\n",
+        "git version 2\n",
+        "version 2.50.1\n",
+        "",
+    ] {
+        let sentence = reads_global(refused).expect_err(refused);
+        assert!(
+            sentence.starts_with(&format!("{refused:?} names no Git from 2.32 on")),
+            "{sentence}"
+        );
+    }
 }
 
 impl Repo {
-    /// `Repo::new` retries name collisions to preserve directories left by interrupted runs.
-    fn new(case: &str) -> Self {
-        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(scratch).expect("the scratch directory is made");
+    /// `fresh` retries name collisions to preserve directories left by interrupted runs. It
+    /// calls [`isolating_git`] ahead of the directory, so each `Repo` runs a Git that reads
+    /// `GIT_CONFIG_GLOBAL`.
+    fn fresh(case: &str) -> PathBuf {
+        isolating_git();
+        let scratch = crate::scratch_support::scratch_root();
         let mut at = 0_usize;
-        let path = loop {
+        loop {
             let path = scratch.join(format!("agent-hooks-{case}-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => break path,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => at += 1,
                 Err(error) => panic!("{}: {error}", path.display()),
             }
+        }
+    }
+
+    fn new(case: &str) -> Self {
+        let made = Self::fresh(case);
+        let repo = Self {
+            path: made.clone(),
+            made,
         };
-        let repo = Self { path };
         repo.git(&["init", "-q"]);
         repo
+    }
+
+    /// `linked` creates `repository[ci]` inside a fresh directory and names it by the symbolic
+    /// link `link` beside it. Where the link's creation fails with `EPERM`, the function prints
+    /// the link and the error on standard output and returns `None`.
+    fn linked(case: &str) -> Option<Self> {
+        let made = Self::fresh(case);
+        let mut repo = Self {
+            path: made.join("repository[ci]"),
+            made,
+        };
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&repo.path)
+            .expect("the repository's directory is made");
+        let link = repo.made.join("link");
+        match symlink("repository[ci]", &link) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                println!("no symbolic link is made: {}: {error}", link.display());
+                return None;
+            }
+            Err(error) => panic!("{}: {error}", link.display()),
+        }
+        repo.path = link;
+        repo.git(&["init", "-q"]);
+        Some(repo)
     }
 
     fn command(&self, program: &str) -> Command {
@@ -59,14 +205,30 @@ impl Repo {
         let above = self.path.parent().expect("the repository has a parent");
         // Upward discovery stops at the repository's parent, so a child that starts in or below the
         // repository finds this repository. Setting `XDG_CONFIG_HOME` to the repository redirects
-        // Git's default user-wide ignore and attributes lookups there.
+        // Git's default user-wide ignore and attributes lookups there. Clearing `PWD` makes the
+        // child's shell set it to the kernel's name of the working directory, and clearing
+        // `BASH_ENV` gives it Bash's default noninteractive startup behavior.
         command
+            .env_remove("PWD")
+            .env_remove("BASH_ENV")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", self.path.join("global-config"))
             .env("GIT_CEILING_DIRECTORIES", above)
             .env("XDG_CONFIG_HOME", &self.path)
             .current_dir(&self.path)
             .stdin(Stdio::null());
+        command
+    }
+
+    /// `authored` is a `git` in the repository that carries the identity a commit needs.
+    fn authored(&self) -> Command {
+        let mut command = self.command("git");
+        command.envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@example.com"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@example.com"),
+        ]);
         command
     }
 
@@ -85,14 +247,30 @@ impl Repo {
         command.arg(top().join("scripts/forbid-comment-markers.sh"));
         command
     }
+
+    /// `tracker_scan` is the built tool `tracker-references`, started in the repository.
+    fn tracker_scan(&self) -> Command {
+        let mut command = self.command(BINARY);
+        command.arg(&self.path).arg("tracker-references");
+        command
+    }
+
+    /// `commit` commits the index with no hook, also where it holds no change.
+    fn commit(&self) {
+        let done =
+            run(self
+                .authored()
+                .args(["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]));
+        assert_eq!(done.code, Some(0), "git commit: {done}");
+    }
 }
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path)
+        if let Err(error) = fs::remove_dir_all(&self.made)
             && !std::thread::panicking()
         {
-            panic!("{}: {error}", self.path.display());
+            panic!("{}: {error}", self.made.display());
         }
     }
 }
@@ -259,6 +437,572 @@ fn pre_commit_runs_repository_check() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+/// The hook starts the tool `tracker-references` on the index behind a clean marker scan: a staged
+/// reference fails the hook, and the same reference in the work tree alone passes it.
+#[test]
+fn pre_commit_runs_the_tracker_reference_check_behind_a_clean_marker_scan() {
+    let repo = Repo::new("pre-commit-tracker");
+    let scripts = repo.path.join("scripts");
+    fs::create_dir(&scripts).expect("the directory is made");
+    let script = top().join("scripts/forbid-comment-markers.sh");
+    symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    executable(&scripts.join("tool.sh"), CHECKS_LAUNCHER);
+    let hook = || {
+        let mut command = repo.command("bash");
+        command
+            .arg(top().join(".githooks/pre-commit"))
+            .env("TOOLS_BINARY", BINARY)
+            .env("TOOLS_TOP", &repo.path);
+        run(&mut command)
+    };
+    repo.stage("a.rs", "// states the rule\n");
+    let done = hook();
+    assert_eq!(done.code, Some(0), "{done}");
+    let reference = format!("// see {}\n", reference(12));
+    fs::write(repo.path.join("a.rs"), &reference).expect("the file is written");
+    let done = hook();
+    assert_eq!(done.code, Some(0), "an unstaged reference: {done}");
+    repo.stage("b.rs", &reference);
+    let done = hook();
+    assert_eq!(done.code, Some(1), "{done}");
+    let found = format!("b.rs:1: {}\n", self::reference(12));
+    assert_eq!(done.stdout, found, "{done}");
+}
+
+/// Each line of `references` holds one tracker or review reference, and each line of `PLAIN` holds
+/// a `#` before a number that names something else. The scan of the index and the scan of a commit
+/// report each line of the first by its file and line number and report no line of the second.
+#[test]
+fn the_tracker_scan_reports_each_reference_and_passes_each_other_number() {
+    let references = references();
+    for (staged, name) in [(false, "tracker-commit"), (true, "tracker-staged")] {
+        let repo = Repo::new(name);
+        let scan = |repo: &Repo| {
+            let mut command = repo.tracker_scan();
+            if staged {
+                command.arg("--staged");
+            } else {
+                repo.commit();
+                command.args(["--commit", "HEAD"]);
+            }
+            run(&mut command)
+        };
+        repo.stage("plain.txt", &PLAIN.join("\n"));
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        repo.stage("refs.txt", &references.join("\n"));
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(1), "{staged}: {done}");
+        let lines: Vec<&str> = done.stdout.lines().collect();
+        assert_eq!(lines.len(), references.len(), "{staged}: {done}");
+        for (at, line) in lines.iter().enumerate() {
+            let start = format!("refs.txt:{}: ", at + 1);
+            assert!(line.starts_with(&start), "{staged}: {line:?} in {done}");
+        }
+    }
+}
+
+/// The staged scan reads each file the index changes, whole and from the index: a committed
+/// reference in a file the index leaves alone passes, a reference staged in a later line of a
+/// committed file is reported at that line, a reference split over an unchanged line and a staged
+/// one is reported, and a cleanup in the work tree alone hides nothing.
+#[test]
+fn the_staged_scan_reads_the_changed_files_of_the_index() {
+    let repo = Repo::new("tracker-index");
+    let staged = |repo: &Repo| run(repo.tracker_scan().arg("--staged"));
+    let reference = reference(12);
+    let old = format!("see {reference}\none\ntwo\nthree\nfour\n");
+    repo.stage("old.txt", &old);
+    repo.stage("text.txt", "one\ntwo\nthe body of pull\n");
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
+    repo.commit();
+    repo.stage("other.txt", "clean\n");
+    let done = staged(&repo);
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    // A clean line appended four lines behind the committed reference: the file is read whole.
+    repo.stage("old.txt", &format!("{old}five\n"));
+    let done = staged(&repo);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    repo.stage("old.txt", &old);
+    // The staged deletion of the line between two committed halves joins them.
+    let split = ["joined.txt:2: pull req", "uest 31\n"].concat();
+    repo.stage("joined.txt", "the body of pull\nrequest 31, which\n");
+    let done = staged(&repo);
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), split.as_str()),
+        "{done}"
+    );
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
+
+    let split = ["text.txt:4: pull req", "uest 31\n"].concat();
+    repo.stage(
+        "text.txt",
+        "one\ntwo\nthe body of pull\nrequest 31, which\n",
+    );
+    let done = staged(&repo);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, split, "{done}");
+    fs::write(repo.path.join("text.txt"), "one\n").expect("the file is written");
+    let done = staged(&repo);
+    assert_eq!(done.stdout, split, "{done}");
+
+    repo.stage("text.txt", &format!("one\ntwo\nthree, {reference}\n"));
+    let done = staged(&repo);
+    assert_eq!(done.stdout, format!("text.txt:3: {reference}\n"), "{done}");
+}
+
+/// A file moved out of the run evidence is read at its new path among the campaign's other
+/// records, and a file moved from there into the run evidence is left unread. The repository's
+/// configuration asks Git for rename detection, and the scan judges each destination path.
+#[test]
+fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
+    let repo = Repo::new("tracker-moved");
+    let reference = reference(297);
+    fs::create_dir_all(repo.path.join("chaos/runs")).expect("the directory is made");
+    repo.stage(
+        "chaos/runs/log.md",
+        &format!("a long first line of the log\nset at {reference}\n"),
+    );
+    repo.commit();
+    repo.git(&["config", "diff.renames", "true"]);
+    repo.git(&["mv", "chaos/runs/log.md", "chaos/interview.md"]);
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(
+        done.stdout,
+        format!("chaos/interview.md:2: {reference}\n"),
+        "{done}"
+    );
+    repo.commit();
+    repo.git(&["mv", "chaos/interview.md", "chaos/runs/renamed.md"]);
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+}
+
+/// The scan leaves the held chaos paths and each path the scanned tree's project file freezes
+/// unread, and reports the same line in another file of the chaos tree. The frozen list is the
+/// index's in the staged scan and the commit's in the scan of a commit, whatever the work tree
+/// holds, and a blank line and a comment keep the list open.
+#[test]
+fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
+    for staged in [false, true] {
+        let repo = Repo::new(if staged {
+            "frozen-staged"
+        } else {
+            "frozen-commit"
+        });
+        let scan = |repo: &Repo| {
+            let mut command = repo.tracker_scan();
+            if staged {
+                command.arg("--staged");
+            } else {
+                repo.commit();
+                command.args(["--commit", "HEAD"]);
+            }
+            run(&mut command)
+        };
+        let line = format!("set at {}\n", reference(297));
+        for name in ["chaos/runs", "tools/frozen"] {
+            fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+        }
+        let project = format!(
+            "frozen_paths:\n  - chaos/project.yaml\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
+        );
+        repo.stage("chaos/project.yaml", &project);
+        for name in [
+            "chaos/runs/log.md",
+            "chaos/READINESS.md",
+            "tools/frozen/run.rs",
+            "tools/pinned.rs",
+        ] {
+            repo.stage(name, &line);
+        }
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        if staged {
+            // With the project file committed and unchanged, the frozen files alone differ from
+            // `HEAD`, and the list still comes from the index.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &format!("{line}{line}"));
+            }
+            let done = scan(&repo);
+            assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+            // `HEAD` freezes tools/pinned.rs, the index tools/held.rs and the work tree neither:
+            // the index's list decides, so the first is read and the second is not.
+            // The index's project file freezes neither itself nor its note, so its note is read.
+            let index =
+                format!("frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\nnote: {line}");
+            repo.stage("chaos/project.yaml", &index);
+            repo.stage("tools/held.rs", &line);
+            fs::write(repo.path.join("chaos/project.yaml"), "frozen_paths:\n")
+                .expect("the file is written");
+            let done = scan(&repo);
+            let found = format!(
+                "chaos/project.yaml:4: {0}\ntools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
+                reference(297)
+            );
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+            // With that project file committed and the index's copy unchanged, its note is not
+            // judged again and its list still decides: of the two files the index changes, it
+            // freezes the one under tools/frozen/.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &line);
+            }
+            let done = scan(&repo);
+            let found = format!("tools/pinned.rs:1: {}\n", reference(297));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+            repo.stage("chaos/project.yaml", &project);
+            repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
+        }
+        // The work tree's project file freezes the interview alone, and the index's list holds no
+        // entry for it.
+        let worktree = "frozen_paths:\n  - chaos/interview.md\n";
+        fs::write(repo.path.join("chaos/project.yaml"), worktree).expect("the file is written");
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        repo.stage("chaos/interview.md", &line);
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(1), "{done}");
+        let found = format!("chaos/interview.md:1: {}\n", reference(297));
+        assert_eq!(done.stdout, found, "{done}");
+        if !staged {
+            // `HEAD` and the index now freeze the interview and no longer the project file, so
+            // the scan of `HEAD` reports the project file's note alone. The parent commit does
+            // not freeze the interview: the scan of the parent takes the parent's list and
+            // reports the interview alone.
+            let later = format!(
+                "frozen_paths:\n  - chaos/interview.md\n  - tools/frozen/\n  - tools/pinned.rs\n\
+                 note: {line}"
+            );
+            repo.stage("chaos/project.yaml", &later);
+            let done = scan(&repo);
+            let noted = format!("chaos/project.yaml:5: {}\n", reference(297));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), noted.as_str()),
+                "{done}"
+            );
+            let done = run(repo.tracker_scan().args(["--commit", "HEAD^"]));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+        }
+    }
+}
+
+/// The scan reads a file by its bytes, whatever attributes its path carries: text under `binary`
+/// or `-diff` is read, and a file with a NUL byte in front of the reference is not.
+#[test]
+fn the_tracker_scan_reads_text_whatever_its_attributes() {
+    let line = format!("// see {}\n", reference(7));
+    // A binary file of several times the sniffed prefix stands ahead of the text file, whose
+    // second reference stands behind that prefix and behind a NUL byte.
+    let binary = [b"\0 ".as_slice(), line.as_bytes(), &vec![b'b'; 30_000]].concat();
+    let text = [
+        line.as_bytes(),
+        &vec![b'a'; 8_100],
+        b"\n\0\n",
+        line.as_bytes(),
+    ]
+    .concat();
+    for attributes in ["*.rs binary\n", "*.rs -diff\n"] {
+        let repo = Repo::new("tracker-attributes");
+        repo.stage(".gitattributes", attributes);
+        for (name, bytes) in [("a.bin", &binary), ("b.rs", &text)] {
+            fs::write(repo.path.join(name), bytes).expect("the file is written");
+            repo.git(&["add", "--", name]);
+        }
+        let found = format!("b.rs:1: {0}\nb.rs:4: {0}\n", reference(7));
+        let done = run(repo.tracker_scan().arg("--staged"));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+        repo.commit();
+        let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+    }
+}
+
+/// A path with a line feed in it is read under its whole name, so a name that ends as an unread
+/// path does is still read, and it prints otherwise than the path that holds a backslash and `n`
+/// in the line feed's place. The staged scan reads both names from a diff against a commit.
+#[test]
+fn the_tracker_scan_judges_a_path_by_its_whole_name() {
+    let repo = Repo::new("tracker-path");
+    let line = format!("set at {}\n", reference(297));
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    for name in ["notes\nchaos/runs", "notes\\nchaos/runs"] {
+        fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+        repo.stage(&format!("{name}/log.md"), &line);
+    }
+    let found = format!(
+        "notes\\nchaos/runs/log.md:1: {0}\nnotes\\\\nchaos/runs/log.md:1: {0}\n",
+        reference(297)
+    );
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+    repo.commit();
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+}
+
+/// The staged scan reads the whole index from a directory below the top, also where
+/// `diff.relative` is set: both findings carry their paths from the top.
+#[test]
+fn the_staged_scan_reads_the_whole_index_from_a_directory_below_the_top() {
+    let repo = Repo::new("tracker-relative");
+    let line = format!("set at {}\n", reference(297));
+    let nested = repo.path.join("nested");
+    fs::create_dir(&nested).expect("the directory is made");
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    repo.git(&["config", "diff.relative", "true"]);
+    repo.stage("nested/in.txt", &line);
+    repo.stage("out.txt", &line);
+    let found = format!("nested/in.txt:1: {0}\nout.txt:1: {0}\n", reference(297));
+    for directory in [&nested, &repo.path] {
+        let done = run(repo.tracker_scan().arg("--staged").current_dir(directory));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+    }
+}
+
+/// The workflow `tracker-references` installs the stable toolchain that `agent-checks.yml` pins
+/// and then starts the tool on the head's tree.
+#[test]
+fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
+    let read = |name: &str| {
+        fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
+    };
+    // A pin is the text between `STABLE: "` and the next quote on a line that only blanks open,
+    // as the launcher reads it; a comment may follow the closing quote.
+    let pins = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                line.trim_start_matches([' ', '\t'])
+                    .strip_prefix("STABLE: \"")
+            })
+            .filter_map(|rest| rest.split_once('"'))
+            .map(|(pin, _)| pin.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
+        ["1.2.3"]
+    );
+    let pinned = pins(&read("agent-checks.yml"));
+    assert_eq!(
+        pinned.len(),
+        1,
+        "agent-checks.yml pins one stable toolchain"
+    );
+    let workflow = read("tracker-references.yml");
+    assert_eq!(pins(&workflow), pinned);
+    // The steps of the one job, each from its `- ` to the next, with comment lines left out.
+    let live: Vec<&str> = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let jobs = live.iter().position(|line| *line == "jobs:").expect("jobs");
+    assert_eq!(live[jobs + 1], "  tracker-references:");
+    let steps = live[jobs..].join("\n");
+    let steps: Vec<&str> = steps.split("\n      - ").skip(1).collect();
+    let install = steps
+        .iter()
+        .position(|step| {
+            step.starts_with("name: Pinned toolchain\n        run: >-\n")
+                && step.ends_with("rustup toolchain install \"$STABLE\" --profile minimal")
+        })
+        .expect("a step installs the pin");
+    let scan = steps
+        .iter()
+        .position(|step| {
+            step.contains("        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n")
+                && step
+                    .ends_with("        run: bash scripts/tool.sh tracker-references --commit HEAD")
+        })
+        .expect("a step starts the tool on the head under the pin");
+    assert!(install < scan, "the install precedes the scan");
+}
+
+/// A failure of Git is no verdict: a missing repository, an index Git cannot read and a commit
+/// that names none each end the tool 2 with one line that names the tool.
+#[test]
+fn a_git_failure_of_the_tracker_scan_does_not_pass() {
+    let repo = Repo::new("tracker-missing");
+    repo.stage("a.txt", &format!("see {}\n", reference(12)));
+    let refused = |done: Run, case: &str| {
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(2), ""),
+            "{case}: {done}"
+        );
+        assert!(
+            done.stderr.starts_with("tracker-references: "),
+            "{case}: {done}"
+        );
+        assert_eq!(done.stderr.lines().count(), 1, "{case}: {done}");
+    };
+    let missing = repo.path.join("missing");
+    let done = run(repo.tracker_scan().arg("--staged").env("GIT_DIR", &missing));
+    refused(done, "a missing repository, staged");
+    let done = run(repo
+        .tracker_scan()
+        .args(["--commit", "HEAD"])
+        .env("GIT_DIR", &missing));
+    refused(done, "a missing repository, a commit");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    refused(done, "no commit");
+    let index = repo.path.join("broken-index");
+    fs::write(&index, "no index").expect("the file is written");
+    let done = run(repo
+        .tracker_scan()
+        .arg("--staged")
+        .env("GIT_INDEX_FILE", &index));
+    refused(done, "an index Git cannot read");
+    let done = run(&mut repo.tracker_scan());
+    assert_eq!(done.code, Some(2), "no mode: {done}");
+
+    // A branch whose commit object is gone is no unborn branch: the index reads, and the scan
+    // has no verdict.
+    let broken = Repo::new("tracker-headless");
+    broken.stage("a.txt", "clean\n");
+    broken.commit();
+    broken.stage("b.txt", &format!("see {}\n", reference(12)));
+    let head = run(broken.command("git").args(["rev-parse", "HEAD"]));
+    let head = head.stdout.trim_end();
+    let object = broken
+        .path
+        .join(".git/objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    fs::remove_file(&object).expect("the commit's object is removed");
+    let done = run(broken.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git rev-parse"), "{done}");
+    refused(done, "a branch whose commit is missing");
+
+    // Behind a commit, the staged scan gets past the read of `HEAD` and fails in its diff.
+    repo.commit();
+    repo.stage("b.txt", "clean\n");
+    let done = run(repo
+        .tracker_scan()
+        .arg("--staged")
+        .env("GIT_INDEX_FILE", &index));
+    assert!(done.stderr.contains("git diff"), "{done}");
+    refused(done, "an index the diff cannot read");
+    // An object the scan selects is gone: the listing passes and the batch answers `missing`.
+    let removed = |name: &str| {
+        let id = run(repo.command("git").args(["rev-parse", &format!(":{name}")]));
+        let id = id.stdout.trim_end();
+        let object = repo.path.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        fs::remove_file(&object).expect("the object is removed");
+    };
+    repo.commit();
+    repo.stage("c.txt", "clean too\n");
+    removed("c.txt");
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, staged");
+    removed("b.txt");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, a commit");
+}
+
+/// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
+/// A detached `HEAD` and the switch to `other` then each change the snapshot's part `status` alone,
+/// whose branch header names `first`, a detached `HEAD` and `other` in turn. The control is a snapshot
+/// taken twice with no step between, which changes no part.
+#[test]
+fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone() {
+    let repo = Repo::new("branch-snapshot");
+    let git = || repo.authored();
+    let passes = |args: &[&str]| {
+        let done = run(git().args(args));
+        assert_eq!(done.code, Some(0), "git {args:?}: {done}");
+    };
+    passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
+    fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
+    passes(&["add", "--", "tracked.txt"]);
+    passes(&["commit", "-q", "-m", "base"]);
+    passes(&["branch", "other"]);
+    let snapshot = || index_and_worktree(&repo.path, &git);
+    let head_of = |state: &State| {
+        let heads: Vec<String> = state["status"]
+            .split(|byte| *byte == 0 || *byte == b'\n')
+            .filter_map(|entry| entry.strip_prefix(b"# branch.head "))
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect();
+        heads
+    };
+    let on_first = snapshot();
+    assert_eq!(head_of(&on_first), ["first"]);
+    assert_eq!(
+        changed(&on_first, &snapshot()),
+        Vec::<String>::new(),
+        "a second snapshot with no step between"
+    );
+    passes(&["checkout", "-q", "--detach"]);
+    let detached = snapshot();
+    assert_eq!(head_of(&detached), ["(detached)"]);
+    assert_eq!(
+        changed(&on_first, &detached),
+        ["status"],
+        "{}",
+        shown(&on_first, &detached)
+    );
+    passes(&["checkout", "-q", "-B", "other"]);
+    let on_other = snapshot();
+    assert_eq!(head_of(&on_other), ["other"]);
+    assert_eq!(
+        changed(&detached, &on_other),
+        ["status"],
+        "{}",
+        shown(&detached, &on_other)
+    );
+    assert_eq!(
+        changed(&on_first, &on_other),
+        ["status"],
+        "{}",
+        shown(&on_first, &on_other)
+    );
+    assert_eq!(on_first["HEAD"], on_other["HEAD"], "the commit stays");
+}
+
 fn planted(before: &State, row: &str) {
     assert!(!before["staged"].is_empty(), "{row}");
     assert!(!before["unstaged"].is_empty(), "{row}");
@@ -300,16 +1044,7 @@ fn unchanged(before: &State, after: &State, row: &str) {
 #[test]
 fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let repo = Repo::new("refused-commit");
-    let git = || {
-        let mut command = repo.command("git");
-        command.envs([
-            ("GIT_AUTHOR_NAME", "t"),
-            ("GIT_AUTHOR_EMAIL", "t@example.com"),
-            ("GIT_COMMITTER_NAME", "t"),
-            ("GIT_COMMITTER_EMAIL", "t@example.com"),
-        ]);
-        command
-    };
+    let git = || repo.authored();
     let passes = |args: &[&str]| {
         let done = run(git().args(args));
         assert_eq!(done.code, Some(0), "git {args:?}: {done}");
@@ -318,6 +1053,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     fs::create_dir(&scripts).expect("the directory is made");
     let script = top().join("scripts/forbid-comment-markers.sh");
     symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    // The repository's files are the push fixtures', a Python stub among them, so the launcher's
+    // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
+    executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
     for (name, text) in [
         ("obligations.json", records()),
         ("test_cases.py", cases()),
@@ -463,45 +1201,124 @@ impl Repo {
         };
         (read("tool.args"), read("tool.input"))
     }
-}
 
-#[test]
-fn pre_push_preserves_global_guard_arguments_input_and_failure() {
-    let repo = Repo::new("pre-push-guard");
-    let hooks = repo.path.join("shared hooks");
-    fs::create_dir(&hooks).expect("the directory is made");
-    let guard = hooks.join("pre-push");
-    executable(&guard, "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n");
-    let config = repo.path.join("global-config");
-    let hooks_path = hooks.to_str().expect("the path is UTF-8");
-    for mode in ["direct", "include", "includeIf"] {
-        fs::write(&config, "").expect("the configuration is emptied");
-        if mode == "direct" {
-            repo.git(&["config", "--global", "core.hooksPath", hooks_path]);
-        } else {
-            let included = repo.path.join("included-config");
-            let included = included.to_str().expect("the path is UTF-8");
-            repo.git(&["config", "--file", included, "core.hooksPath", hooks_path]);
-            let key = if mode == "include" {
-                "include.path".to_owned()
-            } else {
-                format!("includeIf.gitdir:{}/.path", repo.path.display())
-            };
-            repo.git(&["config", "--global", &key, included]);
-        }
-        let done = repo.push(&["origin", "remote-url"], DELETION);
-        assert_eq!(done.code, Some(37), "{mode}: {done}");
+    /// `push_under` removes the tool's records, empties the global configuration and names `hooks`
+    /// as `core.hooksPath` where `placement` gives. `push_under` then runs the hook with arguments
+    /// `origin` and `remote-url` and input `DELETION`.
+    fn push_under(&self, hooks: &Path, placement: &Placement<'_>) -> Run {
+        Self::forget(&[self.path.join("tool.args"), self.path.join("tool.input")]);
+        fs::write(self.path.join("global-config"), "").expect("the configuration is emptied");
+        let hooks = hooks.to_str().expect("the path is UTF-8");
+        let included = self.path.join("included-config");
+        let included = included.to_str().expect("the path is UTF-8");
+        let key = match placement {
+            Placement::Direct => {
+                self.git(&["config", "--global", "core.hooksPath", hooks]);
+                return self.push(&["origin", "remote-url"], DELETION);
+            }
+            Placement::Include => "include.path".to_owned(),
+            Placement::IncludeIf(gitdir) => {
+                format!("includeIf.gitdir:{}/.path", literal(gitdir))
+            }
+        };
+        self.git(&["config", "--file", included, "core.hooksPath", hooks]);
+        self.git(&["config", "--global", &key, included]);
+        self.push(&["origin", "remote-url"], DELETION)
+    }
+
+    /// The repository's path with each symbolic link resolved, the name Git gives `.git`'s
+    /// directory when it tests a `gitdir:` condition.
+    fn resolved(&self) -> PathBuf {
+        self.path.canonicalize().expect("the repository resolves")
+    }
+
+    /// `guarded` checks the tool's recorded arguments and input, the arguments and input echoed
+    /// by [`GUARD`], and exit status 37.
+    fn guarded(&self, done: &Run, row: &str) {
+        assert_eq!(done.code, Some(37), "{row}: {done}");
         assert_eq!(
             done.stdout,
             format!("origin\nremote-url\n{DELETION}"),
-            "{mode}: {done}"
+            "{row}: {done}"
         );
         assert_eq!(
-            repo.launched(),
+            self.launched(),
             ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
-            "{mode}"
+            "{row}"
         );
     }
+}
+
+const GUARD: &str = "#!/bin/sh\nprintf \"%s\\n\" \"$@\"\ncat\nexit 37\n";
+
+/// Where a row of the guard's case names the hooks directory as `core.hooksPath`.
+enum Placement<'a> {
+    /// In the global file.
+    Direct,
+    /// In a file the global file includes.
+    Include,
+    /// In a file the global file includes under the condition `gitdir:` with this directory and
+    /// a final `/`, which matches a repository whose `.git` stands below the directory.
+    IncludeIf(&'a Path),
+}
+
+/// `literal` writes `path` as a `gitdir:` pattern that matches `path` alone: a backslash stands
+/// ahead of each `\`, `[`, `*` and `?`, the characters Git's pattern match reads as its own.
+fn literal(path: &Path) -> String {
+    let mut pattern = String::new();
+    for character in path.to_str().expect("the path is UTF-8").chars() {
+        if matches!(character, '\\' | '[' | '*' | '?') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
+}
+
+/// The guard runs with the hook's arguments and input, and the hook ends with its status, where
+/// the global `core.hooksPath` stands in the global file, in a file it includes, or in a file it
+/// includes for a `gitdir:` condition that names the repository's resolved path. Git tests the
+/// condition against the resolved path of `.git` and against the absolute path it builds from
+/// `PWD` where `PWD` names the working directory. The hook's shell starts without `PWD`, so for
+/// a repository named through a symbolic link both are the resolved path: that condition selects
+/// the guard. With the link-name condition, the hook runs the tool and exits 0. The linked
+/// repository's directory holds `[`, which [`literal`] escapes in the condition.
+#[test]
+fn pre_push_preserves_global_guard_arguments_input_and_failure() {
+    let repo = Repo::new("pre-push-guard");
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
+    for (row, placement) in [
+        ("direct", Placement::Direct),
+        ("include", Placement::Include),
+        ("includeIf", Placement::IncludeIf(&resolved)),
+    ] {
+        let done = repo.push_under(&hooks, &placement);
+        repo.guarded(&done, row);
+    }
+
+    let Some(repo) = Repo::linked("pre-push-guard-linked") else {
+        return;
+    };
+    let hooks = repo.install_guard(GUARD);
+    let resolved = repo.resolved();
+    assert_ne!(
+        resolved, repo.path,
+        "the repository is named through a link"
+    );
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&resolved));
+    repo.guarded(&done, "the resolved path of a linked repository");
+    let done = repo.push_under(&hooks, &Placement::IncludeIf(&repo.path));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(0), ""),
+        "the link's name: {done}"
+    );
+    assert_eq!(
+        repo.launched(),
+        ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
+        "the link's name"
+    );
 }
 
 #[test]
@@ -588,15 +1405,17 @@ fn pre_push_ends_with_the_tool_s_failing_code_before_the_global_guard() {
 
 #[test]
 fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
+    isolating_git();
     let mut fx = Fixture::new();
     let base = fx.commit(&[
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
-        ("scripts/test-select-tests.py", &format!("{STUB}# env\n")),
+        ("scripts/tool.sh", LAUNCHER_STUB),
+        (VALIDATOR, &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
         fx.git(&["stash", "-q"]);
@@ -611,7 +1430,20 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         fs::create_dir(dir).expect("the directory is made");
     }
     executable(&hooks.join("pre-push"), &hook_text());
-    fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    fs::write(scripts.join("tool.sh"), CHECKS_LAUNCHER)
+        .expect("the launcher's stand-in is written");
+    // The contract check builds the tools, so its first push makes these entries in the checkout; each
+    // arm compares the checkout's entries before and after its push.
+    for (dir, mode) in [
+        ("target", 0o755),
+        ("target/tools", 0o755),
+        ("target/pre-push.d", 0o700),
+    ] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(fx.top.join(dir))
+            .expect("the directory is made");
+    }
     fx.set("TOOLS_BINARY", BINARY);
     fx.set("TOOLS_TOP", fx.top.clone());
     fx.git(&[
@@ -691,8 +1523,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_TEST_SELECT_TESTS", "3")],
-            "pre-push: failed: python3 scripts/test-select-tests.py",
+            &[("STUB_CHAOS_VALIDATE_CONTRACT", "3")],
+            "pre-push: failed: bash scripts/tool.sh chaos-validate-contract",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -710,16 +1542,17 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
         assert_eq!(fx.worktrees(), 1, "{arm}");
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
-        assert_eq!(
-            fx.ran(),
-            ["test-select-tests.py", "verify-receipts.py admit"],
-            "{arm}: {done}"
-        );
-        let place = fs::read_to_string(fx.logged(".where")).expect("the selection's place reads");
+        let runs = if env.is_empty() { 2 } else { 1 };
+        assert_eq!(fx.ran(), vec![CONTRACT_CHECK; runs], "{arm}: {done}");
+        assert!(!fx.top.join("target/tools/pre-push.lock").exists(), "{arm}");
+        let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
-        let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
+        let rows = fx.top.join("target/pre-push.d");
+        let physical = fs::canonicalize(&fx.top)
+            .expect("the checkout's top resolves")
+            .join("target/pre-push.d");
         assert!(
-            [&fx.tmp, &physical]
+            [&rows, &physical]
                 .iter()
                 .any(|tmp| place.starts_with(tmp) && place != *tmp),
             "{arm}: {place:?}"
@@ -806,11 +1639,17 @@ const DEAF_TOOL: &str =
 /// arguments, on its own standard input.
 const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then
-/// makes the file `FAULT_AFTER` names, where the variable is set.
+/// [`LAUNCHER`] for a repository whose tips hold the push fixtures' Python stubs: it reads the input
+/// of `no-python` to its end and passes, and starts every other tool. The cases of `no_python` hold
+/// the hook to the rule.
+const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
+
+/// The launcher's stand-in that writes its standard input to `tool.input.<tool>` in the repository, by
+/// the tool's name, and then, started as the tool `FAULT_BEHIND` names, makes the file `FAULT_AFTER`
+/// names.
 const DRAINER: &str = r#"#!/bin/sh
-cat > "$(dirname -- "$0")/../tool.input" || exit 99
-if [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
+cat > "$(dirname -- "$0")/../tool.input.$1" || exit 99
+if [ "$1" = "${FAULT_BEHIND-}" ]; then : > "$FAULT_AFTER"; fi
 "#;
 
 /// The shell text by which a stand-in writes a record of its start to the file `$record`: the values of
@@ -1025,12 +1864,17 @@ impl Repo {
         command
     }
 
-    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
-    /// the global `core.hooksPath`, and returns it.
-    fn guard(&self, text: &str) -> PathBuf {
+    fn install_guard(&self, text: &str) -> PathBuf {
         let hooks = self.path.join("shared hooks");
         fs::create_dir(&hooks).expect("the directory is made");
         executable(&hooks.join("pre-push"), text);
+        hooks
+    }
+
+    /// `guard` writes `text` as the global hook in the directory `shared hooks`, names that directory as
+    /// the global `core.hooksPath`, and returns it.
+    fn guard(&self, text: &str) -> PathBuf {
+        let hooks = self.install_guard(text);
         self.git(&[
             "config",
             "--global",
@@ -1459,7 +2303,7 @@ fn pre_push_starts_its_readers_on_long_ref_lines_under_allexport() {
 /// exits 0 and the global hook starts.
 #[test]
 fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
-    scratch_root();
+    probed_root();
     let repo = Repo::new("pre-push-refusal");
     let hooks = repo.guard(&deaf_guard());
     let scratch = repo.scratch();
@@ -1468,7 +2312,7 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
         (
             "ref-update\n",
             2,
-            "pre-push: malformed ref line: 'ref-update'\n",
+            "no-python: malformed ref line: 'ref-update'\n",
             false,
         ),
         ("", 0, "", true),
@@ -1613,10 +2457,11 @@ fn pre_push_reads_past_a_time_limit_of_its_environment_and_passes_on_no_partial_
 
 /// A writer of the ref lines that fails otherwise than on a broken pipe fails the push, though its
 /// reader reads to the end of its input and exits 0. The startup file's trap ends the writer with
-/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence; it acts on the
-/// launcher's writer or, once the launcher has read its input whole, on the global hook's. The reader of
-/// a failed writer gets no byte, and after a failed first writer the global hook does not start. With no
-/// fault named the same arrangement exits 0 with every byte at both readers.
+/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence. It acts on
+/// the writer of the first tool, `no-python`, or, once the tool the row names has read its input
+/// whole, on the writer of the next reader: `pre-push-checks` behind `no-python`, and the global hook
+/// behind `pre-push-checks`. The reader of a failed writer gets no byte, and no later reader starts.
+/// With no fault named the same arrangement exits 0 with every byte at the three readers.
 #[test]
 fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0() {
     let repo = Repo::new("pre-push-writer");
@@ -1626,28 +2471,57 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
     let startup = repo.path.join("faults.env");
     fs::write(&startup, FAULTS).expect("the startup file is written");
     let marker = repo.path.join("launcher.read");
-    for (fault, second, code) in [
-        (Some("kill"), false, 137),
-        (Some("kill"), true, 137),
-        (Some("disable"), false, 1),
-        (Some("disable"), true, 1),
-        (None, false, 0),
+    let readers = [
+        repo.path.join("tool.input.no-python"),
+        repo.path.join("tool.input.pre-push-checks"),
+        hooks.join("guard.input"),
+    ];
+    let whole = Some(input.clone().into_bytes());
+    let (none, unstarted) = (Some(Vec::new()), None);
+    for (fault, behind, code, read) in [
+        (Some("kill"), None, 137, [&none, &unstarted, &unstarted]),
+        (
+            Some("kill"),
+            Some("no-python"),
+            137,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("kill"),
+            Some("pre-push-checks"),
+            137,
+            [&whole, &whole, &none],
+        ),
+        (Some("disable"), None, 1, [&none, &unstarted, &unstarted]),
+        (
+            Some("disable"),
+            Some("no-python"),
+            1,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("disable"),
+            Some("pre-push-checks"),
+            1,
+            [&whole, &whole, &none],
+        ),
+        (None, None, 0, [&whole, &whole, &whole]),
     ] {
-        Repo::forget(&[
-            repo.path.join("tool.input"),
-            hooks.join("guard.input"),
-            marker.clone(),
-        ]);
+        let mut forgotten = readers.to_vec();
+        forgotten.push(marker.clone());
+        Repo::forget(&forgotten);
         let mut command = repo.hook_with(&checked, DRAINER);
         command.env("BASH_ENV", &startup).env("GUARD_EXIT", "0");
         if let Some(fault) = fault {
             command.env("FAULT", fault);
         }
-        if second {
-            command.env("FAULT_AFTER", &marker);
+        if let Some(behind) = behind {
+            command
+                .env("FAULT_AFTER", &marker)
+                .env("FAULT_BEHIND", behind);
         }
         let done = fed(&mut command, &input);
-        let row = format!("fault {fault:?}, at the global hook's writer {second}: {done}");
+        let row = format!("fault {fault:?}, behind the reader {behind:?}: {done}");
         assert_eq!(done.code, Some(code), "{row}");
         if fault == Some("disable") {
             assert!(
@@ -1656,17 +2530,8 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
                 "{row}"
             );
         }
-        let whole = input.as_bytes();
-        let (tool, guard): (&[u8], Option<&[u8]>) = match (fault, second) {
-            (None, _) => (whole, Some(whole)),
-            (Some(_), false) => (b"", None),
-            (Some(_), true) => (whole, Some(b"")),
-        };
-        assert_eq!(bytes(repo.path.join("tool.input")), tool, "{row}");
-        let guarded = hooks.join("guard.input");
-        assert_eq!(guarded.exists(), guard.is_some(), "{row}");
-        if let Some(guard) = guard {
-            assert_eq!(bytes(guarded), guard, "{row}");
+        for (reader, read) in readers.iter().zip(read) {
+            assert_eq!(&fs::read(reader).ok(), read, "{row}: {reader:?}");
         }
     }
 }
@@ -1746,7 +2611,7 @@ exec "$TOOLS_BINARY" "$TOOLS_TOP" "$@"
 /// push, so the hook made no entry in it.
 #[test]
 fn pre_push_ends_with_the_tool_s_refusal_of_a_scratch_directory_others_can_write() {
-    scratch_root();
+    probed_root();
     use std::os::unix::fs::PermissionsExt;
     let repo = Repo::new("pre-push-scratch");
     let hooks = repo.guard(&deaf_guard());

@@ -4,9 +4,8 @@
 //! The store's parent and the store are both tested for a link before either is refused. A store entry
 //! that is a directory, or a link to one, is a plant, selected or not; any other entry is
 //! passed over. Entries are taken in the order of their names' bytes. The store and its parent are real
-//! directories, since the run writes its score there. A path of `git status` anywhere under the store,
-//! in a plant directory too, whose file name, leading dots removed, starts with `score.json` is passed
-//! over; the score and its staging files carry such names.
+//! directories of the checkout because the run compares the store with `HEAD`. Every path that
+//! `git status` reports under the store, in a plant directory too, is a difference from `HEAD`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -21,8 +20,6 @@ use crate::text::Text;
 
 /// The store's path under the checkout's top.
 pub const STORE: &str = "verification/plants";
-/// The score's file name in the store.
-pub const SCORE: &str = "score.json";
 
 /// `rejected` is the refusal whose reason is `pieces` in order.
 fn rejected(pieces: &[Text]) -> Stop {
@@ -62,16 +59,7 @@ fn places(directory: &Path) -> Result<Vec<PathBuf>, Stop> {
     Ok(places)
 }
 
-/// `file_name` is the last name of `path` as Python's `PurePath.name` gives it: empty and `.` names
-/// drop, and a path with no other name has the empty name.
-fn file_name(path: &str) -> &str {
-    path.split('/')
-        .rfind(|name| !name.is_empty() && *name != ".")
-        .unwrap_or("")
-}
-
-/// `changed` lists each path `git status` reports under the store, ignored files included, that is no
-/// score.
+/// `changed` lists each path `git status` reports under the store, ignored files included.
 fn changed(env: &Environ, top: &Path) -> Result<Vec<Text>, Stop> {
     let status = [
         "status",
@@ -86,14 +74,13 @@ fn changed(env: &Environ, top: &Path) -> Result<Vec<Text>, Stop> {
         .and_then(git::Done::<String>::checked)
         .map_err(Stop::git)?;
     let lines = Text::from(done.stdout).splitlines();
-    let mut changed = Vec::new();
-    for line in &lines {
-        let line = line.to_str().expect("Git's text output holds no surrogate");
-        let path: String = line.chars().skip(3).collect();
-        if !file_name(&path).trim_start_matches('.').starts_with(SCORE) {
-            changed.push(Text::from(path));
-        }
-    }
+    let changed = lines
+        .iter()
+        .map(|line| {
+            let line = line.to_str().expect("Git's text output holds no surrogate");
+            Text::from(line.chars().skip(3).collect::<String>())
+        })
+        .collect();
     Ok(changed)
 }
 

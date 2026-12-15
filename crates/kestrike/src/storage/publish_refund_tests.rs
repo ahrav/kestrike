@@ -22,7 +22,11 @@
 //!
 //! The sibling test runs the same steps with a second key that is not present: the publication succeeds,
 //! the report moves by one visible key and one commit with no claim left, and the shard then takes `N - 2`
-//! further keys. It separates "a refusal refunds" from "nothing ever claims".
+//! further keys. It shows that the same steps with an absent key move the report and use one admission, so
+//! the unchanged report and the `N - 1` admissions of the refused call belong to the refusal.
+//!
+//! The test-only publish takes its claim and drops it inside one gate hold, so `reserved` reads zero before
+//! and after every call here; the tests reject a refusal that keeps its claim.
 
 use super::allocation::RetireOutcome;
 use super::owner::Storage;
@@ -85,13 +89,12 @@ fn a_present_refusal_returns_the_owner_and_the_claim_and_leaves_the_shard_as_it_
     assert_eq!(
         before,
         ShardReport {
-            sequence: before.sequence,
             terminal: false,
             visible: 1,
             reserved: 0,
-            free_overflow: before.free_overflow,
             failed_tries: 0,
             lost_capacity: 0,
+            ..before
         },
         "one key is visible and no claim is held before the refused call"
     );
@@ -203,7 +206,7 @@ fn repeated_present_refusals_cost_the_shard_no_admission() {
 }
 
 #[test]
-fn an_absent_key_is_published_and_spends_its_claim() {
+fn an_absent_key_is_published_and_leaves_no_claim() {
     let storage = one_shard();
     let first = publish(&storage, chained(0));
     let owner = completed(&storage, chained(1));
@@ -225,7 +228,7 @@ fn an_absent_key_is_published_and_spends_its_claim() {
             reserved: 0,
             ..before
         },
-        "the commit adds one visible key in one sequence step and spends the claim"
+        "the commit adds one visible key in one sequence step and leaves no claim"
     );
     assert_eq!(candidates(&storage, &chained(0)), [first, second]);
     assert_eq!(refs(&storage, first), first_refs);

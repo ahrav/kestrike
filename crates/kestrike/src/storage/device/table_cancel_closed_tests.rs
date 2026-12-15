@@ -116,6 +116,8 @@ struct Seen {
     cancel: Result<(), Stale>,
     /// The counts after the cancel.
     after: Counts,
+    /// Whether the table lends its driver immediately before and after `cancel`, respectively.
+    lends: (bool, bool),
     /// Terminals a poll delivered before the device completed the read.
     early: usize,
     /// The terminals the poll delivered once the device completed the read.
@@ -218,7 +220,9 @@ fn run(before: Before) -> Seen {
     out.clear();
 
     let counted = counts(&table, &arena);
+    let lent_before = table.disk_mut().is_some();
     let cancel = table.cancel(token);
+    let lends = (lent_before, table.disk_mut().is_some());
     let after = counts(&table, &arena);
 
     table.poll(&mut out);
@@ -275,6 +279,7 @@ fn run(before: Before) -> Seen {
         before: counted,
         cancel,
         after,
+        lends,
         early,
         endings,
         settled,
@@ -298,6 +303,11 @@ fn common(seen: &Seen, admission: Admission) {
         (pool.storage, pool.quarantined),
         (1, 0),
         "premise: the device holds the read's buffer at the cancel: {seen:?}"
+    );
+    assert_eq!(
+        seen.lends,
+        (false, false),
+        "the table lends no driver while it holds the read's command, pending or abandoned: {seen:?}"
     );
     assert_eq!(seen.delivered_by_closing, 0, "{seen:?}");
     assert_eq!(seen.early, 0, "{seen:?}");

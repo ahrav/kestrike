@@ -1,12 +1,13 @@
-//! `Reconciler::add_spare` names only an unused attached volume.
+//! `Reconciler::add_spare` names only an unused attached volume whose record names its shard.
 //!
 //! Over a simulated store with a created shard and its attached active
 //! volume, `add_spare` names an attached volume the spare of the tenure it
-//! is given only while the volume's record shows it unused. A volume whose
-//! record another writer made show use is refused `Conflict` with no shard
-//! write, another tenure is refused `Stale`, the active volume and an
-//! occupied slot are refused `Conflict`, and an unused volume is named
-//! once.
+//! is given only while the volume's record shows it unused and names the
+//! shard. A volume whose record another writer made show use is refused
+//! `Conflict` with no shard write, another tenure is refused `Stale`, the
+//! active volume and an occupied slot are refused `Conflict`, an unused
+//! volume whose record names another shard or none is refused
+//! `ForeignVolume`, and an unused volume of the shard is named once.
 //!
 //! Each test reads what the calls did into a value and asserts afterwards.
 
@@ -18,6 +19,7 @@ use crate::failover::records::{
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
+use crate::net::ownership::Shard;
 use crate::storage::store::sim::{AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard as sid, stored};
@@ -39,24 +41,29 @@ fn empty() -> ShardRecord {
     }
 }
 
-/// Provisions `id` and records its attachment to host `holder`, which returns the witness `add_spare` takes.
+/// Provisions `id` with the shard [`sid`] named on its record, as a create under that shard's replacement receipt
+/// leaves it, and records its attachment to host `holder`, which returns the witness `add_spare` takes.
 fn attach(
     reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
     id: VolumeId,
     holder: u64,
 ) -> AttachRecorded {
-    reconciler.provision(id, layout()).unwrap();
+    reconciler.provision_for(sid(), id, layout()).unwrap();
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
-/// A store holding the shard created from [`empty`] and its active volume, provisioned and attached to the
-/// owner.
+/// A store holding the shard created from [`empty`] and its active volume, which `Reconciler::provision` recorded
+/// with no shard named, attached to the owner.
 fn world() -> Shared {
     let store = Shared::new();
     Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
         .create_shard(empty())
         .unwrap();
-    attach(&mut reconciler(&store), record().active, OWNER);
+    let mut reconciler = reconciler(&store);
+    reconciler.provision(record().active, layout()).unwrap();
+    reconciler
+        .record_attach(record().active, host(OWNER), ERA)
+        .unwrap();
     store
 }
 
@@ -224,4 +231,50 @@ fn another_tenure_is_stale_and_the_active_volume_or_an_occupied_slot_conflicts()
     assert_eq!(stale, (Err(ReconcileError::Stale), 0, None));
     assert_eq!(named, (Ok(()), 1, spare));
     assert_eq!(occupied, (Err(ReconcileError::Conflict), 0, spare));
+}
+
+/// Provisions `id` as [`attach`] does with `shard` named on its record, or with no shard named for `None`, and
+/// records its attachment to the spare host.
+fn attach_naming(
+    reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
+    id: VolumeId,
+    shard: Option<Shard>,
+) -> AttachRecorded {
+    match shard {
+        Some(shard) => reconciler.provision_for(shard, id, layout()).unwrap(),
+        None => reconciler.provision(id, layout()).unwrap(),
+    };
+    reconciler.record_attach(id, host(SPARE), ERA).unwrap()
+}
+
+/// An unused volume is named only under the shard its record names (NAME-UNDER-NAMED-SHARD): one whose record
+/// names another shard, and one whose record names no shard, is refused `ForeignVolume` with no shard write and
+/// no spare named. The refusal follows the unused check: the same two volumes, once another writer retired
+/// them, are refused `Conflict` as a retired volume of the shard is. One store per case.
+#[test]
+fn an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_with_no_shard_write()
+ {
+    let other = Shard::new(sid().get() + 1);
+    let cases = [
+        ("another shard, unused", other, false),
+        ("no shard, unused", None, false),
+        ("another shard, retired", other, true),
+        ("no shard, retired", None, true),
+    ];
+    let observed = cases.map(|(case, shard, used)| {
+        let store = world();
+        let mut reconciler = reconciler(&store);
+        let candidate = attach_naming(&mut reconciler, vol("vol-0c"), shard);
+        if used {
+            edit_volume(&store, vol("vol-0c"), retired);
+        }
+        let left = add_spare(&store, &mut reconciler, Target::of(&empty()), &candidate);
+        (case, left)
+    });
+    let foreign: Left = (Err(ReconcileError::ForeignVolume), 0, None);
+    let conflict: Left = (Err(ReconcileError::Conflict), 0, None);
+    assert_eq!(
+        observed,
+        cases.map(|(case, _, used)| (case, if used { conflict } else { foreign }))
+    );
 }

@@ -9,13 +9,11 @@
 //! `reserved()` of the core then attached. It ends every fixture and then compares the readings with its own
 //! count: the initial grant of each live request plus one for each lease it holds from a closed request.
 
-use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{FragmentLease, Outcome, Releases};
-use super::fetch_tests::{Fetcher, client, lease_of};
-use super::frame::{Header, Kind, encode};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, start_for};
+use super::frame::{Header, Kind};
 use super::packet::{PacketPool, test_pool};
 use super::requests::RequestId;
-use super::session::{Admitted, Caps};
 use crate::storage::{Crc32c, EngineBudget};
 
 /// The fragments of each request's body.
@@ -26,15 +24,6 @@ const FRAGMENT: usize = 8192;
 const WINDOW: u32 = 4;
 /// Each core's receive boxes, enough that no fetch of the test is refused for receive pressure.
 const BOXES: u32 = 16;
-
-const SESSION: Admitted = Admitted {
-    peer: PeerId(0),
-    epoch: 3,
-    caps: Caps {
-        slots: 8,
-        window: 8,
-    },
-};
 
 /// The steps after which the test reads `reserved()`, each with the test's own count for it: `WINDOW`
 /// for a live request, and one for each lease the application holds from a retired or destroyed request.
@@ -71,47 +60,10 @@ fn handed_out<'p>(
         true
     });
     let total = u64::from(FRAGMENTS) * FRAGMENT as u64;
-    let start = Header {
-        kind: Kind::Start,
-        allocation: 9,
-        total,
-        body_len: total as u32,
-        metadata_len: 0,
-        count: FRAGMENTS,
-        grant: 0,
-        remaining_ms: 0,
-        ..get.ok_or("the core sends the GET")?
-    };
+    let start = start_for(&get.ok_or("the core sends the GET")?, total);
     client.start(SESSION, &start, 0);
     for index in 0..FRAGMENTS {
-        let body = vec![index as u8; FRAGMENT];
-        let header = Header {
-            kind: Kind::Data,
-            index,
-            offset: u64::from(index) * FRAGMENT as u64,
-            ..start
-        };
-        let sealed = Header {
-            principal: 1,
-            key_epoch: 1,
-            owner_nonce: [0x0A; 16],
-            client_nonce: [0x0C; 16],
-            epoch: SESSION.epoch,
-            sequence: 1,
-            datagram_len: FRAGMENT as u32,
-            ..header
-        };
-        let mut bytes = vec![0; HEADER_LEN + FRAGMENT];
-        let (head, payload) = bytes.split_at_mut(HEADER_LEN);
-        payload.copy_from_slice(&body);
-        encode(
-            crc,
-            &sealed,
-            [&body, &[]],
-            head.try_into().expect("a header's length"),
-        )
-        .map_err(|error| format!("DATA fragment {index} encodes: {error:?}"))?;
-        client.data(SESSION, &header, lease_of(pool, &bytes), 0);
+        deliver(client, pool, crc, SESSION, &start, index);
     }
     let leases: Vec<_> = (0..FRAGMENTS).map_while(|_| client.take(id)).collect();
     if leases.len() != FRAGMENTS as usize {

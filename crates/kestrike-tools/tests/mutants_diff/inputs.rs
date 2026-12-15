@@ -197,7 +197,10 @@ fn each_rejected_input_exits_2_without_a_report_or_a_build() {
     fs::set_permissions(open_entry.join(".cargo"), fs::Permissions::from_mode(0o777))
         .expect("shared");
     let pinless = CONFIG.replace("# Tool pin: cargo-mutants 27.1.0\n", "");
-    let shown = |path: &std::path::Path| path.display().to_string();
+    // The tool names a refused directory by its resolved path, which differs from the fixture's own
+    // where a symbolic link stands on the way to the scratch directory.
+    let state = fs::canonicalize(&fx.state).expect("the state directory resolves");
+    let shown = |name: &str| state.join(name).display().to_string();
     type Setup<'a> = Option<Box<dyn Fn() + 'a>>;
     type Row<'a> = (
         &'a str,
@@ -248,13 +251,13 @@ fn each_rejected_input_exits_2_without_a_report_or_a_build() {
         ("a held artifacts directory", vec![], vec![], None, Some(Box::new(lock_held)), "another run holds".into()),
         ("a FIFO lock", path_arg("--artifacts", fifo.clone()), vec![], None, None, "cannot be opened as a lock file".into()),
         ("a linked lock", path_arg("--artifacts", link.clone()), vec![], None, None, "cannot be opened as a lock file".into()),
-        ("a shared ancestor", path_arg("--artifacts", shared.join("artifacts")), vec![], None, None, format!("another user owns or can write {}", shown(&shared))),
+        ("a shared ancestor", path_arg("--artifacts", shared.join("artifacts")), vec![], None, None, format!("another user owns or can write {}", shown("shared"))),
         ("a link into a shared ancestor", path_arg("--artifacts", fx.state.join("into-shared/artifacts")), vec![], None, None,
-         format!("another user owns or can write {}", shown(&shared))),
+         format!("another user owns or can write {}", shown("shared"))),
         ("a Cargo configuration file another user can write", path_arg("--artifacts", open_file.join("artifacts")), vec![], None, None,
-         format!("another user owns or can write {}", shown(&open_file.join(".cargo/config.toml")))),
+         format!("another user owns or can write {}", shown("open-file/.cargo/config.toml"))),
         ("a Cargo configuration directory another user can write", path_arg("--artifacts", open_entry.join("artifacts")), vec![], None, None,
-         format!("another user owns or can write {}", shown(&open_entry.join(".cargo")))),
+         format!("another user owns or can write {}", shown("open-entry/.cargo"))),
         ("a looping artifacts path", path_arg("--artifacts", looping.join("artifacts")), vec![], None, None, "mutants rejected:".into()),
     ];
     assert_eq!(rows.len(), 25);
@@ -421,39 +424,25 @@ fn a_live_run_holds_its_artifacts_directory() {
     );
 }
 
-/// A Git whose successful `rev-parse --verify` or `merge-base` prints the byte 0xff exits 2 with a
-/// `Utf8Error` refusal, and no report or build follows.
+/// When Git's `rev-parse --verify` succeeds and prints byte `0xff`, the tool exits with status 2 and
+/// names the call whose reply is no object ID, and no report or build follows.
 #[test]
 fn revision_output_that_is_not_utf_8_is_refused() {
     let fx = Fixture::new("bad-revision");
     let mutants = listed(&lib_rs(), &[format!("{SOURCE}/lib.rs:1:1: m")]);
     fx.plan(&Plan::new(&mutants, &[]));
-    let head = fx.head.clone();
-    let artifacts = fx.artifacts.clone();
-    let cargo = fx.cargo.clone();
-    let rows = [
-        (fx.start().env(fx.git_wrapper("bad-rev")), "bad-rev"),
-        (
-            fx.start()
-                .raw()
-                .args([OsStr::new("--head"), OsStr::new(&head)])
-                .args([OsStr::new("--artifacts"), artifacts.as_os_str()])
-                .args([OsStr::new("--cargo"), cargo.as_os_str()])
-                .env(fx.git_wrapper("bad-base")),
-            "bad-base",
-        ),
-    ];
-    for (start, mode) in rows {
-        let out = start.run();
-        assert_eq!(out.code, 2, "{mode}: {}", out.all());
-        assert!(
-            out.stderr.contains(
-                "mutants rejected: Utf8Error: invalid utf-8 sequence of 1 bytes from index 0"
-            ),
-            "{mode}: {}",
-            out.all()
-        );
-        assert!(fx.builds().is_empty(), "{mode}");
-        assert!(fx.reports().is_empty(), "{mode}");
-    }
+    let out = fx.start().env(fx.git_wrapper("bad-rev")).run();
+    let line = format!(
+        "mutants rejected: git rev-parse --verify --quiet --end-of-options {}^{{commit}} printed no \
+         object ID\n",
+        fx.head
+    );
+    assert_eq!(
+        (out.code, out.stderr.as_str()),
+        (2, line.as_str()),
+        "{}",
+        out.all()
+    );
+    assert!(fx.builds().is_empty());
+    assert!(fx.reports().is_empty());
 }

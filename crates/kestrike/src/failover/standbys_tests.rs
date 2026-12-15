@@ -104,7 +104,9 @@ fn a_shard_with_no_live_standby_needs_a_designation() {
 /// ENDED-GRANTS-NOTHING in the need: over the volume record of the active volume, an owner or a named standby whose
 /// entry is ended or gone counts as lost, so an ended standby asks for a standby and an ended owner beside an ended
 /// standby for a fresh host; with both entries live and the standby's pair enrolled, `need_of` answers as `need`. A
-/// named standby whose live attach holds no enrolled pair counts as lost once the owner does.
+/// named standby whose live attach holds no enrolled pair counts as lost once the owner does. Over the record of
+/// another volume `need_of` answers as `need`, a lost owner beside a named standby with no enrolled pair there
+/// included.
 #[test]
 fn an_ended_owner_or_standby_counts_as_lost() {
     use crate::failover::records::{EventKind, VolumeRecord};
@@ -201,7 +203,7 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         volume: crate::failover::records::VolumeId::new("vol-0c").unwrap(),
         ..both_ended
     };
-    for dead in [&[][..], &[12][..]] {
+    for dead in [&[][..], &[11][..], &[12][..]] {
         assert_eq!(
             need_of(&record, &other, lost(dead)),
             need(&record, lost(dead)),
@@ -983,4 +985,48 @@ fn rehosted_refuses_the_slot_targets_owner() {
     let target = census.slot(shard).expect("the listed slot").target;
     assert!(rehosted(&census, shard, target.owner).is_none());
     assert!(rehosted(&census, shard, host(3)).is_some());
+}
+
+/// A record of `Instance` or `Attached` reach needs nothing from `need` or `need_of` at any `E`, with its owner live
+/// or lost, while the `Shared` record with a lost owner needs a fresh host.
+#[test]
+fn a_single_reach_record_needs_no_standby_and_no_fresh_host() {
+    use crate::failover::records::Reach;
+    let volume = crate::failover::restart::tests::volume_record();
+    for reach in [Reach::Instance, Reach::Attached] {
+        for attempts in [0, 1, 2] {
+            let record = ShardRecord {
+                attempts,
+                reach,
+                ..shard_record(1, 11, None)
+            };
+            let active = ShardRecord {
+                active: volume.volume,
+                ..record
+            };
+            for dead in [&[][..], &[11][..]] {
+                let lost = |h: Host| dead.contains(&h.get());
+                assert_eq!(
+                    need(&record, lost),
+                    None,
+                    "{reach:?} E = {attempts} {dead:?}"
+                );
+                assert_eq!(
+                    need_of(&active, &volume, lost),
+                    None,
+                    "{reach:?} E = {attempts}"
+                );
+            }
+        }
+    }
+    let shared = shard_record(1, 11, None);
+    assert_eq!(need(&shared, |h| h == host(11)), Some(Need::Fresh));
+    let active = ShardRecord {
+        active: volume.volume,
+        ..shared
+    };
+    assert_eq!(
+        need_of(&active, &volume, |h| h == host(11)),
+        Some(Need::Fresh)
+    );
 }

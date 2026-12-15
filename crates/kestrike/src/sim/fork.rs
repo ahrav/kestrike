@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::{Word, raw};
+
 /// The frame's leading bytes.
 const MAGIC: &[u8; 8] = b"icfork1\n";
 
@@ -216,6 +218,35 @@ fn last_error(call: &str) -> String {
     format!("{call}: {}", std::io::Error::last_os_error())
 }
 
+/// Asks the kernel to close every descriptor above [`REPORT_FD`], and
+/// returns whether the call answered 0. `close_range` needs Linux 5.9; on
+/// another answer the thread's last error holds the reason.
+///
+/// The three slots the handler leaves unread hold zero, since an entry
+/// observer such as a seccomp filter still sees all six words.
+///
+/// # Safety
+///
+/// Where the handler runs, the call closes each descriptor above
+/// `REPORT_FD` in the calling task's descriptor table, under any value
+/// that owns or borrows it. The caller must then share that table with no
+/// other task, as a forked child shares none, and the process must
+/// afterwards neither use nor drop a value that owns such a descriptor,
+/// nor use a borrow of one.
+pub(super) unsafe fn close_above_report() -> bool {
+    let words = [
+        Word::from(REPORT_FD + 1),
+        Word::from(libc::c_uint::MAX),
+        0,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `close_range` takes plain integers by value and touches no
+    // memory. The caller's contract covers the descriptors the call closes.
+    unsafe { raw(libc::SYS_close_range, words) == 0 }
+}
+
 /// Forks the process with a report pipe between parent and child, once it
 /// runs one thread: the child of a process with more than one thread may
 /// deadlock. The caller admits the boundary through [`eligible`] first.
@@ -231,8 +262,9 @@ fn last_error(call: &str) -> String {
 ///
 /// The child closes or replaces descriptors that values it inherited still
 /// own, such as files, pipes and the reports of children forked before it.
-/// The child must neither use nor drop any such value, and must end through
-/// [`exit`] on every path, a panic included.
+/// The child must neither use nor drop any such value, nor use a borrow of
+/// its descriptor, and must end through [`exit`] on every path, a panic
+/// included.
 ///
 /// # Errors
 ///
@@ -283,17 +315,10 @@ pub(crate) unsafe fn spawn(deadline: Instant) -> Result<Spawned, String> {
             // memory, and closes any descriptor at `REPORT_FD` first, which the
             // caller's contract lets the child close.
             let moved = write == REPORT_FD || unsafe { libc::dup2(write, REPORT_FD) } == REPORT_FD;
-            // SAFETY: `close_range` takes plain integers and touches no
-            // memory; the caller's contract lets the child close every
-            // inherited descriptor above the report. It needs Linux 5.9.
-            let closed = unsafe {
-                libc::syscall(
-                    libc::SYS_close_range,
-                    (REPORT_FD + 1) as libc::c_uint,
-                    libc::c_uint::MAX,
-                    0 as libc::c_uint,
-                )
-            } == 0;
+            // SAFETY: `fork` gave the child a descriptor table of its own,
+            // and the caller's contract keeps the child from every owner
+            // and borrow of an inherited descriptor above the report.
+            let closed = unsafe { close_above_report() };
             // SAFETY: `prctl` with `PR_SET_PDEATHSIG` takes plain integers;
             // `getppid` has no preconditions. A parent that died before the
             // call leaves the child with another parent, which the check

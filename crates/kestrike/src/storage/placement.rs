@@ -49,10 +49,10 @@ pub const MAX_NODES: usize = 1024;
 
 const WORDS: usize = MAX_NODES / 64;
 
-/// A fixed-width set of memory nodes.
+/// A fixed-width set of memory nodes. The trailing word stays zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NodeMask {
-    words: [u64; WORDS],
+    words: [u64; WORDS + 1],
 }
 
 impl NodeMask {
@@ -89,12 +89,16 @@ impl NodeMask {
         (0..MAX_NODES).filter(|node| self.contains(*node))
     }
 
-    pub(crate) fn words(&self) -> &[u64; WORDS] {
+    /// The node words and the zero word behind them.
+    pub(crate) fn words(&self) -> &[u64; WORDS + 1] {
         &self.words
     }
 
+    /// `words_mut` restricts writes to the node words, preserving the
+    /// trailing zero word.
     pub(crate) fn words_mut(&mut self) -> &mut [u64; WORDS] {
-        &mut self.words
+        let [nodes @ .., _] = &mut self.words;
+        nodes
     }
 }
 
@@ -252,4 +256,49 @@ pub(crate) unsafe fn verify_chunk<P: Platform>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_NODES, NodeMask, WORDS};
+
+    #[test]
+    fn every_change_of_a_mask_leaves_its_trailing_word_zero() {
+        let mut full = NodeMask::default();
+        for node in 0..MAX_NODES {
+            assert!(full.insert(node), "node {node} fits the mask");
+        }
+        let [nodes @ .., trailing] = full.words();
+        assert_eq!(nodes, &[u64::MAX; WORDS], "every node sets its own bit");
+        assert_eq!(*trailing, 0, "the trailing word behind every node");
+
+        let top = NodeMask::from_nodes(&[MAX_NODES - 1]).expect("the last node fits a mask");
+        let [lower @ .., last, trailing] = top.words();
+        assert!(lower.iter().all(|word| *word == 0), "the last node alone");
+        assert_eq!(*last, 1 << 63, "the last node's bit");
+        assert_eq!(*trailing, 0, "the trailing word behind the last node");
+
+        for node in MAX_NODES..MAX_NODES + 64 {
+            let mut mask = full;
+            assert!(
+                !mask.insert(node),
+                "node {node} addresses the trailing word"
+            );
+            assert_eq!(
+                mask, full,
+                "a refused node {node} leaves the mask as it was"
+            );
+            assert_eq!(
+                NodeMask::from_nodes(&[0, node]),
+                None,
+                "node {node} behind a valid node"
+            );
+        }
+
+        let mut written = NodeMask::default();
+        written.words_mut().fill(1);
+        let [nodes @ .., trailing] = written.words();
+        assert_eq!(nodes, &[1; WORDS], "a write reaches every node word");
+        assert_eq!(*trailing, 0, "the trailing word behind a write");
+    }
 }

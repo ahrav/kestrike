@@ -85,7 +85,11 @@
 //! controls, exhaustive within them. Loom does not model the cross-location
 //! `SeqCst` total order. The model orders threads with the gate and with
 //! `Release`-`Acquire` pairs, which loom models. Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release fill_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release fill_model`.
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
 
 use std::sync::atomic::Ordering;
 

@@ -131,7 +131,7 @@ unsafe fn nodes_of(base: NonNull<u8>, page: usize) -> [Result<usize, OsCode>; PA
 ///
 /// `base..base + len` is a live mapping.
 unsafe fn prefer_strictly(base: NonNull<u8>, len: usize, mask: &NodeMask) -> Result<(), OsCode> {
-    // SAFETY: the caller guarantees a live mapping at `base..base + len`; the kernel reads `MAX_NODES` bits of the mask, one fewer than the `maxnode` passed, and every argument is passed at register width.
+    // SAFETY: the caller guarantees a live mapping at `base..base + len`; `mask.words()` spans every mask word the kernel reads for the `maxnode` passed, and every argument is passed at register width.
     let result = unsafe {
         libc::syscall(
             libc::SYS_mbind,
@@ -244,10 +244,6 @@ fn premises(seen: &Seen) -> Vec<String> {
 /// was, `MPOL_BIND` over that mask, with every page on its node. Where a second node is allowed, a
 /// check of that node's mask answers `EIO` and installs nothing.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opens the sysfs node topology, which Miri's isolation refuses"
-)]
 fn a_passing_bound_check_leaves_the_bound_policy_and_a_refused_one_installs_nothing() {
     let seen = run(Step::Check);
     let seen = seen.unwrap_or_else(|premise| panic!("{premise}"));
@@ -286,10 +282,6 @@ fn a_passing_bound_check_leaves_the_bound_policy_and_a_refused_one_installs_noth
 
 /// The same steps without the check: the two readings of the untouched mapping agree.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opens the sysfs node topology, which Miri's isolation refuses"
-)]
 fn without_a_check_the_two_policy_readings_agree() {
     let seen = run(Step::Rest);
     let seen = seen.unwrap_or_else(|premise| panic!("{premise}"));
@@ -310,10 +302,6 @@ fn without_a_check_the_two_policy_readings_agree() {
 /// `MPOL_PREFERRED` succeeds over the same pages, and the second reading then reports that mode
 /// where the first reported `MPOL_BIND`.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opens the sysfs node topology, which Miri's isolation refuses"
-)]
 fn a_strict_reapplication_under_another_mode_is_read_back_as_that_mode() {
     let seen = run(Step::Replace);
     let seen = seen.unwrap_or_else(|premise| panic!("{premise}"));

@@ -1,0 +1,477 @@
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdout, Stdio};
+
+use super::report::{Host, Ran, captured, command, vacant};
+use super::{USAGE, answer};
+use crate::environ::Environ;
+use crate::fixtures::tests::script;
+use crate::paths::tests::Scratch;
+use crate::tools::json_field::document::Stop;
+use crate::tools::json_field::replay_support::{OPEN_INPUT, Row, replay, rerun_with_open_input};
+
+/// The tool's ending on a row's words, with the row's directory as the summary's working
+/// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
+/// commands it starts.
+pub(super) fn ended(row: &Row<'_>) -> Result<String, Stop> {
+    let environ: Environ = std::env::vars_os().collect();
+    let run = |words: &[&OsStr]| {
+        let stand_in = row.dir.join("bin").join(words[0]);
+        let mut started = vec![stand_in.as_os_str()];
+        started.extend(&words[1..]);
+        command(row.dir, &environ, &started)
+    };
+    let host = Host {
+        top: row.dir,
+        env: &|name| row.env(name).map(OsString::from),
+        run: &run,
+    };
+    answer(&row.words(), &host)
+}
+
+fn nowhere() -> Host<'static> {
+    Host {
+        top: Path::new("."),
+        env: &|_| None,
+        run: &|_| panic!("a refused command line starts no command"),
+    }
+}
+
+/// Each recorded row holds the summary file an inline program of the lane script left under
+/// Python 3.9.25 for a scan's report and exit, and the tool's word for the same report leaves
+/// the same bytes there and ends alike.
+#[test]
+fn each_recorded_summary_holds_the_program_s_lines() {
+    replay(include_str!("recorded.json"), ended);
+}
+
+#[test]
+fn a_command_line_of_another_form_is_refused_with_the_usage() {
+    for words in [
+        &[][..],
+        &["barriers"],
+        &["barriers", "report.json", "summary.md"],
+        &["tag-compare", "report.json", "summary.md", "0", "1"],
+        &["scan", "report.json", "summary.md", "0"],
+        &["report", "workspace", "evidence"],
+        &["report", "workspace", "evidence", "", "more"],
+    ] {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        assert_eq!(
+            answer(&args, &nowhere()),
+            Err(Stop::exit(2, USAGE)),
+            "{words:?}"
+        );
+    }
+}
+
+/// Each recorded row holds what the lane script's summary program printed under Python 3.9.25
+/// for a lane, its evidence directory and its module, with stand-ins for `git`, for the
+/// launcher's `select-tests inventory` and for `cargo`, and the tool's `report` word prints the
+/// same bytes and ends alike.
+#[test]
+fn each_recorded_lane_summary_prints_the_program_s_lines() {
+    replay(include_str!("report_recorded.json"), ended);
+}
+
+#[test]
+fn a_failed_open_reads_as_no_failure_only_in_an_evidence_directory_with_no_entry_at_the_name() {
+    let scratch = Scratch::new("vacant");
+    let evidence = scratch.0.join("evidence");
+    let path = evidence.join("failure.txt");
+    let held = |code: i32| vacant(&evidence, &path, &std::io::Error::from_raw_os_error(code));
+    let mut read = vec![("no evidence directory", held(libc::ENOENT))];
+    fs::write(&evidence, "").expect("the file at the evidence path is written");
+    read.push(("a file at the evidence path", held(libc::ENOTDIR)));
+    fs::remove_file(&evidence).expect("the file at the evidence path is removed");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    read.push(("a directory with no entry at the name", held(libc::ENOENT)));
+    read.push(("that directory and a denied open", held(libc::EACCES)));
+    fs::write(&path, "a refusal\n").expect("the failure is written");
+    read.push(("an entry behind an open's ENOENT", held(libc::ENOENT)));
+    read.push(("an entry behind an open's ENOTDIR", held(libc::ENOTDIR)));
+    fs::remove_file(&path).expect("the failure is removed");
+    std::os::unix::fs::symlink(evidence.join("absent"), &path).expect("the link is made");
+    read.push(("a link to an absent name", held(libc::ENOENT)));
+    assert_eq!(
+        read,
+        [
+            ("no evidence directory", false),
+            ("a file at the evidence path", false),
+            ("a directory with no entry at the name", true),
+            ("that directory and a denied open", false),
+            ("an entry behind an open's ENOENT", false),
+            ("an entry behind an open's ENOTDIR", false),
+            ("a link to an absent name", false),
+        ]
+    );
+}
+
+/// `ten_slowest` returns `<numeric name suffix> <seconds>` entries in Kani summary order for a
+/// credited report. The report holds `seconds` in order under names that descend from
+/// `h<seconds.len() - 1>` to `h00`. With at least two harnesses, descending numeric suffixes
+/// distinguish report order from ascending suffix order.
+fn ten_slowest(seconds: &[&str]) -> Vec<String> {
+    let harnesses: Vec<String> = seconds
+        .iter()
+        .enumerate()
+        .map(|(place, held)| {
+            let name = seconds.len() - 1 - place;
+            format!(r#""h{name:02}": {{"checks": 1, "covers": 1, "seconds": {held}}}"#)
+        })
+        .collect();
+    let report = format!(
+        r#"{{"credited": true, "harnesses": {{{}}}}}"#,
+        harnesses.join(", ")
+    );
+    let scratch = Scratch::new("kani-ranking");
+    let evidence = scratch.0.join("evidence");
+    std::fs::create_dir(&evidence).expect("the evidence directory is made");
+    std::fs::write(evidence.join("report.json"), report).expect("the report is written");
+    let revision = |_: &[&OsStr]| {
+        Ok(Ran {
+            code: 0,
+            stdout: "0123456789abcdef0123456789abcdef01234567\n".to_owned(),
+            stderr: String::new(),
+        })
+    };
+    let host = Host {
+        top: &scratch.0,
+        env: &|_| None,
+        run: &revision,
+    };
+    let words = ["report", "kani", "evidence", "pr"].map(OsString::from);
+    let printed = answer(&words, &host).expect("the summary prints");
+    let listed = printed.lines().filter_map(|line| {
+        let (name, counts) = line.strip_prefix("- h")?.split_once(':')?;
+        let took = counts.strip_prefix(" 1 checks, 1 covers, ")?;
+        Some(format!("{name} {}", took.strip_suffix(" s")?))
+    });
+    listed.collect()
+}
+
+/// The Kani summary ranks numeric `seconds` in descending order, followed by `NaN` harnesses in
+/// report order.
+#[test]
+fn the_kani_ranking_places_nan_seconds_behind_every_number() {
+    let one = [
+        "98.9", "57.4", "3.0", "26.0", "NaN", "46.5", "36.7", "45.0", "98.7", "98.2", "94.1",
+        "52.3", "67.7", "19.0", "18.3", "38.3", "16.0", "59.7", "87.1", "41.7", "7.7",
+    ];
+    assert_eq!(
+        ten_slowest(&one),
+        [
+            "20 98.9", "12 98.7", "11 98.2", "10 94.1", "02 87.1", "08 67.7", "03 59.7", "19 57.4",
+            "09 52.3", "15 46.5",
+        ]
+    );
+    let most = [
+        "98.9", "NaN", "NaN", "26.0", "NaN", "46.5", "NaN", "NaN", "98.7", "98.2", "NaN", "NaN",
+        "67.7", "NaN", "NaN", "NaN", "NaN", "59.7", "NaN", "NaN", "7.7",
+    ];
+    assert_eq!(
+        ten_slowest(&most),
+        [
+            "20 98.9", "12 98.7", "11 98.2", "08 67.7", "03 59.7", "15 46.5", "17 26.0", "00 7.7",
+            "19 nan", "18 nan",
+        ]
+    );
+}
+
+/// A command the summary starts reads the end of input at once, as under the inline program,
+/// whose commands inherited its exhausted here-document: the summary's own standard input, an
+/// open pipe here, does not reach the command.
+#[test]
+fn a_started_command_reads_the_end_of_input() {
+    let name = EOF_CASE;
+    if let Some(second) = rerun_with_open_input(module_path!(), name) {
+        if let Err(report) = second {
+            panic!("{report}");
+        }
+        return;
+    }
+    let probe = if cfg!(target_os = "linux") {
+        "test /proc/$$/fd/0 -ef /dev/null || exit 2; read -r line; echo $?"
+    } else {
+        "read -r line; echo $?"
+    };
+    let words = ["/bin/sh", "-c", probe].map(OsStr::new);
+    let environ: Environ = std::env::vars_os().collect();
+    let ran = command(Path::new("."), &environ, &words).expect("the shell starts");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (0, "1\n", "")
+    );
+}
+
+/// For a program name without a `/`, `command` searches the supplied `PATH`, and the program
+/// reads `HANDED_MARK` from the supplied environment. With this process's own environment,
+/// `command` returns a `Stop` with code 1 for the same words.
+#[test]
+fn a_bare_name_starts_from_the_path_of_the_handed_environment_and_reads_its_variables() {
+    let scratch = Scratch::new("handed-environment");
+    script(
+        &scratch.0.join("handed-probe"),
+        "#!/bin/sh\nprintf '%s' \"$HANDED_MARK\"\n",
+    );
+    assert_eq!(std::env::var_os("HANDED_MARK"), None);
+    let environ: Environ = vec![
+        ("PATH".into(), scratch.0.clone().into_os_string()),
+        ("HANDED_MARK".into(), "handed".into()),
+    ];
+    let words = [OsStr::new("handed-probe")];
+    let ran = command(Path::new("."), &environ, &words).expect("the stand-in starts");
+    assert_eq!((ran.code, ran.stdout.as_str()), (0, "handed"));
+    let own: Environ = std::env::vars_os().collect();
+    let missed = command(Path::new("."), &own, &words).err();
+    let missed = missed.expect("this process's PATH holds no such program");
+    assert!(
+        missed.code == 1 && missed.stderr.starts_with("handed-probe cannot start: "),
+        "{missed:?}"
+    );
+}
+
+#[test]
+fn a_command_of_no_word_is_refused() {
+    let stop = command(Path::new("."), &Environ::new(), &[]).err();
+    assert_eq!(stop, Some(Stop::refused("the command names no program")));
+}
+
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn searched(top: &Path, path: &OsStr) -> Result<String, Stop> {
+    fs::create_dir(top.join("evidence")).expect("the evidence directory is made");
+    let environ: Environ = vec![("PATH".into(), path.to_owned())];
+    let host = Host {
+        top,
+        env: &|_| None,
+        run: &|words| command(top, &environ, words),
+    };
+    answer(
+        &["report", "rc11", "evidence", ""].map(OsString::from),
+        &host,
+    )
+}
+
+#[test]
+fn the_summary_starts_git_from_an_entry_ahead_of_one_of_path_max_bytes() {
+    let scratch = Scratch::new("overlong-entry");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the directory is made");
+    script(
+        &bin.join("git"),
+        &format!("#!/bin/sh\nprintf '%s' \"$PATH\" > handed\necho {REVISION}\n"),
+    );
+    let long = "x".repeat(libc::PATH_MAX as usize);
+    let path = [bin.as_os_str(), OsStr::new(&long), OsStr::new("/usr/bin")].join(OsStr::new(":"));
+    let printed = searched(&scratch.0, &path);
+    let red = format!(
+        "### RC11 litmus oracle: red\n- revision {REVISION}\n- reason: the judgment did not run\n"
+    );
+    assert_eq!(printed, Ok(red));
+    let handed = fs::read(scratch.0.join("handed")).expect("the stand-in wrote its PATH");
+    assert_eq!(OsString::from_vec(handed), path);
+}
+
+#[test]
+fn a_candidate_that_loops_ends_the_summary_ahead_of_the_next_entry() {
+    let scratch = Scratch::new("looping-candidate");
+    for name in ["loop", "bin"] {
+        fs::create_dir(scratch.0.join(name)).expect("the directory is made");
+    }
+    std::os::unix::fs::symlink("git", scratch.0.join("loop/git")).expect("the link is made");
+    script(
+        &scratch.0.join("bin/git"),
+        &format!("#!/bin/sh\necho {REVISION}\n"),
+    );
+    let path = [scratch.0.join("loop"), scratch.0.join("bin")].map(PathBuf::into_os_string);
+    let stop = searched(&scratch.0, &path.join(OsStr::new(":"))).expect_err("the search ends");
+    assert!(
+        stop.code == 1 && stop.stdout.is_empty() && stop.stderr.starts_with("git cannot start: "),
+        "{stop:?}"
+    );
+}
+
+#[test]
+fn a_failed_read_of_a_stream_is_refused_and_the_command_is_reaped() {
+    let environ: Environ = std::env::vars_os().collect();
+    let mut child = crate::git::spawned(&environ, "/bin/sleep", |command| {
+        command
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("sleep starts");
+    let directory = fs::File::open(".").expect("the working directory opens");
+    child.stdout = Some(ChildStdout::from(OwnedFd::from(directory)));
+    let id = libc::pid_t::try_from(child.id()).expect("a process ID fits");
+    let stop = captured(&"sleep", child).err().expect("the read fails");
+    assert!(
+        stop.code == 1
+            && stop.named
+            && stop
+                .stderr
+                .starts_with("sleep's output cannot be collected: "),
+        "{stop:?}"
+    );
+    // SAFETY: signal 0 delivers nothing and only asks whether `id` names a process.
+    let asked = unsafe { libc::kill(id, 0) };
+    let gone = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!((asked, gone), (-1, Some(libc::ESRCH)));
+}
+
+const DISCARDED: &str = "KESTRIKE_TOOLS_DISCARDED_EXIT";
+
+#[test]
+fn a_command_s_streams_are_read_beside_its_exit() {
+    let ignored = crate::process::refuse_ignored_sigchld().is_err();
+    assert_eq!(ignored, std::env::var_os(DISCARDED).is_some());
+    let words = ["/bin/sh", "-c", "echo out; echo err >&2; exit 3"].map(OsStr::new);
+    let environ: Environ = std::env::vars_os().collect();
+    let ran = command(Path::new("."), &environ, &words).expect("the shell starts");
+    let code = if ignored { 0 } else { 3 };
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (code, "out\n", "err\n")
+    );
+}
+
+#[test]
+fn a_command_s_discarded_exit_reads_as_0_under_an_ignored_sigchld() {
+    let name = "a_command_s_streams_are_read_beside_its_exit";
+    let named = format!("{DISCARDED}=1");
+    crate::restart::passes_under(module_path!(), name, &["--ignore-signal=CHLD", &named]);
+}
+
+const EOF_CASE: &str = "a_started_command_reads_the_end_of_input";
+
+#[test]
+fn an_inherited_marker_that_names_no_token_still_starts_the_second_run() {
+    crate::restart::runs_its_own_rows(module_path!(), EOF_CASE, OPEN_INPUT, &[], 1);
+}
+
+/// Clearing the default ACL lets the rerun's umask govern token creation under `TMPDIR`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_open_input_rerun_passes_under_a_umask_that_clears_the_owner_s_read_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("masked-rerun");
+    crate::paths::tests::clear_default_list(&scratch.0);
+    let control = scratch.0.join("control");
+    let mut masked = std::process::Command::new("/bin/sh");
+    masked
+        .args([
+            "-c",
+            "umask 0400 && : > \"$1\" && shift && exec \"$@\"",
+            "sh",
+        ])
+        .arg(&control)
+        .arg(std::env::current_exe().expect("the test executable's path"))
+        .args(["--exact", "--test-threads=1"])
+        .arg(crate::restart::case_id(module_path!(), EOF_CASE))
+        .env("TMPDIR", &scratch.0);
+    let output = crate::restart::bounded(masked, std::time::Duration::from_secs(300));
+    let mode = fs::symlink_metadata(&control)
+        .expect("the shell made the control")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o266, "the control's mode is {mode:o}");
+    let passed = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed");
+    assert!(
+        output.status.success() && passed,
+        "the case ended with {} under umask 0400",
+        output.status
+    );
+}
+
+/// If `name` matches zero tests, the second run exits 0, but `rerun_with_open_input` returns
+/// `Some(Err(report))`.
+#[test]
+fn a_second_run_that_starts_no_test_is_a_fault() {
+    let second = rerun_with_open_input(module_path!(), "a_test_of_another_name");
+    let report = second
+        .expect("this run is the first")
+        .expect_err("a run of zero tests is a fault");
+    assert!(
+        report.contains("passed another count of tests than one") && report.contains("0 passed"),
+        "{report}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
+    use std::io::Write as _;
+
+    use crate::red_green::expected::unframed;
+    use crate::test_run::summaries;
+    use crate::text::Text;
+
+    const NAME: &str = "a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line";
+    const PRINTED: &str = "a line of the second run";
+    const PAYLOAD: &str = "the second run fails";
+    const ERROR: &str = "the second run's own standard error";
+    const DECOY: &str = "test result: FAILED. 9 passed; 9 failed; a line of standard error";
+    let Some(second) = rerun_with_open_input(module_path!(), NAME) else {
+        println!("{PRINTED}");
+        std::io::stderr()
+            .write_all(format!("{DECOY}\n{ERROR}").as_bytes())
+            .expect("the second run writes its standard error");
+        panic!("{PAYLOAD}");
+    };
+    let report = second.expect_err("the second run fails");
+    let id = crate::restart::case_id(module_path!(), NAME);
+    let [out, err] = crate::red_green::expected::QUOTED;
+    let (head, blocks) = report.split_once('\n').expect("a first line");
+    assert_eq!(
+        head,
+        format!("the second run of {id} ended with exit status: 101")
+    );
+    let (stdout, stderr) = blocks
+        .strip_prefix(&format!("{out}{id}\n"))
+        .and_then(|rest| rest.split_once(&format!("{err}{id}\n")))
+        .unwrap_or_else(|| panic!("a block of each stream under the run's ID:\n{report}"));
+    assert!(stdout.contains(&format!("\n| {PRINTED}\n")), "{report}");
+    assert!(
+        stdout.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
+        "{report}"
+    );
+    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n"), "{report}");
+    assert_eq!(
+        summaries(&Text::from(report.as_str())),
+        Vec::<Text>::new(),
+        "{report}"
+    );
+    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+    for held in [PRINTED, PAYLOAD, ERROR] {
+        assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
+    }
+    for framing in [
+        "test result: FAILED. 0 passed",
+        "running 1 test",
+        "failures:",
+    ] {
+        assert!(
+            !kept.contains(&Text::from(framing)),
+            "{framing:?} in {kept:?}"
+        );
+    }
+}
+
+/// With `RUST_TEST_NOCAPTURE=1`, libtest prints a failed case's lines outside the
+/// `---- <test> stdout ----` block in the second run's report.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_second_run_is_reported_in_its_blocks_under_an_inherited_nocapture() {
+    crate::restart::passes_under(
+        module_path!(),
+        "a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line",
+        &["RUST_TEST_NOCAPTURE=1"],
+    );
+}

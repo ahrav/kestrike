@@ -99,15 +99,30 @@ fn a_zero_bound_is_refused_with_its_parameter() {
         Ok(100),
         "the bounds without a zero are admitted"
     );
+    assert_eq!(
+        new(8, 3, 10, 30, 40),
+        Err(BoundsError::WindowTooShort {
+            window: 10,
+            needed_above: 90,
+        }),
+        "premise: a window of 10 is short while no bound is zero"
+    );
     let refusals = [
         (new(0, 3, 100, 30, 40), Parameter::RegistrantMax),
         (new(8, 0, 100, 30, 40), Parameter::RetryMax),
         (new(8, 3, 0, 30, 40), Parameter::Window),
         (new(8, 3, 100, 0, 40), Parameter::ReportDeadline),
         (new(8, 3, 100, 30, 0), Parameter::ReportPeriod),
+        // A zero bound refuses ahead of a nonzero window of 10, which is short of the sum of the period, the
+        // deadline and the clock error in each row: 90, 90, 60 and 50.
+        (new(0, 3, 10, 30, 40), Parameter::RegistrantMax),
+        (new(8, 0, 10, 30, 40), Parameter::RetryMax),
+        (new(8, 3, 10, 0, 40), Parameter::ReportDeadline),
+        (new(8, 3, 10, 30, 0), Parameter::ReportPeriod),
         // Several zeros refuse with the first in `Parameter`'s order.
         (new(0, 0, 0, 0, 0), Parameter::RegistrantMax),
         (new(8, 0, 100, 0, 40), Parameter::RetryMax),
+        (new(8, 0, 0, 0, 0), Parameter::RetryMax),
         (new(8, 3, 0, 0, 0), Parameter::Window),
         (new(8, 3, 100, 0, 0), Parameter::ReportDeadline),
     ];

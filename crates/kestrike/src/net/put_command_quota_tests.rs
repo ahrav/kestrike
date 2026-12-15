@@ -5,21 +5,23 @@
 //! turn the first command is spent, and the upload still publishes with every fragment receipted.
 //!
 //! Both runs use the owner scene of net/put_tests.rs and differ only in `PutConfig::commands`. Peer 1
-//! prepares a six-fragment upload of key 5. Fragments 0 and 1 arrive first and the owner receipts them, so
-//! its fill holds half a segment and the window opens to fragment 5. Fragments 2 to 5 then arrive before one
-//! owner poll, the burst turn. Fragment 3 completes the first segment, and fragments 4 and 5 complete the
-//! object, so that poll has two segment writes ready. The scene's audit reads `PutReport::write_commands`
-//! and `PutReport::command_waits` after every owner poll.
+//! prepares a six-fragment upload of key 5. Fragments 0 and 1 arrive first and the owner receipts them; they
+//! fill the record's first segment, which stays staged until the payload is complete, so nothing is submitted
+//! and the window opens to fragment 5. Fragments 2 to 5 then arrive before one owner poll, the burst turn.
+//! Fragment 3 fills the second segment and fragments 4 and 5 complete the object, so that poll has four
+//! segment writes ready: three later segments and the first. The scene's audit reads
+//! `PutReport::write_commands` and `PutReport::command_waits` after every owner poll.
 //!
 //! - The scenario runs with one command a turn. No poll may submit more than one write command, the burst
 //!   turn must submit one and count one command wait, and the upload must publish once with every fragment
 //!   receipted and exact bytes.
 //! - The counterpart runs the same steps with two commands a turn. The burst turn must submit two, and no poll
 //!   may count a command wait. It shows that the volume's write room and the peer's share admit the second
-//!   write, so the turn's quota alone holds it back in the scenario.
+//!   write, so the turn's quota alone holds it back in the scenario. The two writes left after the burst turn
+//!   count no wait, since `command_waits` rises only while a received fragment is unconsumed.
 //!
-//! Not run: the uploading peer's own GET. Peer 1's frames are scripted through `Scene::fragment`, with no
-//! client state machine behind them, so the read comes from the other client alone (`Scene::read`, client 0).
+//! Not run: the uploading peer's own GET. Peer 1's upload frames are scripted through `Scene::fragment` and
+//! injected past its client, so the read comes from client 0 (`Scene::read`).
 //!
 //! Each run computes what it saw into plain values inside the scene, lets the scene go, and the test
 //! asserts last.
@@ -38,7 +40,7 @@ use super::put_tests::{Scene, ready_upload, scene_with};
 /// The key `ready_upload` names.
 const NAME: u8 = 5;
 
-/// Fragments of the upload: one full segment of four and a tail of two.
+/// Fragments of the upload: three 16 KiB segments of payload, four segment writes with the record's header.
 const FRAGMENTS: u32 = 6;
 
 /// Fragments that arrive before the burst.
@@ -153,7 +155,7 @@ fn one_command_a_turn_submits_at_most_one_and_a_consume_pass_waits() {
     );
     assert!(
         seen.rises[..seen.burst].iter().all(|rise| *rise == (0, 0)),
-        "premise: the lead-in fragments fill half a segment and submit nothing: {seen:?}"
+        "premise: the lead-in fragments fill the staged first segment and submit nothing: {seen:?}"
     );
     assert!(
         seen.rises.iter().all(|rise| rise.0 <= 1),
@@ -180,7 +182,7 @@ fn two_commands_a_turn_submit_two_and_nothing_waits() {
     );
     assert!(
         seen.rises[..seen.burst].iter().all(|rise| *rise == (0, 0)),
-        "premise: the lead-in fragments fill half a segment and submit nothing: {seen:?}"
+        "premise: the lead-in fragments fill the staged first segment and submit nothing: {seen:?}"
     );
     assert_eq!(
         seen.rises.get(seen.burst),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-mint-after-acknowledged-bump-mint",
+  "kind": "contract-change",
+  "changed": "The obligation record b-mint-after-acknowledged-bump is new: the single-reach restart and fresh sequences mint their fencing value from the driver's statement only after their own bump is acknowledged, the bump commits E + 1 with the caller's binding at the version of the sequence's own shard read, the fresh bump precedes its connect, and the reach the stating driver maps to must equal the shard record's reach. The single-reach fencer is built only for a mapped kind the build attaches, and its mint holds to the reach its admission and start enforced.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-mint-after-acknowledged-bump",
+    "reason": "The record states catalog entry B1 of the single-reach sequences, and its tests run both sequences over the store double with a scripted device and through host::recover over the simulated disk on the three reaches; its two controls plant a restart that mints from its first read with no bump and a fresh sequence that connects before its bump."
+  }
+}

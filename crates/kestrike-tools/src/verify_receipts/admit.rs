@@ -1,0 +1,441 @@
+//! `admit` judges the obligation catalog, the atomic-site census, the intake register, the control
+//! ratchet and, with a base, the catalog's contract against that base, and prints one report. The
+//! catalog's admission and the census also stand ahead of every credit.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
+use super::census::census_judgment;
+use super::contract::contract_command;
+use super::fault::Fault;
+use super::histories::history_names;
+use super::intake::{Lookups, intake_judgment};
+use super::models::Models;
+use super::quint_cases::Runner;
+use super::ratchet::ratchet_judgment;
+use super::records::records_of;
+use super::register::strict_json;
+use super::regression::Regressions;
+use super::report::{Output, Refusal};
+use super::rows::Target;
+use super::shapes::check_shape;
+use super::shared::{Crash, read_json, spelled};
+use super::starts::Starts;
+use super::values::{member, members};
+use super::world_rules::rule_texts;
+use crate::classes::{SPACE, compiled};
+use crate::environ::Environ;
+use crate::genmc::refusal::Error as JudgeError;
+use crate::json::{Integer, Object, Text, Value};
+use crate::selector::{
+    Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_committed, read_within,
+};
+use crate::text::{newlines, text};
+
+pub(super) const CATALOG: &str = "verification/obligations.json";
+pub(super) const INVENTORY: &str = "scripts/test-inventory.json";
+const REGISTRY: &str = "scripts/test-registry.json";
+pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+const INTAKE: &str = "verification/intake";
+const CONTROL_LESS: &str = "verification/control-less.json";
+const QUINT: &str = "verification/quint/expected.json";
+const SAVED_JOIN_ONLY: &str = "saved-join-only";
+
+static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|\n((?:[ ]+\$\{{\{{[^\n]*\n)+)"
+    ))
+});
+
+/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the declared
+/// inventory, and the qualified lanes of the committed inventory split into those without a
+/// target, the fuzz lanes, and those with one.
+pub(super) struct Checkout<'a> {
+    pub top: &'a Path,
+    /// The Quint runner's cases, started from the image this process runs.
+    pub quint: Runner,
+    pub catalog: Value,
+    pub inventory: Value,
+    pub fuzz: Vec<Text>,
+    pub qualified: Vec<Text>,
+}
+
+fn path(top: &Path, relative: &str) -> PathBuf {
+    spelled(&top.join(relative))
+}
+
+fn read_text(path: &Path) -> Result<String, Fault> {
+    let bytes = std::fs::read(path).map_err(|error| Fault::system(path, &error))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
+    Ok(newlines(text))
+}
+
+/// # Errors
+///
+/// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
+/// strict JSON parsing error of the file `relative` under `top`.
+fn read_strict(
+    top: &Path,
+    relative: &str,
+    reader: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<Value, Fault> {
+    let file = top.join(relative);
+    let unreadable =
+        |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
+    let text = reader(&spelled(&file)).map_err(unreadable)?;
+    strict_json(&text).map_err(unreadable)
+}
+
+fn unbounded(file: &Path) -> Result<String, String> {
+    read_text(file).map_err(|fault| fault.reason().to_string())
+}
+
+fn bounded(file: &Path, bound: u64) -> Result<String, String> {
+    let text = read_within(file, bound).map_err(|error| error.to_string())?;
+    let decoded = text.to_str().map(str::to_owned);
+    decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
+}
+
+/// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
+/// the lanes of `fuzz`, in the catalog's order. A `records` object or text becomes an empty
+/// list: the rule fails each of its keys or code points.
+fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
+    let mut admitted = catalog.clone();
+    if let Value::Object(top) = &mut admitted {
+        match top.get_mut("records") {
+            Some(Value::Array(records)) => {
+                records.retain(|record| check_shape(record, fuzz).is_none());
+            }
+            Some(records @ (Value::Object(_) | Value::String(_))) => {
+                *records = Value::Array(Vec::new());
+            }
+            _ => {}
+        }
+    }
+    admitted
+}
+
+impl<'a> Checkout<'a> {
+    /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
+    /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
+    /// that [`read_committed`] checked and [`declare`] reads, so the filter, the declaration and
+    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`strict_json`]
+    /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
+    /// record the rule fails stays in `catalog` for the admission to refuse and gives the
+    /// declaration no test.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns the first error in this order: [`read_json`] on the inventory; a `qualified`
+    /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
+    /// [`read_strict`] on the catalog; the selector's error for the three files; the
+    /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
+    /// `ValueError` fault.
+    pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
+        Self::read_through(top, READ_BYTES, read_committed)
+    }
+
+    /// `read_through` is [`Checkout::read`] with `selector` in the place of [`read_committed`].
+    /// The strict read of the inventory refuses a file of more than `bound` bytes.
+    fn read_through(
+        top: &'a Path,
+        bound: u64,
+        selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
+    ) -> Result<Self, Fault> {
+        // The faults of this read stand ahead of the catalog's crash and the selector's errors.
+        // The lanes come from the selector's read.
+        let first = read_json(&path(top, INVENTORY))?;
+        for (_, declared) in members(member(&first, "qualified")?)?.iter() {
+            members(declared)?;
+        }
+        read_strict(top, INVENTORY, |file| bounded(file, bound))?;
+        let catalog = read_strict(top, CATALOG, unbounded)?;
+        let fault = |error| match error {
+            crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
+            crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
+        };
+        let committed = selector(
+            &path(top, INVENTORY),
+            &path(top, REGISTRY),
+            &path(top, CATALOG),
+        )
+        .map_err(fault)?;
+        let Lanes {
+            fuzz,
+            tests: qualified,
+        } = qualified_lanes(&committed.inventory);
+        let records = admitted(&catalog, &fuzz);
+        let inventory =
+            declare(&committed.inventory, &committed.registry, &records).map_err(fault)?;
+        Ok(Self {
+            top,
+            quint: Runner::new(Starts::own(top)),
+            catalog,
+            inventory,
+            fuzz,
+            qualified,
+        })
+    }
+
+    pub(super) fn catalog(&self) -> Catalog<'_> {
+        Catalog::new(
+            self.top,
+            &self.quint,
+            &self.inventory,
+            &self.fuzz,
+            &self.qualified,
+        )
+    }
+
+    /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
+    /// and the needs-kernel obligations the census reports.
+    ///
+    /// # Errors
+    ///
+    /// `admission` propagates the faults of the workflow's read, the catalog's judgment and the
+    /// census.
+    pub(super) fn admission(&self) -> Result<(Vec<Refusal>, Value), Fault> {
+        let jobs = self.jobs()?;
+        let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
+        let (census, reported) =
+            census_judgment(self.top, &self.catalog, &self.inventory, &self.fuzz)?;
+        refusals.extend(census);
+        Ok((refusals, reported))
+    }
+
+    fn jobs(&self) -> Result<Vec<(Text, WorkflowJob)>, Fault> {
+        workflow_jobs(&read_text(&path(self.top, WORKFLOW))?)
+    }
+}
+
+/// `Sources` answers the intake register's lookups for one `admit`. It reads the rule texts and
+/// the history names once each, at the first row that asks, and keeps one [`Regressions`] and one
+/// [`Models`] across all rows.
+struct Sources<'a> {
+    top: &'a Path,
+    rules: Option<HashSet<Text>>,
+    histories: Option<HashSet<Text>>,
+    regressions: Regressions,
+    models: Models<'a>,
+}
+
+impl Lookups for Sources<'_> {
+    fn is_rule_text(&mut self, text: &Text) -> Result<bool, Fault> {
+        if self.rules.is_none() {
+            self.rules = Some(rule_texts(self.top)?);
+        }
+        Ok(self
+            .rules
+            .as_ref()
+            .is_some_and(|rules| rules.contains(text)))
+    }
+
+    fn is_history_name(&mut self, name: &Text) -> Result<bool, Fault> {
+        if self.histories.is_none() {
+            self.histories = Some(history_names(self.top)?);
+        }
+        Ok(self
+            .histories
+            .as_ref()
+            .is_some_and(|names| names.contains(name)))
+    }
+
+    fn model_gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
+        self.models.gap(model, name)
+    }
+
+    fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
+        self.regressions.regression_gap(target, test)
+    }
+}
+
+/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
+/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+///
+/// # Errors
+///
+/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
+/// [`crate::judge_quint::blocked_cases`]: a `Crash` fault for a `blocked` mapping that names an
+/// undeclared case or an empty gate, and, where `blocked` holds a name, a `KeyError` fault for a
+/// declaration without `tests` and a `TypeError` fault for `tests` that list no names. It returns
+/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+    let declared = read_json(&path(top, QUINT))?;
+    let blocked = crate::judge_quint::blocked_cases(members(&declared)?).map_err(|error| {
+        let class = match &error {
+            JudgeError::Refusal(_) => "Crash",
+            JudgeError::Key(_) => "KeyError",
+            _ => "TypeError",
+        };
+        Fault::new(class, error.to_string())
+    })?;
+    let mut result = Object::new();
+    for record in super::values::items(member(catalog, "records")?, "records")? {
+        if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
+            continue;
+        }
+        let mut names = HashSet::new();
+        for test in super::values::items(member(record, "tests")?, "tests")? {
+            names.insert(super::values::said(test));
+        }
+        for control in super::values::items(member(record, "controls")?, "controls")? {
+            names.insert(super::values::said(member(control, "test")?));
+        }
+        let mut gates = Object::new();
+        for (name, gate) in blocked.iter() {
+            if names.contains(name) {
+                gates.insert(name.clone(), gate.clone());
+            }
+        }
+        if !gates.is_empty() {
+            result.insert(
+                super::values::said(member(record, "id")?),
+                Value::Object(gates),
+            );
+        }
+    }
+    Ok(result)
+}
+
+/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists a path
+/// that holds `/shards`.
+///
+/// # Errors
+///
+/// `quint_shards_uploaded` returns a `Crash` fault for a workflow with no upload step of the form
+/// it reads, and the fault of the workflow's read.
+fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
+    let workflow = read_text(&path(top, WORKFLOW))?;
+    let found = QUINT_UPLOAD.captures(&workflow).ok_or_else(|| {
+        Fault::new(
+            "Crash",
+            "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
+        )
+    })?;
+    Ok(found[1].contains("/shards"))
+}
+
+/// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
+/// gate withholds while the workflow's `evidence-quint` upload lists no path containing
+/// `/shards`, and no id once it lists one.
+///
+/// # Errors
+///
+/// `saved_join_only` propagates the faults of [`quint_shards_uploaded`] and [`quint_blocks`].
+pub(super) fn saved_join_only(
+    top: &Path,
+    catalog: &Value,
+    fuzz: &[Text],
+) -> Result<Vec<Text>, Fault> {
+    if quint_shards_uploaded(top)? {
+        return Ok(Vec::new());
+    }
+    let records: Vec<Value> = records_of(catalog)?
+        .iter()
+        .filter(|record| check_shape(record, fuzz).is_none())
+        .filter(|record| matches!(member(record, "job"), Ok(Value::String(job)) if *job == "quint"))
+        .cloned()
+        .collect();
+    let mut only = Object::new();
+    only.insert("records", Value::Array(records.clone()));
+    let blocked = quint_blocks(top, &Value::Object(only))?;
+    let mut ids: Vec<Text> = records
+        .iter()
+        .map(|record| super::values::said(member(record, "id").unwrap_or(&Value::Null)))
+        .filter(|id| blocked.get_text(id).is_none())
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// `crashed` is the report of a command that `fault` ended: the crash document on standard output,
+/// and on standard error the lines `notices` already holds and the crash's own line.
+pub(super) fn crashed(command: &str, fault: &Fault, mut notices: String) -> Output {
+    let mut output = Output::crashed(command, fault.to_string());
+    notices.push_str(&format!(
+        "{}: crash: {}\n",
+        super::report::TOOL,
+        fault.reason()
+    ));
+    output.stderr = notices;
+    output
+}
+
+fn judged(
+    top: &Path,
+    base: Option<&OsStr>,
+    environ: &Environ,
+    notices: &mut String,
+) -> Result<Output, Fault> {
+    let checkout = Checkout::read(top)?;
+    let (mut refusals, reported) = checkout.admission()?;
+    let mut sources = Sources {
+        top,
+        rules: None,
+        histories: None,
+        regressions: Regressions::new(top),
+        models: Models::new(top, &checkout.quint),
+    };
+    let catalog = &checkout.catalog;
+    let (intake, opened) = intake_judgment(
+        top,
+        catalog,
+        &top.join(INTAKE),
+        &checkout.fuzz,
+        &mut sources,
+    )?;
+    let (ratchet, listed) = ratchet_judgment(catalog, &path(top, CONTROL_LESS), &checkout.fuzz)?;
+    let compared = contract_command(top, catalog, base, environ, &checkout.fuzz)?;
+    if let Some(notice) = compared.notice {
+        notices.push_str(notice);
+        notices.push('\n');
+    }
+    let joined = saved_join_only(top, catalog, &checkout.fuzz)?;
+    if !joined.is_empty() {
+        notices.push_str(&format!(
+            "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the evidence-quint upload carries no shard run\n",
+            super::report::TOOL,
+            joined.len()
+        ));
+    }
+    refusals.extend(intake);
+    refusals.extend(ratchet);
+    refusals.extend(compared.refusals);
+    let mut extra = Object::new();
+    let records = members(catalog)?
+        .get("records")
+        .and_then(crate::python::len)
+        .unwrap_or(0);
+    extra.insert("records", Value::Integer(Integer::from(records)));
+    extra.insert("census_needs_kernel", reported);
+    extra.insert("control_less", Value::Integer(Integer::from(listed)));
+    extra.insert(
+        SAVED_JOIN_ONLY,
+        Value::Array(joined.into_iter().map(Value::String).collect()),
+    );
+    for (key, value) in opened.into_members().chain(compared.extra.into_members()) {
+        extra.insert(key, value);
+    }
+    let mut output = Output::emit("admit", refusals, extra);
+    output.stderr.insert_str(0, notices);
+    Ok(output)
+}
+
+/// `admit` is the command `admit [--base REF]`: the report of [`Checkout::admission`], the intake
+/// register, the control ratchet and the contract against `base`, with exit 0 where none of them
+/// refuses and 1 where one does, or the crash report with exit 2 for a fault.
+pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Output {
+    let mut notices = String::new();
+    judged(top, base, environ, &mut notices)
+        .unwrap_or_else(|fault| crashed("admit", &fault, notices))
+}
+
+#[cfg(test)]
+#[path = "admit_tests.rs"]
+mod tests;

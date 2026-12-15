@@ -29,7 +29,7 @@ use super::{
 use crate::net::upload::UploadOutcome;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The six-fragment object the mixed-size scenario uploads, the last
 /// fragment short.

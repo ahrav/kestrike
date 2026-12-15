@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-built-from-the-survey-and-authority-free-third",
+  "kind": "contract-change",
+  "changed": "The record reconciler-status-built-from-the-survey-and-authority-free changes its invariant. The status memory counts a run of equal refused reports of a host once, where it counted each unchanged refused report once until an accepted report. An accepted report, a repeat of the last report the reader accepted from the host and an admitted change of the host's report key each end the run, so the same bytes refused for another reason under a rotated key, or refused again after such a repeat, count again; a replay of an earlier accepted report leaves the run standing. The record names three new tests.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-built-from-the-survey-and-authority-free",
+    "reason": "Its invariant states the changed counting rule for refused host reports: the run of equal refused reports and the three reads that end it."
+  }
+}

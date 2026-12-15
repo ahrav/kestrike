@@ -3,11 +3,14 @@
 //! Each model step executes a production reservation or return. Replay checks the outcome and allocated start against the recorded event, reservation length against requested units, and maximal free runs, indexed runs, and drop count against model state. The allocator's `check` runs after every step.
 //! A reservation's outcome is `Indexed` when a run the index held before the call holds the reservation and `Fallback` otherwise, and a return's is `Joined` when a free unit bordered the extent before the call and `Alone` otherwise; both read the allocator's tables before the call.
 //!
-//! The model's `held` set is the replay's premise: it returns only extents the trace reserved, or extents the model refuses. Its `misplaced` history stays inside the model, where `safety` checks it as each trace is generated.
+//! `replay` tracks each placed `(start, length)` in `reserved`. For each return with a recorded outcome other than `NotHeld`, `replay` removes the matching pair or fails at the return's state. The model maintains `held` and `misplaced`; `safety` checks `misplaced` during trace generation.
 //! Visits, budgets, the ledger's terms and the placeable count are outside the model; the replay funds each reservation with the allocator's own bound, leaves visits to the allocator's debug bounds and the ledger and placeable count to `check`.
 //!
-//! `python3 quint/extent_check.py --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
+//! `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
+//!
+//! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 
 use std::collections::BTreeSet;
 
@@ -18,7 +21,8 @@ use super::super::budget::WorkBudget;
 use super::allocator::ExtentStateError;
 use super::index::index_nodes;
 use super::{
-    ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, RunNode, space_words,
+    ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, LOCATOR_LEN_LIMIT,
+    LOCATOR_START_LIMIT, LocatorError, RunNode, space_words,
 };
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
@@ -64,20 +68,22 @@ enum Driver {
 }
 
 /// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
+fn plain(v: &mut Value) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
                 .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
+                .filter(|_| map.len() == 1)
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or("fixture number")?
                 .into();
         }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
+        Value::Number(number) if !number.is_u64() => return Err("fixture number".into()),
+        Value::Object(map) => map.values_mut().try_for_each(plain)?,
+        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
         _ => {}
     }
+    Ok(())
 }
 
 fn n(v: &Value, key: &str) -> u64 {
@@ -108,8 +114,12 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for unit in free {
         match runs.last_mut() {
-            Some((start, len)) if *start + *len == unit => *len += 1,
+            Some((start, len)) if start.checked_add(*len) == Some(unit) => *len += 1,
             _ => runs.push((unit, 1)),
+        }
+        let (start, len) = runs[runs.len() - 1];
+        if start.checked_add(len).is_none() {
+            return Err("model free units overflow".into());
         }
     }
     Ok(runs)
@@ -121,9 +131,22 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// A trace that fails to parse or whose model digest or length is wrong; otherwise the first step whose action name, outcome, placed start, returned length, free runs, indexed runs or drop count differ from the model's state, named with its index.
 ///
+/// A trace number that `plain` cannot take as a `u64` fails the trace as `fixture number` before any state replays.
+/// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
+///
+/// `replay` requires state 0 to record `init`, each recorded length to fit a `u32`, and each return's start and length to sum within `u64` and to pass `ExtentLocator::new`; on failure the error names the state.
+///
+/// `someReserve` and `someRelease` draw lengths from `1..=3`, and `someRelease` draws starts from `0..=8`; for a step of the model's own `step` with a value outside its draw, `replay` reports the state index and the value.
+///
+/// For a return with a recorded outcome other than `NotHeld`, `replay` fails at the return's state when `reserved` lacks the recorded `(start, length)`.
+///
+/// A state whose free units hold `u64::MAX` fails as `model free units overflow`, the error of `free_runs`.
+///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an unsigned integer, if a step names an extent no locator can hold, or if the allocator's `check` finds one of the module's invariants broken.
+/// `replay` panics if a field read by `n` is missing or has a non-integer value, if `as_u64` returns `None` for a model free unit, or if the allocator's `check` finds one of its module's invariants broken.
+///
+/// `replay` propagates allocator panics, including assertion failures in `indexed_runs` and debug assertion failures on visit bounds in `reserve` and `release`. `replay` calls `indexed_runs` before each reservation and after each step.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -133,9 +156,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if trace["#meta"]["extent"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as u64 != n(&trace["#meta"]["extent"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["extent"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let mut root = ExtentRoot::default();
@@ -152,6 +176,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     )
     .map_err(|error| format!("{error:?}"))?;
     let mut reached = Vec::new();
+    // `reserved` stores the `(start, length)` of each extent the replay still holds.
+    let mut reserved: BTreeSet<(u64, u32)> = BTreeSet::new();
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
         let ev = &model["ev"];
@@ -159,16 +185,34 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         // A trace of the model's `step` names the wrapper that draws the action's arguments.
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        if taken.strip_prefix("some").unwrap_or(taken).to_lowercase() != act {
+        let drawn = taken.strip_prefix("some");
+        if drawn.unwrap_or(taken).to_lowercase() != act {
             return Err(format!("action {i}: the event names another action"));
         }
         let (start, len) = (n(ev, "start"), n(ev, "len"));
+        let length = u32::try_from(len)
+            .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
+        if drawn.is_some() {
+            if matches!(act, "reserve" | "release") && !(1..=3).contains(&len) {
+                return Err(format!(
+                    "{act} at {i}: the model's step draws no length {len}"
+                ));
+            }
+            if act == "release" && !(0..=UNITS).contains(&start) {
+                return Err(format!(
+                    "release at {i}: the model's step draws no start {start}"
+                ));
+            }
+        }
         let outcome: String = match act {
             "init" if i == 0 => String::new(),
             "reserve" => {
-                let units = len as u32 + u32::from(driver == Driver::ReservationGrown);
+                let units = length.saturating_add(u32::from(driver == Driver::ReservationGrown));
                 let indexed = allocator
                     .indexed_runs()
                     .iter()
@@ -186,24 +230,39 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                     Ok((_, held)) if held != units => {
                         return Err(format!("reserve at {i}: len {held}"));
                     }
-                    Ok(_) if indexed => "Indexed".into(),
-                    Ok(_) => "Fallback".into(),
+                    Ok(extent) => {
+                        reserved.insert(extent);
+                        if indexed { "Indexed" } else { "Fallback" }.into()
+                    }
                     Err(ExtentRefusal::NoFit { .. }) => "NoFit".into(),
                     Err(error) => return Err(format!("reserve at {i}: {error:?}")),
                 }
             }
-            "release" if driver == Driver::ReturnDropped && res != "NotHeld" => res.into(),
             "release" => {
-                let free = allocator.free_set();
-                let bordered = free
-                    .iter()
-                    .any(|run| run.0 + run.1 == start || run.0 == start + len);
-                let locator = ExtentLocator::new(start, len as u32).expect("inside the limits");
-                match allocator.release(locator, HeldPhase::Reserved, 0) {
-                    Ok(()) if bordered => "Joined".into(),
-                    Ok(()) => "Alone".into(),
-                    Err(ExtentStateError::NotHeld) => "NotHeld".into(),
-                    Err(error) => return Err(format!("release at {i}: {error:?}")),
+                let end = start.checked_add(len).ok_or_else(|| {
+                    format!("release at {i}: start {start} plus length {len} overflows")
+                })?;
+                let locator = ExtentLocator::new(start, length)
+                    .map_err(|error| format!("release at {i}: {error:?}"))?;
+                let accepted = res != "NotHeld";
+                if accepted && !reserved.remove(&(start, length)) {
+                    return Err(format!(
+                        "release at {i}: the replay reserved no extent at {start} of length {len}"
+                    ));
+                }
+                if driver == Driver::ReturnDropped && accepted {
+                    res.into()
+                } else {
+                    let free = allocator.free_set();
+                    let bordered = free
+                        .iter()
+                        .any(|run| run.0 + run.1 == start || run.0 == end);
+                    match allocator.release(locator, HeldPhase::Reserved, 0) {
+                        Ok(()) if bordered => "Joined".into(),
+                        Ok(()) => "Alone".into(),
+                        Err(ExtentStateError::NotHeld) => "NotHeld".into(),
+                        Err(error) => return Err(format!("release at {i}: {error:?}")),
+                    }
                 }
             }
             action => return Err(format!("action {i}: unknown action {action}")),
@@ -336,5 +395,269 @@ fn negative_control_an_altered_extent_trace_fails_at_the_altered_state() {
     assert_eq!(
         replay(&trace.to_string(), Driver::Faithful).unwrap_err(),
         "fixture length"
+    );
+    // Both edited lengths truncate to 1 in 32 bits.
+    assert_eq!(
+        altered(2, &|state| state[STATE]["ev"]["len"] =
+            number((1 << 32) + 1)),
+        "reserve at 2: length 4294967297 does not fit a locator"
+    );
+    assert_eq!(
+        altered(8, &|state| state[STATE]["ev"]["len"] =
+            number((1 << 32) + 1)),
+        "release at 8: length 4294967297 does not fit a locator"
+    );
+    for steps in [Some(u64::MAX.into()), Some(Value::Null), None] {
+        let mut trace: Value = serde_json::from_str(json).unwrap();
+        trace["states"] = serde_json::json!([]);
+        let meta = trace["#meta"]["extent"].as_object_mut().unwrap();
+        match steps.clone() {
+            Some(steps) => meta.insert("steps".into(), steps),
+            None => meta.remove("steps"),
+        };
+        assert_eq!(
+            replay(&trace.to_string(), Driver::Faithful),
+            Err("fixture length".into()),
+            "{steps:?}"
+        );
+    }
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    trace["#meta"]["extent"]["steps"] = serde_json::json!({ "#bigint": "-5" });
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("fixture number".into())
+    );
+}
+
+fn edited(
+    name: &str,
+    driver: Driver,
+    edit: impl FnOnce(&mut Value),
+) -> Result<Vec<(String, String)>, String> {
+    let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+    edit(&mut trace);
+    replay(&trace.to_string(), driver)
+}
+
+/// With the index empty, a reservation of one unit takes the first fit at unit 0 and indexes the remainder at unit 1; the return of unit 0 joins the two units into one indexed run.
+/// `fullIndexDrop` ends with two-unit free runs at 0, 3 and 6, and its index holds the runs at 3 and 6.
+#[test]
+fn a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return() {
+    /// An appended state's action, outcome, start and length, its free units, and its indexed runs as `(start, length)`.
+    type Appended = (
+        &'static str,
+        &'static str,
+        u64,
+        u64,
+        &'static [u64],
+        &'static [(u64, u64)],
+    );
+    let rows: [Appended; 4] = [
+        ("reserve", "Indexed", 3, 2, &[0, 1, 6, 7], &[(6, 2)]),
+        ("reserve", "Indexed", 6, 2, &[0, 1], &[]),
+        ("reserve", "Fallback", 0, 1, &[1], &[(1, 1)]),
+        ("release", "Joined", 0, 1, &[0, 1], &[(0, 2)]),
+    ];
+    let extended = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let last = trace["states"][10].clone();
+        assert_eq!(last[STATE]["drops"], number(2));
+        let states = trace["states"].as_array_mut().unwrap();
+        for (act, res, start, len, free, index) in rows {
+            let mut state = last.clone();
+            state["mbt::actionTaken"] = act.into();
+            let model = &mut state[STATE];
+            model["ev"] = serde_json::json!({ "act": act, "res": res, "start": number(start), "len": number(len) });
+            model["free"]["#set"] = free.iter().copied().map(number).collect();
+            model["index"]["#set"] = index
+                .iter()
+                .map(|&(start, len)| serde_json::json!({ "len": number(len), "start": number(start) }))
+                .collect();
+            states.push(state);
+        }
+        trace["#meta"]["extent"]["steps"] = 14.into();
+    });
+    let reached = extended.unwrap();
+    let appended: Vec<(&str, &str)> = reached[11..]
+        .iter()
+        .map(|(act, res)| (act.as_str(), res.as_str()))
+        .collect();
+    assert_eq!(appended, rows.map(|(act, res, ..)| (act, res)));
+}
+
+#[test]
+fn negative_control_a_release_no_locator_can_hold_fails_at_its_state() {
+    // State 8 of fullIndexDrop records release(1, 1).
+    let release = |start: u64, len: u64| {
+        edited("fullIndexDrop", Driver::Faithful, |trace| {
+            let ev = &mut trace["states"][8][STATE]["ev"];
+            ev["start"] = serde_json::json!({ "#bigint": start.to_string() });
+            ev["len"] = serde_json::json!({ "#bigint": len.to_string() });
+        })
+    };
+    let start = LocatorError::Start {
+        start_unit: LOCATOR_START_LIMIT,
+    };
+    assert_eq!(
+        release(LOCATOR_START_LIMIT, 1),
+        Err(format!("release at 8: {start:?}"))
+    );
+    let len = LocatorError::Len {
+        len_units: LOCATOR_LEN_LIMIT,
+    };
+    assert_eq!(
+        release(1, u64::from(LOCATOR_LEN_LIMIT)),
+        Err(format!("release at 8: {len:?}"))
+    );
+    assert_eq!(
+        release(u64::MAX, 1),
+        Err("release at 8: start 18446744073709551615 plus length 1 overflows".into())
+    );
+}
+
+#[test]
+fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
+    let cut = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        let steps = states.len() - 1;
+        trace["#meta"]["extent"]["steps"] = steps.into();
+    });
+    assert_eq!(
+        cut,
+        Err("action 0: the trace starts at reserve, not at init".into())
+    );
+}
+
+#[test]
+fn negative_control_a_number_in_another_form_than_the_models_fails_the_trace() {
+    // State 2 of fullIndexDrop records reserve(1) placed at unit 1.
+    for start in [
+        serde_json::json!({ "#bigint": "1", "extra": "1" }),
+        serde_json::json!({ "#bigint": "18446744073709551616" }),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+    ] {
+        let replayed = edited("fullIndexDrop", Driver::Faithful, |trace| {
+            trace["states"][2][STATE]["ev"]["start"] = start.clone();
+        });
+        assert_eq!(replayed, Err("fixture number".into()), "{start}");
+    }
+}
+
+#[test]
+fn negative_control_a_grown_reservation_of_the_longest_length_fails_at_the_allocators_refusal() {
+    let grown = edited("fullIndexDrop", Driver::ReservationGrown, |trace| {
+        trace["states"][1][STATE]["ev"]["len"] =
+            serde_json::json!({ "#bigint": u32::MAX.to_string() });
+    });
+    let refusal = ExtentRefusal::Length {
+        units: u32::MAX,
+        payload: 0,
+    };
+    assert_eq!(grown, Err(format!("reserve at 1: {refusal:?}")));
+}
+
+#[test]
+fn negative_control_a_free_unit_that_repeats_the_last_address_fails_the_trace() {
+    let repeated = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let last = serde_json::json!({ "#bigint": u64::MAX.to_string() });
+        trace["states"][7][STATE]["free"]["#set"] = serde_json::json!([last.clone(), last]);
+    });
+    assert_eq!(repeated, Err("model free units overflow".into()));
+}
+
+#[test]
+fn negative_control_the_last_address_as_a_free_unit_fails_the_trace() {
+    let last = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        trace["states"][7][STATE]["free"]["#set"] =
+            serde_json::json!([number(0), number(6), number(7), number(u64::MAX)]);
+    });
+    assert_eq!(last, Err("model free units overflow".into()));
+}
+
+#[test]
+fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_keeps_the_draw() {
+    let relabelled = edited("step_a", Driver::Faithful, |trace| {
+        trace["states"][6]["mbt::actionTaken"] = "someRESERVE".into();
+        trace["states"][6][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "4" });
+    });
+    assert_eq!(
+        relabelled,
+        Err("reserve at 6: the model's step draws no length 4".into())
+    );
+}
+
+#[test]
+fn negative_control_a_seeded_reservation_outside_the_models_draw_fails_at_its_state() {
+    // State 6 of step_a records a reservation of three units that finds no fit.
+    let longer = edited("step_a", Driver::Faithful, |trace| {
+        trace["states"][6][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "4" });
+    });
+    assert_eq!(
+        longer,
+        Err("reserve at 6: the model's step draws no length 4".into())
+    );
+}
+
+#[test]
+fn negative_control_a_seeded_return_outside_the_models_draw_fails_at_its_state() {
+    // State 1 of step_a records a `someRelease` of start 1 and length 2 with the outcome `NotHeld`.
+    let release = |field: &str, value: u64| {
+        edited("step_a", Driver::Faithful, |trace| {
+            trace["states"][1][STATE]["ev"][field] =
+                serde_json::json!({ "#bigint": value.to_string() });
+        })
+    };
+    assert_eq!(
+        release("len", 4),
+        Err("release at 1: the model's step draws no length 4".into())
+    );
+    assert_eq!(
+        release("len", 0),
+        Err("release at 1: the model's step draws no length 0".into())
+    );
+    assert_eq!(
+        release("start", 9),
+        Err("release at 1: the model's step draws no start 9".into())
+    );
+}
+
+#[test]
+fn negative_control_a_return_of_an_extent_the_replay_never_reserved_fails_at_its_state() {
+    // Before state 10 of fullIndexDrop, the replay holds units 4 and 5 as separate one-unit reservations. The edited return names start 4 and length 2, and the edited free set, index and drops reflect releasing both units, isolating the requirement that a release match a single reservation.
+    let spanning = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let run = |start: u64, len: u64| serde_json::json!({ "len": number(len), "start": number(start) });
+        let state = &mut trace["states"][10][STATE];
+        state["ev"]["len"] = number(2);
+        state["free"]["#set"] = [0, 1, 3, 4, 5, 6, 7].map(number).into_iter().collect();
+        state["index"]["#set"] = serde_json::json!([run(0, 2), run(3, 5)]);
+        state["drops"] = number(1);
+    });
+    assert_eq!(
+        spanning,
+        Err("release at 10: the replay reserved no extent at 4 of length 2".into())
+    );
+}
+
+#[test]
+fn negative_control_a_second_return_of_a_returned_extent_fails_at_its_state() {
+    // Replay matches releases by (start, length). In step_d, state 22 releases (4, 2) and state 23 reserves (4, 3), so replay rejects the repeated release of (4, 2) at state 24.
+    // If replay retains (4, 2) after state 22, the allocator's result matches the edited state 24 and replay accepts the entire trace.
+    let stale = edited("step_d", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let run = |start: u64, len: u64| serde_json::json!({ "len": number(len), "start": number(start) });
+        let state = &mut trace["states"][24][STATE];
+        state["ev"]["start"] = number(4);
+        state["ev"]["len"] = number(2);
+        state["ev"]["res"] = "Alone".into();
+        state["free"]["#set"] = [4, 5].map(number).into_iter().collect();
+        state["index"]["#set"] = serde_json::json!([run(4, 2)]);
+    });
+    assert_eq!(
+        stale,
+        Err("release at 24: the replay reserved no extent at 4 of length 2".into())
     );
 }

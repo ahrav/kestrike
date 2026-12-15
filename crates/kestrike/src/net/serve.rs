@@ -8,11 +8,11 @@
 //!
 //! - A request's manifest comes from its read's verified information; DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks, and COMPLETE is sent only after the read completed and the cumulative receipt base reached the fragment count.
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
-//! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound and only when the client's cumulative grant admits the first fragment of the read's oldest outstanding command, or of the new command when none is outstanding, so a read runs at most `commands - 1` commands past the client's grant.
+//! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
 //! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
-//! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per [`HOLE_GUARD_US`] per request, so one lost fragment costs about a round trip instead of a retry interval; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
+//! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
@@ -39,8 +39,11 @@ use super::session::Admitted;
 /// Retained chunks one request may hold: the [`BUFFERS_PER_READ`] backing buffers one fragment may span, and one more for each of up to [`MAX_READ_AHEAD`] commands ahead.
 const HELD_CHUNKS: usize = BUFFERS_PER_READ as usize + MAX_READ_AHEAD as usize;
 
-/// Microseconds between two hole rounds of one request: a receipt mask that still shows the holes within this interval of the last round changes nothing, so a burst of gap ACKs resends each hole once, while a lost resend is repeated on the next mask after it.
+/// The shortest guard between two hole rounds of one request, in microseconds: the guard before the first round since the request's receipt base advanced. A receipt mask that still shows the holes within the guard of the last round changes nothing, so a burst of gap ACKs resends each hole once, while a lost resend is repeated on the next mask after the guard. Each round the base stands through doubles the guard before the next, up to [`HOLE_GUARD_DOUBLINGS`] times.
 pub const HOLE_GUARD_US: u64 = 500;
+
+/// Doublings of [`HOLE_GUARD_US`] while a request's receipt base stands, which bring the guard to 128 ms. A client names its standing holes every millisecond, and a request whose DATA leaves on several flows goes on receiving fragments from the others while one flow delivers nothing; the doubling spaces the resends into that flow up to 128 ms apart, so they add little to the load of a flow that is already failing.
+pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 
 /// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
 pub const DATA_BURST: usize = 8;
@@ -302,8 +305,6 @@ pub struct Serve<C> {
     runs: ZeroRuns,
     /// Read commands outstanding or granted: the first one from the read's start, and each one granted since whose chunk has not arrived.
     commanded: u8,
-    /// The payload bytes the read has delivered so far.
-    read_to: u64,
     /// The read completed; its manifest is `manifest`.
     read_complete: bool,
     base: u32,
@@ -316,6 +317,8 @@ pub struct Serve<C> {
     holes: u64,
     /// When the last hole round was queued.
     holes_at_us: u64,
+    /// Hole rounds queued since the receipt base last advanced, at most [`HOLE_GUARD_DOUBLINGS`]; the guard before the next round is [`HOLE_GUARD_US`] doubled this many times.
+    hole_rounds: u8,
     start_acked: bool,
     start_due: bool,
     complete_due: bool,
@@ -327,12 +330,12 @@ pub struct Serve<C> {
     disarmed: bool,
 }
 
-/// A retained chunk: the payload bytes it holds, and the row of the core's window checksum table that holds its windows' verified checksums, which stays with the chunk as the slots compact.
+/// Each retained chunk keeps its zero-based row index when slots compact. Staging uses that index to read the corresponding row in the core's checksum and digest tables.
 #[cfg_attr(test, derive(Clone, Debug))]
 struct Held<C> {
     range: Range<u64>,
     chunk: C,
-    row: u8,
+    row: u32,
 }
 
 /// One chunk's fate under a reap.
@@ -568,11 +571,13 @@ pub struct ServeCore {
     /// The current poll's batch; its capacity, the batch size, caps a poll's budget.
     staged: Vec<Staged>,
     report: ServeReport,
-    /// Read commands one request may have outstanding or granted: 1, or 1 plus the commands [`read_ahead`](Self::read_ahead) set.
+    /// Read commands one request may have outstanding or granted: one, plus the commands its volume reads ahead.
     commands: u8,
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
-    /// The verified window checksums of every retained chunk: [`HELD_CHUNKS`] rows of `windows` entries per table slot, a row for each chunk the slot's request holds.
+    /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
+    rows: usize,
+    /// Rows of `windows` entries. `chunk_with_digests` copies a delivered chunk's window checksums to the start of the chunk's row.
     window_crcs: Box<[u32]>,
     /// Entries of one row: the most windows one chunk spans.
     windows: usize,
@@ -585,15 +590,16 @@ pub struct ServeCore {
 }
 
 impl ServeCore {
-    /// Bytes a core over `peers` peers, a namespace table of `request_slots` slots, `batch` staged frames and chunks of at most `windows` windows charges beyond that namespace.
+    /// Returns the bytes a core charges beyond its namespace. `request_slots` sizes the table, `batch` counts staged frames, `windows` caps windows per chunk, and `read_ahead` counts commands the volume reads ahead.
     pub fn charge(
         config: &ServeConfig,
         peers: u16,
         request_slots: u32,
         batch: u32,
         windows: u32,
+        read_ahead: u8,
     ) -> Option<usize> {
-        let rows = (request_slots as usize).checked_mul(HELD_CHUNKS)?;
+        let rows = (request_slots as usize).checked_mul(Self::slot_rows(read_ahead))?;
         rows.checked_mul(windows as usize)?
             .checked_mul(size_of::<u32>())?
             .checked_add(
@@ -612,6 +618,11 @@ impl ServeCore {
             .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
+    }
+
+    /// The clamp keeps one slot's rows within the [`HELD_CHUNKS`] chunk slots of a request.
+    fn slot_rows(read_ahead: u8) -> usize {
+        BUFFERS_PER_READ as usize + usize::from(read_ahead.min(MAX_READ_AHEAD))
     }
 
     /// Entries of one digest row for chunks of `windows` windows: one per window and one more, or zero when a word of valid bits cannot cover them.
@@ -633,6 +644,7 @@ impl ServeCore {
     /// A poll stages at most `batch` frames. Each delivered chunk supplies at most
     /// `windows` verified checksums for DATA body CRCs.
     /// Construction charges [`charge`](Self::charge) bytes beyond the namespace.
+    /// A request holds at most `read_ahead` read commands beyond its current one.
     ///
     /// # Errors
     ///
@@ -644,15 +656,21 @@ impl ServeCore {
         batch: u32,
         now_us: u64,
         windows: u32,
+        read_ahead: u8,
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
+        debug_assert!(
+            read_ahead <= MAX_READ_AHEAD,
+            "attach refuses deeper read-ahead"
+        );
         let (request_slots, peers) = (requests.table().slots(), requests.table().peers());
-        let bytes =
-            Self::charge(&config, peers, request_slots, batch, windows).unwrap_or(usize::MAX);
+        let bytes = Self::charge(&config, peers, request_slots, batch, windows, read_ahead)
+            .unwrap_or(usize::MAX);
         budget.charge(bytes)?;
         let words = Self::ready_words(request_slots);
         let due = vec![u64::MAX; request_slots as usize].into_boxed_slice();
-        let rows = request_slots as usize * HELD_CHUNKS;
+        let slot_rows = Self::slot_rows(read_ahead);
+        let rows = request_slots as usize * slot_rows;
         let window_crcs = vec![0; rows * windows as usize].into_boxed_slice();
         let fragments = Self::digest_row(windows);
         Ok(Self {
@@ -681,8 +699,9 @@ impl ServeCore {
             holders: 0,
             staged: Vec::with_capacity(batch as usize),
             report: ServeReport::default(),
-            commands: 1,
+            commands: 1 + read_ahead.min(MAX_READ_AHEAD),
             crc: Crc32c::detect(),
+            rows: slot_rows,
             window_crcs,
             windows: windows as usize,
             digests: vec![[0; DATA_DIGEST_LEN]; rows * fragments].into_boxed_slice(),
@@ -921,7 +940,6 @@ impl ServeCore {
                 held: 0,
                 runs: ZeroRuns::new(),
                 commanded: 0,
-                read_to: 0,
                 read_complete: false,
                 base: 0,
                 granted: header.grant,
@@ -929,6 +947,7 @@ impl ServeCore {
                 resend: 0,
                 holes: 0,
                 holes_at_us: 0,
+                hole_rounds: 0,
                 start_acked: false,
                 start_due: false,
                 complete_due: false,
@@ -1202,13 +1221,13 @@ impl ServeCore {
         if serve.ended {
             return false;
         }
-        serve.read_to = serve.read_to.max(range.end);
         debug_assert!(
             window_crcs.len() <= self.windows,
             "a chunk spans at most the core's windows"
         );
-        // The free row is one no held chunk names; the slots compact, so a free slot exists exactly when a free row does.
-        let row = (0..HELD_CHUNKS as u8).find(|row| {
+        // The free row is the lowest of the slot's `rows` rows that no held chunk names.
+        let first = u32::from(id.slot()) * self.rows as u32;
+        let row = (first..first + self.rows as u32).find(|row| {
             !serve
                 .held_chunks()
                 .iter()
@@ -1222,11 +1241,9 @@ impl ServeCore {
             row,
         ) {
             (Some(free), Some(row)) => {
-                let rows =
-                    &mut self.window_crcs[usize::from(id.slot()) * HELD_CHUNKS * self.windows..];
-                rows[usize::from(row) * self.windows..][..window_crcs.len()]
+                let at = row as usize;
+                self.window_crcs[at * self.windows..][..window_crcs.len()]
                     .copy_from_slice(window_crcs);
-                let at = usize::from(id.slot()) * HELD_CHUNKS + usize::from(row);
                 let mut valid = 0;
                 if let Some(digest) = digest
                     && self.fragments > 0
@@ -1255,7 +1272,10 @@ impl ServeCore {
                 *free = Some(Held { range, chunk, row });
                 serve.held += 1;
             }
-            _ => debug_assert!(false, "a read holds at most HELD_CHUNKS backing buffers"),
+            _ => debug_assert!(
+                false,
+                "a read holds at most a slot's rows of backing buffers"
+            ),
         }
         self.mark(id);
         true
@@ -1332,9 +1352,9 @@ impl ServeCore {
         }
     }
 
-    /// Whether request `id` may have its read's next command granted: it is live with its read unfinished and fewer than the core's `commands` commands outstanding or granted, its retained chunks and those commands' buffers stay within [`BUFFERS_PER_READ`] plus one per command beyond the first, and the client's grant admits the read's first fragment not yet read: the oldest outstanding command's, or the new command's when none is outstanding.
+    /// Whether request `id` may have its read's next command granted: it is live with its read unfinished and fewer than the core's `commands` commands outstanding or granted, and its retained chunks and those commands' buffers stay within [`BUFFERS_PER_READ`] plus one per command beyond the first.
     ///
-    /// A command ahead therefore reads while the client still drains the current command's fragments: its bytes wait in the request's own buffer until the grant reaches them, and a client whose window spans one command still overlaps the device latency of the commands ahead with its own receipt.
+    /// The bound counts buffers alone, so the commands ahead read while the client drains the chunks already delivered, their bytes waiting in the request's own buffers until the grant reaches them: the device latency of the next commands overlaps the client's receipt however short its window. The client's receipt paces the read, since each chunk it releases frees the buffer of one more command.
     #[inline]
     pub fn wants_grant<C: Chunk, F>(&self, requests: &Requests<C, F>, id: RequestId) -> bool {
         let Some(serve) = requests.serve(id) else {
@@ -1343,18 +1363,10 @@ impl ServeCore {
         let commanded = u32::from(serve.commanded);
         let held = u32::from(serve.held);
         let buffers = BUFFERS_PER_READ + u32::from(self.commands) - 1;
-        let oldest = (serve.read_to / u64::from(FRAGMENT_LEN)) as u32;
         !serve.ended
             && !serve.read_complete
             && commanded < u32::from(self.commands)
             && held + commanded < buffers
-            && oldest < serve.granted
-    }
-
-    /// Lets each request hold `ahead` read commands outstanding or granted beyond its current one, for a volume that reads that far ahead; at most [`MAX_READ_AHEAD`].
-    pub fn read_ahead(&mut self, ahead: u8) {
-        debug_assert!(ahead <= MAX_READ_AHEAD, "attach refuses deeper read-ahead");
-        self.commands = 1 + ahead.min(MAX_READ_AHEAD);
     }
 
     /// Takes an admitted ACK at `now_us`.
@@ -1433,6 +1445,9 @@ impl ServeCore {
         if serve.holes != 0 {
             serve.holes = shift_holes(serve.holes, header.index - serve.base);
         }
+        if header.index > serve.base {
+            serve.hole_rounds = 0;
+        }
         serve.base = header.index;
         serve.granted = header.grant;
         serve.resend = serve.resend.max(serve.base);
@@ -1440,9 +1455,11 @@ impl ServeCore {
             serve.progress_us = now_us;
             serve.attempts = 0;
         }
-        if reported > serve.base && now_us >= serve.holes_at_us.saturating_add(HOLE_GUARD_US) {
+        let guard = HOLE_GUARD_US << serve.hole_rounds;
+        if reported > serve.base && now_us >= serve.holes_at_us.saturating_add(guard) {
             serve.holes = holes_below(header.offset, reported - serve.base);
             serve.holes_at_us = now_us;
+            serve.hole_rounds = (serve.hole_rounds + 1).min(HOLE_GUARD_DOUBLINGS);
         }
         let holding = serve.reap();
         if serve.base == manifest.count() && serve.read_complete {
@@ -2073,11 +2090,10 @@ impl ServeCore {
         }
     }
 
-    /// The cached body digest of fragment `index` of the request at `slot`, when `pieces` locate it whole inside one retained chunk whose row cached it.
+    /// Returns the body digest of fragment `index` when `pieces` place the entire fragment in one retained chunk and the chunk's row caches the digest.
     #[inline(always)]
     fn cached_digest<C>(
         &self,
-        slot: u32,
         index: u32,
         pieces: &[Piece<'_, C>; MAX_PAYLOAD_SLICES],
     ) -> Option<[u8; DATA_DIGEST_LEN]> {
@@ -2092,7 +2108,7 @@ impl ServeCore {
         if i >= self.fragments {
             return None;
         }
-        let at = slot as usize * HELD_CHUNKS + usize::from(held.row);
+        let at = held.row as usize;
         (self.digest_valid[at] & (1 << i) != 0).then(|| self.digests[at * self.fragments + i])
     }
 
@@ -2158,12 +2174,16 @@ impl ServeCore {
                 len,
                 hole,
             } => {
-                let rows = &self.window_crcs[slot as usize * HELD_CHUNKS * self.windows..]
-                    [..HELD_CHUNKS * self.windows];
                 let (body_crc, digest) = match pieces {
                     Some(pieces) => (
-                        body_crc(self.crc, &mut serve.runs, rows, self.windows, &pieces),
-                        self.cached_digest(slot, index, &pieces),
+                        body_crc(
+                            self.crc,
+                            &mut serve.runs,
+                            &self.window_crcs,
+                            self.windows,
+                            &pieces,
+                        ),
+                        self.cached_digest(index, &pieces),
                     ),
                     None => (0, None),
                 };
@@ -2284,6 +2304,7 @@ impl Clone for ServeCore {
             report,
             commands,
             crc,
+            rows,
             window_crcs,
             windows,
             digests,
@@ -2320,6 +2341,7 @@ impl Clone for ServeCore {
             report: *report,
             commands: *commands,
             crc: *crc,
+            rows: *rows,
             window_crcs: window_crcs.clone(),
             windows: *windows,
             digests: digests.clone(),
@@ -2360,6 +2382,7 @@ impl std::fmt::Debug for ServeCore {
             report,
             commands,
             crc,
+            rows,
             window_crcs,
             windows,
             digests,
@@ -2394,6 +2417,7 @@ impl std::fmt::Debug for ServeCore {
             .field("report", report)
             .field("commands", commands)
             .field("crc", crc)
+            .field("rows", rows)
             .field("window_crcs", window_crcs)
             .field("windows", windows)
             .field(
@@ -2693,7 +2717,7 @@ fn body_crc<C: Chunk>(
     let Some((held, within)) = pieces.next() else {
         return 0;
     };
-    let row = |held: &Held<C>| &rows[usize::from(held.row) * windows..][..windows];
+    let row = |held: &Held<C>| &rows[held.row as usize * windows..][..windows];
     let mut body = held.chunk.crc(crc, runs, row(held), within.clone());
     for (held, within) in pieces {
         let len = (within.end - within.start) as u64;
@@ -2939,3 +2963,7 @@ fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
 #[cfg(test)]
 #[path = "serve_chunk_tests.rs"]
 mod chunk_tests;
+
+#[cfg(test)]
+#[path = "serve_rows_tests.rs"]
+mod rows_tests;

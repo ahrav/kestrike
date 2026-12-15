@@ -1,30 +1,31 @@
 diff --git a/crates/kestrike/src/failover/reconcile.rs b/crates/kestrike/src/failover/reconcile.rs
-index 922fad304..29177239c 100644
+index ee5d918ceed4..10073388a538 100644
 --- a/crates/kestrike/src/failover/reconcile.rs
 +++ b/crates/kestrike/src/failover/reconcile.rs
-@@ -238,12 +238,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
+@@ -559,12 +559,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
          .enroll(holder.host, pair, bounds)
          .map_err(StandbyRefusal::Enrollment)?
      {
 -        let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
--        if !standby_serving(client, shard, written.value(), holder.host)
--            .map_err(StandbyRefusal::Records)?
--        {
+-        let standing = standby_serving(client, shard, written.value(), holder.host)
+-            .map_err(StandbyRefusal::Records)?;
+-        if standing != Standing::Serving {
 -            return Err(StandbyRefusal::Tenure);
 -        }
 +        client.replace(&read, next).map_err(StandbyRefusal::Write)?;
      }
      Ok(pair)
  }
-@@ -503,10 +498,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
-         let mut next = held.clone();
-         next.push(EventKind::Attach, host, era)
-             .ok_or(ReconcileError::Conflict)?;
--        let written = self.client.replace(&read, next)?;
--        if !standby_serving(&mut self.client, shard, written.value(), host)? {
+@@ -941,11 +936,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
+         // itself and refuses as it does for a record whose own entries share an instance.
+         let twice_bound =
+             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+-        let written = (self.client.replace(&read, next))
++        (self.client.replace(&read, next))
+             .map_err(|refused| binding_refusal(refused, twice_bound))?;
+-        if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
 -            return Err(ReconcileError::Conflict);
 -        }
-+        self.client.replace(&read, next)?;
          Ok(StandbyRecorded { volume, host })
      }
  

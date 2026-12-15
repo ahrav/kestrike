@@ -1,4 +1,4 @@
-//! The output of `scripts/reproduce-test.py` as a leg reads it: exit codes, verdicts and the announcement
+//! The output a leg's runner writes, as the leg reads it: exit codes, verdicts and the announcement
 //! of a leg's `artifact.json`.
 //!
 //! The runner's two streams decode as UTF-8 with each invalid sequence replaced by U+FFFD. A line ends

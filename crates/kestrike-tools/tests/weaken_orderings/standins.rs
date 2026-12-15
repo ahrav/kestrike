@@ -232,15 +232,27 @@ fn code_of(name: &str) -> i32 {
     var(name).map_or(0, |code| code.parse().expect("an exit code"))
 }
 
+/// `recorded` holds for the name of a variable that `cargo` writes into a call's record: `RUSTC` with any
+/// word characters behind it, `RUSTFLAGS`, `RUSTDOCFLAGS`, or one of the prefixes `CARGO_ENCODED_`,
+/// `CARGO_BUILD_`, `CARGO_TARGET_`, `CARGO_PROFILE_` and `LOOM_` with one or more word characters behind
+/// it.
+pub fn recorded(name: &str) -> bool {
+    static SHAPING: OnceLock<Regex> = OnceLock::new();
+    SHAPING
+        .get_or_init(|| {
+            Regex::new(
+                r"^(RUSTC\w*|RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_\w+|CARGO_BUILD_\w+|CARGO_TARGET_\w+|CARGO_PROFILE_\w+|LOOM_\w+)$",
+            )
+            .expect("the pattern compiles")
+        })
+        .is_match(name)
+}
+
 fn cargo(args: &[String], plan: &Path, out: &mut File) -> i32 {
     let cwd = std::env::current_dir().expect("the directory is known");
-    let shaping = Regex::new(
-        r"^(RUSTC\w*|RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_\w+|CARGO_BUILD_\w+|CARGO_TARGET_\w+|CARGO_PROFILE_\w+|LOOM_\w+)$",
-    )
-    .expect("the pattern compiles");
     let mut env = Object::new();
     for (name, value) in std::env::vars() {
-        if shaping.is_match(&name) {
+        if recorded(&name) {
             env.insert(name.as_str(), Value::String(Text::from(value.as_str())));
         }
     }
@@ -279,6 +291,9 @@ fn cargo(args: &[String], plan: &Path, out: &mut File) -> i32 {
         };
         writeln!(out, "{}", var(name).unwrap_or_else(|| "{}".to_owned())).expect("written");
         eprintln!("{}", var("STUB_CONFIG_ERR").unwrap_or_default());
+        if var("STUB_CONFIG_HOLD").is_some() {
+            leave_holder(plan, out);
+        }
         return code_of("STUB_CONFIG_EXIT");
     }
     let at = args
@@ -286,6 +301,25 @@ fn cargo(args: &[String], plan: &Path, out: &mut File) -> i32 {
         .position(|arg| arg == "--release")
         .expect("a --release");
     loom_test(&args[at + 1], plan, out)
+}
+
+fn leave_holder(plan: &Path, out: &File) {
+    let marker = suffixed(plan, ".holding");
+    write(&marker, &std::process::id().to_string());
+    let kept = out.try_clone().expect("the descriptor is duplicated");
+    let started = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "n=0; while [ -e \"$1\" ] && [ \"$n\" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done &",
+            "sh",
+        ])
+        .arg(&marker)
+        .stdin(std::process::Stdio::null())
+        .stdout(kept)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the shell starts");
+    assert!(started.success(), "{started:?}");
 }
 
 static STOPPED: OnceLock<CString> = OnceLock::new();

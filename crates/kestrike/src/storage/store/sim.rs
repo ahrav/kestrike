@@ -2,7 +2,8 @@
 //! scheduled, and the store keeps every committed version of every record so a stale read can return an older one.
 //!
 //! Contract arms: delay, duplication, reorder, a hold that a test releases, a timeout or failure that may commit,
-//! size rejection (any value over [`SimStore::limit`]), a stale read and unavailability. Kill arms, which break the
+//! size rejection (any value over [`SimStore::limit`]), a stale read, unavailability and a request that ends
+//! before transmission. Kill arms, which break the
 //! store contract: a lost write (acknowledged, never applied), a double win (applied over a failed condition) and a
 //! stale current read.
 //!
@@ -19,6 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::rc::Rc;
 
+use super::dynamo::{Dynamo, Exchange, Fault};
 use super::{
     Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
@@ -50,6 +52,9 @@ pub(crate) enum Arm {
     },
     /// A read returns no value; a write is unknown and does not apply.
     Unavailable,
+    /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
+    /// reply.
+    Unsent,
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -69,13 +74,19 @@ pub(crate) struct SimStore {
     arms: VecDeque<Arm>,
     held: VecDeque<(Key, Write)>,
     parked: VecDeque<(Key, Write)>,
+    /// `held_serials[i]` is the serial of `held[i]`, and `parked_serials[i]` of `parked[i]`.
+    held_serials: VecDeque<u64>,
+    parked_serials: VecDeque<u64>,
+    received: u64,
     history: BTreeMap<Key, Vec<Item>>,
+    /// `writers[key][i]` is the serial of the write that committed `history[key][i]`.
+    writers: BTreeMap<Key, Vec<u64>>,
     /// The outcome of every held write a later request applied, in order.
     pub(crate) drained: Vec<Outcome>,
     pub(crate) replied: BTreeMap<Key, usize>,
     /// For each key, the commit positions, counted from one, of the versions whose write returned an acknowledged
-    /// commit to its caller, in commit order. A commit whose reply was unknown, a held write a later request applied
-    /// and a write acknowledged with no commit hold no position.
+    /// commit to its caller, in commit order. A commit whose reply was unknown, a held write a later request applied,
+    /// a parked write [`SimStore::release`] applied and a write acknowledged with no commit hold no position.
     acknowledged: BTreeMap<Key, Vec<usize>>,
     /// The source generation of every committed shard-record write that changed the generation, in commit order:
     /// the generation of the value at the write's expected version, or of the value it replaced when that version
@@ -93,7 +104,11 @@ impl SimStore {
             arms: VecDeque::new(),
             held: VecDeque::new(),
             parked: VecDeque::new(),
+            held_serials: VecDeque::new(),
+            parked_serials: VecDeque::new(),
+            received: 0,
             history: BTreeMap::new(),
+            writers: BTreeMap::new(),
             drained: Vec::new(),
             replied: BTreeMap::new(),
             acknowledged: BTreeMap::new(),
@@ -132,15 +147,39 @@ impl SimStore {
     /// Applies every parked write in its order and returns each outcome.
     pub(crate) fn release(&mut self) -> Vec<Outcome> {
         let parked: Vec<_> = self.parked.drain(..).collect();
-        parked
-            .iter()
-            .map(|(key, write)| self.apply(key, write, false))
+        let serials: Vec<_> = self.parked_serials.drain(..).collect();
+        (parked.iter().zip(serials))
+            .map(|((key, write), serial)| self.apply(key, write, serial, false))
             .collect()
+    }
+
+    /// `delay_parked` appends parked writes to `held` in queue order.
+    pub(crate) fn delay_parked(&mut self) {
+        self.held.extend(self.parked.drain(..));
+        self.held_serials.extend(self.parked_serials.drain(..));
+    }
+
+    pub(crate) fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// `writer` returns the serial of the write that committed `key`'s version at commit position `at`, from zero.
+    pub(crate) fn writer(&self, key: &Key, at: usize) -> Option<u64> {
+        self.writers.get(key)?.get(at).copied()
     }
 
     /// The parked writes, in the order [`SimStore::release`] applies them.
     pub(crate) fn parked(&self) -> &VecDeque<(Key, Write)> {
         &self.parked
+    }
+
+    /// The writes of `key` the store has yet to apply: the held ones, which the next request that holds nothing
+    /// applies, and then the parked ones.
+    pub(crate) fn deferred(&self, key: &Key) -> impl Iterator<Item = &Write> {
+        let waiting = self.held.iter().chain(&self.parked);
+        waiting
+            .filter(move |(of, _)| of == key)
+            .map(|(_, write)| write)
     }
 
     /// The commit positions of `key`, counted from one, whose write returned an acknowledged commit to its caller.
@@ -161,7 +200,11 @@ impl SimStore {
         let arm = self.arms.pop_front().unwrap_or(Arm::Pass);
         if !matches!(arm, Arm::Delay | Arm::Reorder | Arm::Hold) {
             while let Some((key, write)) = self.held.pop_front() {
-                let outcome = self.apply(&key, &write, false);
+                let serial = self
+                    .held_serials
+                    .pop_front()
+                    .expect("a held write's serial");
+                let outcome = self.apply(&key, &write, serial, false);
                 self.drained.push(outcome);
             }
         }
@@ -169,7 +212,7 @@ impl SimStore {
     }
 
     /// Applies `write` when its condition holds, or regardless when `force`; returns the committed version.
-    fn apply(&mut self, key: &Key, write: &Write, force: bool) -> Outcome {
+    fn apply(&mut self, key: &Key, write: &Write, serial: u64, force: bool) -> Outcome {
         let current = self.current(key).cloned();
         let next = current
             .as_ref()
@@ -210,6 +253,7 @@ impl SimStore {
             version: next,
             value,
         });
+        self.writers.entry(*key).or_default().push(serial);
         Outcome::Committed(next)
     }
 }
@@ -222,6 +266,7 @@ impl Store for SimStore {
         match arm {
             Arm::Pass => Ok(self.current(key).cloned()),
             Arm::Unavailable => Err(Unavailable),
+            Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).read(key),
             Arm::StaleRead | Arm::StaleCurrentRead => {
                 assert!(
                     versions.len() >= 2,
@@ -235,6 +280,7 @@ impl Store for SimStore {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         *self.requests.entry(*key).or_default() += 1;
+        self.received += 1;
         let before = self.commit_count(key);
         let outcome = self.reply(key, write);
         if let Outcome::Committed(version) = outcome {
@@ -256,42 +302,65 @@ impl Store for SimStore {
 
 impl SimStore {
     fn reply(&mut self, key: &Key, write: &Write) -> Outcome {
+        let serial = self.received;
         match self.arm() {
             Arm::Delay => {
                 self.held.push_back((*key, write.clone()));
+                self.held_serials.push_back(serial);
                 Outcome::Unknown
             }
             Arm::Reorder => {
                 self.held.push_front((*key, write.clone()));
+                self.held_serials.push_front(serial);
                 Outcome::Unknown
             }
             Arm::Hold => {
                 self.parked.push_back((*key, write.clone()));
+                self.parked_serials.push_back(serial);
                 Outcome::Unknown
             }
             Arm::Duplicate => {
                 self.held.push_back((*key, write.clone()));
-                self.apply(key, write, false)
+                self.held_serials.push_back(serial);
+                self.apply(key, write, serial, false)
             }
             Arm::Timeout { commit } | Arm::Failure { commit } => {
                 if commit {
-                    self.apply(key, write, false);
+                    self.apply(key, write, serial, false);
                 }
                 Outcome::Unknown
             }
             Arm::Unavailable => Outcome::Unknown,
+            Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
             Arm::LostWrite => {
                 let next = self
                     .current(key)
                     .map_or(Some(Version::FIRST), |item| item.version.next());
                 next.map_or(Outcome::Unknown, Outcome::Committed)
             }
-            Arm::DoubleWin => self.apply(key, write, true),
-            Arm::Pass => self.apply(key, write, false),
+            Arm::DoubleWin => self.apply(key, write, serial, true),
+            Arm::Pass => self.apply(key, write, serial, false),
             arm @ (Arm::StaleRead | Arm::StaleCurrentRead) => {
                 panic!("{arm:?} scheduled on a write of {key:?}")
             }
         }
+    }
+}
+
+/// `get` and `write` return the configured fault so simulated requests use [`Dynamo`]'s production fault mapping.
+struct Faulting(Fault);
+
+impl Exchange for Faulting {
+    fn get(&mut self, _key: &str) -> Result<Option<Item>, Fault> {
+        Err(self.0.clone())
+    }
+
+    fn write(&mut self, _key: &str, _write: &Write) -> Result<Version, Fault> {
+        Err(self.0.clone())
+    }
+
+    fn namespace(&self) -> Namespace {
+        NAMESPACE
     }
 }
 
@@ -797,6 +866,7 @@ impl<S: Store> Store for Counting<S> {
 pub(crate) struct MemLog {
     mark: Rc<RefCell<Watermark>>,
     pub(crate) fail: Rc<Cell<bool>>,
+    pub(crate) unwind: Rc<Cell<bool>>,
 }
 
 impl MemLog {
@@ -811,6 +881,7 @@ impl WatermarkLog for MemLog {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        assert!(!self.unwind.get(), "the log's write unwinds");
         if self.fail.get() {
             return Err(io::ErrorKind::Other.into());
         }

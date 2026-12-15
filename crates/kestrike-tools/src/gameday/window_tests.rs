@@ -8,7 +8,7 @@ use super::{
 use crate::decimal::Decimal;
 use crate::gameday::constants::{MAX_INTERVALS, WRITTEN_GUARDRAILS};
 use crate::gameday::facts::{Facts, Observed, RuleResult, Word, reading};
-use crate::gameday::test_support::{Edit, Fixture, budgets, held, object, tree, value};
+use crate::gameday::test_support::{Edit, Fixture, RECORDED, budgets, held, object, tree, value};
 use crate::gameday::window_controls::{
     FLOOD, FLOOD_FIRST, FLOOD_LAST, K1_GONE, K3_UNHIT, controls,
 };
@@ -1001,6 +1001,7 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
         r#"('unobserved', ["[15, 30) holds 14 origin requests in 15 s, 2 more within the clock error of the stop, against the baseline's 0 in 10 s"], False)"#
     );
     // Before the run window's start, a row within the clock error of the stop joins the first interval.
+    // The recorder stores the rule's return value at `recorded.calls[call]` in `rules_recorded.json`.
     let times = times_of(&["9.5"], 11..20, &["19.25", "19.5"]);
     let found = rates(
         &window("0", "10"),
@@ -1010,10 +1011,17 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
         Some("10"),
         "1",
     );
+    let calls = object(object(&RECORDED).get("recorded").expect("a head"))
+        .get("calls")
+        .expect("the recorded calls");
+    let call = "origin_load, a row at 9.5 inside the baseline window and within the clock error of \
+                the stop at 10";
+    let expected = r#"('unobserved', ["[10, 20) holds 10 origin requests in 10 s, 2 more within the clock error of the stop, against the baseline's 1 in 10 s, 1 of them within the clock error of the stop"], False)"#;
     assert_eq!(
-        said(found),
-        r#"('unobserved', ["[10, 20) holds 10 origin requests in 10 s, 2 more within the clock error of the stop, against the baseline's 1 in 10 s"], False)"#
+        object(calls).get(call),
+        Some(&Value::String(Text::from(expected)))
     );
+    assert_eq!(said(found), expected);
     // An interval that holds one undecided row and no sure one: 1 / 0.5 is over the bound.
     let found = rates(
         &window("0", "10"),

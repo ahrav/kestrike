@@ -8,10 +8,11 @@ use std::rc::Rc;
 use super::super::super::checkpoint::tests::{Inline, slot_image_under};
 use super::super::super::config::StorageConfig;
 use super::super::super::device::Operation;
-use super::super::super::device::sim::{Media, SimControl, media};
+use super::super::super::device::sim::{Captured, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
+use super::super::super::portable::{ClockOther, ClockReason, Untrusted};
 use super::super::super::publication_tests::publish;
 use super::super::super::publish_tests::key;
 use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
@@ -19,7 +20,7 @@ use super::super::super::readiness::{Event, State};
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Chunk, SlotLoad};
-use super::super::super::recovery::{CaptureEntry, LoadLimits, LoadRefusal};
+use super::super::super::recovery::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
@@ -615,7 +616,7 @@ fn named(entry: &CaptureEntry, n: u8, slot: u64) -> CaptureEntry {
 }
 
 /// Asserts that the attempt ended before its commit with `outcome`, the pool as the relaunch found it and no device
-/// command, and that a stale `LoadComplete` reopens nothing.
+/// command past the root gate, and that a stale `LoadComplete` reopens nothing.
 fn refused(
     storage: &Storage<TestPlatform>,
     volume: &TestVolume<'_, '_>,
@@ -630,7 +631,7 @@ fn refused(
         "no table write"
     );
     assert_eq!(
-        past_the_root_gate(control),
+        past_the_root_gate(volume, control),
         0,
         "no device command past the root gate"
     );
@@ -640,33 +641,116 @@ fn refused(
     );
 }
 
-/// The events of `control`'s capture past the root gate: every event but the root probes, the reads inside the root
-/// area that a warm bootstrap issues before its load, and their completions.
-pub(super) fn past_the_root_gate(control: &SimControl) -> usize {
-    use super::super::super::device::sim::Captured;
-    let root_area = crate::failover::records::ROOT_UNITS * super::super::super::IO_UNIT as u64;
-    let mut probes = Vec::new();
-    let events = control.capture().events;
+/// The device byte ranges of the root gate's two probes under `volume`'s metadata area, slot A's then slot B's: one
+/// block of the area's block length at the slot's block index.
+pub(super) fn root_probes<D: super::super::super::device::Disk>(
+    volume: &super::super::Volume<'_, '_, TestPlatform, D>,
+) -> [(u64, u32); 2] {
+    use crate::storage::Slot;
+    let unit = volume.metadata.area.layout().unit;
+    [Slot::A, Slot::B].map(|slot| (slot.block() * u64::from(unit), unit))
+}
+
+/// The events of `control`'s capture past the root gate: every event but the two probes of [`root_probes`] that a
+/// warm bootstrap issues before its load, and their completions.
+pub(super) fn past_the_root_gate<D: super::super::super::device::Disk>(
+    volume: &super::super::Volume<'_, '_, TestPlatform, D>,
+    control: &SimControl,
+) -> usize {
+    past_the_probes(&control.capture().events, root_probes(volume))
+}
+
+/// The events of `events` other than the root gate's probes and their completions. A read is a slot's probe when its
+/// range is that slot's of `probes` and no earlier read took it, so a second read of a slot, a read inside the root
+/// area of another start or length, and a write over a root block each count, with their completions.
+fn past_the_probes(events: &[Captured], probes: [(u64, u32); 2]) -> usize {
+    let mut unread = probes.map(Some);
+    let mut tokens = Vec::new();
     let past = events.iter().filter(|event| match event {
         Captured::Submitted {
             token,
             operation: Operation::Read,
             device,
             ..
-        } if device.start() < root_area => {
-            probes.push(*token);
-            false
+        } => {
+            let range = Some((device.start(), device.byte_len()));
+            match unread.iter_mut().find(|probe| **probe == range) {
+                Some(probe) => {
+                    *probe = None;
+                    tokens.push(*token);
+                    false
+                }
+                None => true,
+            }
         }
         Captured::Submitted { .. } => true,
-        Captured::Delivered { token, .. } => match probes.iter().position(|probe| probe == token) {
+        Captured::Delivered { token, .. } => match tokens.iter().position(|probe| probe == token) {
             Some(at) => {
-                probes.swap_remove(at);
+                tokens.swap_remove(at);
                 false
             }
             None => true,
         },
     });
     past.count()
+}
+
+/// The root-gate filter leaves out one read of each probe's range and its completion, and counts every other event:
+/// a second read of a slot, a read of a slot's start that runs past its block, a read of another block of the root
+/// area, a write over a root block, and the completion of each.
+#[test]
+fn the_root_gate_filter_leaves_out_one_probe_of_each_slot_and_counts_every_other_event() {
+    use super::super::super::device::{CommandToken, DeviceRange, DeviceStatus};
+    let unit = super::super::super::IO_UNIT as u32;
+    let probes = [(0, unit), (u64::from(unit), unit)];
+    let [a, b] = probes;
+    let run = |commands: &[(Operation, (u64, u32))]| {
+        let mut events = Vec::new();
+        for (at, &(operation, (start, len))) in commands.iter().enumerate() {
+            let token = CommandToken::from_raw(at as u64);
+            events.push(Captured::Submitted {
+                token,
+                operation,
+                device: DeviceRange::new(start, len).unwrap(),
+                host: 0,
+                ordinal: at as u64,
+            });
+            events.push(Captured::Delivered {
+                token,
+                status: DeviceStatus::Kernel(len as i32),
+            });
+        }
+        past_the_probes(&events, probes)
+    };
+    let read = |range| (Operation::Read, range);
+    for (case, commands, past) in [
+        ("the two probes", vec![read(a), read(b)], 0),
+        ("slot B's probe first", vec![read(b), read(a)], 0),
+        ("slot A read twice", vec![read(a), read(a)], 2),
+        ("a third read of slot A", vec![read(a), read(b), read(a)], 2),
+        (
+            "a probe past its block",
+            vec![read(a), read((b.0, 2 * unit))],
+            2,
+        ),
+        (
+            "another block of the root area",
+            vec![read(a), read((2 * b.0, unit))],
+            2,
+        ),
+        (
+            "a write over root A",
+            vec![(Operation::Write, a), read(b)],
+            2,
+        ),
+        (
+            "a slot read",
+            vec![read(a), read(b), read((9 * b.0, unit))],
+            2,
+        ),
+    ] {
+        assert_eq!(run(&commands), past, "{case}");
+    }
 }
 
 /// The free and placeable units of the relaunched pool before any load.
@@ -768,7 +852,7 @@ fn a_conversion_panic_closes_the_attempt_and_a_relaunch_loads_warm() {
         );
         assert_eq!((units(storage), resident(storage)), (before, 0));
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -1580,6 +1664,84 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
     );
 }
 
+#[test]
+fn a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unread_block() {
+    let (store, entries, _) = written_in(wide, 44);
+    let rows: [(&str, Edit, LoadRefusal); 6] = [
+        (
+            "a block of the other encoding alone",
+            |_| {},
+            LoadRefusal::OtherEncoding,
+        ),
+        (
+            "the guard refuses Entries beside the block",
+            |load| load.verdict = Err(LoadRefusal::Entries),
+            LoadRefusal::Entries,
+        ),
+        (
+            "the guard refuses StaleWrite beside the block",
+            |load| load.verdict = Err(LoadRefusal::StaleWrite),
+            LoadRefusal::StaleWrite,
+        ),
+        (
+            "a suffix block went unread beside the block",
+            |load| load.suffix.unread.push(6),
+            LoadRefusal::Unreadable,
+        ),
+        (
+            "the guard refuses Entries beside the block and an unread suffix block",
+            |load| {
+                load.verdict = Err(LoadRefusal::Entries);
+                load.suffix.unread.push(6);
+            },
+            LoadRefusal::Entries,
+        ),
+        (
+            "the guard refuses Entries beside the block and an unread unit of the slot",
+            |load| {
+                load.verdict = Err(LoadRefusal::Entries);
+                load.damage = Some(super::super::super::recovery::checkpoint::Damage {
+                    first: super::super::super::recovery::checkpoint::UnitDamage::Unread {
+                        unit: 1,
+                    },
+                    failed: Vec::new(),
+                    unread: vec![1],
+                    other: false,
+                });
+            },
+            LoadRefusal::Entries,
+        ),
+    ];
+    for (row, beside, refusal) in rows {
+        relaunch_in(
+            wide,
+            &store,
+            &[],
+            |storage, reader| {
+                let mut load = decoded(storage, &entries, reader, false);
+                load.suffix.other.push(5);
+                beside(&mut load);
+                load
+            },
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "{row}"
+                );
+                refused(
+                    storage,
+                    volume,
+                    control,
+                    (MetadataOutcome::Unloadable(refusal), before),
+                );
+            },
+        );
+    }
+}
+
 /// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at the activation unit
 /// neither reaches the load nor changes: the slot's entries serve and the unit keeps the foreign bytes.
 #[test]
@@ -1598,9 +1760,9 @@ fn a_foreign_activation_record_changes_no_warm_load() {
     relaunch(&store, whole(&entries), |storage, volume, control| {
         settle(volume, control);
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
-            "the warm bootstrap submits no device command"
+            "no device command past the root gate"
         );
         live(storage, volume);
         assert_eq!(
@@ -1644,7 +1806,7 @@ fn a_panicking_install_worker_poisons_the_gate_and_fails_the_attempt_closed() {
             Err(ReserveError::Closed)
         ));
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -1960,7 +2122,11 @@ fn a_refused_worker_start_fails_the_attempt_closed_at_every_parallel_stage() {
                 false => Ok(()),
             };
             assert_eq!(gate, expected, "{at:?}");
-            assert_eq!(past_the_root_gate(control), 0, "{at:?}: no device command");
+            assert_eq!(
+                past_the_root_gate(volume, control),
+                0,
+                "{at:?}: no device command past the root gate"
+            );
         });
     }
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -2351,7 +2517,7 @@ fn a_poisoned_shard_gate_ends_publication_metadata_failed() {
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_ne!(volume.readiness(), State::Loaded);
         assert_eq!(
-            past_the_root_gate(control),
+            past_the_root_gate(volume, control),
             0,
             "no device command past the root gate"
         );
@@ -2677,7 +2843,7 @@ fn failures_in_one_lane_of_several_fold_or_fail_closed() {
                 Err(super::super::super::gate::GateError::Poisoned)
             ));
             assert_eq!(
-                past_the_root_gate(control),
+                past_the_root_gate(volume, control),
                 0,
                 "no device command past the root gate"
             );
@@ -3269,7 +3435,7 @@ fn a_hold_over_a_used_pool_or_a_poisoned_gate_fails_the_attempt() {
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
     assert_eq!(units(&storage), before);
     assert_eq!(
-        past_the_root_gate(&control),
+        past_the_root_gate(&volume, &control),
         0,
         "no device command past the root gate"
     );
@@ -3866,4 +4032,921 @@ fn the_conservation_snapshot_refuses_an_uncommitted_warm_load_and_passes_a_commi
         storage.holdings_into(&mut holdings);
         assert_eq!(holdings.judge(&bindings), Ok(()));
     });
+}
+
+type Caused = (
+    MetadataOutcome,
+    (Option<LoadCause>, Option<ClockReason>),
+    String,
+    (u64, u64, u64),
+);
+
+fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
+    let (store, entries, _) = written(2);
+    relaunch(
+        &store,
+        |storage, _| {
+            let mut load = handed(storage, entries);
+            edit(&mut load);
+            load
+        },
+        |_, volume, control| {
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            settle(volume, control);
+            let warm = volume.recovery_record().warm;
+            (
+                volume.metadata_outcome(),
+                (warm.cause, warm.reason),
+                volume.open_reason().to_string(),
+                (warm.suffix_unread, warm.suffix_missed, warm.suffix_overlong),
+            )
+        },
+    )
+}
+
+fn reason(refusal: LoadRefusal, cause: Option<LoadCause>) -> String {
+    let code = format!("LoadRefusal::{refusal:?}");
+    match cause {
+        Some(cause) => format!("{code} cause={cause:?}"),
+        None => code,
+    }
+}
+
+fn shown(refusal: LoadRefusal, cause: Option<LoadCause>, clocked: Option<ClockReason>) -> String {
+    match clocked {
+        Some(clocked) => format!("{} {clocked}", reason(refusal, cause)),
+        None => reason(refusal, cause),
+    }
+}
+
+#[test]
+fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
+    use super::super::super::record::HeaderMismatch;
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::super::recovery::checkpoint::{Damage, UnitDamage};
+    use super::super::super::recovery::delta::BlockHole;
+    use super::super::super::recovery::delta_replay::Hole;
+    type Edit = fn(&mut SlotLoad);
+    type Case = (
+        &'static str,
+        Edit,
+        bool,
+        LoadRefusal,
+        Option<LoadCause>,
+        (u64, u64, u64),
+    );
+    fn holes(lsns: &[u64]) -> Vec<Hole> {
+        let cause = BlockHole::Content;
+        lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
+    }
+    let cases: [Case; 19] = [
+        (
+            "a saved verdict",
+            |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
+            false,
+            LoadRefusal::Key,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "a limit verdict",
+            |load| (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit)),
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a final-set limit verdict beside a failed read",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
+        ),
+        (
+            "a final-set limit verdict beside a suffix past its region",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.overlong) = (vec![4], 1);
+            },
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (1, 0, 1),
+        ),
+        (
+            "a final-set units verdict beside a failed read and a suffix past its region",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Units), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.missed) = (vec![4, 2], 1);
+                load.suffix.overlong = 1;
+            },
+            false,
+            LoadRefusal::Unreadable,
+            Some(Saved),
+            (2, 1, 1),
+        ),
+        (
+            "a replaced verdict that keeps a final-set mark beside a failed read",
+            |load| {
+                load.mark_final_set();
+                (load.verdict, load.cause) = (Err(LoadRefusal::StaleWrite), None);
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            None,
+            (1, 1, 0),
+        ),
+        (
+            "a failed read",
+            |load| (load.suffix.unread, load.suffix.missed) = (vec![1], 1),
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
+        ),
+        (
+            "a suffix past its region",
+            |load| (load.suffix.unread, load.suffix.overlong) = (vec![4], 1),
+            false,
+            LoadRefusal::Unreadable,
+            Some(Saved),
+            (1, 0, 1),
+        ),
+        (
+            "a suffix past its region with one failed read inside it",
+            |load| {
+                load.suffix.unread = vec![4, 2];
+                (load.suffix.missed, load.suffix.overlong) = (1, 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            Some(Saved),
+            (2, 1, 1),
+        ),
+        (
+            "a block of the other encoding",
+            |load| load.suffix.other = vec![5],
+            false,
+            LoadRefusal::OtherEncoding,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "damaged suffix history",
+            |load| load.suffix.damage = holes(&[3]),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "an insert past only the limits",
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3]), 1),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "two damage holes, one of them an insert past only the limits",
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3, 9]), 1),
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "a failed data unit that left no whole slot entry",
+            |load| {
+                load.damage = Some(Damage {
+                    first: UnitDamage::Chunk { unit: 2 },
+                    failed: vec![2],
+                    unread: Vec::new(),
+                    other: false,
+                })
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "failed units of the other encoding that left no whole slot entry",
+            |load| {
+                load.damage = Some(Damage {
+                    first: UnitDamage::Header {
+                        unit: 0,
+                        mismatch: HeaderMismatch::Key,
+                    },
+                    failed: vec![0, 1, 2],
+                    unread: Vec::new(),
+                    other: true,
+                })
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            Some(Limit),
+            (0, 0, 0),
+        ),
+        (
+            "a withheld slot entry",
+            |load| load.slot_withheld = 1,
+            false,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+            (0, 0, 0),
+        ),
+        (
+            "the clock's verdict",
+            |_| {},
+            true,
+            LoadRefusal::Unrestorable,
+            Some(Clock),
+            (0, 0, 0),
+        ),
+        (
+            "an inconsistent slot under limits that fail their own check",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::StaleWrite), None);
+                load.suffix.unread = vec![0];
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            None,
+            (1, 0, 0),
+        ),
+        (
+            "a consistent slot under limits that fail their own check",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Limits), None);
+                load.suffix.unread = vec![0];
+            },
+            false,
+            LoadRefusal::Limits,
+            None,
+            (1, 0, 0),
+        ),
+    ];
+    for (name, edit, untrusted, refusal, cause, counts) in cases {
+        // Cases starting with `untrusted == false` expect the same refusal under either clock verdict.
+        for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
+            let name = format!("{name}, clock untrusted: {untrusted}");
+            let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
+            let clocked =
+                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                        .expect("a provider cause"),
+                )));
+            assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+            assert_eq!(recorded, (cause, clocked), "{name}");
+            assert_eq!(open, shown(refusal, cause, clocked), "{name}");
+            assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+        }
+    }
+}
+
+#[test]
+fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() {
+    use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    use super::super::super::portable::{
+        ClockContract, ClockContractFailure, ClockInput, Reading, Trust,
+    };
+    type Reads = fn(&ClockContract) -> Reading;
+    fn trusted(earliest: u64, latest: u64) -> Reading {
+        Reading {
+            earliest,
+            latest,
+            trust: Trust::Trusted,
+        }
+    }
+    let cases: [(&str, Reads, Option<u64>, ClockReason); 10] = [
+        (
+            "an absent segment",
+            |_| Reading::untrusted(Untrusted::Missing),
+            Some(1),
+            ClockReason::MissingInput(ClockInput::Segment),
+        ),
+        (
+            "an unreadable marker device",
+            |_| Reading::untrusted(Untrusted::MarkerUnavailable),
+            Some(1),
+            ClockReason::MissingInput(ClockInput::Marker),
+        ),
+        (
+            "a missing sample ahead of a trusted reading",
+            |_| trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000),
+            None,
+            ClockReason::MissingInput(ClockInput::Sample),
+        ),
+        (
+            "an absent segment with no sample",
+            |_| Reading::untrusted(Untrusted::Missing),
+            None,
+            ClockReason::MissingInput(ClockInput::Segment),
+        ),
+        (
+            "the writer's order",
+            |_| Reading::untrusted(Untrusted::UnorderedWriter),
+            Some(1),
+            ClockReason::WriterOrder,
+        ),
+        (
+            "a reading one nanosecond wider than the contract",
+            |contract| {
+                trusted(
+                    TEST_EARLIEST,
+                    TEST_EARLIEST + contract.max_uncertainty_ns + 1,
+                )
+            },
+            Some(1),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
+        ),
+        (
+            "a reading wider than the contract with no sample",
+            |contract| {
+                trusted(
+                    TEST_EARLIEST,
+                    TEST_EARLIEST + contract.max_uncertainty_ns + 1,
+                )
+            },
+            None,
+            ClockReason::MissingInput(ClockInput::Sample),
+        ),
+        (
+            "a reading with reversed bounds",
+            |_| trusted(TEST_EARLIEST + 1, TEST_EARLIEST),
+            Some(1),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
+        ),
+        (
+            "another cause",
+            |_| Reading::untrusted(Untrusted::Stale),
+            Some(1),
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::Stale)
+                    .expect("a provider cause"),
+            )),
+        ),
+        (
+            "another cause with no sample",
+            |_| Reading::untrusted(Untrusted::NoSnapshot),
+            None,
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                    .expect("a provider cause"),
+            )),
+        ),
+    ];
+    let refusal = LoadRefusal::Unrestorable;
+    for (name, reads, sample, expected) in cases {
+        let (store, entries, _) = written(2);
+        relaunch(&store, whole(&entries), |storage, volume, control| {
+            let (clock, script) = ScriptedClock::with_script();
+            let later = Reading::untrusted(Untrusted::UnboundedBracket);
+            script.queue(&[reads(&storage.clock), later]);
+            volume.clock = super::super::clock::Clock::new(clock);
+            storage.platform.ticks(&[sample]);
+            script.observe(|| 0);
+            settle(volume, control);
+            assert_eq!(script.observed().len(), 1, "{name}: one provider read");
+            assert!(
+                volume.metadata.helpers.is_none(),
+                "{name}: no helper started"
+            );
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "{name}"
+            );
+            let warm = volume.recovery_record().warm;
+            let clocked = (Some(LoadCause::Clock), Some(expected));
+            assert_eq!((warm.cause, warm.reason), clocked, "{name}");
+            assert_eq!(
+                volume.open_reason().to_string(),
+                shown(refusal, clocked.0, clocked.1),
+                "{name}"
+            );
+        });
+    }
+}
+
+#[test]
+fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    let (store, entries, _) = written(2);
+    let payload_units = narrow().pool().descriptor().geometry.payload_units();
+    fn at(start: u64, units: u32) -> Vec<u64> {
+        vec![super::ExtentLocator::new(start, units).unwrap().bits()]
+    }
+    let cases: [(Planted, LoadRefusal, Option<LoadCause>); 11] = [
+        (
+            |entry, _| entry.lifetime_ms = 0,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.deadline_ns = 0,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.extents.push(entry.extents[0]),
+            LoadRefusal::Unrestorable,
+            Some(Limit),
+        ),
+        (
+            |entry, units| entry.extents = at(units - 2, 2),
+            LoadRefusal::Unrestorable,
+            Some(Limit),
+        ),
+        (
+            |entry, _| entry.session += 1 << 32,
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| entry.deadline_ns = u64::MAX / 2,
+            LoadRefusal::Unrestorable,
+            Some(Clock),
+        ),
+        (
+            |entry, _| entry.extents = at(5, 0),
+            LoadRefusal::Bounds,
+            None,
+        ),
+        (
+            |entry, _| entry.tail = super::IO_UNIT as u16,
+            LoadRefusal::Bounds,
+            None,
+        ),
+        (
+            |entry, _| {
+                entry.lifetime_ms = 0;
+                entry.extents.push(entry.extents[0]);
+            },
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+        (
+            |entry, _| {
+                entry.deadline_ns = u64::MAX / 2;
+                entry.extents.push(entry.extents[0]);
+            },
+            LoadRefusal::Unrestorable,
+            Some(Limit),
+        ),
+        (
+            |entry, units| {
+                entry.session += 1 << 32;
+                entry.extents = at(units - 2, 2);
+            },
+            LoadRefusal::Unrestorable,
+            Some(Saved),
+        ),
+    ];
+    for (at, (edit, refusal, cause)) in cases.into_iter().enumerate() {
+        let mut entry = entries[0].clone();
+        edit(&mut entry, payload_units);
+        let load = vec![entry, entries[1].clone()];
+        relaunch(
+            &store,
+            |storage, _| handed(storage, load),
+            |_, volume, control| {
+                settle(volume, control);
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "case {at}"
+                );
+                let warm = volume.recovery_record().warm;
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::BackwardStep));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked), "case {at}");
+                let open = volume.open_reason().to_string();
+                assert_eq!(open, shown(refusal, cause, clocked), "case {at}");
+            },
+        );
+    }
+}
+
+#[test]
+fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_and_limit_alone() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
+    use super::super::super::volume_fixture::OneBlock;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, entries, _) = written(2);
+    let pair = [0, 4096];
+    let behind = [0, 4096, 8192, 12_288, 16_384, 0];
+    let cases: [(Planted, Option<LoadCause>, &[u64]); 3] = [
+        (|entry, _| entry.lifetime_ms = 0, Some(Saved), &behind),
+        (
+            |entry, _| entry.extents.push(entry.extents[0]),
+            Some(Limit),
+            &behind,
+        ),
+        (
+            |entry, _| entry.deadline_ns = u64::MAX / 2,
+            Some(Clock),
+            &[],
+        ),
+    ];
+    for (edit, cause, cold) in cases {
+        let mut entry = entries[0].clone();
+        edit(&mut entry, 0);
+        let load = vec![entry, entries[1].clone()];
+        let before = store.borrow().clone();
+        relaunch(
+            &store,
+            |storage, _| handed(storage, load),
+            |_, volume, control| {
+                let case = format!("{cause:?}");
+                let mut at_refusal = None;
+                for _ in 0..512 {
+                    if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+                        break;
+                    }
+                    if volume.metadata.refused.is_some() && at_refusal.is_none() {
+                        at_refusal = Some(submitted(control, Operation::Read).len());
+                    }
+                    tick(volume, control);
+                }
+                let refusal = LoadRefusal::Unrestorable;
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal),
+                    "{case}"
+                );
+                let warm = volume.recovery_record().warm;
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::BackwardStep));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked), "{case}");
+                assert_eq!(
+                    (warm.unread_units, warm.suffix_missed, warm.installed),
+                    (0, 0, 0),
+                    "{case}"
+                );
+                assert_eq!(warm.cold_root, !cold.is_empty(), "{case}");
+                assert_eq!(
+                    volume.open_reason().to_string(),
+                    shown(refusal, cause, clocked),
+                    "{case}"
+                );
+                assert_eq!(volume.readiness(), State::Withheld, "{case}");
+                let reads = submitted(control, Operation::Read);
+                let starts: Vec<u64> = reads.iter().map(|&(_, start)| start).collect();
+                assert_eq!(
+                    starts,
+                    [&pair[..], cold].concat(),
+                    "{case}: the gate's pair, then the cold root reads behind the refusal"
+                );
+                assert_eq!(
+                    at_refusal,
+                    (!cold.is_empty()).then_some(pair.len()),
+                    "{case}: the conversion refused before the first cold root read"
+                );
+                assert!(
+                    submitted(control, Operation::Write).is_empty(),
+                    "{case}: no write"
+                );
+            },
+        );
+        assert!(
+            *store.borrow() == before,
+            "{cause:?}: the media is unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_saved() {
+    let (store, entries, _) = written(3);
+    for untrusted in [false, true] {
+        relaunch(&store, whole(&entries), |storage, volume, control| {
+            let assumed = volume.metadata.assumed.as_mut().unwrap();
+            let payload_units = storage.pool().descriptor().geometry.payload_units();
+            let bytes = super::warm_bytes(
+                &assumed.load,
+                payload_units,
+                split(storage),
+                &assumed.coverage,
+            )
+            .unwrap();
+            volume.budget = EngineBudget::new(bytes - 1);
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            settle(volume, control);
+            let refusal = LoadRefusal::Memory;
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "clock untrusted: {untrusted}"
+            );
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                (warm.cause, warm.reason),
+                (None, None),
+                "clock untrusted: {untrusted}"
+            );
+            assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
+        });
+    }
+    let mut planted = entries.clone();
+    planted.push(named(&entries[0], 9, 7));
+    relaunch(
+        &store,
+        |storage, _| handed(storage, planted),
+        |_, volume, control| {
+            settle(volume, control);
+            let (refusal, cause) = (LoadRefusal::Overlap, Some(LoadCause::Saved));
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal)
+            );
+            assert_eq!(volume.recovery_record().warm.cause, cause);
+            assert_eq!(volume.open_reason().to_string(), reason(refusal, cause));
+        },
+    );
+}
+
+fn uncaused(volume: &TestVolume<'_, '_>, refusal: LoadRefusal) {
+    assert_eq!(
+        volume.metadata_outcome(),
+        MetadataOutcome::Unloadable(refusal)
+    );
+    assert_eq!(volume.recovery_record().warm.cause, None);
+    assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
+}
+
+#[test]
+fn a_restored_set_past_a_shards_visible_limit_records_no_cause() {
+    let (store, entries, _) = written_in(wide, 30);
+    relaunch_in(
+        tight,
+        &store,
+        &[],
+        |storage, _| {
+            let mut routed = vec![Vec::new(), Vec::new()];
+            for held in printed(storage, &entries) {
+                let shard = crate::index::reduce(held.1, 2);
+                if routed[shard].len() < [5, 1][shard] {
+                    routed[shard].push(Chunk::holding(&[held]));
+                }
+            }
+            let counts: Vec<usize> = routed.iter().map(Vec::len).collect();
+            assert_eq!(counts, [5, 1], "premise: five keys on a shard of four");
+            SlotLoad::handed(routed)
+        },
+        |_, volume, control| {
+            settle(volume, control);
+            uncaused(volume, LoadRefusal::Limits);
+        },
+    );
+}
+
+#[test]
+fn an_install_past_the_last_insertion_step_records_no_cause() {
+    let (store, entries, _) = written(3);
+    relaunch(&store, whole(&entries), |storage, volume, control| {
+        reach(volume, control, Stage::Install);
+        let pool = storage.live_pool().unwrap();
+        pool.insert_step
+            .store(u64::MAX - 2, std::sync::atomic::Ordering::Relaxed);
+        settle(volume, control);
+        uncaused(volume, LoadRefusal::Slot);
+    });
+}
+
+#[test]
+fn an_install_onto_a_taken_slot_records_no_cause() {
+    let (store, entries, _) = written(3);
+    let mut planted = entries.clone();
+    let mut twin = named(&entries[0], 9, 0);
+    twin.allocation = entries[0].allocation;
+    twin.extents = vec![super::ExtentLocator::new(8, 1).unwrap().bits()];
+    planted.push(twin);
+    relaunch(
+        &store,
+        |storage, _| handed(storage, planted),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert!(resident(storage) >= 1, "premise: the install ran");
+            uncaused(volume, LoadRefusal::Slot);
+        },
+    );
+}
+
+#[test]
+fn a_pair_whose_local_deadline_reaches_the_last_second_records_clock() {
+    use super::super::super::portable::recovery::{Withheld, recovered_deadline};
+    use super::super::super::portable::scripted::TEST_EARLIEST;
+    use super::super::super::portable::{Reading, Trust};
+    const SECOND: u64 = 1_000_000_000;
+    let (store, mut entries, _) = written(1);
+    let pair = (TEST_EARLIEST + 10 * SECOND, 20_000);
+    (entries[0].deadline_ns, entries[0].lifetime_ms) = pair;
+    let reading = Reading {
+        earliest: TEST_EARLIEST,
+        latest: TEST_EARLIEST + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    let last = u64::from(u32::MAX - 1) * SECOND;
+    for (sample, overflows) in [(1, false), (last, true)] {
+        let load = entries.clone();
+        relaunch(
+            &store,
+            |storage, _| handed(storage, load),
+            |storage, volume, control| {
+                storage.platform.ticks(&[Some(sample)]);
+                let (root, local) = (storage.clock.encode(), &storage.clock);
+                let pure = recovered_deadline(pair, &root, local, &reading, Some(sample));
+                let withheld = overflows.then_some(Withheld::Overflow);
+                assert_eq!(pure.err(), withheld, "premise: at {sample}");
+                settle(volume, control);
+                if !overflows {
+                    let warm = volume.recovery_record().warm;
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                    assert_eq!((warm.installed, warm.cause), (1, None));
+                    return;
+                }
+                let (refusal, cause) = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unloadable(refusal)
+                );
+                let warm = volume.recovery_record().warm;
+                let clocked = Some(ClockReason::Other(ClockOther::Overflow));
+                assert_eq!((warm.cause, warm.reason), (cause, clocked));
+                assert_eq!(
+                    volume.open_reason().to_string(),
+                    shown(refusal, cause, clocked)
+                );
+            },
+        );
+    }
+}
+
+#[test]
+#[cfg(not(loom))]
+fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commits_nothing() {
+    use super::super::authority_tests::Clock;
+    use super::super::gate_fixture::{arena as reserving_arena, attach_reserving, ticks};
+    use super::super::metadata::{Assumed, Phase};
+    for latched in [
+        Latch::No,
+        Latch::AtReport,
+        Latch::NoRoom,
+        Latch::Refused,
+        Latch::AtRefusedReport,
+    ] {
+        let (_, entries, _) = written(3);
+        let storage = narrow();
+        let arena = reserving_arena();
+        let (mut volume, control, registry) = attach_reserving(
+            &storage,
+            &arena,
+            crate::storage::ServingAuthority::fixture(),
+        );
+        let time = Rc::new(std::cell::Cell::new(10));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let load = decoded(&storage, &entries, volume.authority.session().get(), false);
+        for _ in 0..16 {
+            if !matches!(volume.metadata.phase, Phase::Gate { .. }) {
+                break;
+            }
+            ticks(&mut volume, &control, 1);
+        }
+        assert_eq!(
+            volume.metadata.phase,
+            Phase::ProbeA,
+            "premise: the gate passed"
+        );
+        volume.budget = EngineBudget::unlimited();
+        volume.metadata.assumed = Some(Box::new(Assumed {
+            load,
+            coverage: fenced(&[]),
+        }));
+        let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
+        let mut at_commit = false;
+        for _ in 0..64 {
+            let stage = volume.metadata.warm.as_ref().map(|warm| warm.stage);
+            at_commit = stage == Some(Stage::Commit);
+            if at_commit {
+                break;
+            }
+            ticks(&mut volume, &control, 1);
+        }
+        assert!(
+            at_commit,
+            "premise: the warm bootstrap reaches its commit: {:?} {:?} {:?} {:?}",
+            volume.metadata.phase,
+            volume.metadata_outcome(),
+            volume.readiness(),
+            volume.metadata.warm.as_ref().map(|warm| warm.stage)
+        );
+        assert_eq!(volume.readiness(), State::Loading, "premise");
+        let reports = registry.borrow().log.len();
+        let room = match latched {
+            Latch::No | Latch::AtReport | Latch::Refused | Latch::AtRefusedReport => {
+                time.set(volume.authority.next_report);
+                16
+            }
+            Latch::NoRoom => {
+                control.set_gone();
+                1
+            }
+        };
+        if latched == Latch::AtReport {
+            registry.borrow_mut().gone_at_submit = Some(control.clone());
+        }
+        let refuses = matches!(latched, Latch::Refused | Latch::AtRefusedReport);
+        if refuses {
+            use super::super::super::device::RefusalReason;
+            registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+        }
+        if latched == Latch::AtRefusedReport {
+            registry.borrow_mut().gone_at_refusal = Some(control.clone());
+        }
+        let refusals = registry.borrow().refusals;
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(room));
+        crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
+        assert_eq!(
+            registry.borrow().log.len(),
+            reports + usize::from(latched != Latch::NoRoom && !refuses),
+            "premise: {latched:?}: the tick submits one Report, or none where no Report is due or the driver refuses it"
+        );
+        assert_eq!(
+            (
+                registry.borrow().refusals - refusals,
+                registry.borrow().gone_at_refusal.is_none()
+            ),
+            (usize::from(refuses), true),
+            "premise: {latched:?}: the driver refuses one Report for a full queue, and latches the loss in that call where the row asks it"
+        );
+        let ended = (
+            volume.readiness(),
+            volume.metadata_outcome(),
+            volume.is_lost(),
+        );
+        let expected = match latched {
+            Latch::No | Latch::Refused => (State::Loaded, MetadataOutcome::Open, false),
+            Latch::AtReport | Latch::NoRoom | Latch::AtRefusedReport => {
+                (State::Withheld, MetadataOutcome::Bootstrapping, true)
+            }
+        };
+        assert_eq!(ended, expected, "{latched:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latch {
+    No,
+    AtReport,
+    NoRoom,
+    Refused,
+    AtRefusedReport,
+}
+
+#[test]
+fn a_restart_value_over_a_device_gone_before_the_gate_step_admits_no_medium() {
+    use super::super::gate_fixture::{arena as reserving_arena, attach_reserving};
+    for room in [16, 1] {
+        let storage = narrow();
+        let arena = reserving_arena();
+        let mut authority = crate::storage::ServingAuthority::fixture();
+        authority.pending_fence = Some(super::super::fence::Fenced::assumed());
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        control.set_gone();
+        for _ in 0..8 {
+            control.tick(64);
+            let _ = volume.poll_storage(0, &mut Vec::with_capacity(room));
+        }
+        let ended = (
+            registry.borrow().admissions.len(),
+            volume.readiness(),
+            volume.metadata_outcome(),
+        );
+        assert_eq!(
+            ended,
+            (0, State::Withheld, MetadataOutcome::Bootstrapping),
+            "room for {room} events: (medium admissions, readiness, outcome)"
+        );
+    }
 }

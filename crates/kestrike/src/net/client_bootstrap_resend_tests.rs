@@ -4,7 +4,9 @@
 //! and no later poll sends a frame. A second test shows the count per accepted CHALLENGE: after a CHALLENGE
 //! whose READY never arrives the CONFIRM goes out once and exactly `bootstrap_attempts` more bootstrap
 //! frames follow before `Failed`. A third answers every frame: each bootstrap frame goes out once and the
-//! session stays active.
+//! session stays active. One microsecond before each deadline it follows, a history polls once more: that
+//! poll sends nothing and leaves the send count, the state and the deadline, so each resend and the
+//! opening's end wait for the whole interval.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -83,23 +85,27 @@ fn poll<'m>(
     }
 }
 
-/// Follows `first` with a poll at each time `Client::next_deadline_us` names, until it names none or `limit` polls are recorded. Every poll takes its frames off the link.
+/// Follows `first` with a poll at each time `Client::next_deadline_us` names, until it names none or `limit` polls are recorded. Ahead of each deadline later than the last poll it polls once more, one microsecond before the deadline. Every poll takes its frames off the link. Returns the polls at the deadlines, `first` leading them, and the polls one microsecond early.
 fn follow_deadlines<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     net: &Rc<RefCell<Net<'m>>>,
     first: Poll,
     limit: usize,
-) -> Vec<Poll> {
+) -> (Vec<Poll>, Vec<Poll>) {
     let mut polls = vec![first];
+    let mut early = Vec::new();
     while polls.len() < limit {
         let last = &polls[polls.len() - 1];
         let Some(deadline_us) = last.deadline_us else {
             break;
         };
+        if deadline_us > last.now_us {
+            early.push(poll(client, net, deadline_us - 1, true));
+        }
         let now_us = deadline_us.max(last.now_us);
         polls.push(poll(client, net, now_us, true));
     }
-    polls
+    (polls, early)
 }
 
 /// Four polls after `end_us`: three at the next retry intervals and one a thousand intervals later. Every poll takes its frames off the link.
@@ -269,6 +275,8 @@ struct Outcome {
     answered: Vec<Poll>,
     /// The polls an owner that stopped answering leaves the opening: the last poll an answer reached, or the opening's first poll when the owner answers nothing, and then one poll at each time `Client::next_deadline_us` names.
     alone: Vec<Poll>,
+    /// One poll a microsecond before each poll of `alone` after the first, in order.
+    early: Vec<Poll>,
     /// Four polls after the last of `alone`.
     later: Vec<Poll>,
     /// The kind of every frame the owner received.
@@ -316,7 +324,7 @@ fn history<'m>(
         last = poll(client, net, turn * 100, takes_last);
         reached += usize::from(last.received > 0);
     }
-    outcome.alone = follow_deadlines(client, net, last, poll_limit());
+    (outcome.alone, outcome.early) = follow_deadlines(client, net, last, poll_limit());
     let end_us = outcome.alone[outcome.alone.len() - 1].now_us;
     outcome.later = poll_later(client, net, end_us);
     Ok(())
@@ -328,6 +336,7 @@ fn run(answers: Answers) -> Outcome {
         unformed: None,
         answered: Vec::new(),
         alone: Vec::new(),
+        early: Vec::new(),
         later: Vec::new(),
         heard: Vec::new(),
         replies: Vec::new(),
@@ -385,6 +394,19 @@ fn resend(now_us: u64, kind: Kind, count: u64) -> Poll {
         count,
         state: SessionState::Opening,
         deadline_us: Some(now_us + retry_us()),
+    }
+}
+
+/// The poll one microsecond before the deadline that `before` named, where `before` is a poll of an opening under way: it received and sent nothing and left the send count, the state and the deadline as `before` left them.
+fn early(before: &Poll) -> Poll {
+    Poll {
+        now_us: before.now_us + retry_us() - 1,
+        received: 0,
+        sent: 0,
+        frames: Vec::new(),
+        count: before.count,
+        state: SessionState::Opening,
+        deadline_us: Some(before.now_us + retry_us()),
     }
 }
 
@@ -471,6 +493,12 @@ fn an_opening_no_owner_answers_sends_its_hello_once_more_than_its_resends_and_fa
         "the client resends its bootstrap frame after bootstrap_retry_us: one HELLO per poll, each \
          poll one interval after the one before"
     );
+    assert_eq!(
+        outcome.early,
+        expected.iter().map(early).collect::<Vec<Poll>>(),
+        "a poll one microsecond before a deadline sends nothing and leaves the opening under way, the \
+         one before the last deadline included: the last resend gets its whole interval"
+    );
     judge_the_end(&outcome, 0);
 }
 
@@ -537,6 +565,15 @@ fn an_accepted_challenge_gets_its_confirm_and_as_many_resends_before_the_opening
         "a resend repeats the pending handshake's CONFIRM up to CONFIRM_REPEATS times and then sends \
          a fresh HELLO, one frame per bootstrap_retry_us"
     );
+    assert_eq!(
+        outcome.early,
+        std::iter::once(accepted)
+            .chain(&expected)
+            .map(early)
+            .collect::<Vec<Poll>>(),
+        "a poll one microsecond before a deadline sends nothing and leaves the opening under way, the \
+         one before the last deadline included: the last resend gets its whole interval"
+    );
     judge_the_end(&outcome, accepted.now_us);
 }
 
@@ -578,8 +615,12 @@ fn an_answered_opening_sends_each_bootstrap_frame_once_and_stays_active() {
         outcome.later
     );
     assert_eq!(
-        (outcome.alone.len(), outcome.later.len()),
-        (1, 4),
+        (
+            outcome.alone.len(),
+            outcome.early.len(),
+            outcome.later.len()
+        ),
+        (1, 0, 4),
         "premise: the READY's poll names no deadline, and four polls follow it"
     );
 }

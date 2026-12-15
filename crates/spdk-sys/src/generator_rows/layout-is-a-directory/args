@@ -1,0 +1,5 @@
+layout_table
+.
+layout.inc
+layout_table
+^(color|shade_.*)$

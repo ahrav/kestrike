@@ -1,5 +1,6 @@
-//! The run's seven steps, the abort path, and the entry that reads the catalog and the operator
-//! file and prints the line of a run that ends before `roles.json` stands.
+//! The run's seven steps, the abort path, and the entry, which reads the catalog and the operator
+//! file, runs `run`, `restore` or `seal`, and prints the line of a command that ends with exit 2: a
+//! refusal, a signal or an unforeseen failure.
 //!
 //! Once `injection/` is made the run takes its lock and holds it to the run's end. A failure before
 //! `roles.json` counts as written is a refusal: a run that holds the lock attempts the removal of
@@ -9,8 +10,10 @@
 //! end of steps 3 to 7 but the observation's enters the abort path, which attempts `abort.json`,
 //! then `stopped.json` when the stop was shown and the abort mark counts as written, reads the
 //! target's status once when a stop request may have left, and prints GD-2's restoration steps. A
-//! panic between the roles mark's link and its write's return leaves `roles.json` standing and
-//! uncounted, so that run ends in the refusal that names `injection/` as possibly standing.
+//! panic between the roles mark's link and its write's return leaves `roles.json` uncounted. Where
+//! `roles.json` still stands after that panic, the run ends in the refusal that names `injection/`
+//! as possibly standing. Where the write had unlinked `roles.json` after a failed sync, the run
+//! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -34,15 +37,26 @@ use crate::text::{Text, push_backslashed, text};
 pub(super) const TOOL: &str = "host-stop-controller: ";
 
 /// Runs `command` on `cx` and returns the exit code. For `run`: 0 for a run that ends with the
-/// restoration pending, 1 for an abort, 2 for a refusal or a signal before any mark. For `restore`:
+/// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
+/// make `injection/`. For `restore`:
 /// 0 for a restoration written; 1 for a restoration not shown within its bound, cut by a signal in
-/// the caller check or the poll, or unwritten, which can leave a linked mark standing, and for a
-/// restoration written after the seal that ends observation, which stands. For `seal`: 0 for a seal
-/// written; 1 for a seal unwritten or left standing with its durability unknown; 2 for a signal
-/// before the mark's write, which writes nothing. Every command returns 2 for a refusal and for an
+/// the caller check or the poll, or unwritten, which can leave a linked mark standing or a mark
+/// that may stand. `restore` also returns 1 if it writes a restoration after a seal required to
+/// name that restoration ([`must_be_sealed`](crate::gameday::must_be_sealed)). The restoration
+/// mark remains in place. For `seal`: 0 for a seal
+/// written; 1 for a seal unwritten, left standing with its durability unknown, or left as a mark
+/// that may stand; 2 for a signal
+/// raised between the lock's take and the read that ends the seal's armed span, which follows the
+/// last of the seal's checks and precedes the mark's write. Every
+/// command returns 2 for a refusal and for an
 /// unforeseen failure that reaches the entry, whose line names the marks the command counted. A
 /// panic counts as an unforeseen failure, a panic inside the abort path itself included. The entry
 /// leaves the record unarmed and unheld, with a stored signal still stored, after a panic as well.
+///
+/// When a signal ends the command with exit 2, `run` prints `signal <name> before any mark; nothing
+/// written` and `seal` prints `signal <name> before the seal's mark; this seal wrote no
+/// collected.json and the run's marks stand as they were`. A `collected.json` that an earlier seal
+/// wrote keeps its bytes.
 ///
 /// The library installs no signal handler. A process calls
 /// [`install`](crate::host_stop::install) before it reads its arguments and passes in `cx` an unarmed,
@@ -97,7 +111,18 @@ pub fn entry<S: Seam, F: Files>(command: &Command, cx: &mut Context<'_, S, F>) -
             }
         }
         Halt::Interrupted(raised) => {
-            line.push_str(&format!("signal {raised} before any mark; nothing written"));
+            let said = match command {
+                Command::Seal { .. } => format!(
+                    "signal {raised} before the seal's mark; this seal wrote no collected.json and \
+                     the run's marks stand as they were"
+                ),
+                // `restore` returns 1 for a signal its armed span raises, so of these two commands
+                // `run` alone reaches this arm.
+                Command::Run { .. } | Command::Restore { .. } => {
+                    format!("signal {raised} before any mark; nothing written")
+                }
+            };
+            line.push_str(&said);
         }
         halt => unforeseen(&mut line, halt_text(halt)),
     }
@@ -138,11 +163,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if !self.written.is_empty() {
             return Err(Halt::order("a run starts with marks written"));
         }
-        self.cx.record.arm();
-        let read = self.before_injection(package, evidence);
-        let read = self.raised(read);
-        self.cx.record.disarm();
-        let (root, run, roles) = read?;
+        let (root, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
         let injection = beside(&root, "injection");
         self.cx.record.hold();
         if let Err(error) = self.cx.files.mkdir(&injection) {
@@ -164,6 +185,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         });
         self.cx.record.disarm();
         self.cx.record.end_hold();
+        let mut may_stand = None;
         let (cause, guardrail, detail) = match ended {
             Ok(code) => return Ok(code),
             Err(Halt::Aborted(aborted)) => (
@@ -174,10 +196,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             Err(Halt::Interrupted(raised)) => {
                 ("signal", None, Text::from(format!("signal {raised}")))
             }
-            Err(halt) => ("exception", None, halt_text(halt)),
+            Err(halt) => {
+                if let Halt::Fault(Fault::MayStand(sentence)) = &halt {
+                    may_stand = Some(sentence.clone());
+                }
+                ("exception", None, halt_text(halt))
+            }
         };
         if self.written.contains(&"roles") {
-            let code = self.abort(cause, guardrail, &detail);
+            let code = self.abort(cause, guardrail, &detail, may_stand);
             drop(held);
             return Ok(code);
         }
@@ -231,7 +258,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// Steps 1 to 3 up to the making of `injection/`: the evidence root, the admitted package and
-    /// the roles mark. A deadline passed here is a refusal.
+    /// the roles mark. A deadline that a check here finds passed is a refusal. The last check here
+    /// follows the roles mark's encoding. The next deadline check precedes the first alarm read.
     fn before_injection(
         &mut self,
         package: &Path,
@@ -362,11 +390,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// `run` starts before making `injection/` ends with the roles' write, and `stopped.json` is
     /// written unarmed.
     fn inject(&mut self, root: &Path, run: &Run, roles: &Value) -> Result<u8, Halt> {
-        self.cx.record.arm();
-        let observed = self.observed(root, run, roles);
-        let observed = self.raised(observed);
-        self.cx.record.disarm();
-        let stopped = observed?;
+        let stopped = self.armed(|c| c.observed(root, run, roles))?;
         self.mark("stopped", &stopped)?;
         let end = exact(member(member_object(run.package(), "run"), "end"))
             .expect("the package check admitted the run window's end");
@@ -595,7 +619,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// lone surrogate has no UTF-8 form, which the mark's layout requires; the cut can end inside an
     /// escape. The escape reads at most [`DETAIL_MAX`] code points of the detail. It makes no call
     /// that changes an instance; returns 1.
-    fn abort(&mut self, cause: &'static str, guardrail: Option<Text>, detail: &Text) -> u8 {
+    fn abort(
+        &mut self,
+        cause: &'static str,
+        guardrail: Option<Text>,
+        detail: &Text,
+        may_stand: Option<Text>,
+    ) -> u8 {
         self.deadline = None;
         let mut text = if !self.sent {
             Text::from("no stop request was sent")
@@ -635,12 +665,23 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         mark.insert("time", Value::Float(time));
         mark.insert("detail", Value::String(cut.clone()));
         let mark = Value::Object(mark);
-        self.abort_mark("abort", &mark);
+        if let Some(line) = self.abort_mark("abort", &mark) {
+            self.cx.say(Stream::Err, &line);
+        }
+        let mut retried = None;
         if let Some(shown) = self.shown.clone()
             && self.written.contains(&"abort")
             && !self.written.contains(&"stopped")
         {
-            self.abort_mark("stopped", &shown);
+            retried = self.abort_mark("stopped", &shown);
+        }
+        // The abort mark caps its detail at `DETAIL_MAX` characters, which a long evidence path
+        // can reach inside the sentence, so standard error takes the sentence whole.
+        if let Some(sentence) = may_stand {
+            self.cx.say(Stream::Err, &text!(TOOL, sentence));
+        }
+        if let Some(line) = retried {
+            self.cx.say(Stream::Err, &line);
         }
         let mut line = Text::from(format!("{TOOL}aborted on {cause}"));
         if let Some(guardrail) = &guardrail {
@@ -677,24 +718,26 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// Writes the mark `name` in the abort path, and prints on standard error a line that says it
-    /// stands with its durability unknown or is unwritten when the write fails or panics. A write
+    /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
+    /// stands with its durability unknown, may stand or is unwritten when the write fails or
+    /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or
+    /// an earlier write of the same mark in this run ended with a link of unknown outcome. A write
     /// that panics inside its hold leaves the record unheld.
-    fn abort_mark(&mut self, name: &'static str, value: &Value) {
+    fn abort_mark(&mut self, name: &'static str, value: &Value) -> Option<Text> {
         let wrote = caught(|| self.mark(name, value));
         self.cx.record.end_hold();
-        let Err(halt) = wrote else {
-            return;
-        };
-        let failed = halt_text(halt);
+        let halt = wrote.err()?;
         let standing = if self.written.contains(&name) {
             "stands with its durability unknown"
+        } else if self.may_stand.contains(&name) {
+            "may stand"
         } else {
             "is unwritten"
         };
+        let failed = halt_text(halt);
         let mut line = Text::from(format!("{TOOL}{name}.json {standing}: "));
         line.push_text(&failed);
-        self.cx.say(Stream::Err, &line);
+        Some(line)
     }
 }
 

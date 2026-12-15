@@ -60,6 +60,7 @@
 use super::deadline::now;
 use super::episode::{Episode, field};
 use super::failure::Failure;
+use super::finish::ended_already;
 use super::marks::event;
 use super::replies::{experiment, faulting, object, partial, terminal};
 use super::seam::{Case, Seam};
@@ -84,12 +85,16 @@ impl<C: Case> Episode<'_, C> {
     /// profile whose `duration_seconds` is no number, the observer log's read or append, the marks'
     /// writes, a case event's `monotonic_ns` that is no number, the restoration poll's failure, a
     /// look at the case's end, and a call's or a sleep's signal.
+    ///
+    /// `watch` returns [`Failure::Refused`] before calling `first_timeout` if
+    /// [`Episode::cleanup`] has started or the section holds `case_exit`.
     pub fn watch<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
     ) -> Result<(), Failure> {
+        self.uncleaned()?;
         let id = self.acknowledged()?;
         let Some(requested) = self.requested_ns else {
             return Err(Failure::Refused(Text::from(
@@ -100,6 +105,9 @@ impl<C: Case> Episode<'_, C> {
             return Err(Failure::Refused(Text::from(
                 "the episode's experiment has already been watched",
             )));
+        }
+        if self.section.contains("case_exit") {
+            return Err(ended_already());
         }
         self.watched = true;
         let Some(timeout) = self.first_timeout(seam, files, record, &id)? else {

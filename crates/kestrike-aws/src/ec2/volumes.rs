@@ -22,27 +22,52 @@
 //!   unvalued, one read per such volume and call (OBSERVE-ORDER in
 //!   `zone_loop::observe`); this adapter issues none of those reads.
 //!   The view holds the volumes in `DescribeVolumes` order, with the states,
-//!   statuses and attachment entries as the replies give them. A volume the
+//!   statuses and attachment entries as the replies give them. Each row
+//!   also holds the volume's capacity, its `size` in GiB as units of
+//!   `storage::IO_UNIT` bytes, and the layout its `LAYOUT_TAG` tag states,
+//!   which the loop holds a created replacement to (LAYOUT-LISTED in
+//!   `failover::records`). An item of a row's `tagSet` is readable when
+//!   whitespace is the only text outside its fields, it holds one
+//!   non-empty key as text and each of its fields holds text alone. A
+//!   row states a layout when exactly one of its items is under
+//!   the key `LAYOUT_TAG`, that item is readable and its value is the
+//!   text `VolumeActions` writes for a layout; a row with no such item,
+//!   with several, with another value or with that item's `value` field
+//!   absent or repeated states none. An unreadable item
+//!   can hide a layout tag, so a view lists a volume with no stated
+//!   layout in every row when one of its rows holds such an item. The
+//!   listing compares layout readings within each volume. A row reads as
+//!   what it states, a layout or none, when all its items are readable
+//!   or a readable item is under `LAYOUT_TAG`. A row with an unreadable
+//!   item and no readable item under `LAYOUT_TAG` has no reading. Two
+//!   differing readings of one volume make the view `Unlisted`, so a
+//!   volume lists with a stated layout only where every row of it states
+//!   that layout. A volume the
 //!   status listing leaves out reads `insufficient-data`, which the loop's
 //!   volume memory treats as no value, and the status of a volume the volume
 //!   listing leaves out is dropped. A volume row repeated with the same
-//!   state and the same attachment entries, in any order, lists again in
-//!   reply order, and a status repeated with the same value counts once. A
-//!   volume ID that `VolumeId` refuses, a state or status outside the
-//!   documented values, and two differing rows or two differing statuses
+//!   state, the same capacity, the same stated layout and the same
+//!   attachment entries, in any order, lists again in reply order, and a
+//!   status repeated with the same value counts once. A volume ID that
+//!   `VolumeId` refuses, a state or status outside the documented values, a
+//!   `size` that is absent or is no decimal number of 1 to 4,294,967,295
+//!   written without sign or leading zero, a `tagSet` that is present and
+//!   is no set of items, and two differing rows or two differing statuses
 //!   for one volume make the view `Unlisted`, as does any page failure. A
 //!   zone other than the listing's is `Unlisted` before any request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
+use kestrike::storage::IO_UNIT;
 
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
+use crate::ec2::actions::{LAYOUT_TAG, tagged_layout};
 use crate::ec2::pages::{Describe, ZoneListing};
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
@@ -134,18 +159,27 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
         let mut rows = BTreeMap::new();
+        let mut stated = BTreeMap::new();
         self.listing
             .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
                 let volume = volume_id(item)?;
                 let state = item.text_of("status").and_then(volume_state);
-                let row = (state.ok_or(Unlisted)?, attachment_entries(item)?);
-                match rows.insert(volume, listed.len()) {
-                    Some(prior) if !same_row(&listed[prior].1, &row) => Err(Unlisted),
-                    _ => {
-                        listed.push((volume, row));
-                        Ok(())
-                    }
+                let row = Row {
+                    state: state.ok_or(Unlisted)?,
+                    attachments: attachment_entries(item)?,
+                    units: capacity(item)?,
+                    tags: stated_layout(item)?,
+                };
+                let prior = rows.insert(volume, listed.len());
+                let moved = prior.is_some_and(|prior| !same_row(&listed[prior].1, &row));
+                let restated = row.tags.reading.is_some_and(|layout| {
+                    (stated.insert(volume, layout)).is_some_and(|first| first != layout)
+                });
+                if moved || restated {
+                    return Err(Unlisted);
                 }
+                listed.push((volume, row));
+                Ok(())
             })?;
         let mut statuses = BTreeMap::new();
         self.listing
@@ -160,30 +194,50 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     _ => Ok(()),
                 }
             })?;
+        let unread: BTreeSet<VolumeId> = (listed.iter().filter(|row| row.1.tags.unread))
+            .map(|(volume, _)| *volume)
+            .collect();
         Ok(listed
             .into_iter()
-            .map(|(volume, (state, attachments))| {
+            .map(|(volume, row)| {
                 let status = statuses.get(&volume).copied();
                 ListedVolume {
                     volume,
                     condition: VolumeCondition {
-                        state,
+                        state: row.state,
                         status: status.unwrap_or(VolumeStatus::InsufficientData),
                     },
-                    attachments,
+                    attachments: row.attachments,
+                    units: row.units,
+                    layout: (row.tags.reading.flatten()).filter(|_| !unread.contains(&volume)),
                 }
             })
             .collect())
     }
 }
 
-/// A volume's state and attachment entries, as one row of a zone listing.
-type Row = (ListedVolumeState, Vec<String>);
+/// A volume's state, attachment entries, capacity and stated layout, as
+/// one row of a zone listing.
+struct Row {
+    state: ListedVolumeState,
+    attachments: Vec<String>,
+    units: u64,
+    tags: Tags,
+}
 
-/// Whether two rows of one volume agree: the same state, and the same
-/// attachment entries counted with repeats, in any order.
+/// What one row's `tagSet` shows of its volume's layout.
+struct Tags {
+    /// `Some(Some(layout))` means the row states `layout`, `Some(None)`
+    /// that it states none, and `None` that its layout is unknown. The
+    /// listing compares the `Some` readings of one volume.
+    reading: Option<Option<Layout>>,
+    /// Whether the row holds an unreadable item.
+    unread: bool,
+}
+
 fn same_row(first: &Row, second: &Row) -> bool {
-    first.0 == second.0 && sorted(&first.1) == sorted(&second.1)
+    (first.state, first.units) == (second.state, second.units)
+        && sorted(&first.attachments) == sorted(&second.attachments)
 }
 
 fn sorted(entries: &[String]) -> Vec<&String> {
@@ -198,6 +252,63 @@ fn attachment_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
         .iter()
         .map(|record| record.text_of("instanceId").unwrap_or_default().to_owned())
         .collect())
+}
+
+/// The volume's capacity in units of `IO_UNIT` bytes, from its `size` in
+/// GiB: a decimal number of 1 to `u32::MAX` written without sign or leading
+/// zero. Any other `size`, an absent one included, is `Unlisted`.
+fn capacity(volume: &Element) -> Result<u64, Unlisted> {
+    let size = volume.text_of("size").ok_or(Unlisted)?;
+    let gib = size.parse::<u32>().ok().filter(|gib| *gib > 0);
+    let gib = gib.filter(|gib| gib.to_string() == size).ok_or(Unlisted)?;
+    Ok((u64::from(gib) << 30) / IO_UNIT as u64)
+}
+
+/// An item of the row's `tagSet` is readable when whitespace is the only
+/// text outside its fields, it holds one non-empty key as text and each
+/// of its fields holds text alone. A layout item is
+/// one whose single key is the text `LAYOUT_TAG`. The row states a layout
+/// when it holds exactly one layout item, that item is readable and its
+/// value is a layout's tag text.
+/// A row whose readable layout item has no `value` field or more than
+/// one reads as stating none.
+/// A row reads as the layout or absence it
+/// states when all its items are readable or a layout item is readable;
+/// a row with no `tagSet` reads as stating none. Any other row's layout
+/// is unknown, since an unreadable item can be its layout tag. A `tagSet`
+/// that is no set of items is `Unlisted`.
+fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
+    fn key(tag: &Element) -> Option<&str> {
+        let mut keys = tag.children.iter().filter(|field| field.name == "key");
+        let (Some(key), None) = (keys.next(), keys.next()) else {
+            return None;
+        };
+        key.leaf_text().filter(|key| !key.is_empty())
+    }
+    if !volume.children.iter().any(|child| child.name == "tagSet") {
+        return Ok(Tags {
+            reading: Some(None),
+            unread: false,
+        });
+    }
+    let tags = volume.items("tagSet").ok_or(Unlisted)?;
+    let flat = |tag: &Element| {
+        let fields = tag.elements();
+        fields.is_some_and(|fields| fields.iter().all(|field| field.children.is_empty()))
+    };
+    let unread = !tags.iter().all(|tag| key(tag).is_some() && flat(tag));
+    let layouts: Vec<&Element> = (tags.iter())
+        .filter(|tag| key(tag) == Some(LAYOUT_TAG))
+        .collect();
+    let layout = match layouts[..] {
+        [tag] => tag.text_of("value").and_then(tagged_layout),
+        _ => None,
+    };
+    let settled = !unread || layouts.iter().any(|tag| flat(tag));
+    Ok(Tags {
+        reading: settled.then_some(layout),
+        unread,
+    })
 }
 
 fn volume_id(item: &Element) -> Result<VolumeId, Unlisted> {

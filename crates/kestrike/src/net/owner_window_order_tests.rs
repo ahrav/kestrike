@@ -6,6 +6,8 @@
 //! keys, polls the owner, and reads what the window left: the windows the owner prepared, the lookups
 //! that reached their pin, the read commands the device accepted, and the ERROR frames the peer was
 //! sent. The frames of a window differ, so the effects tell the order they were handled in.
+//! `window_tests::a_refusal_lands_before_a_fresh_sequence_duplicate_in_the_same_window` holds the
+//! miss-then-hit order of one request.
 //!
 //! A test copies what it reads out of the scene and asserts once the scene is gone, so a failed
 //! assertion unwinds with no owner, link or device alive.
@@ -63,63 +65,48 @@ fn burst(config: OwnerConfig, gets: &[(u64, u8)]) -> Effects {
     effects.expect("the scene ran its body")
 }
 
-/// A GET of an absent key is refused before the next frame of its window is looked at. The next frame
-/// names the resident key under the same request id with a fresh sequence number, so it meets the
-/// refused request as a conflict: one lookup reaches its pin, no read starts, and the peer draws
-/// `Missing` and `ConflictingRequest`. Handled in the other order, the hit would start its read and
-/// submit a command. The two ERRORs are compared as a set: the lookup and read counts show which
-/// frame was handled first.
-#[test]
-fn a_miss_is_refused_before_the_hit_that_reuses_its_request_is_looked_at() {
-    let both = request(0, 1);
-    let mut effects = burst(config(8), &[(both, ABSENT), (both, RESIDENT)]);
-    effects.errors.sort_by_key(|(_, status)| *status as u16);
-
-    assert_eq!(
-        effects,
-        Effects {
-            windows: windows(1, 2),
-            lookups: 1,
-            reads: 0,
-            errors: vec![(both, Status::Missing), (both, Status::ConflictingRequest)],
-        }
-    );
-}
-
 /// Two GETs of the resident key on one wire slot, with generations 1 and 2: the first frame binds the
 /// slot and starts its read before the second is looked at, so the second finds the slot busy and is
-/// refused `RequestPressure`. Handled in the other order, generation 2 would be admitted and generation
-/// 1 dropped as older, with no ERROR.
+/// refused `RequestPressure` with no lookup of its own. Handled in the other order, generation 2 would be
+/// admitted and generation 1 dropped as older, with no ERROR.
 #[test]
 fn the_earlier_generation_on_a_slot_is_admitted_before_the_later_one_is_looked_at() {
     let (earlier, later) = (request(0, 1), request(0, 2));
     let effects = burst(config(8), &[(earlier, RESIDENT), (later, RESIDENT)]);
 
     assert_eq!(
-        (effects.windows, effects.reads, effects.errors),
-        (windows(1, 2), 1, vec![(later, Status::RequestPressure)])
+        effects,
+        Effects {
+            windows: windows(1, 2),
+            lookups: 1,
+            reads: 1,
+            errors: vec![(later, Status::RequestPressure)],
+        }
     );
 }
 
-/// Three GETs of one peer that are each refused draw their ERRORs in receive order.
+/// Three GETs of one peer that are each refused draw their ERRORs in receive order, each after its own
+/// lookup. The GETs arrive on wire slots 2, 0 and 1, so receive order differs from the order of their wire
+/// slots and of their request ids.
 #[test]
 fn three_refused_gets_draw_their_errors_in_receive_order() {
-    let gets = [0, 1, 2].map(|slot| (request(slot, 1), ABSENT));
+    let gets = [2, 0, 1].map(|slot| (request(slot, 1), ABSENT));
     let effects = burst(config(8), &gets);
 
     assert_eq!(
-        (effects.windows, effects.reads, effects.errors),
-        (
-            windows(1, 3),
-            0,
-            gets.map(|(request, _)| (request, Status::Missing)).to_vec()
-        )
+        effects,
+        Effects {
+            windows: windows(1, 3),
+            lookups: 3,
+            reads: 0,
+            errors: gets.map(|(request, _)| (request, Status::Missing)).to_vec(),
+        }
     );
 }
 
 /// Each GET of a window spends its own allowance: with `lookup_work` at exactly one hit's charge, a
-/// miss followed by two hits in one window ends `Missing` and funds both hits, each of which starts
-/// its read.
+/// miss followed by two hits in one window ends `Missing` and funds both hits, each of which looks its key
+/// up and starts its read.
 #[test]
 fn each_get_of_a_window_spends_its_own_allowance() {
     let config = OwnerConfig {
@@ -137,7 +124,12 @@ fn each_get_of_a_window_spends_its_own_allowance() {
     );
 
     assert_eq!(
-        (effects.windows, effects.reads, effects.errors),
-        (windows(1, 3), 2, vec![(miss, Status::Missing)])
+        effects,
+        Effects {
+            windows: windows(1, 3),
+            lookups: 3,
+            reads: 2,
+            errors: vec![(miss, Status::Missing)],
+        }
     );
 }

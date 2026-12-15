@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-refused-restart-is-rerun-by-the-fleet",
+  "kind": "contract-change",
+  "changed": "The obligation records a-refused-restart-is-rerun-by-the-fleet and a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped, added, and the invariants of restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal, takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation, dependency-fault-scenarios-pass-on-their-scheduled-roots and fleet-zone-repair-and-host-scenarios-pass-on-their-second-root.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-refused-restart-is-rerun-by-the-fleet",
+    "reason": "Its invariant states the first new contract of the fleet world: in the restart outage cell every incarnation after the first is the fleet's rerun of the one a failed record read ended, with no return of the host between them, the fleet counts one rerun for each, and the first incarnation at or after the heal is such a rerun and serves one attempt above the record the boot tenure left. The second new contract is the invariant of a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped: after a takeover's compare-and-swap that did not commit and the standby wait, the successor's next takeover on the agent's repeated nomination reads the predecessor's record, returns the tenure one attempt above it as the shard's one activation after its boot tenure, and the shard's takeover attempts are the refused one and that takeover. The other four records restate their clauses for those two contracts and for this head's count of scheduled checks."
+  }
+}

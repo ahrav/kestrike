@@ -10,8 +10,11 @@
 //!   history holds at the device, which `judge_share` takes as `live`.
 //!   It judges no other peer's progress. Three premises must form, and a run in which one does not ends
 //!   unsuccessful under that premise's name: the share was full at the owner before the third GET, the
-//!   client issued the third GET, and the device still holds the peer's reads at the judgment. The history
-//!   then releases the reads and waits until every GET of the peer was decided.
+//!   client issued the third GET, and the device still holds the peer's reads at the judgment. The first
+//!   reads no census, which is the value the judgment compares: the share was full when the peer's client
+//!   holds both of its GETs undecided and the device holds a pending read for each, two reads of the
+//!   two GETs the owner admitted. The history then releases the reads and waits until every GET of the
+//!   peer was decided.
 //! - `sc1-get-share-held-full`: the same steps without the fault. It issues no GET past
 //!   the share, so the same judgment finds the peer charged its two held GETs.
 //!
@@ -21,6 +24,11 @@
 //! `sc1-get-past-share-judged-admitted-uncharged` hands the judgment one more held read with the
 //! charge unchanged, the state of an owner that admitted the third GET and charged the peer nothing
 //! for it.
+//!
+//! Two falsifiers end unsuccessful under the first premise, each by one of its two conditions. In
+//! `sc1-get-share-held-get-ended` the peer's client ends its first GET ahead of the step `setup`. In
+//! `sc1-get-share-held-read-ended` the history releases one held read and the step `setup` runs once
+//! the device ended that read.
 //!
 //! `peer_exact_charged` of `histories.rs` raises the same rule only after it judged the other peer's GET;
 //! `judge_share` judges the charge alone.
@@ -62,10 +70,50 @@ fn arm_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, "reads held from here")
 }
 
-/// The device holds both saturating reads: the owner charges the peer exactly its share.
+/// The reads the history holds that are still pending at the device: accepted, with no completion
+/// posted. The reading changes nothing on the device.
+fn reads_pending(world: &Mixed<'_, '_, '_>) -> u64 {
+    let device = world.scene.control.held();
+    let pending = |token: &&CommandToken| {
+        device
+            .iter()
+            .any(|command| command.token == **token && !command.posted)
+    };
+    world.history.held.iter().filter(pending).count() as u64
+}
+
+/// The premise SHARE_FULL: the peer's client holds each of its GETs undecided and the device holds as
+/// many pending reads as the share, one for each GET the owner admitted. It reads no census, so it
+/// forms whatever the owner charges the peer.
 fn share_full(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let full = charged(world) == share(world);
+    let undecided = world
+        .history
+        .ids
+        .iter()
+        .all(|&id| world.scene.clients[1].outcome(id).is_none());
+    let full = undecided && reads_pending(world) == share(world);
     premised(world, full, SHARE_FULL)
+}
+
+/// A falsifier: the peer's client ends its first GET ahead of the premise, so the client no longer holds
+/// a share of undecided GETs.
+fn share_full_after_a_cancel(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let first = *world.history.ids.first().expect("a saturating GET");
+    world.scene.clients[1].cancel(first);
+    share_full(world, now)
+}
+
+/// A falsifier's step in place of `reads-held`: the first held read runs on at the device, and the
+/// history goes on listing it among the reads it holds.
+fn reads_held_one_released(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let first = *world.history.held.first().expect("a held read");
+    world.scene.control.release(first);
+    mark(world, "saturating reads held")
+}
+
+/// The device ended a read the history holds: fewer of them are pending than the share.
+fn read_ended(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    reads_pending(world) < share(world)
 }
 
 /// The fault: a third GET of the saturating peer, past its full share.
@@ -179,6 +227,26 @@ const ALONE_JUDGED_UNCHARGED: [Step; 8] = replaced(
     step("effect-uncharged", always, share_dropped),
 );
 
+const ALONE_WITH_A_GET_ENDED: [Step; 8] = replaced(
+    THE_FULL_SHARE_ALONE,
+    "setup",
+    step("setup-after-a-cancel", always, share_full_after_a_cancel),
+);
+
+const ALONE_WITH_A_READ_ENDED: [Step; 8] = replaced(
+    replaced(
+        THE_FULL_SHARE_ALONE,
+        "reads-held",
+        step(
+            "reads-held-one-released",
+            reads_held,
+            reads_held_one_released,
+        ),
+    ),
+    "setup",
+    step("setup-after-a-read", read_ended, share_full),
+);
+
 const WITNESSES: &[&str] = &[
     "reads held from here",
     "share saturated",
@@ -207,7 +275,14 @@ const JUDGED: &[Obligation] = &[Obligation::Resources];
 /// The obligation the mark of the share judgment judges.
 pub(super) const CHECKS: [(&str, Obligation); 1] = [(WITHIN, Obligation::Resources)];
 
-pub(super) const SHARE_CHARGES: [History; 5] = [
+/// The marks that stand in the sibling when its step `setup` runs.
+const BEFORE_SETUP: &[&str] = &[
+    "reads held from here",
+    "share saturated",
+    "saturating reads held",
+];
+
+pub(super) const SHARE_CHARGES: [History; 7] = [
     history(
         "sc1-get-past-a-held-share",
         &A_GET_PAST_THE_FULL_SHARE,
@@ -252,31 +327,62 @@ pub(super) const SHARE_CHARGES: [History; 5] = [
         ),
         &[SHARE_FULL, DEVICE_HELD],
     ),
+    control(
+        history(
+            "sc1-get-share-held-get-ended",
+            &ALONE_WITH_A_GET_ENDED,
+            SIBLING_WITNESSES,
+            JUDGED,
+            Expect::Unsuccessful(SHARE_FULL),
+        ),
+        BEFORE_SETUP,
+    ),
+    control(
+        history(
+            "sc1-get-share-held-read-ended",
+            &ALONE_WITH_A_READ_ENDED,
+            SIBLING_WITNESSES,
+            JUDGED,
+            Expect::Unsuccessful(SHARE_FULL),
+        ),
+        BEFORE_SETUP,
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
-    use crate::sim::turn::End;
+    use super::super::tests::ends_as_declared_at;
+    use super::{Expect, SHARE_CHARGES, SHARE_FULL};
 
-    use super::super::tests::run_end;
-    use super::{Expect, SHARE_CHARGES};
-
-    /// Each run of both passing histories at roots 1, 2 and 3 must reach `Done` with an empty first
-    /// failure. A run stopped by a limit also leaves that field empty, so `Done` confirms the judgment
-    /// ran.
+    /// Both passing histories end in the pass they declare, and replay equal, at root 2. A recorded pass
+    /// needs the run's end at its goal, no first failure and a passing audit of the links and the device.
+    /// The scenario tests of `histories.rs` record every scenario history at root 3, the sample
+    /// manifest's, and every passing one at roots 1, 250 and 500.
     #[test]
-    fn the_pinned_roots_of_both_histories_end_done_with_no_failure() {
-        let passing = SHARE_CHARGES
+    fn both_passing_histories_end_as_declared_at_root_2() {
+        let passing: Vec<_> = SHARE_CHARGES
             .iter()
-            .filter(|history| history.expect == Expect::Pass);
+            .filter(|history| history.expect == Expect::Pass)
+            .collect();
+        assert_eq!(passing.len(), 2);
         for history in passing {
-            for root in [1, 2, 3] {
-                assert_eq!(
-                    run_end(history, root),
-                    (End::Done, None),
-                    "{} under root {root}",
-                    history.name
-                );
+            ends_as_declared_at(history, 2);
+        }
+    }
+
+    /// Both falsifiers of the premise SHARE_FULL end unsuccessful under it, and replay equal, at roots
+    /// 2, 250 and 500: the premise forms neither with one of the peer's GETs decided at its client nor
+    /// with one of its reads ended at the device.
+    #[test]
+    fn each_falsifier_of_the_full_share_ends_unsuccessful_under_it_at_pinned_roots() {
+        let falsifiers: Vec<_> = SHARE_CHARGES
+            .iter()
+            .filter(|history| history.expect == Expect::Unsuccessful(SHARE_FULL))
+            .collect();
+        assert_eq!(falsifiers.len(), 2);
+        for history in falsifiers {
+            for root in [2, 250, 500] {
+                ends_as_declared_at(history, root);
             }
         }
     }

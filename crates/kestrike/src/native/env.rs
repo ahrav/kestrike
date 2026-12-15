@@ -19,10 +19,11 @@ use std::ffi::CString;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use spdk_sys as sys;
 
-use super::watchdog::Watchdog;
+use super::watchdog::{Disarm, Watchdog};
 
 /// Runs before SPDK's environment init, in order. Mempool ops register here,
 /// before any pool exists, because a pool resolves its ops by name when it is
@@ -149,6 +150,19 @@ pub(crate) enum Finalizer {
 /// `AlreadyInitialized`.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+static LATCHING: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
+    let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+    if latch.load(Ordering::Acquire) {
+        return false;
+    }
+    install();
+    true
+}
+
 /// The native steps of initialization, in the order
 /// [`Environment::initialize_with`] calls them, and the finalizers that
 /// [`Environment::finish`] also runs. [`Native`] binds the process's SPDK
@@ -208,7 +222,10 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe { sys::spdk_env_init(opts) });
+        let (rc, probe_log) = capture(|| unsafe {
+            sys::spdk_sys_log_disable_syslog();
+            sys::spdk_env_init(opts)
+        });
         echo(&probe_log);
         (rc, probe_log)
     }
@@ -247,17 +264,28 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
 
 unsafe extern "C" {
+    static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
     fn funlockfile(stream: *mut libc::FILE);
+    fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// Points DPDK's log back at standard error when dropped, unwinding included.
+/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+fn held_stream() -> *mut sys::FILE {
+    #[cfg(test)]
+    // SAFETY: the call reads the shim's own state under the shim's lock.
+    return unsafe { sys::spdk_sys_log_stream() };
+    #[cfg(not(test))]
+    std::ptr::null_mut()
+}
+
+/// `RestoreLog`'s drop makes the shim's stream DPDK's log stream again, or standard error where the shim has opened none, unwinding included.
 struct RestoreLog;
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: a null stream selects standard error.
-        unsafe { sys::rte_openlog_stream(std::ptr::null_mut()) };
+        // SAFETY: A null stream selects standard error. The shim's stream stays open for the rest of the process.
+        unsafe { sys::rte_openlog_stream(held_stream()) };
     }
 }
 
@@ -364,13 +392,36 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// Writes a captured native `log` to standard error. The caller keeps the
-/// log and acts on the native call's result, so a standard error that
-/// cannot be written loses only this copy: the write's error is dropped
-/// where `eprint!` would panic and unwind out of the native step.
+/// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
 pub(crate) fn echo(log: &str) {
-    use std::io::Write;
-    let _ = std::io::stderr().write_all(log.as_bytes());
+    let stream = held_stream().cast::<libc::FILE>();
+    if stream.is_null() {
+        use std::io::Write;
+        let mut error = std::io::stderr().lock();
+        // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
+        unsafe { flockfile(stderr) };
+        for part in log.as_bytes().chunks(libc::PIPE_BUF) {
+            if error.write_all(part).is_err() {
+                break;
+            }
+        }
+        // SAFETY: This thread holds the `stderr` lock that `flockfile` took above.
+        unsafe { funlockfile(stderr) };
+        return;
+    }
+    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    unsafe {
+        flockfile(stream);
+        // The added newline separates pending output from the echo's first line.
+        if __fpending(stream) != 0 {
+            libc::fputc(libc::c_int::from(b'\n'), stream);
+        }
+        for line in log.split_inclusive('\n') {
+            libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
+        }
+        libc::fflush(stream);
+        funlockfile(stream);
+    }
 }
 
 /// The initialized environment, owned by the thread that initialized it.
@@ -383,6 +434,16 @@ pub struct Environment {
 }
 
 impl Environment {
+    #[cfg(test)]
+    pub(crate) fn latched() -> bool {
+        INITIALIZED.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ahead(install: impl FnOnce()) -> bool {
+        ahead_of(&INITIALIZED, install)
+    }
+
     /// Initializes the process's environment on the calling thread.
     ///
     /// # Errors
@@ -420,8 +481,11 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        if steps.latch().swap(true, Ordering::AcqRel) {
-            return Err(EnvError::AlreadyInitialized);
+        {
+            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+            if steps.latch().swap(true, Ordering::AcqRel) {
+                return Err(EnvError::AlreadyInitialized);
+            }
         }
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
@@ -541,7 +605,7 @@ impl Environment {
     ///   ran.
     pub fn finish(self, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.finish_with(
-            || watchdog.expired(),
+            watchdog,
             // SAFETY: `finish_with` runs a finalizer only after it saw zero
             // live registrations, and every device stops before its
             // registration ends and detaches only against the undo's proof,
@@ -553,24 +617,20 @@ impl Environment {
         )
     }
 
-    /// [`finish`](Self::finish) with the watchdog and the native calls
-    /// supplied: `expired` is asked before each finalizer and again after
-    /// the last, and `finalize` receives [`Finalizer::Timers`] then
-    /// [`Finalizer::Environment`].
     pub(crate) fn finish_with(
         self,
-        expired: impl Fn() -> bool,
+        watchdog: &Watchdog,
         mut finalize: impl FnMut(Finalizer),
     ) -> Result<(), Unfinished> {
         let live = self.registrations.get();
         if live > 0 {
             return Err(Unfinished::Registered(self, live));
         }
-        if expired() {
+        if watchdog.expired() {
             return Err(Unfinished::Expired(self));
         }
         finalize(Finalizer::Timers);
-        if expired() {
+        if watchdog.expired() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
@@ -579,12 +639,12 @@ impl Environment {
         // `Ok` lets the caller go on to its later teardown steps, which an
         // expiry skips, so a finish whose watchdog had expired by the time
         // the environment finalizer returned ends contained.
-        if expired() {
-            return Err(Unfinished::Contained(Contained {
+        match watchdog.disarm() {
+            Disarm::Ended => Ok(()),
+            Disarm::Expired => Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
-            }));
+            })),
         }
-        Ok(())
     }
 }
 
@@ -594,9 +654,11 @@ mod init_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::sync::Arc;
 
     use super::*;
+    use crate::native::registration_tests::Recorder;
+    use crate::native::watchdog_tests::scripted;
 
     #[test]
     fn timers_initialized_by_another_driver_count_as_ready() {
@@ -615,18 +677,19 @@ mod tests {
     /// Setting expiry inside the finalizer callback lets the tests verify
     /// that each watchdog check runs after the finalizer it follows.
     fn finish(env: Environment, expiry: Expiry) -> (Result<(), Unfinished>, Vec<Finalizer>) {
-        let expired = Cell::new(matches!(expiry, Expiry::BeforeFinish));
-        let calls = RefCell::new(Vec::new());
-        let outcome = env.finish_with(
-            || expired.get(),
-            |finalizer| {
-                calls.borrow_mut().push(finalizer);
-                if matches!(expiry, Expiry::During(during) if during == finalizer) {
-                    expired.set(true);
-                }
-            },
-        );
-        (outcome, calls.into_inner())
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor);
+        if matches!(expiry, Expiry::BeforeFinish) {
+            assert!(deadline.pass(), "the deadline passed before the finish");
+        }
+        let mut calls = Vec::new();
+        let outcome = env.finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            if matches!(expiry, Expiry::During(during) if during == finalizer) {
+                assert!(deadline.pass(), "the deadline passed in {finalizer:?}");
+            }
+        });
+        (outcome, calls)
     }
 
     /// A live registration refuses before either finalizer, ahead of an

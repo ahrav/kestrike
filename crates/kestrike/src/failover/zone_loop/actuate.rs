@@ -1,43 +1,164 @@
 //! [`ZoneLoop::actuate`] carries out one survey's plan through the gated `Reconciler` steps and the [`Attacher`].
 //!
-//! - TICK-ORDER: `actuate` acts only on the survey whose tick number is the loop's latest, once, at an elapsed time
-//!   no earlier than that survey's and less than `tick_us` after it. Any other call returns a [`Discard`] before its
-//!   first effect. `actuate` identifies the survey by its tick number alone and reads `now_us` once, at entry; the
-//!   caller passes the survey this loop returned and keeps the call's steps within the tick.
+//! - TICK-ORDER: `actuate` acts only on the survey this loop issued last, as the loop issued it, once, at an
+//!   elapsed time no earlier than that survey's and less than `tick_us` after it. Each survey carries the identity
+//!   its loop issued it under and the reading of the moves outside the gate its plan was made under (SERVED in
+//!   `zone_loop::deploy`). The loop holds the identity of its latest survey until one of these withdraws it: its
+//!   next survey; an accepted reopen of its deploy phase (`ZoneLoop::open_deploy` over an open phase); a
+//!   `ZoneLoop::rebuild_deploy` that succeeds; and `ZoneLoop::observe`, which revokes the latest survey identity
+//!   on entry.
+//!   `ZoneLoop::admits` requires that identity, the loop's tick number and a reading of the moves equal to the
+//!   loop's own at the call; the reading alone refuses a survey taken ahead of an open the loop refused
+//!   `Unserved` or of a failed rebuild of a rebuilt gate. A survey's observation, plan and status are private to
+//!   `zone_loop::plan`, whose `ZoneLoop::survey` is their one writer outside test builds (ISSUED-WHOLE), so the
+//!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
+//!   [`Discard`] before its first effect. `actuate` reads `now_us` once, at entry; the caller keeps the call's
+//!   steps within the tick.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
-//!   spends one write and one call before its provider call. An attachment listing read
-//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick. After the planned
-//!   steps `actuate` repeats the unfinished retirement of each volume a flip of this loop displaced
-//!   (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under either zone
-//!   hold and with no `Outcome`.
+//!   spends one write and one call before its provider call. A create step whose layout or attempt alarm comes
+//!   ahead of that spend spends neither (CREATE-AFTER-ISSUE in `zone_loop::replace`). An attachment listing read
+//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick.
+//!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
+//!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero.
-//! - WRITE-YIELD: a write step that was charged a write and did not advance is tried. In a call whose plan holds
+//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
+//!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
+//!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
+//!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
+//!   `zone_loop::replace`). Each write and call of such a step checks its budget.
+//! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
+//!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
 //!   step on: that step and the shard's later write steps run, in plan order, after every other step of the call,
 //!   and the yielding shards run in the order of the last charged call of their first tried step, the least recent
-//!   first. A write that fails on every tick therefore takes a write only from the budget that the other shards'
-//!   write steps leave. The write steps of one shard keep plan order in every call, the attach and detach steps
-//!   keep their CALL-ROTATION positions, and every gone mark still follows every attach and detach. A step leaves
-//!   the tried steps when it advances, leaves the plan, or runs without a charge; a step that waited on the budget
-//!   or behind its shard's stop stays. The tried steps are process memory, so the first call of a process runs in
-//!   plan order. A shard that enrolls for a fresh need yields nothing: its write steps keep their plan positions,
-//!   ahead of the write steps the plan puts behind them, so its write that fails on every tick takes a write on
-//!   every tick.
+//!   first. A shard's `Replace` step yields on its own mark alone, in the order of that mark's call. A tried step
+//!   of its shard ahead of it leaves the `Replace` step its CALL-ROTATION place, so in a call in which a write of
+//!   the shard that fails on every tick yields, it holds back no call of the shard's replacement. A step of the
+//!   shard that runs ahead of the `Replace` step and returns a stopping verdict still holds it for that call
+//!   (ACKNOWLEDGED-ONLY). The `Replace` step is its shard's last step in the plan and reads no effect of the
+//!   others, so it acts on the survey as it does in a call without them, and its own verdict stops none of
+//!   them. A write that fails on every tick therefore takes a write only from the budget that the other shards'
+//!   write steps leave. The write steps of one shard other than its
+//!   `Replace` step keep plan order in every call, the attach and detach steps keep their CALL-ROTATION
+//!   positions, and every gone mark still follows every attach and detach. A step leaves the tried steps when it
+//!   advances, leaves the plan, or runs with a write left and takes none. A `Replace` step's mark also ends once a
+//!   survey reads another stage of the shard's replacement than the marked call's survey read: the receipt's
+//!   request, attempt and phase, its hold and its release, the spare naming, and the created volume's state and
+//!   event count. A write that committed with its reply lost so holds the step's next effect back no longer, and
+//!   neither does the write of a correlated hold, which the next survey reads latched or, where the operator
+//!   released it meanwhile, released. A step that ran with no write left,
+//!   waited on the budget or behind its shard's stop stays, whatever wait the step itself returned: a `Replace`
+//!   step runs while a call is left, and its wait for a write there keeps its mark. The bound: a yielding step
+//!   runs behind every write step that does not yield and behind every yielding step whose mark is older. So `f`
+//!   steps whose writes fail on every tick take at most `f` writes ahead of another shard's step that does not
+//!   yield: a delay of at most `f` ticks in all, and of `⌈f / writes_per_tick⌉` where no other step takes a write
+//!   ahead of them. The yielding steps take the writes that the other steps leave in turn. The tried steps are
+//!   process memory, so the first call of a process runs in plan order.
+//!   A shard that enrolls for a fresh need yields nothing and stands outside that bound: its write steps keep
+//!   their plan positions, ahead of the write steps the plan puts behind them, so its write that fails on every
+//!   tick takes a write on every tick. The release of a census entry outside the view is no step of this rule: it
+//!   is not counted among the plan's write steps, is never a tried step, and runs last in every call.
+//!   A mark outlasts each survey that lists its shard and holds no records of it or no volume listing: such a
+//!   survey plans no step of the shard, or fewer, and the bound counts the ticks of the other surveys. The
+//!   stage of a `Replace` step's mark holds the survey's reading of the created volume's attachment as well:
+//!   attached, missing or unread. A survey that reads the other of attached and missing ends the mark, so a
+//!   naming write that failed holds back no attach request once the attachment is gone. A survey that leaves
+//!   the reading unread keeps the mark. The mark of a call whose step ran the spare naming holds the attachment
+//!   as attached, the reading of the listing that step read, whatever the survey's row showed: where the row
+//!   omitted the instance and the attachment ends ahead of the next survey, that survey ends the mark. The stage
+//!   holds two further readings. One is whether the survey's records make the correlated hold due
+//!   (`plan::hold_due`): a survey that reads the other value ends the mark, so a latch that failed holds back
+//!   no effect of its step once the hold is due no longer. The other is the health the loop's listing memory
+//!   gives the created volume: available, impaired, lost or unread. A survey that reads another health than the
+//!   mark's ends the mark, so the retirement of a lost volume that failed holds back no attach request once the
+//!   volume lists available again, and a survey that leaves the health unread keeps the mark. The bound counts
+//!   a `Replace` step again for each stage the surveys read of it, and for a naming mark it counts the ticks on
+//!   which the survey's row and the step's listing agree: a naming that fails on each tick whose row omits an
+//!   attachment its step lists loses its mark at each survey and yields on none of those ticks.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
-//!   their own positions, in three bands: a fresh need's attach that was never requested; then every other attach
-//!   of a fresh need and every detach; then every other attach. Within a band the step whose last request is
-//!   oldest runs first, a step never requested before any other. A fresh need's attach so stays ahead of every
-//!   standby need's, and a detach that was never requested, or was requested earlier, runs ahead of a fresh need's
-//!   retry and of every standby need's attach. A detach goes out once per volume and instance per
-//!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
-//!   call budget against them. Outcomes keep plan order.
+//!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
+//!   retry and every detach that was never requested; then every other attach, every detach the loop requested
+//!   before, and each fresh need's retry that the loop sent after the last request of a detach of the plan that
+//!   is due again. Within a band the step whose last request is oldest runs first, a step never requested before
+//!   any other. A fresh need's first request so stays ahead of every other step, and its retry ahead of every
+//!   standby need's attach on each tick whose plan holds no such detach. A detach that was never requested runs
+//!   ahead of a fresh need's retry and of every standby need's attach: an instance that leaves the zone frees
+//!   its volume first. A detach whose instance stays listed comes due again each `detach_settle_us`
+//!   (DETACH-LISTED in `zone_loop::reclaim`) and then takes its turn in the third band by its last request: it
+//!   keeps its request time through its settle time, while the plan holds it, across each survey that lists
+//!   its shard and reads no records of it or no whole listing of its volume, which plans no detach, and, while
+//!   the directory omits its shard, for `detach_settle_us + attach_stuck_us` after that request, which is
+//!   `attach_stuck_us` past the time the detach is due again, so a detach keeps its place across each survey
+//!   that omits its shard less than `attach_stuck_us` after that time, whichever of the two times is the
+//!   longer. From the
+//!   tick such a detach is due again until it sends, each fresh need's retry that went out after the detach's
+//!   last request runs in the third band by its own last request, behind that detach; a retry sent no later than
+//!   every such detach keeps the second band. The steps of the third band so take its calls in turn, and neither
+//!   a retrying attach nor the detaches that stay listed hold the call budget against the other or against a
+//!   later detach's first request. The bound for a standby need's attach: a standby need's attach or a detach of
+//!   the third band that is due its request waits behind at most one call of each other such step, since a step
+//!   that sends its request ranks behind it, and behind the first request of each detach never requested. A
+//!   standby need's attach that waits is so sent behind at most `d + a` such calls, within `⌈(d + a + 1) / c⌉`
+//!   ticks, whatever number of the `d` detaches the plan holds in that span stay listed: `a` counts the other
+//!   standby needs' attaches and `c` the calls a tick leaves the `Attach` and `Detach` steps, `calls_per_tick`
+//!   less the call kept below. Its first request waits behind no detach requested before. The bound counts the
+//!   ticks on which no fresh need's attach takes a call and no step of the attach's shard stops it
+//!   (ACKNOWLEDGED-ONLY), and counts a step once each time it enters the plan. The bound for a detach: a detach
+//!   that is due again waits behind at most one call of each other `Attach` and `Detach` step of the plan, a
+//!   fresh need's included, whatever number of them retry on every tick. A step ahead of it was never requested
+//!   or was requested no later than the detach, and once it sends, its last request is the later one and it runs
+//!   behind the detach, a fresh need's retry in the third band. Such a detach is so sent behind at most
+//!   `f + a + d - 1` calls, within `⌈(f + a + d) / c⌉` ticks: `f` counts the fresh needs' attaches, `a` the
+//!   standby needs' and `d` the detaches the plan holds in that span, the waiting one included, each counted once
+//!   each time it enters the plan. The bound counts the ticks on which the plan holds the detach and no step of
+//!   its shard stops it. The loop reorders `Replace` steps for pending, unheld receipts within their
+//!   original slots by `replace_call` rank: the step of the shard whose `Replace` step least recently spent a
+//!   call runs first, one that spent none before any other. The call is a create, a settling read or the
+//!   replacement's attach request. The loop keeps its time by shard while the shard's receipt is pending,
+//!   through every attempt and phase of the receipt and while the directory omits the shard, so a replacement
+//!   that returns to the view takes its turn by the loop's last call for it. The plan lists the `Replace` steps
+//!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
+//!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
+//!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
+//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt whose layout meets the
+//!   floor, over a loss the survey admits or of a layout the provider refuses, which its settling read needs; an
+//!   open receipt whose layout `plan::unissuable` admits over a loss the survey admits; and a created receipt over
+//!   such a loss whose volume lists
+//!   available outside the loop's rejected volumes, whose volume record reads unused for the host of its attach
+//!   event, whose host the view admits, whose shard record names no spare, and whose listing row is unread or
+//!   omits that host's instance (`Mismatch::Missing`). Every other ranked step keeps no call: one whose effect on
+//!   the tick is the hold's write, the spare naming, the retirement of a volume whose row shows another
+//!   attachment, or an alarm that needs no budget, and one whose receipt names another generation than the one
+//!   after the shard record's. A step keeps its call on a tick whether or not it sends one, as behind a settle time. A
+//!   validated configuration so leaves the `Attach` and `Detach` steps
+//!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
+//!   behind the other ranked steps, so a ranked step outside the yielding ones that is due a call sends it within
+//!   `m` ticks on which it finds the write that a create or a settling read spends with its call, where `m`
+//!   counts the ranked steps that take a call in that span, itself and each step that enters the rotation
+//!   included. Outcomes keep plan order.
+//!   An attach whose entry the survey's record refuses with an alarm ahead of any request (`Unrequestable`)
+//!   runs in a fourth band, behind every other `Attach` and `Detach` step: it sends nothing, and a repeat
+//!   detach of its shard runs ahead of its alarm. The loop prunes the detach request times at each survey that
+//!   holds a zone view (`ZoneLoop::turns`), actuated or not, so a detach that a survey planned away returns as
+//!   never requested. A created receipt's `Replace` step requests its attach where the survey's row and the
+//!   step's own listing both read the attaching instance missing. Where the row shows the instance and the
+//!   step's listing omits it, the step waits `Moved` with no request, and the next survey keeps the call. The
+//!   `m`-tick bound counts the ticks on which the row and the step's listing agree. The bounds for an attach
+//!   and for a detach count a stop only from a step that precedes the waiting step in plan order
+//!   (ACKNOWLEDGED-ONLY): a step the rotation runs behind a later-planned step of its shard runs whatever that
+//!   step returned, as a fresh need's retry does behind an `End` of its shard that fails, and a step it runs
+//!   ahead of an earlier-planned step leaves that step its run, as a detach that returns unknown does for an
+//!   `End` of its shard.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
-//!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
-//!   first.
+//!   shard that follow that step in both plan order and execution order wait for the next tick's survey. A step
+//!   that CALL-ROTATION or WRITE-YIELD runs behind a step that follows it in plan order acts on its own reads
+//!   from the same call. The next tick's survey rereads the records and listings
+//!   first. A `Replace` step's outcome holds none of them back: the plan orders every other step of the shard
+//!   ahead of it, and each of those makes its own reads of the records it writes.
 //! - STANDBY-WRITE-ORDER: `record_standby` follows a census read, made in the same step, that lists the slot for the
 //!   host at the step's target, and a complete survey listing of the volume that omits the host's instance. The
 //!   attach request follows, in the same step, a shard record read at the step's target and active volume, a census
@@ -54,7 +175,7 @@
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
-//!   however long the call ran. [`ZoneLoop::returned`] stamps it, never before the request's own `now_us`. A
+//!   however long the call ran. `ZoneLoop::returned` stamps it, never before the request's own `now_us`. A
 //!   request with no stamp is still settling.
 //! - RECORD-SETTLED: `record` writes no attach entry for an instance on a volume while the survey's time is less than
 //!   `detach_settle_us` after the return (REQUEST-RETURNED) of this loop's last detach request for that volume and
@@ -68,13 +189,16 @@
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::Provider;
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
+use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
+use crate::failover::loss::{Health, Phase, Provider, Request};
+use crate::failover::reconcile::{
+    Binding, ReconcileError, StandbyGate, bindings_hold, reservable, unused,
+};
 use crate::failover::records::{
-    EventKind, Host, MAX_EVENTS, MIN_ERA, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::HostReport;
 use crate::failover::report::status::{AttachOutcome, Reclaim as Reclaimed};
@@ -83,11 +207,15 @@ use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::directory::DirectoryState;
-use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
-use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::evidence::{HostEvidence, VolumeMemory, loss_run};
+use crate::failover::zone_loop::observe::{
+    Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
+};
+use crate::failover::zone_loop::plan::{
+    Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
+    next_generation, pending, unissuable,
+};
+use crate::failover::zone_loop::replace::{self, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -96,7 +224,10 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
-    /// The loop holds no survey, or the survey's tick number differs from the loop's latest.
+    /// TICK-ORDER requires the survey to carry the identity of the loop's latest survey.
+    /// A later survey, reopening the deploy phase, successfully rebuilding its gate, or calling `observe` outside
+    /// a survey revoked the survey identity, or another loop issued the survey. Or its tick number or its reading
+    /// of the moves differs from the loop's.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,
@@ -112,10 +243,14 @@ pub enum Reason {
     /// The step's write or attach request returned an unknown outcome.
     Unknown,
     /// The records moved off the step's reads: a lost version condition, another target or active volume, or a
-    /// census, shard record or volume record that refuses the step. After a shard stops, the loop skips its remaining
-    /// steps for the tick and assigns each `Wait(Moved)`.
+    /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
+    /// the shard's steps that follow it in plan order for the rest of the tick and assigns each `Wait(Moved)`. A
+    /// `Replace` step also waits `Moved` where the survey's row showed its replacement attached to the attaching
+    /// host's instance and the step's own listing omits that instance. A `Replace` step whose replacement's attach
+    /// event names a host other than the step's waits `Moved` too.
     Moved,
-    /// A store read failed.
+    /// A store read failed, or a store write ended before its first request byte (`Refusal::Unsent`) and left its
+    /// record unchanged.
     Store,
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
     /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
@@ -137,11 +272,15 @@ pub enum Reason {
     AttachRefused(AttachRefusal),
     /// The host's live entry binds no instance or an instance other than the directory entry's, the volume record
     /// the attach step reads fails `reconcile::bindings_hold`, or the survey's listing
-    /// shows the host's instance while the volume record holds no live entry of the host.
+    /// shows the host's instance while the volume record holds no live entry of the host. For an `End`: the
+    /// host's live entry binds no instance and the end has none to bind to it, because the directory lists no
+    /// entry for the host or an attach or ended entry of the record binds the instance it lists (END-BINDS). The
+    /// plan refuses such an end and holds no step for it (`Plan::refused`).
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
     Era,
-    /// The tick's write or call budget is spent.
+    /// The tick's write or call budget is spent, or an `Attach` or `Detach` step would send its request with only
+    /// the call left that CALL-ROTATION keeps for the `Replace` steps.
     Budget,
     /// A store error withdrew the reconciler's client.
     Withdrawn,
@@ -152,7 +291,8 @@ pub enum Reason {
     Unconfirmed,
     /// The shard's replacement receipt is held until the operator's release.
     Held,
-    /// The replacement volume reads other than available in the tick's volume listing.
+    /// The replacement volume reads other than available in the tick's volume listing, or the survey's listing
+    /// holds no row of it.
     Unhealthy,
     /// The plan found no host to attach the replacement volume.
     NoCandidate,
@@ -162,14 +302,18 @@ pub enum Reason {
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
-    /// The shard record names a spare other than the volume the replacement receipt records as created.
+    /// The shard record the survey read names a spare whose volume or host differs from the volume the replacement
+    /// receipt records as created and the step's attaching host, the one that volume's attach event names or else
+    /// the plan's choice.
     Spare,
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
-    /// it does not own the shard.
+    /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
 }
 
-/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` stop the shard's later steps in this tick.
+/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
+/// steps of the shard that follow it in plan order and run later in this tick. The `Alarm` of an `End` the plan
+/// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The step produced or observed its effect. The next survey plans the next phase.
@@ -195,14 +339,14 @@ pub struct Outcome {
 /// The reclaim result an [`Outcome`] reports for an `End`, `Detach`, `ReleaseAttach` or `RecordAttach` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reclaim {
-    /// `Reconciler::end_attach` recorded the host's live entry ended, or found it ended.
+    /// `Reconciler::end_attach_bound` recorded the host's live entry ended, or found it ended.
     Ended,
-    /// `Reconciler::end_attach` returned an ended entry of a host its reread names owner or standby. The step waits
-    /// `Moved` and the tick's loss evidence leaves the host out.
+    /// `Reconciler::end_attach_bound` returned an ended entry of a host its reread names owner or standby. The step
+    /// waits `Moved` and the tick's loss evidence leaves the host out.
     EndedNamed,
-    /// `Reconciler::end_attach` refused the end and the shard record names the host owner.
+    /// `Reconciler::end_attach_bound` refused the end and the shard record names the host owner.
     RefusedOwner,
-    /// `Reconciler::end_attach` refused the end and the shard record names the host standby.
+    /// `Reconciler::end_attach_bound` refused the end and the shard record names the host standby.
     RefusedStandby,
     /// The step sent a detach request and the control plane accepted it or reported the instance already detached.
     DetachRequested,
@@ -245,9 +389,9 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ReconcileError::Store(StoreError::Refused(Refusal::Condition) | StoreError::Stale(_))
         | ReconcileError::Stale
         | ReconcileError::Conflict => Verdict::Wait(Reason::Moved),
-        ReconcileError::Store(StoreError::Unavailable | StoreError::Absent) => {
-            Verdict::Wait(Reason::Store)
-        }
+        ReconcileError::Store(
+            StoreError::Unavailable | StoreError::Absent | StoreError::Refused(Refusal::Unsent),
+        ) => Verdict::Wait(Reason::Store),
         ReconcileError::Store(
             StoreError::Regression(_)
             | StoreError::Withdrawn
@@ -263,6 +407,69 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
 pub(super) fn records(view: &ZoneView, shard: Shard) -> Option<&ShardRecords> {
     let found = view.shards.iter().find(|held| held.shard == shard)?;
     found.records.as_ref().ok()?.as_ref()
+}
+
+/// Whether `shard`'s pending, unheld receipt records a created volume whose row of `view`'s listing refuses the
+/// receipt's layout (LAYOUT-LISTED). Its replace step runs on a tick whose budgets are spent, so its alarm
+/// stands on every tick; each write of that step checks the write budget itself.
+fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
+    let receipt = records(view, shard).and_then(pending);
+    let receipt = receipt.filter(|receipt| !receipt.held);
+    receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
+}
+
+/// Whether `shard`'s pending, unheld receipt records a created volume whose survey row shows a mismatch that
+/// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
+/// spent; the retirement's write checks the write budget itself.
+fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
+    let unheld = |held: &&ShardRecords| pending(held).is_some_and(|receipt| !receipt.held);
+    let held = records(view, shard).filter(unheld);
+    held.is_some_and(|held| retiring(view, held).is_some())
+}
+
+pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId, Mismatch)> {
+    let made = pending(held)?.phase.volume()?;
+    debtor(created(held, made)?)?;
+    let mismatch = row_check(view, held, made)?.err()?;
+    mismatch.retires().then_some((made, mismatch))
+}
+
+/// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
+fn tried_key(step: Step) -> Step {
+    match step {
+        Step::Replace { shard, target, .. } => Step::Replace {
+            shard,
+            target,
+            host: None,
+        },
+        step => step,
+    }
+}
+
+/// The volume and instance a `Detach` step of `shard` for `host` requests the detach of, as `view` read them.
+fn detaching(view: &ZoneView, shard: Shard, host: Host) -> Option<(VolumeId, InstanceId)> {
+    let active = &records(view, shard)?.active;
+    Some((active.volume, active.latest(host)?.1.instance?))
+}
+
+/// A `true` result means `view` leaves a possible `Detach` of `shard` from `volume` unresolved.
+fn unread(view: &ZoneView, shard: Shard, volume: VolumeId) -> bool {
+    let Some(held) = view.shards.iter().find(|held| held.shard == shard) else {
+        return false;
+    };
+    match held.records.as_ref().ok().and_then(Option::as_ref) {
+        Some(records) => records.record.active == volume && view.listing(volume).is_none(),
+        None => true,
+    }
+}
+
+/// `unsurveyed` treats `Ok(None)` for a listed shard's records as an incomplete survey.
+fn unsurveyed(view: &ZoneView, shard: Shard) -> bool {
+    let Some(held) = view.shards.iter().find(|held| held.shard == shard) else {
+        return false;
+    };
+    let records = held.records.as_ref().ok().and_then(Option::as_ref);
+    records.is_none() || view.volumes.is_err()
 }
 
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
@@ -286,13 +493,200 @@ pub(crate) type Requests = BTreeMap<(VolumeId, u32), Requested>;
 /// volume and its entry sequence number.
 pub(crate) type Sightings = BTreeMap<(VolumeId, u32), (Shard, u64)>;
 
+/// The sightings of [`ZoneLoop::stuck`]: the entry's shard, the time of the survey that started the sighting and
+/// whether the last survey that read the shard left it unjudged, which is where it found the entry waiting for its
+/// first attach request under a listing of its volume that cannot tell. Keyed as [`Sightings`].
+pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
+
+/// Why the attach step sends no attach request for a host's entry, read from the volume record alone. The attach
+/// step refuses by it ([`Unrequestable::verdict`]), and [`ZoneLoop::stuck`] reads an entry with any of them as
+/// one that does not wait for its first attach request, so the two cannot differ on a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unrequestable {
+    /// The record accepts no census reservation (`reconcile::reservable`).
+    Unreservable,
+    /// The record holds no live entry of the host.
+    Unattached,
+    /// The host's live entry binds another instance than the directory lists for the host.
+    Rebound,
+    /// The host's live entry holds an enrolled pair: the attach landed, and the step advances with no request.
+    Enrolled,
+    /// The host's live entry binds no instance.
+    Unbound,
+    /// The record fails `reconcile::bindings_hold`: another live entry binds no instance, or two attach or ended
+    /// entries bind one instance.
+    Bindings,
+}
+
+impl Unrequestable {
+    /// The attach step's verdict for the refusal.
+    pub(super) fn verdict(self) -> Verdict {
+        match self {
+            Self::Unreservable | Self::Unattached => Verdict::Wait(Reason::Moved),
+            Self::Rebound | Self::Unbound | Self::Bindings => Verdict::Alarm(Reason::Binding),
+            Self::Enrolled => Verdict::Advance,
+        }
+    }
+}
+
+/// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
+/// accepts census reservations, `host` holds a live, unenrolled entry bound to `instance`, the instance the
+/// directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's sequence
+/// number, or the first refusal in the order of [`Unrequestable`].
+pub(super) fn requestable(
+    held: &VolumeRecord,
+    host: Host,
+    instance: InstanceId,
+) -> Result<u32, Unrequestable> {
+    if !reservable(held) {
+        return Err(Unrequestable::Unreservable);
+    }
+    let seq = held.live(host).ok_or(Unrequestable::Unattached)?;
+    let bound = held.event(seq).and_then(|event| event.instance);
+    if bound.is_some_and(|bound| bound != instance) {
+        return Err(Unrequestable::Rebound);
+    }
+    if held.enrolled(host).is_some() {
+        return Err(Unrequestable::Enrolled);
+    }
+    if bound.is_none() {
+        return Err(Unrequestable::Unbound);
+    }
+    if !bindings_hold(held) {
+        return Err(Unrequestable::Bindings);
+    }
+    Ok(seq)
+}
+
+/// What a survey's volume listing says of one entry's instance. A row shows the instance where any listing row of
+/// the volume holds it, which is what starts the entry's clocks. The listing read whole, [`ZoneView::listing`], is
+/// what the plan acts on: it answers only where the volume has a row, its rows agree and every identifier parses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    /// A row shows the instance and the listing read whole answers.
+    Shown,
+    /// A row shows the instance and the listing read whole cannot tell.
+    ShownUnread,
+    /// The listing read whole answers and omits the instance.
+    Omitted,
+    /// No row shows the instance, and the listing read whole cannot tell or the entry names no instance to ask
+    /// about.
+    Unknown,
+}
+
+impl Listed {
+    /// Whether a row of the volume shows the instance.
+    fn shown(self) -> bool {
+        matches!(self, Self::Shown | Self::ShownUnread)
+    }
+}
+
+/// What one survey found of a live, unenrolled entry of `shard`: whether it starts the entry's sighting (`starts`:
+/// a row shows the entry's instance, or the entry does not wait),
+/// finds the entry waiting for its first attach request (`waits`: the attach open, the shard's census slot on the
+/// entry's host at the record's target, and a record that passes [`requestable`] for the instance the directory
+/// lists for that host, the one the plan requests), what the volume's listing says of the entry's instance
+/// (`listed`), and whether it finds the entry's host displacing a live named standby (`displacing`). The
+/// listing's answer is one field so the value stays eight bytes wide: the survey's map holds eleven to a leaf.
+struct Found {
+    shard: Shard,
+    /// Cleared by the survey that keeps a sighting of the entry, which then needs none inserted.
+    starts: Cell<bool>,
+    waits: bool,
+    listed: Listed,
+    displacing: bool,
+}
+
+impl Found {
+    /// Whether the survey leaves the entry's sighting unjudged: the entry waits for its first attach request and
+    /// the listing read whole cannot tell whether its instance is attached, whatever a single row shows.
+    fn unjudged(&self) -> bool {
+        self.waits && matches!(self.listed, Listed::ShownUnread | Listed::Unknown)
+    }
+}
+
 /// WRITE-YIELD: the planned write steps that were charged a write in an earlier call and did not advance, each with
-/// the tick number of the last such call.
-pub(crate) type Tried = Vec<(Step, u64)>;
+/// the tick number of the last such call and, for a `Replace` step, the [`Stage`] that call's survey read.
+pub(crate) type Tried = Vec<(Step, u64, Option<Stage>)>;
+
+/// What a survey read of a shard's `Replace` step: `None` for a shard with no pending receipt.
+pub(crate) type Stage = Option<Staged>;
+
+/// The readings of one survey that [`Staged::stands`] compares across surveys. `receipt` holds the pending
+/// receipt's request, attempt and phase and three flags: the receipt's `held`, its `released`, and whether the
+/// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
+/// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
+/// the step's effect is the hold's write. `landed` holds the attachment reading for the created volume
+/// ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the reading of the
+/// listing that step read. `health` holds the health the loop's listing memory gives the created volume on the
+/// survey's tick, which decides whether the step's effect is the volume's retirement; `None` is unread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Staged {
+    receipt: (Request, u32, Phase, [bool; 3]),
+    recorded: Option<(VolumeState, usize)>,
+    hold: bool,
+    kept: bool,
+    landed: Option<bool>,
+    health: Option<Health>,
+}
+
+impl Staged {
+    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded`, `hold` and `kept` are equal, the
+    /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
+    fn stands(&self, read: &Self) -> bool {
+        let records = (self.receipt, self.recorded, self.hold, self.kept)
+            == (read.receipt, read.recorded, read.hold, read.kept);
+        let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
+        let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
+        records && landed && health
+    }
+}
+
+/// `landed` checks the first listing row matching `made` against the instance that `view.directory` names for
+/// the host of the volume's first event (`attachments::check`). `None` is unread: the listing failed or holds
+/// no row matching `made`, `created(held, made)` returns `None`, the matching record has no events, or
+/// `view.directory.host(host)` returns `None`.
+fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> {
+    row_check(view, held, made).map(|checked| checked.is_ok())
+}
+
+/// `None` means the attachment status is unknown; `Some(Err(Mismatch::Missing))` means the listing row omits the
+/// expected instance.
+fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Result<(), Mismatch>> {
+    let host = created(held, made)?.events.first()?.host;
+    let entry = view.directory.host(host)?;
+    let rows = view.volumes.as_ref().ok()?;
+    let row = rows.iter().find(|row| row.volume == made)?;
+    Some(check(&row.attachments, &entry.instance, []))
+}
+
+/// The stage `view` reads of `shard`'s replacement on tick `tick`, whose listing `volumes` holds.
+fn stage(
+    view: &ZoneView,
+    shard: Shard,
+    (volumes, tick, rejected): (&VolumeMemory, u64, &Rejected),
+) -> Stage {
+    let held = records(view, shard)?;
+    let receipt = pending(held)?;
+    let made = receipt.phase.volume();
+    let volume = made.and_then(|made| created(held, made));
+    let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
+    let flags = [receipt.held, receipt.released, named];
+    let kept = made.is_some_and(|made| rejected.contains_key(&made));
+    let listed = made.filter(|_| !kept);
+    Some(Staged {
+        receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
+        recorded: volume.map(|volume| (volume.state, volume.events.len())),
+        hold: hold_due(held),
+        kept,
+        landed: listed.and_then(|made| landed(view, held, made)),
+        health: listed.and_then(|made| volumes.health(made, tick)),
+    })
+}
 
 /// Whether `survey`'s plan reads `shard` as enrolling for a fresh need.
 fn fresh(survey: &Survey, shard: Shard) -> bool {
-    let plan = survey.plan.shards.iter().find(|plan| plan.shard == shard);
+    let plan = survey.plan().shards.iter().find(|plan| plan.shard == shard);
     plan.is_some_and(|plan| {
         matches!(
             plan.state,
@@ -309,10 +703,33 @@ fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
 }
 
+fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
+    let listed = view.shards.iter().any(|held| held.shard == shard);
+    match records(view, shard) {
+        Some(held) => held.record.active != volume,
+        None => !listed,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    Step(usize),
+    Retire(Shard, VolumeId),
+}
+
+/// Whether `step` is the release the plan gives a census entry whose shard is outside `view` (DIRECTORY-SCOPE in
+/// `zone_loop::plan`). The plan releases a shard of the view only by the shard's read records.
+fn outside(view: &ZoneView, step: &Step) -> bool {
+    let listed = |shard: Shard| view.shards.iter().any(|held| held.shard == shard);
+    matches!(step, Step::Release { shard, .. } if !listed(*shard))
+}
+
 /// The tick's remaining store-writing steps and its remaining attach and detach requests.
 pub(super) struct Budget {
     writes: u32,
     calls: u32,
+    /// The calls the `Attach` and `Detach` steps leave to the `Replace` steps (CALL-ROTATION).
+    kept: u32,
 }
 
 impl Budget {
@@ -328,6 +745,14 @@ impl Budget {
         left
     }
 
+    /// Spends one call for the request of an `Attach` or `Detach` step, or none once only the kept calls are
+    /// left.
+    pub(super) fn spend_shared_call(&mut self) -> bool {
+        let left = self.calls > self.kept;
+        self.calls -= u32::from(left);
+        left
+    }
+
     /// Spends one write and one call together, or neither when either budget is spent.
     pub(super) fn spend_write_and_call(&mut self) -> bool {
         let left = self.writes > 0 && self.calls > 0;
@@ -335,32 +760,52 @@ impl Budget {
         self.calls -= u32::from(left);
         left
     }
+
+    /// Returns one spent call to the tick's budget.
+    pub(super) fn return_call(&mut self) {
+        self.calls = self.calls.saturating_add(1);
+    }
+
+    pub(super) fn return_write(&mut self) {
+        self.writes = self.writes.saturating_add(1);
+    }
+
+    pub(super) fn writes_left(&self) -> bool {
+        self.writes > 0
+    }
 }
 
-/// What the steps of one actuation share: the survey's view and time, the call's time, the loop's first survey time,
-/// the attaches this call ended, and, per volume, the instance identifiers the listings read by this call's attach
-/// and detach steps returned.
+/// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
+/// call's time, the loop's first survey time, the attaches this call ended, per volume, the instance
+/// identifiers the listings read by this call's attach and detach steps returned, and the shards whose `Replace`
+/// step reached the spare naming in this call, each over a listing it read that shows the replacement attached.
 pub(super) struct Tick<'a> {
     pub(super) view: &'a ZoneView,
+    /// The view's shards, ascending by shard, which the Reserve step's standby credit looks a shard's record up in,
+    /// as the plan's does.
+    pub(super) ordered: Vec<&'a ShardView>,
     pub(super) now_us: u64,
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
+    pub(super) named: BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
+    /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
+    /// this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
-        let held = records(self.view, shard).map(|held| &held.active);
-        let entry = self.view.directory.host(host);
-        let retiring = entry.is_some_and(|entry| entry.state != DirectoryState::Active);
-        let unattached = held.is_some_and(|held| held.live(host).is_none());
-        lost(self.view, host) || (retiring && unattached) || self.ended.contains(&(shard, host))
+        let held = records(self.view, shard);
+        let yields = held.is_some_and(|held| drained(self.view, held, host));
+        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
     }
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order.
+    /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
+    /// and behind them an `Alarm(Binding)` for each `End` the plan refused (`Plan::refused`).
     ///
     /// # Errors
     ///
@@ -373,46 +818,81 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
-        self.actuated = survey.status.tick;
-        let Ok(view) = &survey.observation.zone else {
+        self.actuated = survey.status().tick;
+        let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us < returned.saturating_add(settle_us);
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
+        let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
+        ordered.sort_by_key(|shard| shard.shard);
         let mut tick = Tick {
             view,
+            ordered,
             now_us,
             surveyed_us,
             started_us,
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
+            named: BTreeSet::new(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
             writes: config.writes_per_tick,
             calls: config.calls_per_tick,
+            kept: 0,
         };
-        let mut stopped = BTreeSet::new();
-        let steps = &survey.plan.steps;
+        // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
+        // excluding `Step::Replace`.
+        let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
+        let steps = &survey.plan().steps;
+        let admitted = self.keep_refusals(view, &*effects);
+        self.keep_rejections(view);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        self.tried.retain(|(tried, _)| steps.contains(tried));
-        let order = self.order(survey, view);
-        for at in self.yielding(survey, order) {
+        let listed = (&self.volumes, self.ticks, &self.rejected);
+        // An incomplete survey preserves every mark in `self.tried` for the affected shard.
+        self.tried.retain_mut(|(tried, _, staged)| {
+            let shard = tried.shard();
+            if unsurveyed(view, shard) {
+                return true;
+            }
+            let stands = match (staged.as_mut(), stage(view, shard, listed)) {
+                (None, _) => true,
+                (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
+                    marked.landed = marked.landed.or(read.landed);
+                    marked.health = marked.health.or(read.health);
+                    true
+                }
+                (Some(marked), read) => marked.is_none() && read.is_none(),
+            };
+            stands && steps.iter().any(|held| tried_key(*held) == *tried)
+        });
+        let order = self.order(survey, view, now_us);
+        budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
+        for turn in self.yielding(survey, view, order) {
+            let at = match turn {
+                Turn::Step(at) => at,
+                Turn::Retire(shard, volume) => {
+                    self.retire_displaced(view, (shard, volume), &mut budget);
+                    continue;
+                }
+            };
             let step = steps[at];
             let shard = step.shard();
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    exhausted && !records(view, shard).is_some_and(hold_due)
+                    exhausted && !self.free(view, shard)
                 }
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
             };
-            let left = budget.writes;
-            let ran = !stopped.contains(&shard) && !spent;
-            let (verdict, reply, reclaim, replaced) = if stopped.contains(&shard) {
+            let (left, calls) = (budget.writes, budget.calls);
+            let held = stopped.get(&shard).is_some_and(|&first| first < at);
+            let ran = !held && !spent;
+            let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
             } else if spent {
                 (Verdict::Wait(Reason::Budget), None, None, None)
@@ -436,17 +916,35 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
-            if ran && writes(&step) {
-                self.tried.retain(|(tried, _)| *tried != step);
+            if matches!(step, Step::Replace { .. }) && budget.calls < calls {
+                self.called.insert(shard, now_us);
+            }
+            if ran && self.charged(view, &step) {
+                let key = tried_key(step);
+                if left > 0 || verdict == Verdict::Advance {
+                    self.tried.retain(|(tried, ..)| *tried != key);
+                }
                 if budget.writes < left && verdict != Verdict::Advance {
-                    self.tried.push((step, survey.status.tick));
+                    let staged = matches!(step, Step::Replace { .. }).then(|| {
+                        let memory = (&self.volumes, self.ticks, &self.rejected);
+                        let mut read = stage(view, shard, memory);
+                        if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
+                            read.landed = Some(true);
+                        }
+                        read
+                    });
+                    self.tried.push((key, survey.status().tick, staged));
                 }
             }
-            if matches!(
+            let stops = matches!(
                 verdict,
                 Verdict::Wait(Reason::Unknown | Reason::Moved) | Verdict::Alarm(_)
-            ) {
-                stopped.insert(shard);
+            );
+            // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
+            // it writes, so the `Replace` step's verdict stops none of them.
+            if stops && !matches!(step, Step::Replace { .. }) {
+                let first = stopped.entry(shard).or_insert(at);
+                *first = at.min(*first);
             }
             outcomes[at] = Some(Outcome {
                 step,
@@ -456,9 +954,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.retire_displaced(view, &mut budget);
+        // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
+        // receipt's step no unit of `replacements_inflight_max`.
+        for shard in admitted {
+            self.unissued.remove(&shard);
+        }
         self.deploy(survey, now_us, effects);
-        Ok(outcomes.into_iter().flatten().collect())
+        // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
+        // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
+        let refused = survey.plan().refused.iter().map(|&step| Outcome {
+            step,
+            verdict: Verdict::Alarm(Reason::Binding),
+            reply: None,
+            reclaim: None,
+            replaced: None,
+        });
+        Ok(outcomes.into_iter().flatten().chain(refused).collect())
     }
 
     /// Feeds a `Reconciler` step's error to the status's events and returns its verdict.
@@ -471,6 +982,85 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn conflicted(&mut self) -> Verdict {
         self.telemetry.events.failed(ReconcileError::Conflict);
         Verdict::Alarm(Reason::Step(ReconcileError::Conflict))
+    }
+
+    fn alarms(&self, view: &ZoneView, shard: Shard) -> bool {
+        let Some(held) = records(view, shard) else {
+            return false;
+        };
+        let Some(receipt) = pending(held).filter(|receipt| !receipt.held) else {
+            return false;
+        };
+        let limit = self.bounds.config().create_attempts_max;
+        let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
+        let uncreated = receipt.phase.volume().is_none();
+        uncreated && !hold_due(held) && (receipt.attempt > limit || refused)
+    }
+
+    fn charged(&self, view: &ZoneView, step: &Step) -> bool {
+        let alarms = matches!(step, Step::Replace { shard, .. } if self.alarms(view, *shard));
+        writes(step) && !outside(view, step) && !alarms
+    }
+
+    /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
+    /// zero.
+    fn free(&self, view: &ZoneView, shard: Shard) -> bool {
+        records(view, shard).is_some_and(hold_due)
+            || self.alarms(view, shard)
+            || refused_listing(view, shard)
+            || retiring_row(view, shard)
+    }
+
+    /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
+    /// outside `Self::free` keeps a call, and only where its receipt names the generation after the shard
+    /// record's. `Self::free` holds for a receipt whose layout `plan::unissuable` refuses, whose step raises its
+    /// layout alarm with no call where it reaches the create step. An issued receipt keeps a call over a loss that
+    /// `complete_loss` admits,
+    /// where its step repeats the create, and over a layout that `provider` refuses, where its step makes the
+    /// settling read, which needs no admitted loss; over an admitted layout and a loss the survey does not admit its
+    /// step waits `Unconfirmed` and keeps none. An open receipt keeps a call over a loss that `complete_loss` admits.
+    /// A created receipt keeps a call over such a loss when five conditions hold: the volume lists available outside
+    /// the rejected volumes; the volume's record reads `unused` for the host of its attach event; `replace::admits`
+    /// admits that host; the shard record names no spare; and the survey's listing row of the volume is unread or
+    /// fails `attachments::check` for that host's instance with `Mismatch::Missing`, which is where the step's
+    /// effect is the attach request. A row that fails the check another way sends the volume to retirement, a
+    /// write with no provider call (VERIFY-BEFORE-NAMING in `zone_loop::replace`). A
+    /// row that passes the check shows the attach landed: the step's effect is then the spare naming, a write,
+    /// which a replacement record that names another shard or none refuses on every tick. The step holds to the
+    /// same reading: where the row passes the check and the step's own listing omits the instance, the step
+    /// waits `Moved` and sends no request (`ZoneLoop::replace`).
+    fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
+        let shard = step.shard();
+        if self.replace_call(view, step).is_none() || self.free(view, shard) {
+            return false;
+        }
+        let Some(held) = records(view, shard) else {
+            return false;
+        };
+        let Some(receipt) = pending(held) else {
+            return false;
+        };
+        if !next_generation(&held.record, receipt) {
+            return false;
+        }
+        let needed = loss_run(self.bounds.config().loss_ticks);
+        let admitted = complete_loss(&held.judgement, needed);
+        match receipt.phase {
+            Phase::Issued => admitted || provider.admits(&receipt.layout).is_err(),
+            Phase::Open => admitted,
+            Phase::Created(made) => {
+                let attacher = created(held, made).and_then(|volume| {
+                    let host = volume.events.first()?.host;
+                    unused(volume, host).then_some(host)
+                });
+                let live = attacher
+                    .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
+                let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
+                let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
+                let landed = landed(view, held, made) == Some(true);
+                admitted && available && live && requests && !landed
+            }
+        }
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
@@ -519,17 +1109,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// WRITE-YIELD: `order` with the yielding write steps moved after every other step, when the plan holds more
     /// write steps than `writes_per_tick`. A shard yields from its first tried write step on: that step and the
-    /// shard's later write steps, in plan order. Yielding shards run in the order of the last charged call of
-    /// their first tried step, the least recent first. A shard that enrolls for a fresh need keeps its places.
-    fn yielding(&self, survey: &Survey, order: Vec<usize>) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+    /// shard's later write steps other than its `Replace` step, in plan order. Yielding shards run in the order of
+    /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
+    /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
+    /// places. The release of a census entry outside `view` is no write step of this count.
+    fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<Turn> {
+        let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
-        if self.tried.is_empty() || steps.iter().filter(|step| writes(step)).count() <= budget {
-            return order;
-        }
+        let counted = |step: &&Step| self.charged(view, step);
+        let planned = steps.iter().filter(counted).count();
+        let displaced: Vec<_> = (self.displaced.iter())
+            .filter(|&(&pair, _)| due(view, pair))
+            .collect();
+        let contended = planned.saturating_add(displaced.len()) > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
-        for (step, tick) in &self.tried {
-            let Some(at) = steps.iter().position(|held| held == step) else {
+        for (step, tick, _) in self.tried.iter().filter(|_| contended) {
+            let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
                 continue;
             };
             if fresh(survey, step.shard()) {
@@ -540,36 +1135,87 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 *held = (*tick, at);
             }
         }
-        let yielded = |at: usize| {
-            let first = yields.get(&steps[at].shard());
-            writes(&steps[at]) && first.is_some_and(|&(_, first)| at >= first)
+        let own = |at: usize| {
+            let key = tried_key(steps[at]);
+            let mark = self.tried.iter().find(|(tried, ..)| *tried == key);
+            mark.map(|&(_, tick, _)| tick)
         };
-        let mut last: Vec<usize> = (0..steps.len()).filter(|&at| yielded(at)).collect();
-        last.sort_by_key(|&at| {
-            let shard = steps[at].shard();
-            (yields[&shard].0, shard, at)
-        });
-        let mut run: Vec<usize> = order.into_iter().filter(|&at| !yielded(at)).collect();
-        run.extend(last);
+        // A yielding `Replace` step takes its place in `last` from its own mark's tick.
+        let turn = |at: usize| {
+            let first = yields.get(&steps[at].shard());
+            let first = first.filter(|_| self.charged(view, &steps[at]));
+            match steps[at] {
+                Step::Replace { .. } => first.and(own(at)),
+                _ => first
+                    .filter(|&&(_, first)| at >= first)
+                    .map(|&(tick, _)| tick),
+            }
+        };
+        let (released, planned): (Vec<usize>, Vec<usize>) =
+            (order.into_iter()).partition(|&at| outside(view, &steps[at]));
+        let mut run: Vec<Turn> = Vec::new();
+        let mut last: Vec<((u64, Shard, usize), Turn)> = Vec::new();
+        for at in planned {
+            match turn(at) {
+                Some(tick) => last.push(((tick, steps[at].shard(), at), Turn::Step(at))),
+                None => run.push(Turn::Step(at)),
+            }
+        }
+        for (&(shard, volume), &tried) in displaced {
+            let retire = Turn::Retire(shard, volume);
+            match tried {
+                Some(tick) => last.push(((tick, shard, steps.len()), retire)),
+                None => run.push(retire),
+            }
+        }
+        last.sort_by_key(|&(turn, _)| turn);
+        run.extend(last.into_iter().map(|(_, turn)| turn));
+        run.extend(released.into_iter().map(Turn::Step));
         run
     }
 
     /// The order in which `actuate` runs the plan's steps: plan order, with the `Attach` and `Detach` steps permuted
-    /// among their own positions by band, then last request time, then plan order (CALL-ROTATION). An attach's time
+    /// among their own positions by band, then last request time, then plan order. The loop orders
+    /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
+    /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` drops `detach_settle_us` after its return, so a detach that is due again reads as never requested.
-    fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+    /// [`ZoneLoop::turns`] keeps while the plan holds the detach, the survey leaves it [`unread`], or the
+    /// directory omits its shard and the request is younger than `detach_settle_us + attach_stuck_us`. A
+    /// detach with such a
+    /// time runs in the third band, behind the attaches and detaches of that band that were requested before it;
+    /// a detach with none runs in the second band. A fresh need's retry runs in the third band when its last
+    /// request is later than that of a detach of the plan that is due again at `now_us`, which is where the
+    /// detach's step sends its repeat request ([`ZoneLoop::detach_settling`]); every other retry of a fresh need
+    /// runs in the second band. An attach whose surveyed entry [`requestable`] refuses with an alarm runs in a
+    /// fourth band, behind every other `Attach` and `Detach` step.
+    fn order(&self, survey: &Survey, view: &ZoneView, now_us: u64) -> Vec<usize> {
+        let steps = &survey.plan().steps;
         let fresh = |shard: Shard| fresh(survey, shard);
         let attached = |shard: Shard, host: Host| {
             let active = &records(view, shard)?.active;
             let requested = self.requests.get(&(active.volume, active.live(host)?))?;
             Some(requested.last_us)
         };
-        let detached = |shard: Shard, host: Host| {
-            let active = &records(view, shard)?.active;
-            let instance = active.latest(host)?.1.instance?;
-            Some(self.detached.get(&(active.volume, instance))?.at_us)
+        let turn = |shard: Shard, host: Host| {
+            let entry = detaching(view, shard, host)?;
+            let &(_, at) = self.detach_turns.get(&entry)?;
+            Some((entry, at))
+        };
+        let detached = |shard: Shard, host: Host| turn(shard, host).map(|(_, at)| at);
+        // The oldest last request among the plan's detaches that are due their request again.
+        let due = |step: &Step| match *step {
+            Step::Detach { shard, host } => {
+                let (entry, at) = turn(shard, host)?;
+                (!self.detach_settling(&entry, now_us)).then_some(at)
+            }
+            _ => None,
+        };
+        let due = steps.iter().filter_map(due).min();
+        let alarms = |shard: Shard, host: Host| {
+            let read = records(view, shard).zip(view.directory.host(host));
+            let refused = read
+                .and_then(|(held, entry)| requestable(&held.active, host, entry.instance).err());
+            refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
         };
         let mut calls: Vec<usize> = (0..steps.len())
             .filter(|&at| matches!(steps[at], Step::Attach { .. } | Step::Detach { .. }))
@@ -577,16 +1223,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let slots = calls.clone();
         calls.sort_by_key(|&at| {
             let (band, last) = match steps[at] {
+                Step::Attach { shard, host, .. } if alarms(shard, host) => (3, None),
                 Step::Attach { shard, host, .. } => {
                     let last = attached(shard, host);
                     let band = match (fresh(shard), last) {
                         (true, None) => 0,
+                        (true, Some(last)) if due.is_some_and(|due| due < last) => 2,
                         (true, Some(_)) => 1,
                         (false, _) => 2,
                     };
                     (band, last)
                 }
-                Step::Detach { shard, host } => (1, detached(shard, host)),
+                Step::Detach { shard, host } => {
+                    let last = detached(shard, host);
+                    (if last.is_some() { 2 } else { 1 }, last)
+                }
                 _ => (2, None),
             };
             (band, last.map_or(0, |at| at.saturating_add(1)), at)
@@ -595,13 +1246,55 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for (slot, at) in slots.into_iter().zip(calls) {
             order[slot] = at;
         }
+        let called = |at: usize| self.replace_call(view, &steps[at]);
+        let mut replaces: Vec<usize> = (0..steps.len())
+            .filter(|&at| called(at).is_some())
+            .collect();
+        let slots = replaces.clone();
+        replaces.sort_by_key(|&at| (called(at), at));
+        for (slot, at) in slots.into_iter().zip(replaces) {
+            order[slot] = at;
+        }
         order
+    }
+
+    /// `replace_call` ranks `Replace` steps for pending, unheld receipts. Rank 0 means the loop holds no call time
+    /// for the shard; a call time `at` gives rank `at.saturating_add(1)`. `actuate` records the `now_us` of each
+    /// call in which the shard's `Replace` step spends a call, which is a create, a settling read or the
+    /// replacement's attach request, and `forget` keeps that time while the shard's receipt is pending. Every
+    /// other step ranks `None`.
+    fn replace_call(&self, view: &ZoneView, step: &Step) -> Option<u64> {
+        let Step::Replace { shard, .. } = *step else {
+            return None;
+        };
+        let receipt = records(view, shard).and_then(pending)?;
+        let last = self.called.get(&shard);
+        (!receipt.held).then(|| last.map_or(0, |at| at.saturating_add(1)))
     }
 
     /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its
     /// last attach request is `attach_stuck_us` old. An entry with no request time is stuck `attach_stuck_us` after
-    /// its first sighting: a survey that lists its instance, finds the shard's census slot on another host, or finds
-    /// that `Attach::of` returns `Closed` for the entry, so the plan withholds its attach. While a census slot host
+    /// its first sighting: a survey in which a listing row of its volume shows its instance, or which finds the
+    /// entry in any state but waiting for its first attach request. That is the shard's census slot on another host
+    /// or absent, `Attach::of` returning `Closed` for the entry, so the plan withholds its attach, and, on the
+    /// entry's own slot, each state in which the entry can take no request, named below. An entry that can never
+    /// get a request has no request time to count from, so every such state starts the clock that ends it
+    /// (`Zone::ends` in `plan`) or returns its slot's unit (`Zone::holds_slot`).
+    /// From then on the sighting ages through every survey that reads the shard, in every state but one. A survey
+    /// that finds the entry waiting for its first attach request ends the sighting where the volume's listing, read
+    /// whole as the plan reads it ([`ZoneView::listing`]), omits the instance. The entry waits where its attach is
+    /// open, the census slot is on its host at the record's target and the volume record passes [`requestable`],
+    /// the attach step's own preconditions, for the instance the directory lists for that host: the plan makes
+    /// that request on the first tick on which the slot holds a unit and no hold withholds the step, and the
+    /// request time is the entry's clock. A slot its host takes after a sighting aged therefore holds its in-flight
+    /// unit (`Zone::holds_slot` in `plan`). Where the entry waits so and the listing read whole cannot tell, whether
+    /// or not one of its rows shows the instance, the survey keeps the sighting and leaves the entry out of the set
+    /// it returns: the next listing that reads ends the sighting or shows the instance, and until then the slot
+    /// keeps its unit. An entry that can take no request gets its sighting on its own slot and keeps it judged: a
+    /// slot at an earlier target, which an owner bump leaves, where the plan starts the shard anew through
+    /// `Zone::choose`; a record the attach step refuses by [`Unrequestable`], which no survey can tell from the
+    /// step otherwise; and a host the directory does not list, for which the step has no instance to request.
+    /// While a census slot host
     /// displaces a live named standby (SLOT-HOST in `plan`), its entry with no request time is stuck `attach_stuck_us`
     /// after the first survey in the run that observes the displacement; a survey that reads the shard and finds the
     /// entry outside that state ends the run. An entry is also stuck once a
@@ -614,9 +1307,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Ok(view) = &observation.zone {
             let mut read = BTreeMap::new();
             let mut waiting = BTreeMap::new();
-            let mut shown_now = BTreeSet::new();
-            let mut omitted = BTreeSet::new();
-            let mut displacing = BTreeSet::new();
             let rows = view.volumes.as_ref().ok();
             let census = view.census.as_ref().ok();
             let live = |named: Host| {
@@ -644,44 +1334,83 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         })
                     });
                     let withheld = Attach::of(volume, host, self.bounds.bounds()) == Attach::Closed;
-                    let starts = shown || withheld || slot.is_none_or(|slot| slot.host != host);
-                    waiting.insert((volume.volume, seq), (held.shard, starts));
-                    if displaced(records, slot, live) == Some(host) {
-                        displacing.insert((volume.volume, seq));
-                    }
-                    let listed = view.listing(volume.volume);
-                    let omits = instance.is_some_and(|instance| {
-                        listed.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
+                    // The plan requests the attach of the instance the directory lists for the host
+                    // (`Zone::listed`) on a slot at the record's target (`Zone::enroll`), and the attach step
+                    // sends it only for a record that passes `requestable`.
+                    let own = slot.is_some_and(|slot| {
+                        slot.host == host && slot.target == Target::of(&records.record)
                     });
-                    if shown {
-                        shown_now.insert((volume.volume, seq));
-                    } else if omits {
-                        omitted.insert((volume.volume, seq));
-                    }
+                    let requested = || {
+                        let listed = view.directory.host(host);
+                        listed
+                            .is_some_and(|entry| requestable(volume, host, entry.instance).is_ok())
+                    };
+                    let waits = !withheld && own && requested();
+                    // An entry that does not wait gets no request as the survey finds things, so its sighting
+                    // starts here and is its clock.
+                    let starts = shown || !waits;
+                    let displacing = displaced(records, slot, live) == Some(host);
+                    let whole = view.listing(volume.volume);
+                    let omits = instance.is_some_and(|instance| {
+                        whole.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
+                    });
+                    let listed = match (shown, whole.is_some()) {
+                        (true, true) => Listed::Shown,
+                        (true, false) => Listed::ShownUnread,
+                        (false, _) if omits => Listed::Omitted,
+                        (false, _) => Listed::Unknown,
+                    };
+                    let found = Found {
+                        shard: held.shard,
+                        starts: Cell::new(starts),
+                        waits,
+                        listed,
+                        displacing,
+                    };
+                    waiting.insert((volume.volume, seq), found);
                 }
             }
-            let kept = |entry: &(VolumeId, u32), shard: &Shard| match read.get(shard) {
-                Some(true) => waiting.get(entry).is_some_and(|(held, _)| held == shard),
-                Some(false) => true,
-                None => false,
-            };
-            self.sighted.retain(|entry, (shard, _)| kept(entry, shard));
-            (self.displacing).retain(|entry, (shard, _)| match read.get(shard) {
-                Some(true) => displacing.contains(entry),
+            // A clock outlasts a survey that failed to read its shard and ends once the shard left the view. A survey
+            // that read the shard keeps the clock of an entry it found there in the clock's own state. For a
+            // sighting that state is every state but one: the entry waits for its first attach request and the
+            // listing read whole omits its instance. That ends the sighting, since the request time is the
+            // entry's clock from there. Where the entry waits and the listing read whole cannot tell, the
+            // sighting keeps its age and is left unjudged for this survey.
+            (self.sighted).retain(|entry, (shard, _, unjudged)| match read.get(shard) {
+                Some(true) => (waiting.get(entry)).is_some_and(|found| {
+                    *unjudged = found.unjudged();
+                    let kept =
+                        found.shard == *shard && !(found.waits && found.listed == Listed::Omitted);
+                    if kept {
+                        found.starts.set(false);
+                    }
+                    kept
+                }),
                 Some(false) => true,
                 None => false,
             });
-            (self.attached)
-                .retain(|entry, (shard, _)| kept(entry, shard) && !omitted.contains(entry));
-            for (entry, (shard, starts)) in waiting {
-                if starts {
-                    self.sighted.entry(entry).or_insert((shard, now_us));
+            (self.displacing).retain(|entry, (shard, _)| match read.get(shard) {
+                Some(true) => waiting.get(entry).is_some_and(|found| found.displacing),
+                Some(false) => true,
+                None => false,
+            });
+            (self.attached).retain(|entry, (shard, _)| match read.get(shard) {
+                Some(true) => (waiting.get(entry))
+                    .is_some_and(|found| found.shard == *shard && found.listed != Listed::Omitted),
+                Some(false) => true,
+                None => false,
+            });
+            for (entry, found) in waiting {
+                let since = (found.shard, now_us);
+                if found.starts.get() {
+                    let sighting = (found.shard, now_us, found.unjudged());
+                    self.sighted.entry(entry).or_insert(sighting);
                 }
-                if shown_now.contains(&entry) {
-                    self.attached.entry(entry).or_insert((shard, now_us));
+                if found.listed.shown() {
+                    self.attached.entry(entry).or_insert(since);
                 }
-                if displacing.contains(&entry) {
-                    self.displacing.entry(entry).or_insert((shard, now_us));
+                if found.displacing {
+                    self.displacing.entry(entry).or_insert(since);
                 }
             }
         }
@@ -691,8 +1420,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let requested = (self.requests.iter())
             .filter(|(_, requested)| old(requested.last_us))
             .map(|(&entry, _)| entry);
-        let sighted = (self.sighted.iter().chain(&self.displacing))
-            .filter(|(entry, (_, at))| !self.requests.contains_key(entry) && old(*at))
+        let judged = (self.sighted.iter())
+            .filter(|(_, (_, _, unjudged))| !unjudged)
+            .map(|(entry, (_, at, _))| (entry, at));
+        let displacing = (self.displacing.iter()).map(|(entry, (_, at))| (entry, at));
+        let sighted = (judged.chain(displacing))
+            .filter(|(entry, at)| !self.requests.contains_key(entry) && old(**at))
             .map(|(&entry, _)| entry);
         let attached = (self.attached.iter())
             .filter(|(_, (_, at))| now_us.saturating_sub(*at) >= enroll_us)
@@ -703,7 +1436,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old at
     /// `now_us`. The attach step requests a named standby's attach past that bound, so its last request stays
     /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
-    /// returns the in-flight unit of the standby's census slot to the tick's other starts.
+    /// returns the in-flight unit of the standby's census slot to the tick's other starts. The entry stays in the
+    /// set for as long as the loop keeps its request time, so the slot asks for no unit again and its attach step
+    /// stays planned without one (UNITS in `plan`).
     pub(super) fn overdue(
         &self,
         observation: &Observation,
@@ -725,11 +1460,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         .collect()
     }
 
+    /// `turns` retains a detach request time when `planned` contains its key, when [`unread`] returns true, or
+    /// when `view` omits its shard and the request is younger than `detach_settle_us + attach_stuck_us` at
+    /// `now_us`: the detach is due again `detach_settle_us` after the request, and the time outlasts that by
+    /// `attach_stuck_us`.
+    pub(super) fn turns(&mut self, view: &ZoneView, steps: &[Step], now_us: u64) {
+        let planned = |step: &Step| match *step {
+            Step::Detach { shard, host } => detaching(view, shard, host),
+            _ => None,
+        };
+        let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
+        let config = self.bounds.config();
+        let delisted_us = (config.detach_settle_us).saturating_add(config.attach_stuck_us);
+        let omitted = |shard: Shard, at: u64| {
+            let listed = view.shards.iter().any(|held| held.shard == shard);
+            !listed && now_us.saturating_sub(at) < delisted_us
+        };
+        self.detach_turns.retain(|entry, &mut (shard, at)| {
+            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
+        });
+    }
+
     fn admits(&self, survey: &Survey, now_us: u64) -> Result<(u64, u64), Discard> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        if survey.status.tick != tick {
+        let issued = self.survey.issued(survey);
+        if !issued || survey.status().tick != tick || *survey.moves() != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {
@@ -751,6 +1508,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// detach request from that return (RELEASE-SETTLED).
     /// Drops the kept listing when `view` omits the shard, reports a different active volume, or reports an active
     /// volume whose record marks the entry gone or omits it.
+    /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
+    /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -784,6 +1543,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(&listing.shard),
             },
         );
+        self.unissued.retain(
+            |shard, &mut (request, attempt, _)| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.phase.volume().is_none()
+                        && (receipt.request, receipt.attempt) == (request, attempt)
+                }),
+                None => listed.contains(shard),
+            },
+        );
+        (self.called)
+            .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
     }
 
     fn step(
@@ -808,7 +1578,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let cap = self.bounds.config().population_cap;
                 let population = Population { cap };
                 let bounds = self.bounds.bounds();
-                let known = |held| view.active(held);
+                let known = |held| active_in(&tick.ordered, held);
                 let lost = |host| tick.lost(shard, host);
                 budget.writes -= 1;
                 let reserved = (self.reconciler).reserve(
@@ -823,7 +1593,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     lost,
                 );
                 let verdict = match reserved {
-                    Ok(_) => Verdict::Advance,
+                    Ok(_) => {
+                        // UNITS in `plan`: the plan admitted this reservation under the in-flight limit, so the
+                        // slot holds its unit from the survey that first reads it.
+                        self.survey.units.push((shard, host, target));
+                        Verdict::Advance
+                    }
                     Err(ReconcileError::Population(refusal)) => {
                         Verdict::Wait(Reason::Population(refusal))
                     }
@@ -884,7 +1659,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, None, reclaim)
             }
             Step::ReleaseAttach { shard, host } => {
-                let (verdict, reclaim) = self.release_attach(gate, tick, shard, host, budget);
+                let (verdict, reclaim) =
+                    self.release_attach(gate, tick, shard, host, budget, effects);
                 (verdict, None, reclaim)
             }
             Step::Replace { .. } => {
@@ -918,6 +1694,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for sent in self.detached.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+        }
+        for create in self.creates.values_mut() {
+            create.stamp(now_us);
         }
     }
 
@@ -1008,7 +1787,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        if Target::of(&tenure) != target || tenure.active != volume {
+        let shared = tenure.reach == Reach::Shared;
+        if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }
         if let Err(verdict) = self.slot(shard, host, target) {
@@ -1018,23 +1798,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
         };
-        let held = read.value();
-        if !reservable(held) {
-            return (Verdict::Wait(Reason::Moved), None);
-        }
-        let Some(seq) = held.live(host) else {
-            return (Verdict::Wait(Reason::Moved), None);
+        let seq = match requestable(read.value(), host, instance) {
+            Ok(seq) => seq,
+            Err(refused) => return (refused.verdict(), None),
         };
-        let bound = held.event(seq).and_then(|event| event.instance);
-        if bound.is_some_and(|bound| bound != instance) {
-            return (Verdict::Alarm(Reason::Binding), None);
-        }
-        if held.enrolled(host).is_some() {
-            return (Verdict::Advance, None);
-        }
-        if bound.is_none() || !bindings_hold(held) {
-            return (Verdict::Alarm(Reason::Binding), None);
-        }
         let listed = effects.attachments(&volume);
         if let Ok(ids) = &listed {
             self.saw(fresh, volume, ids);
@@ -1062,7 +1829,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if !budget.spend_call() {
+        if !budget.spend_shared_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.attach(volume, instance);

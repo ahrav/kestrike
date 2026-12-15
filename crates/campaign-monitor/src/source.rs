@@ -6,6 +6,15 @@
 //! carry command, path and standard-error text with control characters
 //! replaced. An [`InFlight`] handle names the process group of the command
 //! a fetch is running, so another thread can kill it.
+//!
+//! No handle of a thread a fetch starts drops unjoined: a dropped handle
+//! detaches its thread, and in glibc 2.34 to 2.42 `pthread_detach` reads
+//! the thread's descriptor after it has marked the thread detached, when a
+//! thread that exits in between has already freed it. A fetch joins the
+//! readers it has heard from. A thread it cannot wait for, a reader whose
+//! pipe or file is still open at the fetch's bound or the reaper of a
+//! command that outlived its kill, has its handle kept in [`LATE`], where
+//! a later such fetch joins it once the thread has finished.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -15,8 +24,10 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use kept_threads::Kept;
 
 use crate::signals::bytes;
 use crate::snapshot::Snapshot;
@@ -184,6 +195,17 @@ impl Source {
     /// channel until the next message or the deadline. The command is reaped
     /// only after both pipes close, so its pid still names its process group
     /// when a refusal kills the group and the command before reaping it.
+    ///
+    /// A reader's message is its last act, so the run joins each reader
+    /// once its message has arrived: a joined thread has exited before the
+    /// join returns, so its handle never detaches it beside its exit. The
+    /// join waits only for that exit. A run that returns the output or the
+    /// command's exit has both messages and has joined both readers.
+    ///
+    /// A refusal that kills the group keeps the handle of each reader it
+    /// has not heard from in [`LATE`]. Such a reader can stay in its read
+    /// for as long as a process outside the group holds the pipe open, so
+    /// the run does not wait for it.
     fn run(
         &self,
         program: &str,
@@ -224,9 +246,10 @@ impl Source {
             }));
             let _ = out_events.send(Stream::Out(read));
         });
-        if let Err(error) = out {
-            return Err(unstarted(error, child));
-        }
+        let out = match out {
+            Ok(out) => out,
+            Err(error) => return Err(unstarted(error, child)),
+        };
         let err = thread::Builder::new().spawn(move || {
             let read = panic::catch_unwind(AssertUnwindSafe(|| {
                 let mut kept = Vec::new();
@@ -236,9 +259,17 @@ impl Source {
             }));
             let _ = events.send(Stream::Err(read.unwrap_or_default()));
         });
-        if let Err(error) = err {
-            return Err(unstarted(error, child));
-        }
+        let err = match err {
+            Ok(err) => err,
+            Err(error) => {
+                let message = unstarted(error, child);
+                // The command is stopped, so the first reader is at its
+                // pipe's end or about to reach it. Its handle is kept.
+                keep_late([out]);
+                return Err(message);
+            }
+        };
+        let (mut out, mut err) = (Some(out), Some(err));
         let deadline = Instant::now().checked_add(limits.timeout);
         let left = || {
             deadline.map_or(Duration::MAX, |deadline| {
@@ -279,7 +310,16 @@ impl Source {
                     Err(error) => break Err(error.to_string()),
                 }
             }
-            match received.recv_timeout(left()) {
+            let message = received.recv_timeout(left());
+            let heard = match &message {
+                Ok(Stream::Out(_)) => out.take(),
+                Ok(Stream::Err(_)) => err.take(),
+                Err(_) => None,
+            };
+            if let Some(reader) = heard {
+                let _ = reader.join();
+            }
+            match message {
                 Ok(Stream::Out(Ok(Ok(output)))) if output.len() as u64 > max => {
                     break Err(oversize(limits));
                 }
@@ -297,6 +337,9 @@ impl Source {
             Ok(finished) => finished,
             Err(error) => {
                 stop(child, reaped, running);
+                // A reader the fetch has not heard from can still be in its
+                // read, for as long as a process holds the pipe open.
+                keep_late(out.into_iter().chain(err));
                 return Err(printable(&error));
             }
         };
@@ -319,6 +362,17 @@ enum Stream {
     Err(Vec<u8>),
 }
 
+/// The threads that their starter does not wait for: the readers of
+/// fetches whose pipe or file was still open, the reapers, and the
+/// terminal monitor's signal listener, snapshot poller and input reader.
+static LATE: Kept<()> = Kept::new();
+
+/// Keeps `threads` for a later join and joins the kept threads that have
+/// finished. Such a join waits only for a thread's exit.
+pub(crate) fn keep_late(threads: impl IntoIterator<Item = JoinHandle<()>>) {
+    LATE.keep_and_join_finished(threads, drop);
+}
+
 /// Paths whose reader thread is still running. A fetch of such a path
 /// fails at once instead of starting a second reader, so a filesystem that
 /// stalls holds one thread per path however long the monitor polls it.
@@ -330,7 +384,7 @@ fn reading() -> MutexGuard<'static, BTreeSet<PathBuf>> {
 
 /// Reads the file on a worker thread and waits for it until
 /// `limits.timeout`, so a stalled filesystem costs the caller at most the
-/// timeout. A worker past the timeout is left to finish on its own.
+/// timeout.
 fn read_file_within(path: PathBuf, limits: Limits) -> Result<Vec<u8>, String> {
     let target = path.clone();
     read_within(path, limits.timeout, move || read_file(&target, limits))?
@@ -339,6 +393,16 @@ fn read_file_within(path: PathBuf, limits: Limits) -> Result<Vec<u8>, String> {
 /// Runs `read` for `path` on a worker thread and waits for it until
 /// `timeout`. While an earlier worker for the same path is still running,
 /// the read is refused.
+///
+/// A worker whose result arrived, or whose panic dropped its sender, is
+/// ending, and the read joins it: a joined thread has exited before the
+/// join returns, so its handle never detaches it beside its exit. The join
+/// waits only for that exit.
+///
+/// A worker past the timeout is left to finish on its own, since it can
+/// stay in a stalled read for as long as the filesystem stalls. Its handle
+/// is kept in [`LATE`], and a later fetch that keeps a thread there joins
+/// it once it has finished.
 fn read_within<T: Send + 'static>(
     path: PathBuf,
     timeout: Duration,
@@ -359,18 +423,28 @@ fn read_within<T: Send + 'static>(
             let _ = sender.send(result);
         }
     });
-    if let Err(error) = spawned {
-        reading().remove(&path);
-        return Err(printable(&format!(
-            "{shown}: cannot start the file reader: {error}"
-        )));
-    }
+    let spawned = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            reading().remove(&path);
+            return Err(printable(&format!(
+                "{shown}: cannot start the file reader: {error}"
+            )));
+        }
+    };
     match receiver.recv_timeout(timeout) {
-        Ok(read) => Ok(read),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(printable(&format!(
-            "{shown}: the read ran past {timeout:?}"
-        ))),
+        Ok(read) => {
+            let _ = spawned.join();
+            Ok(read)
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            keep_late([spawned]);
+            Err(printable(&format!(
+                "{shown}: the read ran past {timeout:?}"
+            )))
+        }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = spawned.join();
             reading().remove(&path);
             Err(printable(&format!("{shown}: the file reader panicked")))
         }
@@ -415,6 +489,10 @@ fn read_file(path: &std::path::Path, limits: Limits) -> Result<Vec<u8>, String> 
 /// attempts to spawn a reaper thread so the fetch can return. `running` is
 /// cleared after the kill and before any reap, so a later
 /// [`InFlight::kill`] never signals a reused pid.
+///
+/// The reaper waits for a process that has outlived its `SIGKILL` by
+/// [`REAP_WAIT`], for as long as the kernel keeps that process, so nothing
+/// waits for it. Its handle is kept in [`LATE`].
 fn stop(mut child: Child, reaped: bool, running: &InFlight) {
     if reaped {
         return;
@@ -439,9 +517,10 @@ fn stop(mut child: Child, reaped: bool, running: &InFlight) {
             Ok(Some(_)) | Err(_) => return,
         }
     }
-    let _ = thread::Builder::new().spawn(move || {
+    let reaper = thread::Builder::new().spawn(move || {
         let _ = child.wait();
     });
+    keep_late(reaper.ok());
 }
 
 fn oversize(limits: Limits) -> String {
@@ -496,7 +575,10 @@ fn remote_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use kept_threads::detaches::detaches;
 
     /// A reader still running past its timeout is the one thread that path
     /// holds: a second read of the path is refused until the first ends,
@@ -522,16 +604,177 @@ mod tests {
         }
     }
 
-    const SNAPSHOT: &str = r#"{"format": 1, "observed_ms": 5, "state": "/s", "config": null, "probes": 0, "held_probes": [], "space": {"free_bytes": 1, "free_inodes": 1}, "jobs": [], "findings": [], "failure_groups": []}"#;
+    /// How long a reader's thread-local destructor holds the reader past
+    /// its closure. A read that did not wait for its reader's end returns
+    /// well inside this span.
+    const HELD: Duration = Duration::from_millis(20);
 
-    fn shell(script: &str) -> Source {
+    /// A join returns once its thread has ended, and the destructor of a
+    /// thread-local runs between a thread's closure and its end. Here that
+    /// destructor holds each reader past the result it sent and then counts
+    /// the reader's end. A read that returns its reader's result returns
+    /// once that reader has ended: a handle that dropped unjoined behind
+    /// the result would detach a thread that is exiting.
+    #[test]
+    fn a_read_that_returns_its_result_returns_once_its_reader_has_ended() {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        struct Ending;
+        impl Drop for Ending {
+            fn drop(&mut self) {
+                thread::sleep(HELD);
+                ENDED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static ENDING: Ending = {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+                Ending
+            };
+        }
+        let path = PathBuf::from("/campaign-monitor-test/joined-read");
+        for read in 1..=3 {
+            let result = read_within(path.clone(), Duration::from_secs(20), move || {
+                ENDING.with(|_| read)
+            });
+            let (started, ended) = (STARTED.load(Ordering::SeqCst), ENDED.load(Ordering::SeqCst));
+            assert_eq!(result, Ok(read), "premise: the read returns its result");
+            assert_eq!(
+                started, read,
+                "premise: each read ran on a reader of its own"
+            );
+            assert_eq!(
+                ended, started,
+                "read {read} returned before its reader had ended"
+            );
+        }
+    }
+
+    /// A reader that panics drops its sender as it unwinds, which is how
+    /// the read learns of the panic, and its thread ends behind the unwind.
+    /// The thread-local destructor holds that end and then counts it, as in
+    /// the case above. A read that reports its reader's panic returns once
+    /// that reader has ended.
+    #[test]
+    fn a_read_that_reports_its_reader_s_panic_returns_once_the_reader_has_ended() {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        struct Ending;
+        impl Drop for Ending {
+            fn drop(&mut self) {
+                thread::sleep(HELD);
+                ENDED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static ENDING: Ending = {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+                Ending
+            };
+        }
+        let path = PathBuf::from("/campaign-monitor-test/panicked-read");
+        let result = read_within(path.clone(), Duration::from_secs(20), || {
+            // `resume_unwind` raises the panic without the hook's report.
+            ENDING.with(|_| panic::resume_unwind(Box::new("the reader panics")))
+        });
+        let (started, ended) = (STARTED.load(Ordering::SeqCst), ENDED.load(Ordering::SeqCst));
+        assert_eq!(
+            result,
+            Err::<(), _>(format!("{}: the file reader panicked", path.display())),
+            "premise: the read reports the panic"
+        );
+        assert_eq!(started, 1, "premise: the read ran on a reader");
+        assert_eq!(
+            ended, started,
+            "the read returned before its panicked reader had ended"
+        );
+        assert!(
+            !reading().contains(&path),
+            "the path of a reader that has ended is free for the next read"
+        );
+    }
+
+    /// The counter the cases of this executable read counts here: a handle
+    /// that drops unjoined counts once for the thread that drops it, and a
+    /// joined one for none. Without this, a count of zero would also be
+    /// what an executable reads whose calls reach the C library directly.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_dropped_handle_counts_once_for_its_dropper_and_a_joined_one_never() {
+        kept_threads::detaches::assert_counts_a_thread();
+    }
+
+    /// A read past its timeout keeps its reader's handle: the calling
+    /// thread detaches no thread, and the late list holds the handle of the
+    /// reader, which still runs.
+    #[test]
+    fn a_read_past_its_timeout_keeps_its_readers_handle() {
+        let path = PathBuf::from("/campaign-monitor-test/kept-read");
+        let (release, held) = mpsc::channel::<()>();
+        let (entered, entry) = mpsc::channel();
+        let before = detaches();
+        let result = read_within(path, Duration::from_millis(20), move || {
+            let _ = entered.send(thread::current().id());
+            let _ = held.recv_timeout(Duration::from_secs(10));
+        });
+        assert!(result.unwrap_err().contains("ran past"));
+        assert_eq!(detaches() - before, 0);
+        let reader = entry.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(LATE.holds(reader));
+        drop(release);
+    }
+
+    /// A command past its timeout has its group killed while the fetch has
+    /// heard from neither reader. The calling thread detaches no thread.
+    #[test]
+    fn a_command_past_its_timeout_keeps_its_readers_handles() {
+        let limits = Limits {
+            max_bytes: 1 << 20,
+            timeout: Duration::from_millis(200),
+        };
+        let before = detaches();
+        let error = shell("exec sleep 30").fetch(limits).unwrap_err();
+        assert!(error.contains("its process group was killed"), "{error}");
+        assert_eq!(detaches() - before, 0);
+    }
+
+    /// A reader past its timeout can stay in a stalled read for as long as
+    /// the filesystem stalls, so the read does not wait for it: it returns
+    /// at the timeout, while the reader still runs. The reader here ends
+    /// only when the test lets it, or ten seconds on.
+    #[test]
+    fn a_read_past_its_timeout_returns_while_its_reader_still_runs() {
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        let path = PathBuf::from("/campaign-monitor-test/abandoned-read");
+        let (release, held) = mpsc::channel::<()>();
+        let result = read_within(path.clone(), Duration::from_millis(20), move || {
+            let _ = held.recv_timeout(Duration::from_secs(10));
+            ENDED.fetch_add(1, Ordering::SeqCst);
+        });
+        let ended = ENDED.load(Ordering::SeqCst);
+        assert!(
+            result.unwrap_err().contains("ran past"),
+            "premise: the read ran past its timeout"
+        );
+        assert_eq!(ended, 0, "the read waited for a reader past its timeout");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reading().contains(&path) {
+            assert!(Instant::now() < deadline, "the released reader ends");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub(super) const SNAPSHOT: &str = r#"{"format": 1, "observed_ms": 5, "state": "/s", "config": null, "probes": 0, "held_probes": [], "space": {"free_bytes": 1, "free_inodes": 1}, "jobs": [], "findings": [], "failure_groups": []}"#;
+
+    pub(super) fn shell(script: &str) -> Source {
         Source::Command {
             program: "sh".into(),
             args: vec!["-c".into(), script.into()],
         }
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("campaign-monitor-{name}-{}", std::process::id()))
     }
 
@@ -717,6 +960,64 @@ mod tests {
         std::fs::remove_file(pid).unwrap();
     }
 
+    /// A process that left the command's group and holds the command's
+    /// pipes survives the kill of the group, and each reader stays in its
+    /// read for as long as that process lives. A fetch refused at its
+    /// timeout does not wait for those readers: it returns while the
+    /// holder still runs. The test ends the holder ten seconds on, which
+    /// releases a fetch that did wait.
+    #[test]
+    fn a_fetch_refused_at_its_timeout_returns_while_a_process_outside_the_group_holds_the_output() {
+        let limits = Limits {
+            max_bytes: 1 << 20,
+            timeout: Duration::from_secs(1),
+        };
+        let pid = scratch("outside-pid");
+        let _ = std::fs::remove_file(&pid);
+        let source = shell(&format!(
+            "setsid sleep 60 & echo $! > {}; exit 0",
+            shell_quote(&pid.display().to_string())
+        ));
+        let (done, fetched) = mpsc::channel();
+        let fetching = thread::spawn(move || {
+            let _ = done.send(source.fetch(limits));
+        });
+        let returned = fetched.recv_timeout(Duration::from_secs(10));
+        let holder: libc::pid_t = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", &holder.to_string()])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        // SAFETY: `kill` reads no memory; a positive pid names that one
+        // process, so the signal reaches the holder alone.
+        unsafe { libc::kill(holder, libc::SIGKILL) };
+        fetching.join().unwrap();
+        std::fs::remove_file(pid).unwrap();
+        let waited = returned.is_err();
+        let error = returned
+            .or_else(|_| fetched.recv())
+            .unwrap()
+            .map(drop)
+            .unwrap_err();
+        assert!(
+            error.contains("past 1s; its process group was killed"),
+            "premise: the fetch is refused at its timeout: {error}"
+        );
+        assert!(
+            !state.is_empty() && !state.starts_with('Z'),
+            "premise: the holder outlives the kill of the group: {state:?}"
+        );
+        assert!(
+            !waited,
+            "the refused fetch waited for a reader whose pipe a process outside the group holds"
+        );
+    }
+
     #[test]
     fn unbounded_limits_do_not_overflow() {
         let limits = Limits {
@@ -828,3 +1129,7 @@ mod tests {
         let _ = std::fs::remove_file(pid);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "source_joined_tests.rs"]
+mod joined_tests;

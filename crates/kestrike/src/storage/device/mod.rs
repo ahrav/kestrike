@@ -41,6 +41,9 @@
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
 //! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
+mod acceptance;
+#[cfg(test)]
+mod acceptance_tests;
 mod area;
 #[cfg(kani)]
 mod area_kani;
@@ -71,7 +74,7 @@ mod identify;
 #[cfg(test)]
 mod identify_bytes_tests;
 #[cfg(test)]
-mod identify_decode_tests;
+mod identify_capture_tests;
 #[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
@@ -96,9 +99,12 @@ mod pool_census_tests;
 mod pool_replay_tests;
 #[cfg(test)]
 mod pool_tests;
+#[cfg(test)]
+mod power_cut_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
+mod reach;
 #[cfg(test)]
 mod refused_report_bytes_tests;
 #[cfg(test)]
@@ -137,7 +143,19 @@ mod table_tests;
 #[cfg(test)]
 mod table_unaligned_tests;
 mod torn_write;
+#[cfg(test)]
+mod write_cache;
 
+pub(crate) use acceptance::attaches_kind;
+pub(crate) use acceptance::mechanism;
+pub use acceptance::{
+    AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
+    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
+    SupplySlot, SupplyVerdict,
+};
+#[cfg(test)]
+pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
+pub use acceptance::{Exclusion, exclusion};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -153,13 +171,14 @@ pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
 };
 pub use identify::{
-    AttachFacts, AttachedIdentity, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifyRaw,
-    IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, TransferLimits,
+    AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, TransferLimits,
     VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};
 pub(crate) use pool::Pool;
+pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
 pub(crate) use pool::Pools;
 pub use pool::{
@@ -169,6 +188,7 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
+pub use reach::SingleReach;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
@@ -183,16 +203,19 @@ pub use reservation::{
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
-pub use spdk::{
-    EbsStatistics, HostIdFailure, LatencyBin, LatencyHistogram, LimitsError, Reading,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
-};
-pub(crate) use spdk::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use spdk::{
-    scripted_attached, scripted_device_commanded, scripted_reserving, scripted_silent,
-    scripted_silent_at, scripted_table, withdraw_with,
+    Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
+    scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
 };
+pub use spdk::{
+    DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
+    LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle,
+};
+pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{attaches_binding, recorded_geometry, recorded_identity, recorded_namespace};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,

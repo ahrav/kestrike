@@ -1,7 +1,8 @@
 //! The check of a hardware manifest and its reader.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -14,9 +15,10 @@ use super::shape::{
     self, Fault, Item, compare, contains, count, distinct, equals, get, index_by, is_integer,
     items, keys, limit, members, object,
 };
+use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::paths;
-use crate::python::{repr, str_of, truthy};
+use crate::python::{hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
@@ -29,22 +31,60 @@ const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 ///
 /// # Errors
 ///
-/// [`Error::System`] with the read's error, and [`Error::Refused`] after `malformed hardware manifest: ` for
+/// [`Error::System`] with the open error if opening fails, the close error if closing fails, or the read error
+/// if reading fails and closing succeeds, and [`Error::Refused`] after `malformed hardware manifest: ` for
 /// invalid UTF-8 or malformed JSON, for a document the JSON reader refuses at its limits (nesting past
 /// [`json::MAX_DEPTH`] levels, an integer of more than [`json::MAX_INTEGER_DIGITS`] digits), and for a
 /// failed check.
 pub fn read_manifest(path: &Path) -> Result<Object, Error> {
-    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
-    let bytes = fs::read(spelled).map_err(Error::System)?;
+    read_manifest_closing(path, close)
+}
+
+/// [`read_manifest`] with `close` as the file's close, which takes the file once the read has ended.
+fn read_manifest_closing(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Object, Error> {
+    let (mut top, _) = read_checked(path, close)?;
+    match top.remove("platforms") {
+        Some(Value::Object(platforms)) => Ok(platforms),
+        _ => unreachable!("a checked manifest's platforms are an object"),
+    }
+}
+
+/// `read_checked` reads the file at `path` as [`read_manifest`] does and returns the whole document that
+/// [`check_manifest`] accepted beside the SHA-256 of every byte of that one read, as 64 lowercase
+/// hexadecimal digits. `close` takes the file once the read has ended.
+///
+/// # Errors
+///
+/// The errors of [`read_manifest`].
+pub(crate) fn read_checked(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(Object, Text), Error> {
+    let bytes = read_whole(path, close).map_err(Error::System)?;
     let document = decode(&bytes)?;
     check_manifest(&document)?;
     match document {
-        Value::Object(mut top) => match top.remove("platforms") {
-            Some(Value::Object(platforms)) => Ok(platforms),
-            _ => unreachable!("a checked manifest's platforms are an object"),
-        },
+        Value::Object(top) => Ok((top, Text::from(hexdigest(&bytes)))),
         _ => unreachable!("a checked manifest is an object"),
     }
+}
+
+/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end. `close` takes the file
+/// once the read has ended; its error stands ahead of the read's.
+pub(super) fn read_whole(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
+    let mut file = File::open(spelled)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file)?;
+    read?;
+    Ok(bytes)
 }
 
 /// `decode` drops one leading UTF-8 byte order mark and reads the rest as strict UTF-8 holding one JSON
@@ -99,7 +139,7 @@ fn texts(names: &[&str]) -> Vec<Text> {
     names.iter().map(|name| Text::from(*name)).collect()
 }
 
-/// `check_manifest` makes the 35 checks of a hardware manifest in order and returns its platform rows.
+/// `check_manifest` makes the checks of a hardware manifest in order and returns its platform rows.
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
@@ -329,6 +369,22 @@ fn check_profile<'a>(
     need(profile.get("evidence").is_some() || !kills, || {
         text!("profile ", name, " kills a role without an evidence gate")
     })?;
+    // The kill marker's name holds the episode alone, which the roles of a sweep share, so two kill
+    // roles of one profile would write one file.
+    let killers: Vec<&Text> = roles
+        .iter()
+        .filter(|(_, role)| contains(role, "kill").unwrap_or(false))
+        .map(|(role_name, _)| role_name)
+        .collect();
+    need(killers.len() <= 1, || {
+        text!(
+            "profile ",
+            name,
+            " kills the roles ",
+            list_repr(killers.iter().copied(), '[', ']'),
+            ", which would share the episode's one kill marker"
+        )
+    })?;
     let mut clients: Vec<&Text> = Vec::new();
     for (role_name, role) in roles.iter() {
         clients.extend(check_role(name, role_name, role, roles)?);
@@ -425,8 +481,7 @@ fn check_role<'a>(
             },
         )?;
     }
-    let depth = predecessors(roles, role_name, entry)
-        .map_err(|(holder, fault)| shaped(&text!("role ", name, "/", holder), &fault))?;
+    let depth = predecessors(name, roles, role_name, entry, |_| {})?;
     need(depth.is_some(), || text!(at, " waits on itself"))?;
     let lines = ["ready", "closing"].iter().all(|key| match role.get(key) {
         None => true,
@@ -486,17 +541,22 @@ fn closes_on_sigterm(cases: &Value) -> Result<bool, Fault> {
     Ok(false)
 }
 
-/// `predecessors` counts the roles the role `name` waits on through its `after` chain, or gives `None` once
-/// the count passes the number of roles, which only a loop reaches. A fault comes with the name of the role
-/// whose entry or `after` was read.
-fn predecessors<'a>(
+/// Start with `role`, the entry for `name`. Each successful `after` lookup visits the predecessor
+/// in chain order. `Some(n)` counts the predecessors; a cycle returns `None` after `roles.len()` visits.
+///
+/// # Errors
+/// A failed lookup or field read names the profile and current role. Earlier visits have already run.
+pub(crate) fn predecessors<'a>(
+    profile: &Text,
     roles: &'a Object,
     mut name: &'a Text,
     mut role: &'a Value,
-) -> Result<Option<usize>, (&'a Text, Fault)> {
+    mut visit: impl FnMut(&Value),
+) -> Result<Option<usize>, Error> {
     let mut depth = 0;
     loop {
-        let after = shape::get(role, "after").map_err(|fault| (name, fault))?;
+        let failed = |fault| shaped(&text!("role ", profile, "/", name), &fault);
+        let after = shape::get(role, "after").map_err(failed)?;
         let Some(after) = after.filter(|after| **after != Value::Null) else {
             return Ok(Some(depth));
         };
@@ -504,7 +564,8 @@ fn predecessors<'a>(
         if depth > roles.len() {
             return Ok(None);
         }
-        (name, role) = index_by(roles, after).map_err(|fault| (name, fault))?;
+        (name, role) = index_by(roles, after).map_err(failed)?;
+        visit(role);
     }
 }
 

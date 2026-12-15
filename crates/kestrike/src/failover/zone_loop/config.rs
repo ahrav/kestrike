@@ -1,20 +1,23 @@
 //! One zone's reconciler configuration and the bounds it validates into. Every `_us` time is in microseconds on the
 //! loop's own elapsed clock; the [`OwnerBounds`] times are in the owners' unit that `Bounds::new` takes. Each timer
 //! and limit of [`ZoneConfig`] with a fixed default takes it from the constant of the same name in upper case; the
-//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` is always
-//! supplied.
+//! census cap defaults to the shard count passed to [`ZoneConfig::defaults`], and `report_period_us` and `controller`
+//! are always supplied.
 //!
 //! - ZONE-BOUNDS: a [`ZoneBounds`] exists only as the result of [`ZoneConfig::validate`]. Every timer, count and
 //!   limit of its configuration is nonzero, and so is every owners' bound except the clock error. The replacement
-//!   layout meets [`Layout::check_floor`], whose entry cap may be zero. The configuration meets every relation a
+//!   layout meets [`Layout::check_created`] (LAYOUT-CREATED in `failover::records`), whose entry cap may be zero,
+//!   so the successor step and the replacement steps of the reconciler admit it; a provider checks apart that
+//!   the layout fits a volume of its own size. The configuration meets every relation a
 //!   [`ConfigRefusal`] names, and each derived window fits `u64`.
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
+//! - [`ZoneConfig::validate`] accepts both [`Controller`] variants for [`ZoneConfig::controller`].
 
 use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::failover::identity::is_az;
-use crate::failover::records::{Layout, LayoutRefusal, delta_blocks};
+use crate::failover::records::{Layout, LayoutRefusal};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::Directory;
 
@@ -50,6 +53,16 @@ pub const DETACH_SETTLE_US: u64 = 300_000_000;
 /// owner's poll could judge a listing taken before a detach against a record that already holds the entry gone, and
 /// retire a healthy volume.
 pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
+/// Default: the longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`), 900 s, three
+/// times [`DETACH_SETTLE_US`]. A debt older than this charges nothing, whatever the loop has read of its
+/// attachment. `debt_max_us` must exceed `detach_settle_us`, so the two listings a settle time apart that end a
+/// debt fit inside the debt's bound.
+pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
+
+pub fn debt_max_default(detach_settle_us: u64) -> u64 {
+    DEBT_MAX_US.max(detach_settle_us.saturating_mul(3))
+}
+
 /// Default: how long an attached host may stay unenrolled before the loop treats its enrollment as stuck, 300 s.
 pub const ENROLL_STUCK_US: u64 = 300_000_000;
 /// Default: how long an issued create waits for its volume to list, 300 s.
@@ -120,6 +133,20 @@ pub struct OwnerBounds {
     pub clock_error: u64,
 }
 
+/// Whether a deploy controller serves the loop. A deploy controller is the one caller of the loop's deploy phase
+/// (`ZoneLoop::open_deploy`, `ZoneLoop::rebuild_deploy`, `ZoneLoop::command`): it keeps the log of the actions the
+/// phase's gate admitted and the record of the hosts it moves outside that gate, and hands both to each gate it
+/// opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controller {
+    /// The loop runs with its deploy phase closed and reads the hosts under a move as the known empty set.
+    /// `ZoneLoop::open_deploy` refuses, and from that refusal the loop reads every host as under a move.
+    Absent,
+    /// One deploy controller serves the loop. From `ZoneLoop::new` until the deploy gate rebuilds from the
+    /// controller's record, the loop reads every host as under a move.
+    Serves,
+}
+
 /// One zone's reconciler configuration, as an operator writes it. [`ZoneConfig::validate`] turns it into the
 /// [`ZoneBounds`] the loop is built with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +160,8 @@ pub struct ZoneConfig {
     pub replacement: Layout,
     /// Where the zone's fleet directory is read from, an absolute path.
     pub directory: PathBuf,
+    /// Whether a deploy controller serves the loop (SERVED in `zone_loop::deploy`).
+    pub controller: Controller,
     /// The host report producer's sealing period.
     pub report_period_us: u64,
     pub tick_us: u64,
@@ -145,6 +174,9 @@ pub struct ZoneConfig {
     pub attach_settle_us: u64,
     pub attach_stuck_us: u64,
     pub detach_settle_us: u64,
+    /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`). It must exceed
+    /// `detach_settle_us`; [`debt_max_default`] derives the default from that value.
+    pub debt_max_us: u64,
     pub enroll_stuck_us: u64,
     pub create_settle_us: u64,
     pub standby_target_us: u64,
@@ -166,10 +198,12 @@ pub struct ZoneConfig {
     /// A correlated hold's write spends a unit when one is left and proceeds at zero.
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
-    /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: at most that many enrollments
-    /// hold an in-flight unit, so their requests leave a call of every tick to the detaches and to a replacement.
-    /// A named standby whose first attach request is `attach_stuck_us` old holds no unit and still takes one request
-    /// each settle time.
+    /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: the attach and detach steps
+    /// leave one call of a tick to a `Replace` step the survey reads able to send one (CALL-ROTATION in
+    /// `zone_loop::actuate`),
+    /// and the calls that remain number at least the enrollments that hold an in-flight unit. A named standby
+    /// whose first attach request is `attach_stuck_us` old holds no unit and still takes one request each settle
+    /// time, from those calls.
     pub calls_per_tick: u32,
 }
 
@@ -187,6 +221,7 @@ pub enum Field {
     AttachSettleUs,
     AttachStuckUs,
     DetachSettleUs,
+    DebtMaxUs,
     EnrollStuckUs,
     CreateSettleUs,
     StandbyTargetUs,
@@ -219,12 +254,10 @@ pub enum ConfigRefusal {
     /// Validation requires [`Bounds::pair_cap`] of 3 or more, so the replacement can pair while the owner and a lost
     /// named standby still hold two recorded pairs.
     PairCap,
-    /// The replacement layout fails [`Layout::check_floor`]: too few slots, a slot size other than its entry cap
-    /// requires, or a prefix below the slots' floor.
+    /// The replacement layout fails [`Layout::check_created`]: too few slots, a slot size other than its entry cap
+    /// requires, a prefix below the slots' floor, a prefix the checkpoint slots take whole, leaving zero delta
+    /// blocks for a mutation suffix, or a prefix wider than a validated volume holds.
     Layout(LayoutRefusal),
-    /// The checkpoint slots take the replacement layout's whole prefix, leaving zero delta blocks for a mutation
-    /// suffix.
-    DeltaRegion,
     /// `fresh_periods` is below 2, so one late report would read as not reporting.
     FreshPeriods,
     /// `silent_periods` is not above `fresh_periods`.
@@ -243,6 +276,8 @@ pub enum ConfigRefusal {
     /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
     /// than the settle time.
     DetachSettle,
+    /// `debt_max_us <= detach_settle_us`.
+    DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
     Backoff,
     /// `create_attempts_max` is `u32::MAX`; incrementing a `u32` attempt counter at that limit overflows.
@@ -251,8 +286,8 @@ pub enum ConfigRefusal {
     HostHold,
     /// `population_cap` is above [`MAX_SLOTS`], which no census can hold.
     PopulationCap,
-    /// `calls_per_tick` is not above `enroll_inflight_max`, so the attach requests of the enrollments in flight
-    /// could take every call of every tick and leave none to a replacement's create or attach request.
+    /// `calls_per_tick` is not above `enroll_inflight_max`, so the call a tick keeps for a replacement's create
+    /// or attach request would leave the enrollments in flight fewer calls than they number.
     Calls,
     /// A window `periods × report_period_us` does not fit `u64`.
     Overflow,
@@ -280,13 +315,16 @@ pub struct ZoneBounds {
 
 impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
-    /// replacement layout `replacement`, the directory at `directory` and the host report period
-    /// `report_period_us`. The census cap defaults to `shards`; timers and limits with fixed defaults use their
-    /// matching constants.
+    /// replacement layout `replacement`, the directory at `directory`, the host report period `report_period_us`
+    /// and `controller`, which states whether a deploy controller serves the loop. The census cap defaults to
+    /// `shards`; timers and limits with fixed defaults use their matching constants. `controller` has no default: a
+    /// loop built [`Controller::Absent`] beside a deploy controller reads the known empty set of moves until that
+    /// controller's first call reaches it (SERVED in `zone_loop::deploy`).
     ///
     /// With the timer defaults, [`ZoneConfig::validate`] accepts only `shards` from 1 to [`MAX_SLOTS`] and a report
     /// period from [`TICK_US`] to below [`STANDBY_TARGET_US`] / [`SILENT_PERIODS`], 10 s to under 100 s. These are
     /// necessary conditions: the name, directory, owner bounds and layout must also pass.
+    #[expect(clippy::too_many_arguments)]
     pub fn defaults(
         zone: Zone,
         name: String,
@@ -295,6 +333,7 @@ impl ZoneConfig {
         replacement: Layout,
         directory: PathBuf,
         report_period_us: u64,
+        controller: Controller,
     ) -> Self {
         Self {
             zone,
@@ -302,6 +341,7 @@ impl ZoneConfig {
             owner,
             replacement,
             directory,
+            controller,
             report_period_us,
             tick_us: TICK_US,
             fresh_periods: FRESH_PERIODS,
@@ -313,6 +353,7 @@ impl ZoneConfig {
             attach_settle_us: ATTACH_SETTLE_US,
             attach_stuck_us: ATTACH_STUCK_US,
             detach_settle_us: DETACH_SETTLE_US,
+            debt_max_us: DEBT_MAX_US,
             enroll_stuck_us: ENROLL_STUCK_US,
             create_settle_us: CREATE_SETTLE_US,
             standby_target_us: STANDBY_TARGET_US,
@@ -341,6 +382,7 @@ impl ZoneConfig {
             owner: _,
             replacement: _,
             directory: _,
+            controller: _,
             report_period_us,
             tick_us,
             fresh_periods,
@@ -352,6 +394,7 @@ impl ZoneConfig {
             attach_settle_us,
             attach_stuck_us,
             detach_settle_us,
+            debt_max_us,
             enroll_stuck_us,
             create_settle_us,
             standby_target_us,
@@ -380,6 +423,7 @@ impl ZoneConfig {
             (attach_settle_us == 0, Field::AttachSettleUs),
             (attach_stuck_us == 0, Field::AttachStuckUs),
             (detach_settle_us == 0, Field::DetachSettleUs),
+            (debt_max_us == 0, Field::DebtMaxUs),
             (enroll_stuck_us == 0, Field::EnrollStuckUs),
             (create_settle_us == 0, Field::CreateSettleUs),
             (standby_target_us == 0, Field::StandbyTargetUs),
@@ -412,11 +456,11 @@ impl ZoneConfig {
     ///
     /// The first failed check, in order: [`ConfigRefusal::Name`], [`ConfigRefusal::Directory`], a zero value in
     /// [`Field`] order, the owners' [`ConfigRefusal::Bounds`], [`ConfigRefusal::PairCap`], the replacement
-    /// [`ConfigRefusal::Layout`], [`ConfigRefusal::DeltaRegion`], then [`ConfigRefusal::FreshPeriods`],
+    /// [`ConfigRefusal::Layout`], then [`ConfigRefusal::FreshPeriods`],
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::Backoff`], [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
+    /// [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`], [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
     /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
     /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
@@ -459,11 +503,9 @@ impl ZoneConfig {
         if bounds.pair_cap() < 3 {
             return Err(ConfigRefusal::PairCap);
         }
-        let r = self.replacement;
-        r.check_floor().map_err(ConfigRefusal::Layout)?;
-        if delta_blocks(&r) == 0 {
-            return Err(ConfigRefusal::DeltaRegion);
-        }
+        self.replacement
+            .check_created()
+            .map_err(ConfigRefusal::Layout)?;
         if self.fresh_periods < 2 {
             return Err(ConfigRefusal::FreshPeriods);
         }
@@ -494,6 +536,9 @@ impl ZoneConfig {
         }
         if self.detach_settle_us <= floor_us {
             return Err(ConfigRefusal::DetachSettle);
+        }
+        if self.debt_max_us <= self.detach_settle_us {
+            return Err(ConfigRefusal::DebtMax);
         }
         if self.create_backoff_max_us < self.create_backoff_us {
             return Err(ConfigRefusal::Backoff);
@@ -539,6 +584,18 @@ impl ZoneBounds {
     pub(crate) fn with_calls(mut self, calls: u32) -> Self {
         assert!(calls > 0);
         self.config.calls_per_tick = calls;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_writes(mut self, writes: u32) -> Self {
+        self.config.writes_per_tick = writes;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn served(mut self) -> Self {
+        self.config.controller = Controller::Serves;
         self
     }
 

@@ -19,6 +19,14 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
 
+// The tests of this module and of the modules below it build in the
+// library's test target, where `net`'s own `unit_test!` would give them to
+// `net_unit`: the plant runner runs a test of `owner::tests` there by name.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use crate::index::Key;
 use crate::storage::CacheVersion;
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
@@ -548,6 +556,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     poisoned: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
+    warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     /// The entries of INVALIDATEs whose removal ran and whose page write has not been acknowledged, at most [`INVALIDATIONS`].
@@ -1457,15 +1466,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 config.serve.slots,
                 &mut staged,
             )?;
-            let mut serve = ServeCore::new(
+            let serve = ServeCore::new(
                 config.serve,
                 &requests,
                 config.batch,
                 0,
                 shape.read_windows,
+                shape.read_ahead,
                 &mut staged,
             )?;
-            serve.read_ahead(shape.read_ahead);
             let limits = PutLimits {
                 linger_us: config.serve.linger_us,
                 max_wait_us: config.serve.max_wait_us,
@@ -1547,6 +1556,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             armed: false,
             poisoned: false,
             coverage: None,
+            warm_read: None,
             published_locally: false,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
@@ -1603,6 +1613,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 slots,
                 config.batch,
                 shape.read_windows,
+                shape.read_ahead,
             )?,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?,
         })
@@ -1661,9 +1672,37 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.recovery_report()
     }
 
+    pub fn open_reason(&self) -> crate::storage::OpenReason {
+        self.volume.open_reason()
+    }
+
     /// The volume's metadata outcome; see [`Volume::metadata_outcome`](crate::storage::Volume::metadata_outcome).
     pub fn volume_metadata_outcome(&self) -> crate::storage::MetadataOutcome {
         self.volume.metadata_outcome()
+    }
+
+    /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
+    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
+    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
+    /// bring-up held on the refusal agree.
+    pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
+        let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
+        else {
+            return None;
+        };
+        Some(crate::failover::report::RefusedLoad {
+            refusal,
+            cause: self.volume.recovery_report().warm.cause,
+            retention: self.retention(),
+            served: self.volume.counters().complete,
+        })
+    }
+
+    /// The warm load's retention account, present once the load reached its deciding result with the account
+    /// recorded.
+    fn retention(&self) -> Option<crate::failover::report::Retention> {
+        let decided = self.volume.warm_decided();
+        decided.then(|| crate::failover::report::Retention::of(&self.volume.recovery_record()))
     }
 
     /// Every command the volume accepted with the owner its token was bound to; see `Volume::bound_tokens`.
@@ -1992,6 +2031,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             for peer in 0..self.peers {
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
             }
+            // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
+            // volume, so a status or an ownership reply built before the next view names that volume alone.
+            if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
+                && self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            {
+                let active = self.volume.tenure().active();
+                self.ownership_view.rebind(active);
+            }
             self.authority_seen = seen;
             if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
                 exit.withdrawn();
@@ -2012,6 +2059,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// that returned no value, a store timeout or an unavailable store, and is no evidence. An observation in which
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
+    /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
+    /// volume.
     pub fn observe_shard_view(
         &mut self,
         own: crate::failover::records::VolumeId,
@@ -2024,10 +2073,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let session = self.volume.tenure();
-        if let Some(cause) = self
+        let (own, misbound) = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => {
+                let active = session.active();
+                self.ownership_view.anchor(active);
+                (active, own != active)
+            }
+            _ => (own, false),
+        };
+        let observed = self
             .ownership_view
-            .observe(session, own, shard, volume, owner, now_us)
-        {
+            .observe(session, own, shard, volume, owner, now_us);
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::HolderVolume);
+        if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
         if let Some(exit) = self.exit.as_mut() {
@@ -2135,9 +2193,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// retention account is present once the warm load commits, or ends `Unloadable`, `Collided` or
     /// `MetadataFailed` after its stage recorded the decoded load's account, and then fixed for the attach.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
-    /// quarantine gauge, `publication_due` from its suffix signal, and the roll flags, which the entry copies and
+    /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
     /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
-    /// The attach's counts restart with each tenure.
+    /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
+    /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
+    /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
+    /// (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -2159,8 +2220,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
             Backlog, Coverage, ExitTracker, Gauge, Hold, Metadata, Pressure, Recovery, RecoveryIo,
-            RecoveryTimes, Refusal, Registrants, Retention, StoreOutcomes, VolumeEntry, Watermark,
-            Withdrawal,
+            RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -2169,6 +2229,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
+        let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
+        let attach = self.volume.tenure().target();
+        let fell_back = (observed.recovery.filter(|_| cold))
+            .and_then(|status| status.fallen_back_behind(attach));
+        let (load_refusal, load_cause) = match metadata {
+            crate::storage::MetadataOutcome::Unloadable(refusal) => {
+                (Some(refusal), self.volume.recovery_report().warm.cause)
+            }
+            _ => (
+                fell_back.map(|fell_back| fell_back.refusal),
+                fell_back.map(|fell_back| fell_back.cause),
+            ),
+        };
         Some(VolumeEntry {
             volume: recorded.volume,
             shard: self.volume.tenure().shard(),
@@ -2211,10 +2284,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             hold: Some(Hold::from(authority.hold)),
             readiness: Some(self.readiness()),
             metadata: Some(Metadata::from(&metadata)),
-            load_refusal: match metadata {
-                crate::storage::MetadataOutcome::Unloadable(refusal) => Some(refusal),
-                _ => None,
-            },
+            load_refusal,
+            load_cause,
             recovery: observed
                 .recovery
                 .map_or(Recovery::UNAVAILABLE, |status| status.recovery(now_us)),
@@ -2223,13 +2294,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             named: recorded.named,
             roll_due: observed.roll_due,
             roll_active: observed.roll_active,
-            publication_due: observed.suffix_due.map(|due| due.publication),
+            publication_due: observed.publication_due,
             times: if self.volume.recovery_timed() {
-                RecoveryTimes::of(recovery)
+                RecoveryTimes::of(&recovery)
             } else {
                 RecoveryTimes::UNAVAILABLE
             },
-            retention: self.volume.warm_decided().then(|| Retention::of(recovery)),
+            retention: self.retention(),
             suffix: self
                 .volume
                 .storage()
@@ -2262,12 +2333,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Applies `event` to the serving machine and observes the authority at `now_us`. The first observed withdrawal cause ends every session and withholds readiness before this returns; the pool gate takes one nonblocking attempt here and stays owed to a later observation while another holder keeps it.
+    ///
+    /// [`Volume::authority_event`] rejects every [`Event::OwnHolder`](crate::failover::serving::Event::OwnHolder) with [`Rejection::Unsupported`](crate::failover::serving::Rejection::Unsupported) because a Report-basis window requires a Report the volume submitted and judged.
     pub fn authority_event(
         &mut self,
         event: crate::failover::serving::Event,
         now_us: u64,
     ) -> crate::failover::serving::Outcome {
         let outcome = self.volume.authority_event(event);
+        self.observe_authority(now_us);
+        outcome
+    }
+
+    pub(crate) fn authority_renewal(
+        &mut self,
+        naming: crate::storage::store::Naming,
+        now_us: u64,
+    ) -> crate::failover::serving::Outcome {
+        let outcome = self.volume.authority_renewal(naming);
         self.observe_authority(now_us);
         outcome
     }
@@ -2320,6 +2403,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Whether a turn unwound, which ends admission while every read keeps its custody.
+    /// An unwind during the volume-loss check in [`Owner::drain`] or [`Owner::resume`] poisons the owner.
     pub fn poisoned(&self) -> bool {
         self.poisoned || self.armed
     }
@@ -2332,9 +2416,52 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.is_lost()
     }
 
+    pub(crate) fn observe_loss(&mut self) -> bool {
+        self.volume.observe_loss_between_ticks()
+    }
+
+    /// `volume_lost` reads the volume's loss with the owner armed, so a read that unwinds poisons the owner.
+    fn volume_lost(&mut self) -> bool {
+        let armed = std::mem::replace(&mut self.armed, true);
+        let lost = self.volume.is_lost();
+        self.armed = armed;
+        lost
+    }
+
+    pub(crate) fn closing(&self) -> bool {
+        self.admission == Admission::Closed || self.volume.is_closed()
+    }
+
     /// The serving machine's state, read without a clock sample.
     pub fn authority_state(&self) -> crate::failover::serving::State {
         self.volume.authority_state()
+    }
+
+    pub(crate) fn window_basis(&self) -> Option<crate::storage::Basis> {
+        self.volume.window_basis()
+    }
+
+    pub(crate) fn report_period(&self) -> u64 {
+        self.volume.report_period()
+    }
+
+    /// `serving_now` samples the volume's serving clock for deadline checks, observes the authority at turn time
+    /// `now_us`, and returns the sample.
+    pub(crate) fn serving_now(&mut self, now_us: u64) -> u64 {
+        let now = self.volume.serving_now();
+        self.observe_authority(now_us);
+        now
+    }
+
+    pub(crate) fn record_window_open(&mut self, now_us: u64) -> bool {
+        let open = self.volume.record_window_open();
+        self.observe_authority(now_us);
+        open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
+        self.volume.serving_window()
     }
 
     /// Whether a withdrawal cause named a later tenure of the shard (`Machine::has_successor`), in any state and
@@ -3752,6 +3879,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )
             .is_ok()
     }
+    fn claim<'v>(
+        view: &'v super::owner_view::OwnerView,
+        volume: &mut Volume<'s, 'a, P, D>,
+        token: crate::failover::serving::Token,
+    ) -> super::ownership::OwnershipBody<'v> {
+        let (report, admitted) = volume.authority_claim(token);
+        view.body(token, report, admitted)
+    }
+    /// With a serving token, returns the validity bits and report age in microseconds that an ownership reply would
+    /// carry at call time. Otherwise returns `None`.
+    #[cfg(test)]
+    pub(crate) fn ownership_claim(&mut self) -> Option<(u8, u64)> {
+        let token = self.volume.serving_token()?;
+        let body = Self::claim(&self.ownership_view, &mut self.volume, token);
+        Some((body.validity.bits(), body.report_age_us))
+    }
+    #[cfg(test)]
+    pub(crate) fn claimed_report(&mut self) -> Option<crate::storage::AuthorityReport> {
+        let token = self.volume.serving_token()?;
+        Some(self.volume.authority_claim(token).0)
+    }
     fn queue_ownership(&mut self, at: usize, reply: OwnershipReply) {
         debug_assert!(self.ownership[at].is_none());
         self.ownership[at] = Some(reply);
@@ -3804,13 +3952,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(_) => return Some(0),
             };
         }
-        let mut body = self.ownership_view.body(
-            token,
-            self.volume.authority_report(),
-            self.volume
-                .admit_authority(crate::failover::serving::Operation::Read, Some(token))
-                .is_ok(),
-        );
+        let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
             return Some(0);
@@ -4002,6 +4144,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn tenure(&self) -> &crate::storage::Session {
         self.volume.tenure()
+    }
+
+    pub(crate) fn covered(&self) -> bool {
+        (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
+    }
+
+    pub(crate) fn warm_read(
+        &mut self,
+        _keeper: &crate::host::serve::Keeper,
+    ) -> &mut Option<crate::storage::store::Read<crate::failover::records::ShardRecord>> {
+        &mut self.warm_read
     }
 
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {
@@ -4419,6 +4572,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.format()
     }
 
+    pub(crate) fn format_from(
+        &mut self,
+        fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+    ) -> Result<(), crate::storage::MetadataOutcome> {
+        self.volume.format_from(fill)
+    }
+
+    pub(crate) fn volume_format_id(&self) -> Option<crate::storage::FormatId> {
+        self.volume.format_id()
+    }
+
+    pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
+        self.volume.label()
+    }
+
     /// Replaces every peer's key with `entries` at key epoch `epoch` in place while no request is live, retiring every session and drawing a fresh boot nonce; the bundle, its attachment and every charge stay, so resident objects serve again once peers bootstrap under the new keys.
     ///
     /// # Errors
@@ -4569,8 +4737,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Stops admission and sends at `now_us`, ends every request, cancels every running read while the volume still accepts cancellation, then closes the volume and returns its quiesce progress; later polls keep ticking storage and closing the volume until it quiesces, discard its chunks and release requests as their reads drain.
     pub fn close(&mut self, now_us: u64) -> crate::storage::QuiesceProgress {
-        self.observe_unwind();
         self.admission = Admission::Closed;
+        self.observe_unwind();
         self.sessions.end_sessions();
         self.invalidations.clear();
         for peer in 0..self.peers {
@@ -4594,9 +4762,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
+    /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         #[cfg(test)]
@@ -4647,10 +4816,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// neither withdrawn nor closed, a live volume and an unpoisoned owner; otherwise `resume` returns false. Returns
     /// whether admission reopened: an open owner returns false and records `reason` if an exit tracker exists.
     /// Uploads and held INVALIDATEs the drain ended stay ended.
+    /// An unwind during the resume's volume-loss check poisons the owner.
     pub fn resume(&mut self, reason: crate::failover::report::Resume) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         let withdrawn = matches!(
@@ -4833,11 +5003,11 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub cache: Cache<'s, P>,
     pub registration: Registration<'s, P>,
     pub proof: Quiesced,
-    /// The volume's driver. Under `Quiesced::AllReturned` it still
-    /// runs, so the caller quiesces it until it reports `Stopped` before its
-    /// stop proof and the detach that follows the registration's undo.
+    /// `Volume::release_driver` returns this driver.
+    /// `Quiesced::AllReturned` proves that every command in the table has returned.
+    /// The driver may still run after `Quiesced::AllReturned`. Before detaching the driver, the caller must prove the driver has stopped and undo the native [`ArenaRegistration`](crate::native::ArenaRegistration) through which the driver reached the arena.
     pub disk: D,
-    /// The transport, whose device the caller stops before undoing the registration.
+    /// The caller must stop the transport's device before undoing the native [`ArenaRegistration`](crate::native::ArenaRegistration).
     pub transport: T,
     pub report: OwnerReport,
 }

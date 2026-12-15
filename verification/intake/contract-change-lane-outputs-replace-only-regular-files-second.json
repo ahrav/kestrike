@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-lane-outputs-replace-only-regular-files-second",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record lane-outputs-replace-only-regular-files, in its LIMITS clause on the writers that write by pathname: scripts/hardware-lane.py and scripts/reproduce-test.py are deleted, and the clause names in their place the hardware lane's library modules crates/kestrike-tools/src/hardware_host/ and crates/kestrike-tools/src/hardware_run/ and the module crates/kestrike-tools/src/test_run/ of the tool reproduce-test, whose Run::save in run.rs writes artifact.json by pathname, beside crates/kestrike-tools/src/guest_binder/ and crates/kestrike-tools/src/fis_controller/. The row contract-change-lane-credit-derives-the-selection-verdict-from-the-raw-run-catalog names the record's other change, the words for the hit gate's writer.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is unchanged: its writers, its cases, their verdicts and its controls stand as they were. The clause names the programs that now write the hardware lane's and the reproducer's files by pathname in place of the deleted scripts."
+  }
+}

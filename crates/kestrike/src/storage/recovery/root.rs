@@ -9,12 +9,20 @@
 use std::ops::Range;
 
 use super::super::coverage::FEED_LEN;
+use super::super::device::BlockWrite;
 use super::super::portable::CONTRACT_LEN;
 use super::super::record::Crc32c;
 use super::MetadataOutcome;
-use super::block::{self, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field};
+use super::block::{
+    self, Fold, Folded, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field,
+};
 use super::layout::{Slot, first_slot};
+use super::persisted::Area;
 use super::session::Session;
+use crate::failover::records::{MAX_ROOT_UNIT, ROOT_UNITS};
+
+/// `ROOT_AREA` measures the root area in bytes from device offset zero.
+pub(crate) const ROOT_AREA: usize = (ROOT_UNITS * super::layout::UNIT_BYTES) as usize;
 
 const INCARNATION_AT: usize = PAYLOAD;
 const START_AT: usize = PAYLOAD + 8;
@@ -88,6 +96,28 @@ pub(crate) fn encode(
     slot: Slot,
     block: &mut [u8],
 ) {
+    let header = fill(format, root, slot, block);
+    block::seal(crc, layout, header, block);
+}
+
+pub(crate) fn encode_in(
+    crc: Crc32c,
+    area: &Area,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+    block: &mut [u8],
+) {
+    match area.block_write() {
+        BlockWrite::Atomic => encode(crc, area.layout(), format, root, slot, block),
+        BlockWrite::Sealed => {
+            let header = fill(format, root, slot, block);
+            block::seal_sectored(crc, area.layout(), header, block);
+        }
+    }
+}
+
+fn fill(format: FormatId, root: &Root, slot: Slot, block: &mut [u8]) -> Header {
     block[PAYLOAD..block::HEAD].fill(0);
     block[INCARNATION_AT..START_AT].copy_from_slice(&root.incarnation.to_le_bytes());
     block[START_AT..END_AT].copy_from_slice(&root.journal.start.to_le_bytes());
@@ -101,14 +131,13 @@ pub(crate) fn encode(
     };
     let end = block.len();
     block[end - block::TRAILER..].copy_from_slice(&history.to_le_bytes());
-    let header = Header {
+    Header {
         role: Role::Root,
         format,
         generation: root.generation,
         sequence: root.sequence,
         index: slot.block(),
-    };
-    block::seal(crc, layout, header, block);
+    }
 }
 
 /// Decodes the root `block` holds at `slot` under `layout`, with its format ID.
@@ -122,7 +151,34 @@ pub(crate) fn decode(
     block: &[u8],
     slot: Slot,
 ) -> Result<(FormatId, Root), Undecodable> {
-    let (format, generation, sequence) = block::open(crc, layout, block, Role::Root, slot.block())?;
+    let opened = block::open(crc, layout, block, Role::Root, slot.block())?;
+    fields(block, opened)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_written(
+    crc: Crc32c,
+    layout: Layout,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    decode_sectored(crc, layout, block, slot)
+}
+
+fn decode_sectored(
+    crc: Crc32c,
+    layout: Layout,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    let opened = block::open_sectored(crc, layout, block, Role::Root, slot.block())?;
+    fields(block, opened)
+}
+
+fn fields(
+    block: &[u8],
+    (format, generation, sequence): (FormatId, u64, u64),
+) -> Result<(FormatId, Root), Undecodable> {
     let journal =
         u64::from_le_bytes(field(block, START_AT))..u64::from_le_bytes(field(block, END_AT));
     let stored = u64::from_le_bytes(field(block, block.len() - block::TRAILER));
@@ -146,11 +202,204 @@ pub(crate) fn decode(
     Ok((format, root))
 }
 
+/// What [`probe`] and [`Wide::feed`] return: the slot's decode, or the wider read that decides it.
+#[derive(Debug)]
+pub(crate) enum Probe {
+    Decoded(Result<(FormatId, Root), Undecodable>),
+    Read(Wide),
+}
+
+/// A probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
+#[derive(Debug)]
+pub(crate) struct Wide {
+    /// The fold in progress; `None` while the next read is the first block of a slot B candidate, whose fold [`Wide::feed`] begins. Slot A's longer read holds the fold [`probe`] began over its first block.
+    fold: Option<Fold>,
+    /// The area block the next read takes.
+    next: u64,
+}
+
+impl Wide {
+    /// Slot B's byte offset equals the longer layout's unit. On the first block, [`feed`](Self::feed) expects the root to record `block * area.layout().unit` and returns `Invalid` before starting a fold if the product exceeds `u32::MAX`.
+    pub(crate) fn candidate(block: u64) -> Self {
+        Self {
+            fold: None,
+            next: block,
+        }
+    }
+
+    /// The area block the next read takes.
+    pub(crate) fn block(&self) -> u64 {
+        self.next
+    }
+
+    /// The unit the root being folded records, once its first block was read.
+    pub(crate) fn unit(&self) -> Option<u32> {
+        self.fold.as_ref().map(Fold::unit)
+    }
+
+    /// The caller supplies the bytes from [`block`](Self::block) in `area`. For a candidate's first block, `feed` expects the recorded unit to equal `block * area.layout().unit`. It returns `Invalid` if the product exceeds `u32::MAX` or [`Fold::begin`] rejects the block.
+    pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
+        let folded = match self.fold {
+            Some(fold) => fold.piece(bytes),
+            None => {
+                let unit = (self.next.checked_mul(u64::from(area.layout().unit)))
+                    .and_then(|offset| u32::try_from(offset).ok());
+                let begun = unit.and_then(|unit| {
+                    Fold::begin(crc, area.layout(), bytes, Role::Root, Some(unit))
+                });
+                begun.map_or(Folded::Whole(Undecodable::Invalid), Folded::More)
+            }
+        };
+        match folded {
+            Folded::More(fold) => Probe::Read(Self {
+                fold: Some(fold),
+                next: self.next + 1,
+            }),
+            Folded::Whole(verdict) => Probe::Decoded(Err(verdict)),
+        }
+    }
+}
+
+/// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// On atomic areas, slot B candidates include every area block numbered 2 or higher whose starting byte offset is less than [`ROOT_AREA`].
+pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
+    let unit = u64::from(area.layout().unit);
+    let longer = match area.block_write() {
+        BlockWrite::Sealed => 2..=MAX_ROOT_UNIT / unit,
+        BlockWrite::Atomic => 2..=(ROOT_AREA as u64).div_ceil(unit) - 1,
+    };
+    let older = torn.filter(|block| !longer.contains(block));
+    longer.chain(older)
+}
+
+/// The result of [`elsewhere`] over the root positions it walked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Elsewhere {
+    Clear,
+    /// A read gap leaves a root possible at a walked position.
+    Unread,
+    /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
+    /// refusal.
+    Found(Slot, Result<FormatId, Undecodable>),
+}
+
+/// `elsewhere` checks root slots whose first piece fits entirely in `read` and whose exclusive end exceeds `from`:
+/// each slot of every other layout, and nominal slot `n` of the area's own layout when `own_slots[n]` is set.
+/// `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
+/// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot of another layout when
+/// [`block::excluded`] rules it out from its read first piece, and any slot when verification of the fully read slot
+/// returns `Err(Undecodable::Invalid)`. After header verification succeeds, `Err(Undecodable::Invalid)` from `fields`
+/// also excludes the slot. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
+/// The result is [`Elsewhere::Found`] for the first verified slot, else
+/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
+pub(crate) fn elsewhere(
+    crc: Crc32c,
+    area: &Area,
+    (read, pieces): (&[u8], u64),
+    from: usize,
+    own_slots: [bool; 2],
+) -> Elsewhere {
+    let unit = super::layout::UNIT_BYTES as usize;
+    let whole =
+        |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
+    let own = (area.layout().unit as usize, area.block_write());
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
+    let mut unread = false;
+    let found = std::iter::once((unit, BlockWrite::Sealed))
+        .chain(atomic)
+        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+        .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
+        .find_map(|(slot, len, write)| {
+            let nominal = (len, write) == own;
+            let at = slot.block() as usize * len;
+            if at + len <= from || at + unit > read.len() {
+                return None;
+            }
+            if !whole(at, unit) {
+                unread = true;
+                return None;
+            }
+            if !nominal && block::excluded(&read[at..at + unit], len, write) {
+                return None;
+            }
+            let block = read.get(at..at + len)?;
+            if !whole(at, len) {
+                unread = true;
+                return None;
+            }
+            let found = match nominal {
+                true => block::judged(crc, block, write, slot.block()),
+                false => block::verified(crc, block, write, slot.block()),
+            };
+            match found.and_then(|opened| fields(block, opened)) {
+                Err(Undecodable::Invalid) => None,
+                found => Some((slot, found.map(|(format, _)| format))),
+            }
+        });
+    match found {
+        Some((slot, found)) => Elsewhere::Found(slot, found),
+        None if unread => Elsewhere::Unread,
+        None => Elsewhere::Clear,
+    }
+}
+
+/// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
+///
+/// On a sealed area, `probe` returns `Read` for slot A when `wide` is true, the root magic matches, and [`Fold::begin`] admits the recorded longer unit. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read: the slot B of each longer layout the root area holds and, after a slot A mismatch under a unit above [`MAX_ROOT_UNIT`], the slot B at the byte that unit names. A verified root yields the refusal from [`beside`].
+///
+/// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
+pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
+    let sealed = area.block_write() == BlockWrite::Sealed;
+    if wide
+        && sealed
+        && slot == Slot::A
+        && let Some(fold) = Fold::begin(crc, area.layout(), block, Role::Root, None)
+    {
+        return Probe::Read(Wide {
+            fold: Some(fold),
+            next: slot.block() + 1,
+        });
+    }
+    let decoded = match sealed {
+        true => decode_sectored(crc, area.layout(), block, slot),
+        false => decode(crc, area.layout(), block, slot),
+    };
+    Probe::Decoded(match decoded {
+        Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout)
+            if sealed && !block::checks(crc, block) =>
+        {
+            Err(Undecodable::Invalid)
+        }
+        decoded => decoded,
+    })
+}
+
 /// What a read of one root slot showed: `None` for a read whose terminal reported a failure or a stop, which shows nothing about the slot's contents, else the slot's decode.
 pub(crate) type Probed = Option<Result<(FormatId, Root), Undecodable>>;
 
 fn valid(probed: &Probed) -> Option<&(FormatId, Root)> {
     probed.as_ref()?.as_ref().ok()
+}
+
+/// `whole` represents a root from another layout at `slot`. If [`validate`] accepts the resulting pair, [`beside`] returns `FormatMismatch`.
+pub(crate) fn beside(
+    a: &Probed,
+    b: &Probed,
+    (slot, whole): (Slot, Undecodable),
+) -> MetadataOutcome {
+    let invalid: Probed = Some(Err(Undecodable::Invalid));
+    let peer = [a, b]
+        .into_iter()
+        .find(|probed| valid(probed).is_some())
+        .unwrap_or(&invalid);
+    let whole: Probed = Some(Err(whole));
+    let (a, b) = match slot {
+        Slot::A => (&whole, peer),
+        Slot::B => (peer, &whole),
+    };
+    validate(a, b)
+        .err()
+        .unwrap_or(MetadataOutcome::FormatMismatch)
 }
 
 /// The attach's bootstrap after both root slots were probed.
@@ -223,6 +472,98 @@ pub(crate) fn warm_gate(a: &Probed, b: &Probed) -> Option<MetadataOutcome> {
         (other, None) if whole(other) => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
         _ => foreign(a, b),
     }
+}
+
+/// `Labeled` represents a shard record's label state at open. `Reach::Shared` maps to `Labeled::Shared` for any
+/// label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Labeled {
+    Shared,
+    Unlabeled,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
+/// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
+/// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`
+/// yield `BlankDevice`. Every other case returns [`decide`]'s result.
+pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
+    let decided = decide(a, b, session);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return decided;
+    }
+    let refused = matches!(
+        decided,
+        Decision::Refused(outcome) if outcome != MetadataOutcome::StaleSession
+    );
+    if refused {
+        return decided;
+    }
+    let format = [a, b]
+        .into_iter()
+        .find_map(|probed| valid(probed).map(|(format, _)| *format));
+    match (label, format) {
+        (Labeled::Shared, _) => decided,
+        (Labeled::Unlabeled, Some(_)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        (Labeled::Pending(id) | Labeled::Committed(id), Some(format)) if format != id => {
+            Decision::Refused(MetadataOutcome::OtherDevice)
+        }
+        (Labeled::Committed(_), None) => Decision::Refused(MetadataOutcome::BlankDevice),
+        (Labeled::Unlabeled | Labeled::Pending(_), None)
+        | (Labeled::Pending(_) | Labeled::Committed(_), Some(_)) => decided,
+    }
+}
+
+/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
+/// label's yields `OtherDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
+pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
+    let gated = warm_gate(a, b);
+    #[cfg(test)]
+    if planted(Plant::IgnoreLabel) {
+        return gated;
+    }
+    if gated.is_some() {
+        return gated;
+    }
+    let id = match label {
+        Labeled::Shared => return None,
+        Labeled::Unlabeled | Labeled::Pending(_) => {
+            return Some(validate(a, b).err().unwrap_or(MetadataOutcome::OtherDevice));
+        }
+        Labeled::Committed(id) => id,
+    };
+    let formats = [a, b]
+        .into_iter()
+        .filter_map(|probed| valid(probed).map(|(format, _)| *format));
+    let mut carried = false;
+    for format in formats {
+        if format != id {
+            return Some(MetadataOutcome::OtherDevice);
+        }
+        carried = true;
+    }
+    if carried {
+        return None;
+    }
+    Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    IgnoreLabel,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
 /// A root's `(generation, sequence)`, the order that ranks the two slots.

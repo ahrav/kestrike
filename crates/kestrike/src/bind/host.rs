@@ -6,12 +6,14 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use super::identity::ControllerIdentity;
+use super::identity::{IDENTITIES, IdentityRow, Mounts};
 use super::tool::Running;
 
 /// The search path of every tool the bind runs, as root.
@@ -27,8 +29,9 @@ const NETDEV_LISTINGS: u32 = 4;
 type Listing = Vec<(OsString, Option<String>)>;
 
 /// Writes the kernel's control files, whose success is the kernel's
-/// acceptance, runs the host's network tools, solicits neighbors, and opens
-/// and queries VFIO group files.
+/// acceptance, runs the host's network tools, solicits neighbors, opens
+/// and queries VFIO group files, and opens a namespace's block device,
+/// reads and sets its soft block size and syncs it.
 pub trait Kernel {
     /// # Errors
     ///
@@ -101,6 +104,56 @@ pub trait Kernel {
     ///
     /// The ioctl's error.
     fn group_status(&self, group: &File) -> io::Result<u32>;
+
+    /// Opens the block device node at `node` for reading, without blocking,
+    /// and with the exclusive claim when `claim`. The kernel counts the open
+    /// file on the device until its last reference is gone.
+    ///
+    /// # Errors
+    ///
+    /// The open's error: `EBUSY` for a claim while another holder claims
+    /// the device or one of its partitions.
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File>;
+
+    /// The logical block size and the size in bytes of the block device
+    /// `device` is open on, which fix the soft block size a first open
+    /// sets.
+    ///
+    /// # Errors
+    ///
+    /// The requests' error.
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)>;
+
+    /// The soft block size of the block device `device` is open on.
+    ///
+    /// # Errors
+    ///
+    /// The request's error.
+    fn block_size(&self, device: &File) -> io::Result<u32>;
+
+    /// Sets the soft block size of the block device `device` claims. Where
+    /// the size changes, the kernel writes the device's dirty pages back and
+    /// then drops its page cache. A store another holder of the device makes
+    /// through a shared mapping behind the write-back of its page and ahead
+    /// of that page's drop is dropped with the page, and no error is
+    /// recorded for it; so is a buffered write in that span on a kernel
+    /// that takes no lock around the write and the set, as Linux before
+    /// 6.15.
+    ///
+    /// # Errors
+    ///
+    /// The request's error: `EACCES` without `CAP_SYS_ADMIN`, `EINVAL` for
+    /// a size the device does not take, `EBUSY` for a descriptor without
+    /// the claim while another holder claims the device.
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()>;
+
+    /// Writes back every dirty page of the block device `device` is open
+    /// on and flushes the device.
+    ///
+    /// # Errors
+    ///
+    /// The sync's error.
+    fn sync_device(&self, device: &File) -> io::Result<()>;
 }
 
 /// A program [`Kernel::start`] started, waiting on its standard input.
@@ -145,20 +198,13 @@ impl Started for Running {
 }
 
 impl Fed for Running {
-    /// A refused run stays inside [`LIMITS`](super::tool::LIMITS): 1 MiB
-    /// of each output stream, 30 seconds from spawn, and 5 seconds of
-    /// reaping after a kill. A run that ends on a `pidfd_open`, `poll`,
-    /// `fcntl` or wait error leaves the tool to the drop's kill and blocking
-    /// reap. A nonzero exit takes precedence over an error writing the
-    /// input.
-    ///
     /// # Errors
     ///
     /// As [`Fed::finish`], and `TimedOut` or `FileTooLarge` carrying
     /// the tool's [`Stopped`](super::tool::Stopped) record when it passed
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
-    /// procedure; or a `pidfd_open`, `poll`, `fcntl` or wait error.
+    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }
@@ -223,11 +269,41 @@ impl Kernel for SysfsKernel {
     fn group_status(&self, group: &File) -> io::Result<u32> {
         super::group::status(group)
     }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        let exclusive = if claim { libc::O_EXCL } else { 0 };
+        File::options()
+            .read(true)
+            .custom_flags(exclusive | libc::O_NONBLOCK)
+            .open(node)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        super::count::geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        super::count::soft_size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        super::count::set_soft_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        device.sync_all()
+    }
 }
 
 /// The read size of [`Host::stream`]: its stack buffer holds this many bytes
 /// of the file at once, whatever the file's size.
 pub(crate) const CHUNK: usize = 16 * 1024;
+
+const ID_BYTES: u64 = 4096;
+
+pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
+
+pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
@@ -264,19 +340,26 @@ impl Host {
         }
     }
 
-    /// The controller identity resolution accepts, whose PCI vendor and
-    /// device release requires at a recorded address: an EBS volume's.
+    /// Resolution and release both check controller identity against
+    /// [`IDENTITIES`].
     #[cfg(not(test))]
-    pub(crate) fn controller_identity(&self) -> ControllerIdentity {
-        ControllerIdentity::EBS
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
+        IDENTITIES
     }
 
-    /// The controller identity resolution accepts, whose PCI vendor and
-    /// device release requires at a recorded address: the identity this
-    /// test's host names.
+    /// Resolution and release both check controller identity against
+    /// [`IDENTITIES`], with this test host's identity in each row that
+    /// names [`ControllerIdentity::EBS`].
     #[cfg(test)]
-    pub(crate) fn controller_identity(&self) -> ControllerIdentity {
-        self.controller
+    pub(crate) fn identity_rows(&self) -> [IdentityRow; IDENTITIES.len()] {
+        IDENTITIES.map(|row| IdentityRow {
+            identity: if row.identity == ControllerIdentity::EBS {
+                self.controller
+            } else {
+                row.identity
+            },
+            ..row
+        })
     }
 
     /// This host, accepting `controller` in place of an EBS volume's
@@ -311,6 +394,91 @@ impl Host {
         Some(String::from_utf8(bytes).ok()?.trim().to_owned())
     }
 
+    /// The UTF-8 text of `source` when it holds at most `limit` bytes. The read takes one byte beyond `limit` to tell
+    /// an exact fit from a longer source, so a file that never ends costs `limit + 1` bytes.
+    pub(crate) fn bounded(source: impl Read, limit: u64) -> Option<String> {
+        Self::fitting(source, limit).ok()?
+    }
+
+    /// `bytes_within` returns `Ok(None)` when the bounded read succeeds and yields more than `limit` bytes.
+    pub(crate) fn bytes_within(source: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = Vec::new();
+        source
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        let fits = u64::try_from(bytes.len()).is_ok_and(|len| len <= limit);
+        Ok(fits.then_some(bytes))
+    }
+
+    pub(crate) fn bytes_of(path: &Path, limit: u64) -> Option<Vec<u8>> {
+        Self::bytes_within(Self::regular(path).ok()?, limit).ok()?
+    }
+
+    /// `status_field` accepts arbitrary bytes outside the first matching line and requires UTF-8 only for that
+    /// line's value.
+    pub(crate) fn status_field<'s>(status: &'s [u8], prefix: &str) -> Option<&'s str> {
+        status
+            .split(|&byte| byte == b'\n')
+            .find_map(|line| line.strip_prefix(prefix.as_bytes()))
+            .and_then(|value| std::str::from_utf8(value).ok())
+    }
+
+    /// `fitting` returns `Ok(None)` when the bounded read succeeds and yields more than `limit` bytes. I/O and UTF-8
+    /// errors propagate as `Err`.
+    pub(crate) fn fitting(source: impl Read, limit: u64) -> io::Result<Option<String>> {
+        let Some(bytes) = Self::bytes_within(source, limit)? else {
+            return Ok(None);
+        };
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    /// `escaped` preserves valid UTF-8 and encodes each remaining byte as a three-digit octal escape (`\ooo`).
+    pub(crate) fn escaped(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes).unwrap_or_else(|outside| {
+            let bytes = outside.as_bytes();
+            let mut text = String::with_capacity(bytes.len());
+            for chunk in bytes.utf8_chunks() {
+                text.push_str(chunk.valid());
+                for byte in chunk.invalid() {
+                    text.push('\\');
+                    text.extend([6, 3, 0].map(|shift| char::from(b'0' + (byte >> shift & 7))));
+                }
+            }
+            text
+        })
+    }
+
+    /// Opens the regular file at `path` for a bounded read. `O_NONBLOCK` makes the open of a FIFO with no writer
+    /// return at once. `regular` checks the type through the descriptor it returns, so replacing `path` after the
+    /// open cannot change which file the caller reads.
+    ///
+    /// # Errors
+    ///
+    /// `regular` propagates errors from `open` and `metadata`. It returns `InvalidInput` for a FIFO, a directory or
+    /// a device node.
+    pub(crate) fn regular(path: &Path) -> io::Result<File> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        }
+    }
+
+    /// `read_within` returns `None` when the file at `path` holds more than `limit` bytes.
+    pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
+        Some(
+            Self::bounded(Self::regular(path).ok()?, limit)?
+                .trim()
+                .to_owned(),
+        )
+    }
+
     /// Reads the kernel attribute at `path` and removes one final newline,
     /// the one the kernel appends. Every other byte, edge whitespace
     /// included, is part of the value. `None` for an unreadable file or
@@ -325,16 +493,17 @@ impl Host {
         Some(text)
     }
 
-    /// The instance ID and boot ID of the running host.
+    /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
+    /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(Self::read)
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
     /// its record by: each is the kernel's text only where no mount
     /// [covers](Self::kernel) it.
     pub(crate) fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| self.kernel_text(entry))
+        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 
     fn instance_and_boot_by(
@@ -351,6 +520,27 @@ impl Host {
     pub(crate) fn under_root(&self, absolute: &Path) -> PathBuf {
         self.root
             .join(absolute.strip_prefix("/").unwrap_or(absolute))
+    }
+
+    /// `proc_mounts` returns each `proc` mount point in the calling thread's mount table as a host path
+    /// under [`root`](Self::root).
+    ///
+    /// # Errors
+    ///
+    /// `proc_mounts` propagates the mount table's read error. It returns `InvalidData` for any record
+    /// that the table parser, `records`, rejects, of any file system type.
+    pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
+        let mut mounts = Vec::new();
+        for record in super::identity::records(&self.mount_table()?) {
+            let record = record.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            if record.kind != "proc" {
+                continue;
+            }
+            let at = super::identity::unescaped(record.at)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            mounts.push(self.under_root(&at));
+        }
+        Ok(mounts)
     }
 
     pub(crate) fn pci(&self, bdf: &str) -> PathBuf {
@@ -428,7 +618,8 @@ impl Host {
     /// `address`, `None` where it has none, in sorted order.
     fn listed_netdevs_with_mac(&self, mac: [u8; 6]) -> io::Result<(Vec<String>, Listing)> {
         let (mut found, mut listed) = (Vec::new(), Vec::new());
-        let mounts = self.mount_table()?;
+        let text = self.mount_table()?;
+        let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
         for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
             let entry = entry?;
@@ -476,12 +667,13 @@ impl Host {
         // The device's directory is the kernel's own, and so are the two
         // entries read through it, only where no mount covers them.
         let named = self.sys.join("class/net").join(netdev);
-        let mounts = self.mount_table().ok()?;
+        let text = self.mount_table().ok()?;
+        let mounts = Mounts::of(&text, self).ok()?;
         for entry in [attribute, "device"] {
             self.shown(&mounts, &named.join(entry)).ok()?;
         }
         let device = File::open(named).ok()?;
-        let held = PathBuf::from(format!("/proc/self/fd/{}", device.as_raw_fd()));
+        let held = PathBuf::from(format!("/proc/thread-self/fd/{}", device.as_raw_fd()));
         let found = read(&held.join(attribute))?;
         let function = fs::read_link(held.join("device")).ok()?;
         (function.file_name()?.to_str()? == bdf).then_some(found)
@@ -556,12 +748,13 @@ impl Host {
     /// `driver` link is absent, and `None` when the link cannot be read, a
     /// mount [covers](Self::kernel) it, or it names a driver outside UTF-8.
     pub(crate) fn driver_link(&self, bdf: &str) -> Option<Option<String>> {
-        self.driver_link_in(&self.mount_table().ok()?, bdf)
+        let text = self.mount_table().ok()?;
+        self.driver_link_in(&Mounts::of(&text, self).ok()?, bdf)
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
     /// table the caller's check holds.
-    pub(super) fn driver_link_in(&self, mounts: &str, bdf: &str) -> Option<Option<String>> {
+    pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
         match self.shown(mounts, &link).and_then(fs::read_link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),
@@ -685,6 +878,13 @@ pub(crate) fn serial_of(volume: &str) -> Option<String> {
 /// digits, the grammar [`Host::resolve`] requires.
 pub fn is_volume_id(text: &str) -> bool {
     serial_of(text).is_some()
+}
+
+/// Whether `text`, with either the `vol` or `vol-` prefix, names a volume
+/// [`is_volume`](crate::failover::identity::is_volume) accepts in its
+/// `vol-` form.
+pub fn is_cache_volume(text: &str) -> bool {
+    volume_id_of(text).is_some_and(|name| crate::failover::identity::is_volume(&name))
 }
 
 /// The volume ID's `vol-` form.

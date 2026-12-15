@@ -146,6 +146,7 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -257,16 +258,19 @@ pub struct AuthorityReport {
     pub state: State,
     /// The `(g, a)` of the tenure's session.
     pub tenure: (ShardGeneration, ActivatedEpoch),
-    /// Report age uses the serving clock; a missing Report window, a missing clock reading, or a reading below the last deadline sample yields `None`.
+    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the last deadline sample.
     pub report_age_us: Option<u64>,
+    /// What renews the tenure's serving window; `None` before the fencing boundary.
+    pub basis: Option<super::fence::Basis>,
     /// The heartbeat read age: the time since the tenure's freshness clock last refreshed, on the serving clock, with `None` under the same clock conditions as `report_age_us` or before the first refresh. A sender samples it when it builds each heartbeat, after receiving the heartbeat that heartbeat acknowledges.
     pub freshness_age_us: Option<u64>,
     /// The withdrawal cause [`Machine::cause`](crate::failover::serving::Machine::cause) reports.
     pub withdrawal: Option<Cause>,
     /// The flip request a retirement trigger made, naming the own `(g, owner, E)`.
     pub flip: Option<Target>,
-    /// The last recorded authority cause, retained across successful renewal;
-    /// otherwise the current read gate's refusal.
+    /// Why the read gate refuses at the report's reading, `None` while it admits a read: the authority's stored
+    /// cause when one is stored, otherwise the gate's denial. A stored cause outlives the renewal that reopens the
+    /// window and is named again once the gate next refuses.
     pub refusal: Option<AuthorityRefusal>,
     pub withheld: bool,
     /// The own host ID's record count among the inspected rows of the last Report the authority evaluated, current
@@ -351,7 +355,7 @@ impl ServingAuthority {
     }
 
     /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
-    fn reading(&self) -> Option<u64> {
+    pub(super) fn reading(&self) -> Option<u64> {
         self.clock.now_us().filter(|now| *now >= self.now)
     }
 
@@ -414,6 +418,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -428,7 +433,7 @@ impl ServingAuthority {
         }
     }
 
-    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
+    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
     pub fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
@@ -460,10 +465,24 @@ impl ServingAuthority {
         (authority, fencing)
     }
 
+    pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
+        Self { label, ..self }
+    }
+
+    pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
+        self.label
+    }
+
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
     #[cfg(test)]
     pub(crate) fn take_warm(&mut self) -> Option<Box<super::warm::WarmSource>> {
         self.warm.take()
+    }
+
+    /// The warm source a restart or takeover named, until the attach takes it.
+    #[cfg(test)]
+    pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
+        self.warm.as_deref()
     }
 
     fn crossed(
@@ -616,28 +635,50 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.machine.has_successor()
     }
 
-    /// The authority's report at one serving-clock reading: the two ages, the admission refusal and the withhold
-    /// are all judged at that reading, so the report describes one instant and costs one clock reading.
+    /// The authority's report at one serving-clock reading: the two ages, the read gate's refusal and the withhold
+    /// are all judged at that reading, so the report describes one instant and costs one clock reading and one
+    /// gate evaluation.
     pub fn authority_report(&self) -> AuthorityReport {
+        self.authority_report_on(self.authority.reading())
+    }
+
+    /// On [`Basis::Record`](super::fence::Basis::Record), the report and read admission use the same clock sample.
+    pub(crate) fn authority_claim(&mut self, token: Token) -> (AuthorityReport, bool) {
+        if self.authority.machine.basis() != Some(super::fence::Basis::Record) {
+            let report = self.authority_report();
+            let admitted = self.admit_authority(Operation::Read, Some(token));
+            return (report, admitted.is_ok());
+        }
+        let faulted = self.authority_deadlines();
+        self.authority_effects();
+        let now = (!faulted).then_some(self.authority.now);
+        let admitted = self.authority.admit_on(Operation::Read, Some(token), now);
+        (self.authority_report_on(now), admitted.is_ok())
+    }
+
+    fn authority_report_on(&self, now: Option<u64>) -> AuthorityReport {
         let a = &self.authority;
-        let now = a.reading();
+        let basis = a.machine.basis();
+        // A GET runs the read gate's checks in the read gate's order and then the withhold, so one GET gate gives
+        // both fields: its denial is the read gate's, except `Withheld`, which a read passes.
+        let get = a.admit_on(Operation::Get, a.machine.token(), now);
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
             report_age_us: a
                 .machine
                 .window_start()
+                .filter(|_| basis != Some(super::fence::Basis::Record))
                 .and_then(|start| now.map(|now| now.saturating_sub(start))),
+            basis,
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
-            refusal: a.refusal.or_else(|| {
-                a.admit_on(Operation::Read, a.machine.token(), now)
-                    .err()
-                    .map(AuthorityRefusal::Admission)
-            }),
-            withheld: a.admit_on(Operation::Get, a.machine.token(), now)
-                == Err(serving::Denial::Withheld),
+            refusal: match get {
+                Ok(_) | Err(serving::Denial::Withheld) => None,
+                Err(denial) => Some(a.refusal.unwrap_or(AuthorityRefusal::Admission(denial))),
+            },
+            withheld: get == Err(serving::Denial::Withheld),
             own_records: a.own_records,
             pending: !a.pending.is_empty(),
             registrants: a.registrants,
@@ -670,7 +711,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// The serving state; [`authority_report`](Self::authority_report) also samples the clock when no refusal is recorded.
+    /// The serving state, read with no clock sample; [`authority_report`](Self::authority_report) takes one.
     pub(crate) fn authority_state(&self) -> State {
         self.authority.machine.state()
     }
@@ -706,11 +747,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// A clock fault or a Report past its deadline expires the authority window. A closed machine keeps its recorded
     /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
-    /// every earlier Report from the poll, and the deadline detaches the Report's command.
-    pub(crate) fn authority_deadlines(&mut self) {
+    /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
+    /// recorded a clock fault.
+    pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
         let now = a.clock.now_us();
-        if now.is_none_or(|now| now < a.now) {
+        let faulted = now.is_none_or(|now| now < a.now);
+        if faulted {
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
@@ -744,6 +787,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             }
             a.machine.step(Event::Expire { now: a.now });
         }
+        faulted
     }
 
     pub(super) fn authority_ready(&mut self) {
@@ -775,7 +819,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
-    fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
+    pub(super) fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
         let Some(token) = self.serving_token() else {
             return false;
         };
@@ -824,6 +868,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         {
             self.lost = true;
             self.halt_metadata();
+        }
+        if !matches!(submitted, Err(Unsent::Deferred)) {
+            self.observe_driver_loss();
         }
         submitted.ok()
     }
@@ -1153,6 +1200,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     super::fence::succeeded(status, limits.report_bytes())
                 });
             let verdict = match own {
+                Some(_) if limits.is_some() && self.table.single_reach().is_some() => {
+                    Err(super::fence::GateRefusal::Unsupported)
+                }
                 Some(own) => super::fence::judge(succeeded, &parsed, own, &self.authority.bounds),
                 None => Err(super::fence::GateRefusal::AuthorityLost),
             };
@@ -1201,15 +1251,85 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         true
     }
 
-    /// Recovery and restart owners supply tuple-scoped events on this thread.
+    /// A machine that renews its window on shard-record reads takes its renewals through
+    /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
+    ///
+    /// WINDOW-IS-AVAILABILITY: a Report-basis window starts at the submission time of a Report this volume submitted and judged, so [`Self::authority_terminal`] applies that Report's [`Event::OwnHolder`] and this dispatcher rejects every [`Event::OwnHolder`] as [`serving::Rejection::Unsupported`].
     pub fn authority_event(&mut self, event: Event) -> Outcome {
+        let faulted = self.authority_deadlines();
+        let own = self.authority.now;
+        let event = match event {
+            Event::OwnHolder(_) => {
+                let state = self.authority.machine.state();
+                return Outcome::Rejected(serving::Rejection::Unsupported { state });
+            }
+            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
+                Event::Metadata {
+                    token,
+                    now: now.max(own),
+                    kind,
+                }
+            }
+            Event::Metadata { token, now, kind } => {
+                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
+                let live = self.authority.machine.metadata(&token, own, kind);
+                if !matches!(live, Outcome::Admitted(_)) {
+                    return live;
+                }
+                Event::Metadata {
+                    token,
+                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
+                    // stamp from before that close.
+                    now: closed.map_or(now, |at| now.max(at)),
+                    kind,
+                }
+            }
+            _ if !self.record_basis() => event,
+            Event::Refresh { at } => Event::Refresh { at: at.min(own) },
+            Event::Expire { now } => Event::Expire { now: now.min(own) },
+            Event::ReadFailed { sent_at } if sent_at > own => {
+                self.authority_apply(Event::ReadFailed { sent_at: own });
+                Event::Expire { now: own }
+            }
+            event => event,
+        };
+        match event {
+            Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
+                self.authority.machine.refresh_withhold(at)
+            }
+            event => self.authority_apply(event),
+        }
+    }
+
+    pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
-        self.authority_apply(event)
+        let a = &self.authority;
+        let renews = a.machine.renews_on_reads();
+        let ahead = self.record_basis() && naming.sent_at() > a.now;
+        let shared = renews && !naming.single_reach();
+        if ahead || shared || !naming.names(self.tenure()) {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
+        self.authority_apply(Event::Refresh {
+            at: naming.sent_at(),
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn withhold(&self) -> crate::failover::withhold::Withhold {
         *self.authority.machine.withhold()
+    }
+
+    /// A pending `Basis::Record` fence activates the `authority.now` timestamp checks before the machine crosses.
+    fn record_basis(&self) -> bool {
+        let a = &self.authority;
+        let pending = (a.pending_fence.as_ref()).map(super::fence::Fenced::basis);
+        match (a.machine.basis(), pending) {
+            (Some(basis), _) => basis == super::Basis::Record,
+            (None, Some(basis)) => basis == super::Basis::Record,
+            (None, None) => self.table.single_reach().is_some(),
+        }
     }
 
     /// A stored Report expires one serving window after submission, or at the first clock fault after it.
@@ -1403,11 +1523,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// The caller supplies `volume` from a read of `holder.volume` after the poll that judged `report` and returned
     /// `verdict`. On [`Verdict::Continue`], an authority that holds a serving token and passes the read gate's loss,
-    /// closure and fencing-boundary checks ([`Volume::past_gate`]) consults [`poll::reclaim`] with `report` and
-    /// `volume`. FRESH-AT-EFFECT: after `poll::reclaim`, the read gate ([`Volume::admission`]) must admit a read for
+    /// closure and fencing-boundary checks (`Volume::past_gate`) consults `poll::reclaim` with `report` and
+    /// `volume`. FRESH-AT-EFFECT: after `poll::reclaim`, the read gate (`Volume::admission`) must admit a read for
     /// the serving token at a new clock reading, so the step issues a command and returns a pair only where the
     /// volume admits a read. ENDED-PREEMPT: when `poll::reclaim` names a key, `authority.preempt` is `None` and
-    /// [`EndedPreempt::resolve`] admits the key for the serving token's pair, `owner_reclaim` submits one
+    /// `EndedPreempt::resolve` admits the key for the serving token's pair, `owner_reclaim` submits one
     /// `PreemptEnded`. EndOrder: `owner_reclaim` returns the recorded pairs of ended entries whose keys `report` does
     /// not list and that an earlier call saw ended at a reading before `report` was submitted. Every other verdict,
     /// state or read yields an empty list and no command, and so does a `report` submitted at or before the last
@@ -1458,7 +1578,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             #[cfg(test)]
             reclaim_plant::submitted(preempt.ended());
             let submitted = self.submit_ordered(|_| ReservationCommand::PreemptEnded(preempt));
-            self.authority.preempt = self.sent(submitted);
+            self.authority.preempt = submitted.as_ref().ok().copied();
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let _ = self.sent(submitted);
+            withdrawal.returned();
+            self.armed.set(armed);
             if self.lost {
                 return Vec::new();
             }

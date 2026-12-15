@@ -1,6 +1,6 @@
 //! On a client, a reply is taken only when it echoes the last bootstrap sequence sent to
 //! the peer. A CHALLENGE to any HELLO but the last one sent is `Stale`, and so is a READY to any CONFIRM
-//! but the last one.
+//! but the last one. A reply that echoes a sequence above the last one sent is `Stale` as well.
 //!
 //! Each test runs an owner table and a client table over authenticated bootstrap frames:
 //! `net::auth_tests::delivered` seals each frame under its sender's ring and hands the receiver's
@@ -8,8 +8,9 @@
 //! after the first, and a repeated CONFIRM after the first. Each owner reply carries the bootstrap
 //! sequence of the frame it answers, which the tests check first. The reply to the earlier frame must be
 //! `Stale`, be counted in `report().stale`, and leave the client's pending handshake, its active session
-//! and its bootstrap count as they were; the reply to the last frame is then taken. A READY that names
-//! the already active session returns that session with nothing replaced, whichever CONFIRM it echoes.
+//! and its bootstrap count as they were; so must the owner's reply to the last frame, sealed again with
+//! the sequence after the last one the client sent. The reply to the last frame is then taken. A READY that
+//! names the already active session returns that session with nothing replaced, whichever CONFIRM it echoes.
 //!
 //! The control delivers only the replies that echo the last frame and reaches the same session.
 
@@ -17,7 +18,7 @@ use super::auth::{KeyEntry, KeyRing};
 use super::auth_tests::{CLIENT, CLIENT_NONCE, KEY, OWNER_NONCE, delivered, sessions};
 use super::datagram::PeerId;
 use super::frame::Kind;
-use super::session::{Role, SessionReject, Sessions};
+use super::session::{Bootstrap, Role, SessionReject, Sessions};
 use crate::storage::EngineBudget;
 
 const PEER: PeerId = PeerId(0);
@@ -40,8 +41,8 @@ fn client_state(client: &Sessions) -> (super::session::PeerView, u64) {
     (client.view(PEER), client.report().stale)
 }
 
-/// A CHALLENGE that answers the first of two HELLOs is stale and changes nothing; the CHALLENGE that
-/// answers the second is taken.
+/// A CHALLENGE that answers the first of two HELLOs is stale and changes nothing, and so is a CHALLENGE
+/// that echoes the sequence after the second HELLO's; the CHALLENGE that answers the second is taken.
 #[test]
 fn a_challenge_to_an_earlier_hello_is_stale_and_changes_nothing() {
     let pair = rings();
@@ -74,6 +75,19 @@ fn a_challenge_to_an_earlier_hello_is_stale_and_changes_nothing() {
         "a CHALLENGE to an earlier HELLO is stale, is counted, and leaves the client as it was"
     );
     assert_eq!((before.0.pending, before.0.active), (None, None));
+    let ahead = Bootstrap {
+        sequence: second.sequence + 1,
+        ..late
+    };
+    let before = client_state(&client);
+    let unsent = delivered(&pair, &ahead, |frame| client.on_challenge(frame));
+    let after = client_state(&client);
+    assert_eq!(
+        (unsent.err(), after),
+        (Some(SessionReject::Stale), (before.0, before.1 + 1)),
+        "a CHALLENGE that echoes a sequence above the last HELLO's is stale, is counted, and leaves the \
+         client as it was"
+    );
     let confirm = delivered(&pair, &late, |frame| client.on_challenge(frame)).unwrap();
     let taken = client.view(PEER);
     assert_eq!(
@@ -87,9 +101,10 @@ fn a_challenge_to_an_earlier_hello_is_stale_and_changes_nothing() {
     );
 }
 
-/// A READY that answers the first of two CONFIRMs is stale and changes nothing; the READY that answers
-/// the repeated CONFIRM activates the session; and a READY naming the active session returns it with
-/// nothing replaced, whichever CONFIRM it echoes.
+/// A READY that answers the first of two CONFIRMs is stale and changes nothing, and so is a READY that
+/// echoes the sequence after the repeated CONFIRM's; the READY that answers the repeated CONFIRM activates
+/// the session; and a READY naming the active session returns it with nothing replaced, whichever CONFIRM
+/// it echoes.
 #[test]
 fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
     let pair = rings();
@@ -129,6 +144,23 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
     assert_eq!(
         (before.0.pending.map(|(epoch, _)| epoch), before.0.active),
         (Some(challenge.epoch), None)
+    );
+    let ahead = Bootstrap {
+        sequence: repeated.sequence + 1,
+        ..late
+    };
+    let before = client_state(&client);
+    let unsent = delivered(&pair, &ahead, |frame| {
+        client
+            .on_ready(frame)
+            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+    });
+    let after = client_state(&client);
+    assert_eq!(
+        (unsent, after),
+        (Err(SessionReject::Stale), (before.0, before.1 + 1)),
+        "a READY that echoes a sequence above the last CONFIRM's is stale, is counted, and leaves the \
+         client as it was"
     );
     let activated = delivered(&pair, &late, |frame| {
         client

@@ -20,19 +20,19 @@ use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::super::publication_tests::{payload, reserved};
 use super::super::super::publish_tests::{TRIES, budget, key};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::CaptureEntry;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
 pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
+use super::super::super::recovery::{CaptureEntry, CaptureError};
 use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, bootstrap, config_for, facts, read_back,
-    receive_all, settle,
+    BUFFER, DEPTH, Device, MEDIA, TICK, arena_with, attach_under, bootstrap, config_for, facts,
+    read_back, receive_all, settle,
 };
 use super::super::super::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, ReserveError, Storage, Volume,
@@ -56,8 +56,49 @@ use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
 
 /// The predecessor's tenure: generation 3 at `E = 4`, so its session is `(3, 8)` and a takeover's `(3, 10)`.
-pub(super) fn predecessor_session() -> crate::storage::Session {
+pub(in crate::storage::volume) fn predecessor_session() -> crate::storage::Session {
     session_at(3, 3)
+}
+
+/// The suffix limits of a simulated tenure: a block seals at the next delta stage, and under the fixture's
+/// one-sample clock no record stalls.
+pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits {
+    flush_ns: 0,
+    queue_blocks: 8,
+    oldest_ns: 1 << 40,
+    uncertified: 16,
+};
+
+/// A cold tenure of the predecessor's session over fresh media whose suffix never opened.
+pub(in crate::storage::volume) fn cold<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let store = media(MEDIA);
+    let authority = crate::storage::ServingAuthority::fixture_under(predecessor_session());
+    let (mut volume, control) = attach_under(storage, buffers, &store, authority).expect("attach");
+    bootstrap(&mut volume, &control);
+    Device { volume, control }
+}
+
+/// [`cold`] with the tenure's suffix log open under [`SUFFIX_LIMITS`] over the blocks `[0, end)` of [`layout`]'s
+/// delta region.
+pub(in crate::storage::volume) fn tenure<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    end: u64,
+) -> Device<'s, 'a> {
+    let dev = cold(storage, buffers);
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end,
+    };
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    dev
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
@@ -79,6 +120,17 @@ pub(crate) fn layout() -> Layout {
 /// every read window and destination.
 pub(crate) fn storage(commands: u32) -> Storage<TestPlatform> {
     storage_with(commands, None)
+}
+
+pub(crate) fn storage_sampled(sample: u64) -> Storage<TestPlatform> {
+    let storage = storage(1);
+    storage.platform.ticks(&[Some(sample)]);
+    storage
+}
+
+pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
+    let step = &storage.pool().insert_step;
+    step.store(u64::MAX - left, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// [`storage`] with maintenance under `maintenance`'s watermarks.
@@ -232,7 +284,8 @@ pub(crate) fn tenure_a_on(
     count: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
-    tenure_on(shard, predecessor_session(), count, content, None).0
+    let session = crate::storage::session_on(shard, 3, 3);
+    tenure_on(shard, session, count, content, None).0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -310,13 +363,31 @@ fn tenure_on(
         session,
         capture: 9,
     };
-    let mut stage = StagedCheckpoint::new(
-        Crc32c::detect(),
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::unlimited(),
-    )
-    .unwrap();
+    let mut cut = super::super::super::checkpoint::Cut::new();
+    for entry in &entries {
+        cut.push(entry, &EngineBudget::unlimited()).unwrap();
+    }
+    cut.save(Vec::new());
+    let reservation = possible.reserve_stage(checkpoint, &cut).unwrap();
+    let encode = super::super::checkpoint::Encode {
+        reservation,
+        cut,
+        input: 0,
+        budget: EngineBudget::unlimited(),
+        kept: Vec::new(),
+    };
+    let encoded = inline(|| {
+        dev.volume
+            .encode(encode)
+            .expect("the volume admits the encode");
+        (0..1000)
+            .find_map(|_| dev.volume.take_encoded())
+            .expect("the encode lands")
+    });
+    let mut stage = encoded
+        .expect("the encode runs")
+        .staged
+        .expect("the stage encodes");
     for unit in 0..stage.units().len() as u32 {
         dev.volume
             .stage_unit_write(&possible, &mut stage, unit)
@@ -371,7 +442,7 @@ fn tenure_on(
 }
 
 /// A suffix record.
-type SuffixRecord = super::super::super::recovery::delta::Record;
+pub(crate) type SuffixRecord = super::super::super::recovery::delta::Record;
 
 /// The suffix record of `entry`'s eviction.
 pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
@@ -379,6 +450,14 @@ pub(crate) fn removal_of(entry: &CaptureEntry) -> SuffixRecord {
     Record::Remove {
         identity: identity_of(entry),
         cause: Cause::Evict,
+    }
+}
+
+pub(crate) fn expiry_of(entry: &CaptureEntry) -> SuffixRecord {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    Record::Remove {
+        identity: identity_of(entry),
+        cause: Cause::Expire,
     }
 }
 
@@ -394,6 +473,70 @@ pub(crate) fn live_only_insert(record: &SuffixRecord) -> SuffixRecord {
         }),
         other => panic!("{other:?}"),
     }
+}
+
+pub(crate) fn past_limits(
+    record: SuffixRecord,
+    replaced: &[CaptureEntry],
+    several_extents: bool,
+) -> SuffixRecord {
+    use super::super::super::recovery::delta::Record;
+    let Record::Replace {
+        old,
+        cause,
+        mut new,
+    } = record
+    else {
+        panic!("{record:?}");
+    };
+    if several_extents {
+        let replaced = replaced.iter().find(|entry| entry.key == new.key);
+        new.extents
+            .extend(&replaced.expect("the replaced entry").extents);
+    } else {
+        new.allocation |= 1 << 60;
+    }
+    Record::Replace { old, cause, new }
+}
+
+pub(crate) fn clock_and_limit(
+    record: SuffixRecord,
+    captured: &[CaptureEntry],
+    clock_on_kept: bool,
+) -> Vec<SuffixRecord> {
+    use super::super::super::recovery::delta::{Cause, Record, identity_of};
+    let Record::Replace { old, cause, new } = record else {
+        panic!("{record:?}");
+    };
+    let of = |n: u8| captured.iter().find(|entry| entry.key == key(n));
+    let kept = of(3).expect("the checkpoint holds object 3");
+    let replaced = of(2).expect("the checkpoint holds object 2");
+    let withheld = |entry: &CaptureEntry| CaptureEntry {
+        deadline_ns: u64::MAX / 2,
+        lifetime_ms: 1,
+        ..entry.clone()
+    };
+    let several = |entry: &CaptureEntry| {
+        let mut entry = entry.clone();
+        entry.extents.extend(&replaced.extents);
+        entry
+    };
+    let rewritten = CaptureEntry {
+        version: kept.version + 1,
+        ..kept.clone()
+    };
+    let (rewritten, new) = match clock_on_kept {
+        true => (withheld(&rewritten), several(&new)),
+        false => (several(&rewritten), withheld(&new)),
+    };
+    vec![
+        Record::Replace {
+            old: identity_of(kept),
+            cause: Cause::Evict,
+            new: rewritten,
+        },
+        Record::Replace { old, cause, new },
+    ]
 }
 
 /// The device unit of the payload a replacement record's new entry names.
@@ -419,7 +562,7 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -447,6 +590,29 @@ pub(crate) fn append_suffix(
     start: u64,
     records: &[SuffixRecord],
     certify: bool,
+) -> Appended {
+    append_suffix_as(
+        store,
+        (start, crate::storage::device::BlockWrite::Atomic),
+        records,
+        certify,
+    )
+}
+
+pub(crate) fn append_suffix_as(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certify: bool,
+) -> Appended {
+    append_suffix_to(store, (start, write), records, certify.then_some(u64::MAX))
+}
+
+pub(crate) fn append_suffix_to(
+    store: &Shared,
+    (start, write): (u64, crate::storage::device::BlockWrite),
+    records: &[SuffixRecord],
+    certified: Option<u64>,
 ) -> Appended {
     use super::super::super::checkpoint::{
         certify as certify_suffix, reserve_suffix, settled_floor,
@@ -489,6 +655,7 @@ pub(crate) fn append_suffix(
         uncertified: 1 << 40,
     };
     let mut log = SuffixLog::default();
+    log.seals(write);
     assert!(log.open(
         (Crc32c::detect(), shard()),
         (limits, &layout()),
@@ -505,8 +672,8 @@ pub(crate) fn append_suffix(
         appended.blocks.push((lsn, unit.to_vec()));
         log.written(lsn);
     }
-    if certify {
-        let end = (session, log.durable());
+    if let Some(blocks) = certified {
+        let end = (session, log.durable().min(start.saturating_add(blocks)));
         certify_suffix(&mut client, &mut possible, (&reserved, own), end).unwrap();
     }
     appended
@@ -529,14 +696,194 @@ pub(crate) fn suffix_block(
     lsn: u64,
     records: &[super::super::super::recovery::delta::Record],
 ) -> Vec<u8> {
+    suffix_block_on(shard(), session, lsn, records)
+}
+
+pub(crate) fn suffix_block_on(
+    shard: crate::net::ownership::Shard,
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
     let block = super::super::super::recovery::delta::Block {
-        shard: shard(),
+        shard,
         session,
         lsn,
     };
     let blocks = super::super::super::recovery::delta_tests::packed_as(block, records);
     assert_eq!(blocks.len(), 1);
     blocks[0].to_vec()
+}
+
+pub(crate) fn sealed_suffix_block(
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
+    let block = super::super::super::recovery::delta::Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_sectored_at(block, 0, records);
+    assert_eq!(blocks.len(), 1);
+    blocks[0].to_vec()
+}
+
+/// `unit` is a prefix-unit index into `media`. The result says whether the block ends at a record's end; the records
+/// the block completes join `records`.
+fn block_into(
+    assembler: &mut super::super::super::recovery::delta::Assembler,
+    records: &mut Vec<super::super::super::recovery::delta::Record>,
+    media: &[u8],
+    unit: usize,
+    (session, lsn): (u64, u64),
+) -> bool {
+    use super::super::super::recovery::delta::{Block, decode};
+    let bytes = &media[unit * IO_UNIT..(unit + 1) * IO_UNIT];
+    let expected = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, bytes, Vec::new())
+        .expect("a written block decodes");
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    assembler
+        .admit(&parts)
+        .expect("the block continues the assembler's records");
+    records.extend(parts.into_iter().filter_map(|part| {
+        super::super::super::recovery::delta_tests::fed(assembler, part).expect("a part assembles")
+    }));
+    closed
+}
+
+/// `block_records_at` panics if decoding fails or the block starts or ends inside a record.
+pub(crate) fn block_records_at(
+    media: &[u8],
+    unit: usize,
+    session: u64,
+    lsn: u64,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    let (mut assembler, mut records) = Default::default();
+    let closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
+    assert!(closed, "the block at {lsn} ends inside a record");
+    records
+}
+
+/// The records of the delta blocks `lsns` of `session` that `media` holds at this layout's prefix units, through one
+/// assembler carried across the blocks, so a record that spans two blocks decodes once whole.
+pub(crate) fn range_records(
+    media: &[u8],
+    session: u64,
+    lsns: std::ops::Range<u64>,
+) -> Vec<super::super::super::recovery::delta::Record> {
+    assert!(
+        lsns.start <= lsns.end && lsns.end <= super::super::super::recovery::LSN_LIMIT + 1,
+        "the range {lsns:?} runs backwards or past the last LSN"
+    );
+    let (mut assembler, mut records, mut closed) = (Default::default(), Vec::new(), true);
+    for lsn in lsns {
+        let unit = block_unit(lsn) as usize;
+        closed = block_into(&mut assembler, &mut records, media, unit, (session, lsn));
+    }
+    assert!(closed, "the range ends inside a record");
+    records
+}
+
+/// A range of two blocks whose records cross the block boundary decodes to the records packed into it, each once.
+#[test]
+fn a_record_that_spans_two_blocks_decodes_once_from_their_range() {
+    let (media, records) = spanning();
+    let session = predecessor_session().get();
+    assert_eq!(range_records(&media, session, 0..2), records);
+}
+
+fn spanning() -> (Vec<u8>, Vec<super::super::super::recovery::delta::Record>) {
+    use super::super::super::recovery::delta::{Block, Cause, Record, identity_of};
+    let session = predecessor_session().get();
+    let records: Vec<Record> = (0..100u64)
+        .map(|n| {
+            let entry = CaptureEntry {
+                key: key(n as u8),
+                allocation: n << 32,
+                session,
+                version: 1,
+                deadline_ns: 0,
+                lifetime_ms: 0,
+                tail: 0,
+                extents: Vec::new(),
+            };
+            Record::Remove {
+                identity: identity_of(&entry),
+                cause: Cause::Expire,
+            }
+        })
+        .collect();
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn: 0,
+    };
+    let blocks = super::super::super::recovery::delta_tests::packed_as(first, &records);
+    assert_eq!(blocks.len(), 2, "the records fill two blocks");
+    let parts = super::super::super::recovery::delta::decode(
+        Crc32c::detect(),
+        first,
+        session,
+        &blocks[0][..],
+        Vec::new(),
+    )
+    .expect("block 0 decodes");
+    let (last, _) = parts.last().expect("block 0 holds a part");
+    assert!(
+        last.index + 1 < last.count,
+        "block 0 ends at a record's end: {last:?}"
+    );
+    let mut media = vec![0; layout().units as usize * IO_UNIT];
+    for (lsn, block) in blocks.iter().enumerate() {
+        let at = block_unit(lsn as u64) as usize * IO_UNIT;
+        media[at..at + IO_UNIT].copy_from_slice(&block[..]);
+    }
+    (media, records)
+}
+
+#[test]
+#[should_panic(expected = "the range ends inside a record")]
+fn a_range_that_ends_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 0..1);
+}
+
+#[test]
+#[should_panic(expected = "the block continues the assembler's records")]
+fn a_range_that_starts_inside_a_record_is_refused() {
+    let (media, _) = spanning();
+    range_records(&media, predecessor_session().get(), 1..2);
+}
+
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_reversed_range_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let reversed = std::ops::Range { start: 2, end: 0 };
+    range_records(&media, predecessor_session().get(), reversed);
+}
+
+/// `range_records` returns an empty vector when `lsns.start == lsns.end <= LSN_LIMIT + 1` and panics when
+/// `lsns.end > LSN_LIMIT + 1`.
+#[test]
+#[should_panic(expected = "runs backwards or past the last LSN")]
+fn a_range_past_the_last_lsn_is_refused() {
+    let media = vec![0; layout().units as usize * IO_UNIT];
+    let session = predecessor_session().get();
+    let limit = super::super::super::recovery::LSN_LIMIT;
+    assert_eq!(range_records(&media, session, 2..2), Vec::new());
+    assert_eq!(
+        range_records(&media, session, limit + 1..limit + 1),
+        Vec::new()
+    );
+    range_records(&media, session, limit + 1..limit + 2);
 }
 
 /// The storage key of object `n`.
@@ -579,7 +926,7 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         checkpoint,
         named.units,
         named.session,
@@ -654,6 +1001,19 @@ pub(crate) type Manifest = (
     u64,
     crate::failover::records::Ancestry,
 );
+
+/// The checkpoint `source` names, the one a warm load from it restores.
+pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
+    source.named
+}
+
+pub(crate) fn carrying(
+    mut authority: crate::storage::ServingAuthority,
+    source: super::WarmSource,
+) -> crate::storage::ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
+}
 
 /// The shard record's manifest: generation, volume, checkpoint, cut and ancestry.
 pub(crate) fn manifest(store: &Shared) -> Manifest {
@@ -843,7 +1203,7 @@ pub(crate) fn warm_device<'s, 'a>(
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
 /// restores the flag's prior value when `body` returns or unwinds.
-fn inline<R>(body: impl FnOnce() -> R) -> R {
+pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -862,29 +1222,41 @@ pub(crate) fn suffix_idle(storage: &Storage<TestPlatform>) -> bool {
         .is_ok_and(|capture| capture.suffix.idle())
 }
 
+/// A planted change: releases the capture pass in flight as the unrecorded removal of a member at step 1 does;
+/// `false` when the lock is refused, when no pass in flight could still publish, or when the removal leaves the pass
+/// publishable.
 pub(crate) fn release_capture(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
+    pool.capture_lock().is_ok_and(|mut capture| {
+        let publishable = capture.submission_allowed().is_ok();
+        capture.left(1, false);
+        publishable && capture.submission_allowed() == Err(CaptureError::Released)
+    })
+}
+
+/// Sets the mark the close's drain sets when it ends a mapping, so the storage refuses every later capture start
+/// `Drained`; `false` when the lock is refused.
+pub(crate) fn mark_drained(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.left(1, false))
+        .map(|mut capture| capture.drained())
         .is_ok()
 }
 
 /// A planted defect: clears the mark the close's drain set, so the storage admits the next capture start; `false`
-/// when the lock is refused.
+/// when the lock is refused or no mark stood.
 pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_drain())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_drain())
 }
 
 /// A planted defect: clears the mark an unrecorded fill left on the capture pass in flight, so the storage proves
-/// that pass's cut; `false` when the lock is refused.
+/// that pass's cut; `false` when the lock is refused or no pass in flight held the mark.
 pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
     let pool = storage.pool();
     pool.capture_lock()
-        .map(|mut capture| capture.forget_join())
-        .is_ok()
+        .is_ok_and(|mut capture| capture.forget_join())
 }
 
 /// The keys of `entries` that serve at `Live`, with every other key missing.
@@ -1321,7 +1693,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
 }
 
 /// One second in nanoseconds.
-const SECOND: u64 = 1_000_000_000;
+pub(crate) const SECOND: u64 = 1_000_000_000;
 /// True time at the cold tenure's monotonic zero, in nanoseconds after `TEST_EARLIEST`.
 const START: u64 = 2000 * SECOND;
 /// The fill's deadline on the cold tenure's monotonic clock: its tenth whole second.
@@ -1333,7 +1705,7 @@ const OTHER: [u8; 40] = [0xa5; 40];
 
 /// A trusted physical clock on the smeared scale whose every reading holds the true instant `truth`, in nanoseconds
 /// after `TEST_EARLIEST`: its earliest bound lies `below` under it and its latest bound `above` over it.
-fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalClock> {
+pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalClock> {
     let (clock, script) = ScriptedClock::with_script();
     let at = TEST_EARLIEST + truth;
     script.trusted(at - below, at + above);
@@ -1447,7 +1819,7 @@ fn serves_exact_bytes<'s>(
 /// record and the media.
 /// The third tuple element is key 5's persisted portable deadline in nanoseconds after `TEST_EARLIEST`, the origin
 /// of [`wall`]'s `truth`.
-fn cold_tenure() -> (Shared, Media, u64) {
+pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     let storage = storage(1);
     storage.platform.ticks(&[Some(1)]);
     let buffers = arena_with(4, 9);
@@ -1473,20 +1845,14 @@ fn cold_tenure() -> (Shared, Media, u64) {
     bootstrap(&mut volume, &control);
     let mut dev = Device { volume, control };
     let session = predecessor_session().get();
-    let limits = SuffixLimits {
-        flush_ns: 0,
-        queue_blocks: 8,
-        oldest_ns: 1 << 40,
-        uncertified: 16,
-    };
     let own = Suffix {
         session,
         start: 0,
         certified: 0,
         end: 8,
     };
-    let opened = storage
-        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    let open = (SUFFIX_LIMITS, &layout());
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true), "the cold tenure's suffix opens");
     fill(
         &storage,
@@ -1819,14 +2185,8 @@ fn a_write_the_owner_issued_before_its_withdrawal(lands: Lands) -> Vec<String> {
             certified: 0,
             end: 8,
         };
-        let limits = SuffixLimits {
-            flush_ns: 0,
-            queue_blocks: 8,
-            oldest_ns: 1 << 40,
-            uncertified: 16,
-        };
-        let opened = storage
-            .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+        let open = (SUFFIX_LIMITS, &layout());
+        let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
         assert_eq!(opened, Ok(true), "the target's suffix opens");
         control.record_attempts();
         fill(
@@ -1978,4 +2338,137 @@ fn warm_device_continues_the_fixture_sequence_without_drawing_a_session() {
         "the warm attach drew a fixture session"
     );
     assert!(crate::storage::upcoming_session() > ahead);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Issued {
+    Reservation(super::super::super::device::ReservationCommand),
+    Medium(Operation, u64, u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Gated {
+    fenced: bool,
+    machine_token: bool,
+    serving_token: bool,
+    report_pending: bool,
+}
+
+#[test]
+fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_medium_reads_alone()
+{
+    use super::super::super::device::ReservationCommand;
+    use super::super::super::device::sim::Captured;
+    use crate::failover::records::{ACTIVATION_UNIT, FIRST_SLOT_UNIT};
+    let (store, _, named, _) = tenure_a(50);
+    let records = shard_store(named, false);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let taken = takeover_of(&records, c_host())
+        .run(&mut client(&records), &stored_c(), &mut card)
+        .expect("the takeover");
+    let own = taken.fenced().own();
+    let bounds = gate_fixture::bounds_of(gate_fixture::limits());
+    let (authority, _fencing) =
+        crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+    let storage = storage(1);
+    let buffers = gate_fixture::arena_with(4, 9);
+    let activation = ACTIVATION_UNIT as usize * IO_UNIT..FIRST_SLOT_UNIT as usize * IO_UNIT;
+    store.borrow_mut()[activation.clone()].fill(0xA7);
+    let before = store.borrow().clone();
+    let (mut volume, control, registry) =
+        attach_successor(&storage, &buffers, &store, authority, own);
+    let medium = |control: &SimControl| -> Vec<Issued> {
+        let capture = control.capture();
+        assert!(!capture.overflow, "the capture holds every medium command");
+        let issued: Vec<Issued> = (capture.events.iter())
+            .filter_map(|event| match event {
+                Captured::Submitted {
+                    operation, device, ..
+                } => Some(Issued::Medium(
+                    *operation,
+                    device.start(),
+                    device.byte_len(),
+                )),
+                Captured::Delivered { .. } => None,
+            })
+            .collect();
+        assert_eq!(capture.accepted, issued.len() as u64);
+        issued
+    };
+    let gated = |volume: &Successor<'_, '_>| Gated {
+        fenced: volume.metadata.fenced.is_some(),
+        machine_token: volume.authority.machine.token().is_some(),
+        serving_token: volume.serving_token().is_some(),
+        report_pending: volume.authority.report.is_some(),
+    };
+    PARK.with(|park| park.set(true));
+    let mut issued: Vec<Issued> = Vec::new();
+    let (mut reserved, mut read) = (0, 0);
+    let (mut at_submit, mut at_completion) = (None, None);
+    let attached = gated(&volume);
+    for _ in 0..128 {
+        if !volume.readiness().initializing() {
+            break;
+        }
+        let pending = volume.authority.report.is_some();
+        super::tests::tick(&mut volume, &control);
+        let log = registry.borrow().log.clone();
+        let reads = medium(&control);
+        assert!(
+            log.len() == reserved || reads.len() == read,
+            "a tick issues reservation commands or medium commands, so the ticks give the order"
+        );
+        if log.len() > reserved {
+            at_submit = Some(gated(&volume));
+        }
+        if pending && volume.authority.report.is_none() {
+            at_completion = Some(gated(&volume));
+        }
+        issued.extend(log[reserved..].iter().copied().map(Issued::Reservation));
+        issued.extend(reads[read..].iter().copied());
+        (reserved, read) = (log.len(), reads.len());
+    }
+    PARK.with(|park| park.set(false));
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let unit = IO_UNIT as u32;
+    let reads = [0, IO_UNIT as u64, 36_864, 40_960, 45_056]
+        .map(|start| Issued::Medium(Operation::Read, start, unit));
+    assert_eq!(
+        issued,
+        [
+            &[Issued::Reservation(ReservationCommand::Report {
+                not_before: 1
+            })][..],
+            &reads[..]
+        ]
+        .concat(),
+        "every device command in order: one reservation Report, then medium reads alone"
+    );
+    let passed = |report_pending| Gated {
+        fenced: true,
+        machine_token: true,
+        serving_token: true,
+        report_pending,
+    };
+    assert_eq!(
+        (attached, at_submit, at_completion),
+        (
+            Gated {
+                fenced: false,
+                machine_token: false,
+                serving_token: false,
+                report_pending: false,
+            },
+            Some(passed(true)),
+            Some(passed(false))
+        ),
+        "the gate's pass, the tokens and the pending Report at the attach, behind the Report's submit and behind its completion"
+    );
+    assert!(
+        store.borrow()[activation.clone()]
+            .iter()
+            .all(|&byte| byte == 0xA7),
+        "the activation unit's bytes are as they were"
+    );
+    assert!(*store.borrow() == before, "the medium is unchanged");
 }

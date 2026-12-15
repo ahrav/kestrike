@@ -12,10 +12,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 struct rte_mbuf;
 struct rte_mempool;
 struct rte_ipv4_hdr;
+
+void spdk_sys_log_disable_syslog(void);
+void spdk_sys_log_hold(void);
+void spdk_sys_log_release(void);
+size_t spdk_sys_log_take(char *out, size_t capacity, uint64_t *refused);
+FILE *spdk_sys_log_stream(void);
 
 /* The calling thread's DPDK error number, its reset, and lcore identity. */
 int spdk_sys_rte_errno(void);

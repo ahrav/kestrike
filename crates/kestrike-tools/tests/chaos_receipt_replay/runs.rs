@@ -4,12 +4,58 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
-use super::{COPY, Run, Tree, finished, receipt, waited};
+use super::{COPY, Judge, Run, Tree, finished, receipt, started};
 
 fn place(tree: &Tree) -> PathBuf {
     let written = fs::read_to_string(tree.marked(".where")).expect("the judge wrote its place");
     fs::remove_file(tree.marked(".where")).expect("the place is removed");
     PathBuf::from(written.trim_end())
+}
+
+/// A ledger judge whose first word names a tool of the binary starts that binary's judge when the
+/// replay's `argv[0]` is the binary's own path: the receipt records the tool's name as its command.
+/// The control arm names a judge word that no judge tool holds, and the replay refuses it before it
+/// starts a judge.
+#[test]
+fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
+    for (word, written) in [
+        ("chaos-judge-invariant", true),
+        ("chaos-judge-nothing", false),
+    ] {
+        let tree = Tree::new(COPY);
+        tree.write(
+            "chaos/ledger.json",
+            &format!(
+                r#"{{"invariants": [{{"id": "row-a", "judge": "{word} row-a"}}], "scenarios": []}}"#
+            ),
+        );
+        let mut command = tree.command();
+        command.arg0(super::BINARY);
+        let run = finished(started(&mut command));
+        assert_eq!(run.code, Some(1), "{word}: {}", run.stderr);
+        let differs = "differs in key.command, ";
+        assert_eq!(
+            run.stdout.contains(differs),
+            written,
+            "{word}: {}",
+            run.stdout
+        );
+        if written {
+            assert!(
+                run.stdout
+                    .contains("the judge exits 2 with 'row-a: invalid: run.json "),
+                "{}",
+                run.stdout
+            );
+        } else {
+            assert!(
+                run.stdout.contains("names no judge tool of this binary"),
+                "{}",
+                run.stdout
+            );
+        }
+        assert!(tree.left().is_empty(), "{:?}", tree.left());
+    }
 }
 
 #[test]
@@ -42,9 +88,11 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         eprintln!("the umask case is passed over: root opens a directory without its read bit");
         return;
     }
+    super::adopting();
     let tree = Tree::new(&format!(
-        "umask 022\n: > \"$MARK.held\"\n\
-         while [ ! -e \"$MARK.go\" ]; do /bin/sleep 0.05; done\n{COPY}"
+        "umask 022\nread -r stat < /proc/$$/stat\n\
+         printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\n\
+         read -r line < \"$MARK.gate\" && [ \"$line\" = go ] || exit 9\n{COPY}"
     ));
     let mut command = tree.command();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes
@@ -55,8 +103,10 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
             Ok(())
         });
     }
-    let child = command.spawn().expect("the tool starts");
-    assert!(waited(|| tree.marked(".held").exists()), "the judge runs");
+    let gate = super::Gate::at(&tree.marked(".gate"));
+    let _judge;
+    let child = started(&mut command);
+    _judge = Judge::published(&tree.mark);
     let tops = tree.left();
     assert_eq!(tops.len(), 1, "{tops:?}");
     let status = fs::symlink_metadata(&tops[0]).expect("the top's status");
@@ -84,7 +134,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
         held.iter().all(|flags| flags & path != 0),
         "each descriptor of the top is opened with O_PATH: {held:?}"
     );
-    fs::write(tree.marked(".go"), "").expect("the judge is released");
+    gate.release();
     let run = finished(child);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
@@ -120,23 +170,32 @@ fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
     for (name, value) in extra {
         command.env(name, value);
     }
-    finished(command.spawn().expect("the tool starts"))
+    finished(started(&mut command))
 }
 
 #[test]
 fn the_judges_start_with_the_tools_own_environment() {
-    let tree = Tree::new(&format!("/usr/bin/env -0 > \"$MARK.env\"\n{COPY}"));
-    let odd = OsString::from("a b\nc=d");
-    let empty = OsString::new();
-    let extra = [("ODD", &odd), ("EMPTY", &empty)];
-    let run = run_with(&tree, &extra);
+    let tree = Tree::new(COPY);
+    tree.starter(
+        "#!/bin/sh\n/bin/cat \"/proc/$$/environ\" > \"$MARK.env\" || exit 9\nshift\nexec /bin/sh \"$@\"\n",
+    );
+    let mut command = tree.command();
+    command.envs([
+        ("ODD", "a b\nc=d"),
+        ("EMPTY", ""),
+        ("PWD", "/a/place"),
+        ("OLDPWD", "/another/place"),
+        ("SHLVL", "7"),
+        ("_", "/a/program"),
+    ]);
+    let run = finished(started(&mut command));
     assert_eq!(
         (run.code, run.stderr.as_str()),
         (Some(0), ""),
         "{}",
         run.stdout
     );
-    let written = fs::read(tree.marked(".env")).expect("the judge wrote its environment");
+    let written = fs::read(tree.marked(".env")).expect("the stand-in wrote its environment");
     let mut seen: Vec<(Vec<u8>, Vec<u8>)> = written
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
@@ -147,13 +206,8 @@ fn the_judges_start_with_the_tools_own_environment() {
                 .expect("NAME=VALUE");
             (entry[..at].to_vec(), entry[at + 1..].to_vec())
         })
-        .filter(|(name, _)| !matches!(name.as_slice(), b"PWD" | b"SHLVL" | b"_" | b"OLDPWD"))
         .collect();
     seen.sort();
-    let mut command = tree.command();
-    for (name, value) in extra {
-        command.env(name, value);
-    }
     let mut given: Vec<(Vec<u8>, Vec<u8>)> = command
         .get_envs()
         .map(|(name, value)| {
@@ -165,7 +219,24 @@ fn the_judges_start_with_the_tools_own_environment() {
         })
         .collect();
     given.sort();
-    assert_eq!(seen, given);
+    let shown = |pairs: &[(Vec<u8>, Vec<u8>)]| -> Vec<String> {
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(value)
+                )
+            })
+            .collect()
+    };
+    assert!(
+        seen == given,
+        "the tool starts its judge with {:?} and was itself started with {:?}",
+        shown(&seen),
+        shown(&given)
+    );
 }
 
 #[test]
@@ -179,7 +250,7 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
         } else {
             command.env_remove("TMPDIR");
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!(
             (run.code, run.stderr.as_str()),
             (Some(0), ""),
@@ -257,6 +328,8 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
         let mut command = std::process::Command::new("/usr/bin/env");
         command
             .arg(disposition)
+            .args(["/bin/bash", "-c", "exec -a \"$0\" \"$@\""])
+            .arg(std::path::Path::new(shown.get_args().next().expect("the top")).join("starter"))
             .arg(shown.get_program())
             .args(shown.get_args())
             .current_dir(&tree.root)
@@ -269,7 +342,7 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!(
             (run.code, run.stdout.as_str(), run.stderr.as_str()),
             (Some(code), "", stderr),
@@ -290,7 +363,7 @@ fn a_failed_write_to_standard_output_exits_1_with_nothing_on_standard_error() {
         if full {
             command.stdout(fs::File::create("/dev/full").expect("/dev/full opens"));
         }
-        let run = finished(command.spawn().expect("the tool starts"));
+        let run = finished(started(&mut command));
         assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{full}");
         assert_eq!(run.stdout.is_empty(), full, "{}", run.stdout);
         assert!(tree.left().is_empty(), "{:?}", tree.left());

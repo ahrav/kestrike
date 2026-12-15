@@ -7,7 +7,9 @@
 //!
 //! The test writes one object of three extents (two full extents and a last one of 3,000 bytes) through a
 //! writable fill on the simulated volume, with the fixtures of `storage::sequence_write_tests`, and
-//! publishes it. It then reads each extent's record from the device at the extent's locator
+//! publishes it. The fill reserves under a nonzero cache version and, while a two-extent fill of another key
+//! holds slot 0, on a nonzero slot, so neither the version nor the slot half of the allocation word is the
+//! zero an unwritten field holds. It then reads each extent's record from the device at the extent's locator
 //! (`Pool::sequence_extent`, `volume_fixture::extent`) and judges the header with `record::verify_header`:
 //!
 //! - header `i` verifies under the fill's identity (key, allocation word, session, cache version), the
@@ -20,8 +22,15 @@
 //!   steps with no check turned against them.
 //!
 //! The test reads what it judges into values, lets the lease, the device and the storage go, then asserts.
+//! It judges each header's fields and not the order of the fill's submits: that an extent's header buffer is
+//! submitted last is held by
+//! `writable_tests::the_header_submits_after_the_last_payload_byte_under_fragmented_receives` for a record of
+//! one extent and by
+//! `sequence_write_tests::outstanding_commands_count_each_partial_segment_across_an_extent_boundary` across an
+//! extent boundary.
 
 use super::ReadStatus;
+use super::attempt::CacheVersion;
 use super::geometry::EXTENT_PAYLOAD;
 use super::publish_tests::{TRIES, budget};
 use super::record::{
@@ -31,10 +40,12 @@ use super::sequence_write_tests::{payload, reserve, storage, stream};
 use super::volume_fixture::{Device, SESSION, arena_with, extent, read_back};
 use crate::index::Key;
 
-/// The metadata bytes `sequence_write_tests::reserve` gives its fill.
+/// The metadata bytes of the object, the count `sequence_write_tests::reserve` gives its fills.
 const METADATA: u32 = 24;
 const EXTENTS: u32 = 3;
 const KEY: Key = [7; 32];
+/// The cache version the fill reserves under.
+const VERSION: u64 = 0x5EED_0007;
 
 /// The position the property gives extent `index`: its index and the payload offset of its first byte.
 fn position(index: u32) -> ExtentPosition {
@@ -79,9 +90,19 @@ fn each_extent_header_of_a_three_extent_fill_names_its_index_offset_and_the_whol
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
+    // A claim without a slot window takes the first free slot from the claim cursor and moves the cursor
+    // past it, so the fill under test takes a slot after the one this fill holds.
+    let ahead = reserve(&storage, &[9; 32], &payload(2, 0x2001));
     let payload = payload(EXTENTS as usize, 0x1789);
     let body = payload.len() as u32 - METADATA;
-    let mut fill = reserve(&storage, &KEY, &payload);
+    let mut fill = super::writable_tests::reserve_at(
+        &storage,
+        &KEY,
+        CacheVersion(VERSION),
+        METADATA as usize,
+        body as usize,
+    )
+    .unwrap();
     let allocation = fill.id().record_tag();
     stream(&mut dev, &mut fill, &payload, |_, _, _| {});
     let ready = fill.is_ready(&dev.volume);
@@ -101,7 +122,7 @@ fn each_extent_header_of_a_three_extent_fill_names_its_index_offset_and_the_whol
                         key: KEY,
                         allocation,
                         session: SESSION,
-                        version: 0,
+                        version: VERSION,
                     },
                     reader: SESSION,
                     position,
@@ -130,12 +151,18 @@ fn each_extent_header_of_a_three_extent_fill_names_its_index_offset_and_the_whol
         .collect();
     let delivered = read_back(&mut dev.volume, &dev.control, &lease);
     let read = (delivered.status, delivered.bytes == payload);
+    ahead.abort();
     drop(lease);
     drop(dev);
     drop(storage);
     assert!(
         ready && same_allocation,
         "premise: the fill was ready before its publish and the lease names the fill's allocation"
+    );
+    assert_ne!(
+        allocation >> 32,
+        0,
+        "premise: the fill holds a nonzero slot, so its allocation word is more than its incarnation"
     );
     assert_eq!(
         payload.len() as u64,

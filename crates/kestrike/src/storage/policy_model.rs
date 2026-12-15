@@ -94,7 +94,11 @@
 //! positive run asserts its count is nonzero.
 //!
 //! Run with
-//! `RUSTFLAGS="--cfg loom" cargo test -p kestrike --lib --release policy_model`.
+//! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release policy_model`.
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

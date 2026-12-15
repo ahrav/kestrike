@@ -1,28 +1,65 @@
 //! Persistent authority preparation under the attachment's owner lock.
 
-use super::{Host, Imds, Mappings, Metadata, OwnerLock};
+use super::{HeldDirectory, Host, Imds, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::admission::{self, AdmissionError, FreshError};
 use crate::failover::assignment::{self, AuthenticatedAssignment};
 use crate::failover::identity::{Incarnation, Key, is_az};
 use crate::failover::record::{Binding, LocalRecord, RECORD_BYTES, RecordError};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+pub(crate) const AUTHORITY_NAME: &str = "authority";
+pub(crate) const HOST_KEY_NAME: &str = "host.key";
+pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
-    pub(crate) record: LocalRecord,
+    record: LocalRecord,
+    /// The mapped device entry of the locked mappings file that the connect is checked against: the admission's read
+    /// for an attach, the restart's own read for a restart.
+    mapped: NvmeBinding,
 }
 impl AttachAuthority {
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
         self.record.pair()
     }
+
+    pub(crate) fn mapped(&self) -> &NvmeBinding {
+        &self.mapped
+    }
+
+    pub(crate) fn into_record(self) -> LocalRecord {
+        self.record
+    }
+
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.record == other.record && self.mapped == other.mapped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(record: LocalRecord, mapped: NvmeBinding) -> Self {
+        Self { record, mapped }
+    }
 }
 
+#[cfg(test)]
 pub(crate) fn private_read(path: &Path, bound: usize, owner: u32) -> std::io::Result<Vec<u8>> {
     Mappings::read_bytes(path, bound as u64, |meta| {
+        meta.mode() & 0o777 == 0o600 && meta.uid() == owner
+    })
+}
+
+fn private_read_in(
+    directory: &HeldDirectory,
+    name: &str,
+    bound: usize,
+    owner: u32,
+) -> std::io::Result<Vec<u8>> {
+    Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
     })
 }
@@ -37,6 +74,17 @@ pub(super) fn host_id_draw(
 
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
 
+fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
+    if crate::storage::device::attaches_binding(mapped) {
+        Ok(())
+    } else {
+        Err(AdmissionError::Unattached)
+    }
+}
+
+/// The single-reach hold's file names start with this prefix.
+pub(crate) const UNCONFIRMED_PREFIX: &str = "authority-unconfirmed-";
+
 /// The zero separators preserve field boundaries in the hash input.
 pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> String {
     let mut digest = Sha256::new();
@@ -49,7 +97,203 @@ pub(super) fn refusal_name(binding: &Binding, incarnation: Incarnation) -> Strin
     format!("{REFUSAL_PREFIX}{}", super::wc::hex(digest.finalize()))
 }
 
+pub(super) fn unconfirmed_name(binding: &Binding, incarnation: Incarnation) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"fresh-unconfirmed-v1");
+    for value in [&binding.instance, &binding.volume, &binding.attachment] {
+        digest.update(value.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(incarnation.get().to_le_bytes());
+    format!("{UNCONFIRMED_PREFIX}{}", super::wc::hex(digest.finalize()))
+}
+
+fn hold_name(record: &LocalRecord) -> String {
+    unconfirmed_name(record.binding(), record.pair().key.incarnation())
+}
+
+/// Checks that the state directory is a 0700 directory of this process's
+/// user that passes `private_canonical`, with a canonical form outside
+/// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
+/// `assignment` and `authority` must carry.
+///
+/// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
+///
+/// # Errors
+///
+/// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
+/// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
+/// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
+/// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
+/// than `NotFound`.
+pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
+    let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
+    admitted_directory(state_dir, &meta)
+}
+
+/// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
+/// the canonical form are those of `state_dir`.
+fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, AdmissionError> {
+    let owner = fs::metadata("/proc/self")
+        .map_err(|_| AdmissionError::StateDirectory)?
+        .uid();
+    if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+        return Err(AdmissionError::StateDirectory);
+    }
+    let path = super::binder::private_canonical(state_dir, owner)
+        .map_err(|_| AdmissionError::StateDirectory)?;
+    durable(volatile(&path))?;
+    Ok(owner)
+}
+
+/// The directories whose contents a reboot discards.
+const VOLATILE_ROOTS: [&str; 2] = ["/run", "/var/run"];
+
+/// A valid canonical path uses fewer than `PATH_MAX` bytes. Each component below `/` needs at least two bytes
+/// including its separator, so the path names at most `DEEPEST` directories including `/`.
+const DEEPEST: usize = libc::PATH_MAX as usize / 2;
+
+#[cfg(test)]
+thread_local! {
+    /// When set, `STAND_IN_ROOTS` overrides [`VOLATILE_ROOTS`] for the calling test thread.
+    pub(super) static STAND_IN_ROOTS: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn over_roots<T>(judge: impl FnOnce(&[&Path]) -> T) -> T {
+    #[cfg(test)]
+    if let Some(roots) = STAND_IN_ROOTS.with_borrow(Clone::clone) {
+        let roots: Vec<&Path> = roots.iter().map(AsRef::as_ref).collect();
+        return judge(&roots);
+    }
+    judge(&VOLATILE_ROOTS.map(Path::new))
+}
+
+fn durable(volatile: std::io::Result<bool>) -> Result<(), AdmissionError> {
+    match volatile {
+        Ok(false) => Ok(()),
+        Ok(true) | Err(_) => Err(AdmissionError::StateDirectory),
+    }
+}
+
+/// `identities` returns the device and inode of the directory each root leads to. Root lookups follow symbolic
+/// links. `identities` skips roots whose lookup returns `NotFound`.
+///
+/// # Errors
+///
+/// `identities` returns the first root lookup error other than `NotFound`.
+fn identities(roots: &[&Path]) -> std::io::Result<Vec<(u64, u64)>> {
+    let mut identities = Vec::with_capacity(roots.len());
+    for root in roots {
+        match fs::metadata(root) {
+            Ok(meta) => identities.push((meta.dev(), meta.ino())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(identities)
+}
+
+/// `volatile` returns whether the absolute path `path` lies in a volatile root. Both checks use `path` as written.
+/// The identity check looks up `path` and each ancestor.
+///
+/// The prefix check matches when `path` starts with all path components of a root. The identity check matches
+/// when `path` or one of its ancestors has the same device and inode as a root. Both metadata lookups follow
+/// symbolic links. The identity check recognizes a case variant of a root's name in a case-insensitive directory,
+/// a second mount of a root, and the target of a root that is a link.
+///
+/// The identity check skips roots whose metadata lookup returns `NotFound`.
+///
+/// The identity check compares `path` and its ancestors with the roots themselves. For a bind mount of
+/// `/run/kestrike` at `/srv/kestrike`, the identity check visits `/srv/kestrike`, `/srv`, and `/`, so `volatile`
+/// returns `Ok(false)` for `/srv/kestrike`.
+///
+/// # Errors
+///
+/// After a miss of the prefix check, `volatile` returns the first root lookup error other than `NotFound`. During
+/// its scan of `path` and the directories above it, it returns the first lookup error it meets.
+pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
+    if named_volatile(path) {
+        return Ok(true);
+    }
+    let identities = over_roots(identities)?;
+    for ancestor in path.ancestors() {
+        let meta = fs::metadata(ancestor)?;
+        if identities.contains(&(meta.dev(), meta.ino())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn named_volatile(path: &Path) -> bool {
+    over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
+}
+
+/// `held_volatile` returns whether `directory`, or a directory above it, has the same device and inode as a
+/// volatile root.
+pub(super) fn held_volatile(directory: &HeldDirectory) -> std::io::Result<bool> {
+    held_within(directory, DEEPEST)
+}
+
+pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::Result<bool> {
+    held_by(directory, levels, HeldDirectory::parent)
+}
+
+pub(super) fn held_by(
+    directory: &HeldDirectory,
+    levels: usize,
+    mut parent: impl FnMut(&HeldDirectory) -> std::io::Result<HeldDirectory>,
+) -> std::io::Result<bool> {
+    let identities = over_roots(identities)?;
+    let mut place = directory.place()?;
+    let mut above: Option<HeldDirectory> = None;
+    for _ in 0..levels {
+        if identities.contains(&(place.dev, place.ino)) {
+            return Ok(true);
+        }
+        let opened = parent(above.as_ref().unwrap_or(directory))?;
+        let up = opened.place()?;
+        if up == place {
+            return Ok(false);
+        }
+        place = up;
+        above = Some(opened);
+    }
+    Err(std::io::Error::from_raw_os_error(libc::ENAMETOOLONG))
+}
+
 impl OwnerLock {
+    /// A restart pairs `record` with the matching device entry from the locked mappings file. The outer error is the
+    /// file's read error.
+    ///
+    /// # Errors
+    ///
+    /// `Instance` when the host reports no instance or boot. `Binding` when the file mismatches the host's instance
+    /// or boot, when `record` names another instance, and when the file holds no device entry of `record`'s volume.
+    pub(crate) fn restart_authority(
+        &self,
+        host: &Host,
+        record: LocalRecord,
+    ) -> Result<Result<AttachAuthority, AdmissionError>, super::MappingsError> {
+        let Some((instance, boot)) = host.instance_and_boot() else {
+            return Ok(Err(AdmissionError::Instance));
+        };
+        let mut mappings = self.mappings()?;
+        let binding = record.binding();
+        if mappings.check_current(&instance, &boot).is_err() || binding.instance != instance {
+            return Ok(Err(AdmissionError::Binding));
+        }
+        let Some(mapped) = mappings
+            .nvme
+            .take()
+            .filter(|nvme| nvme.volume == binding.volume)
+        else {
+            return Ok(Err(AdmissionError::Binding));
+        };
+        Ok(Ok(AttachAuthority { record, mapped }))
+    }
+
     /// Writes `record` as the state directory's local record; a test seeds a connect's record through it.
     #[cfg(test)]
     pub(crate) fn persist_local(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
@@ -59,14 +303,14 @@ impl OwnerLock {
     /// The one writer of the local record, which production code reaches through the fresh path and the unnamed
     /// host's enrollment.
     ///
-    /// The caller ran `check_authority_directory` in this preparation and holds the owner lock. The crate writes `authority` and `mappings` only under that lock, and the directory check found every ancestor owned by root or the directory's owner with no group or other write bit, so only root or that owner can replace the directory, and this write reuses the check.
+    /// The caller ran `check_authority_directory` in this preparation and holds the owner lock. The crate writes `authority` and `mappings` only under that lock, and the directory check found every ancestor owned by root or the directory's owner with no group or other write bit, so only root or that owner can replace the directory. The write resolves the record's name in the directory the lock holds, so the record lands there whatever directory the path names by then.
     fn write_local(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        self.write_record_file("authority", record)
+        self.write_record_file(AUTHORITY_NAME, record)
     }
 
     fn write_record_file(&self, name: &str, record: &LocalRecord) -> Result<(), AdmissionError> {
         let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
-        Mappings::write_bytes(&self.state_dir().join(name), &bytes)
+        Mappings::write_bytes_in(self.directory(), OsStr::new(name), &bytes)
             .map_err(|_| AdmissionError::DurableWrite)
     }
     /// The local record: `None` for an absent file, otherwise the decoded sector of a private regular file of `owner` of at most one sector.
@@ -78,7 +322,7 @@ impl OwnerLock {
         &self,
         owner: u32,
     ) -> Result<Option<Result<LocalRecord, RecordError>>, AdmissionError> {
-        self.read_record_file(owner, "authority")
+        self.read_record_file(owner, AUTHORITY_NAME)
     }
 
     fn read_record_file(
@@ -86,14 +330,14 @@ impl OwnerLock {
         owner: u32,
         name: &str,
     ) -> Result<Option<Result<LocalRecord, RecordError>>, AdmissionError> {
-        let path = self.state_dir().join(name);
         let unreadable = AdmissionError::RecordCodec(RecordError::Length);
-        match fs::symlink_metadata(&path) {
+        match self.directory().link_metadata(OsStr::new(name)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(unreadable),
             Ok(_) => {}
         }
-        let bytes = private_read(&path, RECORD_BYTES, owner).map_err(|_| unreadable)?;
+        let bytes =
+            private_read_in(self.directory(), name, RECORD_BYTES, owner).map_err(|_| unreadable)?;
         Ok(Some(LocalRecord::decode(&bytes)))
     }
 
@@ -114,35 +358,134 @@ impl OwnerLock {
         Ok(true)
     }
 
-    /// Checks that the state directory is a 0700 directory of this process's
-    /// user that passes `private_canonical`, with a canonical form outside
-    /// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
-    /// `assignment` and `authority` must carry.
+    /// The hold stands while any entry carries its name, whatever the entry's type or bytes.
+    fn hold_stands(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.check_authority_directory()
+            .map_err(|_| crate::failover::restart::Local::Unreadable)?;
+        let name = hold_name(record);
+        let probed = super::record_step::step(super::record_step::RecordStep::Probe, || {
+            self.directory().link_metadata(OsStr::new(&name))
+        });
+        let absent = match probed {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Mappings::sync_in(self.directory())
+            }
+            Err(error) => Err(error),
+        };
+        absent
+            .map(|()| false)
+            .map_err(|_| crate::failover::restart::Local::Unreadable)
+    }
+
+    fn write_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.check_authority_directory()?;
+        self.write_record_file(&hold_name(record), record)
+    }
+
+    /// Removes the hold of `record` durably; an absent hold counts as removed once the directory syncs.
+    fn discard_hold(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, step};
+        self.check_authority_directory()?;
+        let name = hold_name(record);
+        let entry = OsStr::new(&name);
+        let probe = || step(RecordStep::Probe, || self.directory().link_metadata(entry));
+        let removed = match probe() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Mappings::sync_in(self.directory())
+            }
+            Err(error) => Err(error),
+            Ok(_) => self.unlink_hold(entry).inspect_err(|_| {
+                let _ = match probe() {
+                    Ok(_) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        self.write_record_file(&name, record)
+                    }
+                    Err(_) => self.create_hold(entry, record),
+                };
+            }),
+        };
+        removed.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
+    /// and returns `AdmissionError::DurableWrite`.
+    fn create_hold(&self, name: &OsStr, record: &LocalRecord) -> Result<(), AdmissionError> {
+        use super::record_step::{RecordStep, StepWriter, step};
+        use std::io::Write;
+        let bytes = record.encode().map_err(AdmissionError::RecordCodec)?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let written = step(RecordStep::Create, || {
+            self.directory().entry(name, flags, 0o600)
+        })
+        .and_then(|file| {
+            StepWriter(&file).write_all(&bytes)?;
+            step(RecordStep::FileSync, || file.sync_all())
+        })
+        .and_then(|()| Mappings::sync_in(self.directory()));
+        written.map_err(|_| AdmissionError::DurableWrite)
+    }
+
+    fn unlink_hold(&self, name: &OsStr) -> std::io::Result<()> {
+        use super::record_step::{RecordStep, step};
+        let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
+        step(RecordStep::Unlink, || self.directory().unlink(name))?;
+        super::record_step::sync_directory(&directory)
+    }
+
+    fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        let owner = self.check_authority_directory()?;
+        let stored = self
+            .read_local(owner)?
+            .ok_or(AdmissionError::Record)?
+            .map_err(AdmissionError::RecordCodec)?;
+        if stored.binding() != record.binding()
+            || stored.pair().key.incarnation() != record.pair().key.incarnation()
+        {
+            return Err(AdmissionError::Binding);
+        }
+        Ok(())
+    }
+
+    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory: its type, owner
+    /// and mode are read from the held descriptor, and the state directory's path, read without following a final
+    /// link, must name that directory by device and inode. The answer describes the directory and the path at
+    /// these two reads. The lock's record reads, writes and removals that follow the check resolve their names in
+    /// the held directory, whatever directory the path names by then.
+    ///
+    /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
+    /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
+    /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
+    /// directory's ancestry even when the saved path names a different directory. Each reading describes the
+    /// names and directories at its own lookups.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
-        let owner = fs::metadata("/proc/self")
-            .map_err(|_| AdmissionError::StateDirectory)?
-            .uid();
-        let meta =
-            fs::symlink_metadata(self.state_dir()).map_err(|_| AdmissionError::StateDirectory)?;
-        if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+        let refused = |_| AdmissionError::StateDirectory;
+        let held = self.directory().metadata().map_err(refused)?;
+        durable(volatile(self.state_dir()))?;
+        durable(held_volatile(self.directory()))?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("directoryWalk");
+        let owner = admitted_directory(self.state_dir(), &held)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("directoryIdentity");
+        let named = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
+        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
             return Err(AdmissionError::StateDirectory);
         }
-        let path = super::binder::private_canonical(self.state_dir(), owner)
-            .map_err(|_| AdmissionError::StateDirectory)?;
-        if path.starts_with("/run") || path.starts_with("/var/run") {
-            return Err(AdmissionError::StateDirectory);
-        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("directoryChecked");
         Ok(owner)
     }
     /// The state directory's owner and its verified assignment.
     fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;
-        let key: [u8; 32] = private_read(&self.state_dir().join("host.key"), 32, owner)
+        let key: [u8; 32] = private_read_in(self.directory(), HOST_KEY_NAME, 32, owner)
             .map_err(|_| AdmissionError::HostKey)?
             .try_into()
             .map_err(|_| AdmissionError::HostKey)?;
-        let bytes = private_read(
-            &self.state_dir().join("assignment"),
+        let bytes = private_read_in(
+            self.directory(),
+            ASSIGNMENT_NAME,
             assignment::ASSIGNMENT_BYTES,
             owner,
         )
@@ -181,7 +524,7 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
+    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
         &mut self,
         host: &Host,
@@ -218,7 +561,8 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let binding = self.binding(host, metadata, assignment)?;
+        let (binding, mapped) = self.binding(host, metadata, assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained.into());
@@ -252,7 +596,8 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Key` for a `key`
+    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
+    /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
     /// whose incarnation is not the assignment's, `Retained` for a refused attachment, `Key` for a record of this
     /// binding with another key incarnation, `Key` for a record of this binding whose key has `key`'s incarnation
     /// under another epoch, and `Key` for a retained key of another epoch that no kept record of this binding holds,
@@ -265,7 +610,8 @@ impl OwnerLock {
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
         let (owner, assignment) = self.assignment()?;
-        let binding = self.binding(host, metadata, &assignment)?;
+        let (binding, mapped) = self.binding(host, metadata, &assignment)?;
+        attached(&mapped)?;
         let a = assignment.fields();
         if key.incarnation() != a.incarnation {
             return Err(AdmissionError::Key);
@@ -295,7 +641,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
         assignment: &AuthenticatedAssignment,
-    ) -> Result<Binding, AdmissionError> {
+    ) -> Result<(Binding, NvmeBinding), AdmissionError> {
         let (instance, boot) = host.instance_and_boot().ok_or(AdmissionError::Instance)?;
         if metadata
             .get("instance-id")
@@ -306,11 +652,11 @@ impl OwnerLock {
         {
             return Err(AdmissionError::Instance);
         }
-        let mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mut mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        let volume = &mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume;
+        let nvme = mappings.nvme.take().ok_or(AdmissionError::Volume)?;
         let az = || {
             let az = metadata
                 .get("placement/availability-zone")
@@ -321,7 +667,9 @@ impl OwnerLock {
             }
             Ok(az.to_owned())
         };
-        admission::admit(assignment, &instance, az, volume)
+        let reach = crate::bind::identity_reach(nvme.kind, nvme.pci);
+        let binding = admission::admit(assignment, &instance, az, (&nvme.volume, reach))?;
+        Ok((binding, nvme))
     }
     /// `owner` comes from this preparation's directory check, which found the
     /// directory owned by `owner` with mode 0700 and every ancestor of its path
@@ -335,14 +683,14 @@ impl OwnerLock {
         metadata: &dyn Metadata,
         assignment: AuthenticatedAssignment,
     ) -> Result<AttachAuthority, AdmissionError> {
-        let binding = self.binding(host, metadata, &assignment)?;
+        let (binding, mapped) = self.binding(host, metadata, &assignment)?;
         let a = assignment.fields();
         let key = Key::attachment(a.incarnation);
         let record = admission::validate_record(&binding, key, self.read_local(owner)?)?;
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained);
         }
-        Ok(AttachAuthority { record })
+        Ok(AttachAuthority { record, mapped })
     }
 }
 
@@ -369,6 +717,23 @@ impl crate::failover::restart::LocalSource for OwnerLock {
     }
 }
 
+impl crate::failover::single_reach::HoldSource for OwnerLock {
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        use crate::failover::restart::Local;
+        self.stored_identity(record).map_err(|error| match error {
+            AdmissionError::Binding => Local::Binding,
+            AdmissionError::Record => Local::Absent,
+            _ => Local::Unreadable,
+        })?;
+        self.hold_stands(record)
+    }
+
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.stored_identity(record)?;
+        self.discard_hold(record)
+    }
+}
+
 /// The owner lock spans the mapping check and local-record write. The records borrow the lock shared, so the fresh
 /// path's driver, which borrows the same lock for its life, connects while the records stay in use.
 pub struct FreshRecords<'a> {
@@ -381,6 +746,17 @@ pub struct FreshRecords<'a> {
     pub key: Key,
 }
 
+impl FreshRecords<'_> {
+    fn own_record(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        if record.binding() != &self.binding
+            || record.pair().key.incarnation() != self.key.incarnation()
+        {
+            return Err(AdmissionError::Binding);
+        }
+        Ok(())
+    }
+}
+
 impl crate::failover::restart::LocalSource for FreshRecords<'_> {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
         let record = self.lock.local()?;
@@ -390,6 +766,19 @@ impl crate::failover::restart::LocalSource for FreshRecords<'_> {
             return Err(crate::failover::restart::Local::Binding);
         }
         Ok(record)
+    }
+}
+
+impl crate::failover::single_reach::HoldSource for FreshRecords<'_> {
+    fn held(&self, record: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
+        self.own_record(record)
+            .map_err(|_| crate::failover::restart::Local::Binding)?;
+        crate::failover::single_reach::HoldSource::held(self.lock, record)
+    }
+
+    fn release_held(&self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        crate::failover::single_reach::HoldSource::release_held(self.lock, record)
     }
 }
 
@@ -424,9 +813,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        if mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume != self.binding.volume {
+        let mapped = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
+        if mapped.volume != self.binding.volume {
             return Err(AdmissionError::Volume);
         }
+        attached(mapped)?;
         if self
             .lock
             .retained_refusal(owner, &self.binding, self.key.incarnation())?
@@ -459,9 +850,10 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())?;
             self.lock.write_record_file(&name, record)
         });
+        // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
+        // an absent record counts as removed only behind that directory's sync.
         if retained.is_err()
-            && let Err(error) = Mappings::discard(&self.lock.state_dir().join("authority"))
-            && error.kind() != std::io::ErrorKind::NotFound
+            && Mappings::remove_in(self.lock.directory(), OsStr::new(AUTHORITY_NAME)).is_err()
         {
             return Err(AdmissionError::DurableWrite);
         }
@@ -476,22 +868,31 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         }
         let owner = self.lock.check_authority_directory()?;
         let name = refusal_name(record.binding(), record.pair().key.incarnation());
-        match Mappings::discard(&self.lock.state_dir().join(name)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                // `discard` also fails after its unlink, at the directory open or sync. The caller requests a
-                // flip on this error and RetainedRefusal keeps the retention behind that refusal, so a marker
-                // that is gone is recorded again; `retain_refusal` removes the local record when it cannot be.
-                let kept = self.lock.retained_refusal(
-                    owner,
-                    record.binding(),
-                    record.pair().key.incarnation(),
-                );
-                if !matches!(kept, Ok(true)) {
-                    let _ = self.retain_refusal(record);
-                }
-                Err(AdmissionError::DurableWrite)
+        if Mappings::remove_in(self.lock.directory(), OsStr::new(&name)).is_err() {
+            // `remove_in` also fails after its unlink, at the directory open or sync. The caller requests a
+            // flip on this error and RetainedRefusal keeps the retention behind that refusal, so a marker
+            // that is gone is recorded again; `retain_refusal` removes the local record when it cannot be.
+            let kept = self.lock.retained_refusal(
+                owner,
+                record.binding(),
+                record.pair().key.incarnation(),
+            );
+            if !matches!(kept, Ok(true)) {
+                let _ = self.retain_refusal(record);
             }
-            _ => Ok(()),
+            return Err(AdmissionError::DurableWrite);
         }
+        Ok(())
+    }
+}
+
+impl crate::failover::single_reach::HoldRecords for FreshRecords<'_> {
+    fn hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        self.own_record(record)?;
+        self.lock.write_hold(record)
+    }
+
+    fn release_hold(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
+        crate::failover::single_reach::HoldSource::release_held(self, record)
     }
 }

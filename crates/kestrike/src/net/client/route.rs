@@ -583,7 +583,7 @@ impl ShardRoutes {
 
 #[cfg(test)]
 #[path = "route_tests.rs"]
-mod tests;
+pub(in crate::net) mod tests;
 
 #[cfg(all(test, loom))]
 #[path = "route_model.rs"]

@@ -10,7 +10,7 @@ use super::{
     Registrants, Retention, StoreOutcomes, Watermark,
 };
 use crate::failover::attachments::Mismatch;
-use crate::storage::checkpoint::{SuffixDue, UnitDamage};
+use crate::storage::checkpoint::UnitDamage;
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
     HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog, VolumeReport,
@@ -41,10 +41,13 @@ pub struct Observed {
     pub captures: Captures,
     /// The tenure's possibly-named set, as [`super::Pressure::unresolved`] reads it.
     pub quarantine: Gauge,
-    /// The [`SuffixDue`] the last suffix store step returned, the log's signal sampled before the step's writes.
-    /// `None` before the first step, and when the last step sampled nothing: it found the capture mutex held or
+    /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
+    /// suffix store step sampled the log's publication signal raised, or the tenure's suffix reservation was refused,
+    /// which leaves the log closed until a Publish commits. Otherwise the publication bit of the signal the last
+    /// suffix store step sampled before its writes. `None` when the driver holds neither: it holds no publication
+    /// due and no sampled signal, as before the first step and after a step that found the capture mutex held or
     /// poisoned, or the storage in finalization.
-    pub suffix_due: Option<SuffixDue>,
+    pub publication_due: Option<bool>,
     /// The tenure stands at a bound that asks for a planned same-host restart: the suffix handoff signal, no free
     /// checkpoint slot, or a stage refused for placement. The driver sets it for each cause.
     pub roll_due: Option<bool>,
@@ -63,7 +66,7 @@ impl Observed {
             abandoned: None,
         },
         quarantine: Gauge::Unavailable,
-        suffix_due: None,
+        publication_due: None,
         roll_due: None,
         roll_active: None,
     };
@@ -179,7 +182,10 @@ impl RecoveryTimes {
     /// clock, which the owner's poll passes the volume; the conversion subtracts them as they are and rescales none. A
     /// milestone out of the recorder's order, as a backward clock step leaves it, reads unavailable: live, retained
     /// readiness, first hit and fill each follow the load, the first hit and the fill follow live, and retained
-    /// readiness equals live, so it reads unavailable while live does. The result is one the entry codec accepts.
+    /// readiness equals live, so it reads unavailable while live does. The result is one the entry codec accepts. The
+    /// conversion is its own function, so the builder of the entry that calls it (`Owner::report_entry_at`) holds
+    /// none of the milestones' ticks in its registers.
+    #[inline(never)]
     pub fn of(report: &RecoveryReport) -> Self {
         let Some(base) = report.phase(RecoveryPhase::Initialization).start else {
             return Self::UNAVAILABLE;
@@ -196,8 +202,8 @@ impl RecoveryTimes {
             .find(|transition| transition.to == crate::storage::Readiness::Live);
         let loaded_us = since(report.phase(RecoveryPhase::Initialization).end);
         let live_us = after(loaded_us, since(live.map(|transition| transition.at)));
-        let retained_us = after(loaded_us, start(RecoveryPhase::RetainedReadiness))
-            .filter(|retained| live_us == Some(*retained));
+        let retained_us =
+            start(RecoveryPhase::RetainedReadiness).filter(|retained| live_us == Some(*retained));
         let floor = live_us.or(loaded_us);
         Self {
             loaded_us,

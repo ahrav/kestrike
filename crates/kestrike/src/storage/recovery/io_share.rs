@@ -26,6 +26,14 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
+//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
+//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
+//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
+//! block and of slot B at its fixed block address included.
+//! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
+//! that scans the root area first probes both slots, then reads later area blocks whose starting offsets fall within
+//! the root area. The share charges each of those later reads its block length at submission.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only
@@ -52,7 +60,7 @@ pub(crate) const RESERVE: u64 = super::delta::UNIT_LEN as u64;
 /// owner draining `bytes / owners` per `interval` ticks from a bucket of at most that many bytes. While the host runs
 /// at most `owners` owners, none attaching again within one interval of its previous attach's last charge, the
 /// owners' charges in any span of one interval sum to at most `bytes` plus the owners' bucket capacities, at most
-/// `2 * bytes`. Root probes and root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
+/// `2 * bytes`. The gate's two nominal root probes and the root writes, at most `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside
 /// the share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostShare {
@@ -62,7 +70,7 @@ pub struct HostShare {
     /// host polls with one nondecreasing clock of the same unit and rate; the owner's poll and the soak pass
     /// microseconds.
     pub interval: u64,
-    /// The owners the host runs, each under this share; 1 to [`MAX_OWNERS`] (128).
+    /// The owners the host runs, each under this share; 1 to `MAX_OWNERS` (128).
     pub owners: u32,
 }
 
@@ -159,13 +167,16 @@ impl IoShare {
             IoClass::Suffix if NO_RESERVE.with(std::cell::Cell::get) => self.bulk,
             IoClass::Suffix => self.suffix,
         };
+        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         #[cfg(test)]
         let room = if IGNORE.with(std::cell::Cell::get) {
+            if held > room {
+                BYPASSED.with(|bypassed| bypassed.set(true));
+            }
             u128::MAX
         } else {
             room
         };
-        let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         let fits = held <= room;
         if fits {
             self.held = held;
@@ -215,6 +226,9 @@ impl IoShare {
 thread_local! {
     /// A planted defect: every charge fits.
     pub(crate) static IGNORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the armed [`IGNORE`] admitted a charge above its room on this thread since a test last cleared the
+    /// flag. The first such charge is one the limiter refuses unarmed: the bucket held the same bytes until it.
+    pub(crate) static BYPASSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect: suffix blocks take bulk room alone, with no reserve.
     pub(crate) static NO_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

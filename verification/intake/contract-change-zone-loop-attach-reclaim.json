@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim",
+  "kind": "contract-change",
+  "changed": "Two invariants of verification/obligations.json, one new record and the census model's checker. The new record zone-loop-attach-reclaim states the loop's end, detach and release of an attach whose host the shard record names neither owner nor standby. The invariant of zone-loop-enrollment-actuation now keeps a refused entry's slot with its host until the entry is ended, where it read AttachStuck from attach_stuck_us while the slot stayed, and adds FRESH-FIRST: a refused fresh-host need is judged after the tick's other fresh starts and takes the entry Zone::releasing drops. The invariant of standbys-census-cap-model states the loop's order for a fresh contender beside the order for a Standby contender, with the run freshTakesStaleEntry and the recipe mutant fresh-takes-live-standby-entry, which quint/standbys_check.py gains and which breaks StandbysUnderCap.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The record states the reclamation; the changed enrollment and census-model invariants stay in zone-loop-enrollment-actuation and standbys-census-cap-model with the tests and model runs they already cite. This row is entered after the merge and claims no credit beyond those records."
+  }
+}

@@ -76,16 +76,32 @@ fn both_gates_require_the_go_byte_before_exec() {
     }
 }
 
+fn recorded(dir: &Path) -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = fs::read(dir.join("argv")).unwrap();
+    let words = bytes
+        .strip_suffix(b"\0")
+        .expect("each argument ends with a NUL byte");
+    words
+        .split(|byte| *byte == 0)
+        .map(|word| std::ffi::OsStr::from_bytes(word).to_owned())
+        .collect()
+}
+
 #[test]
 fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
+    use kestrike_tools::args::Parsed;
+    use kestrike_tools::shell;
+    use kestrike_tools::text::Text;
+
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for kind in ["sweep", "episode"] {
         let mut case = Case::new(&format!("real-parser-{kind}"));
-        let quoted = case.root.join("fake 'quoted controller.py");
+        let quoted = case.root.join("fake 'quoted launcher.sh");
         fs::rename(&case.lane, &quoted).unwrap();
         case.lane = quoted;
         let mut command = case.command();
-        let script = if kind == "episode" {
+        if kind == "episode" {
             let manifest = case.root.join("fis.json");
             fs::write(
                 &manifest,
@@ -96,41 +112,208 @@ fn current_controller_parsers_accept_recorded_sweep_and_episode_argv() {
                 .arg("--operator")
                 .arg(case.root.join("operator.json"))
                 .arg("--fis")
-                .arg(&case.lane)
+                .arg(&case.fis)
                 .arg("--fis-manifest")
                 .arg(&manifest);
-            repository.join("scripts/fis-controller.py")
-        } else {
-            repository.join("scripts/hardware-lane.py")
-        };
+        }
         result(&command.output().unwrap(), 0);
-        let output = Command::new("python3").args(["-c", "import json, pathlib, runpy, shlex, sys; parser = runpy.run_path(sys.argv[1])['parser'](); args = parser.parse_args(json.loads(pathlib.Path(sys.argv[2]).read_text())); assert not hasattr(args, 'lane') or shlex.split(args.lane) == ['python3', sys.argv[3]]"]).arg(script).arg(case.dir(1).join("argv.json")).arg(&case.lane).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        if kind == "episode" {
+            let argv = recorded(&case.dir(1));
+            assert_eq!(
+                argv.first().and_then(|word| word.to_str()),
+                Some("fis-controller")
+            );
+            let Parsed::Run(read) =
+                kestrike_tools::fis_controller::read(&repository, &Vec::new(), &argv[1..])
+            else {
+                panic!("the tool's reader refuses the recorded arguments {argv:?}");
+            };
+            assert_eq!(
+                shell::split(read.lane()).expect("the lane splits"),
+                [
+                    Text::from("bash"),
+                    Text::from_os(case.lane.as_os_str()),
+                    Text::from("hardware-lane")
+                ]
+            );
+            continue;
+        }
+        let argv = fs::read(case.dir(1).join("argv.json")).unwrap();
+        let argv: Vec<String> = serde_json::from_slice(&argv).unwrap();
+        assert_eq!(argv.first().map(String::as_str), Some("sweep"));
+        let taken = [
+            "--manifest",
+            "--platform",
+            "--artifacts",
+            "--custody",
+            "--budget-seconds",
+            "--cargo",
+        ];
+        for word in argv.iter().map(String::as_str) {
+            assert!(!word.starts_with("--") || taken.contains(&word), "{word}");
+        }
     }
 }
 
 #[test]
-fn fleet_gate_uses_the_selected_supported_machine_and_profile_status() {
-    let case = Case::new("fleet-platform");
+fn the_hardware_lane_parser_refuses_a_fleet_command() {
+    let _case = Case::new("real-parser-fleet");
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike-tools/src/tools/hardware_lane.rs");
+    let text = fs::read_to_string(&root).unwrap();
+    assert!(
+        !text.contains("fleet"),
+        "the lane's tool holds the word fleet"
+    );
+    assert!(
+        text.contains("{run,judge,sweep,platform}"),
+        "the tool's commands"
+    );
+}
+
+fn names(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_fleet_target_is_refused_before_it_stages_or_launches() {
+    let refusal =
+        "campaign hardware: --fleet is refused: the hardware lane holds no fleet command\n";
+    let document =
+        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#;
+    let every_option = [
+        "--profile",
+        "--platform",
+        "--wall",
+        "--grace",
+        "--manifest",
+        "--lane",
+        "--custody",
+    ]
+    .map(|option| (option, None));
+    for (row, written, operator, alone) in [
+        ("document", true, false, false),
+        ("operator", true, true, false),
+        ("no-file", false, false, false),
+        ("alone", true, false, true),
+    ] {
+        let case = Case::new(&format!("fleet-refused-{row}"));
+        let manifest = case.root.join("fleet.json");
+        if written {
+            create(&manifest, document);
+        }
+        let lane = case.root.join("lane.py");
+        create(
+            &lane,
+            "import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('launched').write_text('')\n",
+        );
+        let mut command = if alone {
+            case.options(&every_option)
+        } else {
+            case.options(&[("--lane", lane.to_str())])
+        };
+        command.arg("--fleet").arg(&manifest);
+        if operator {
+            command
+                .arg("--operator")
+                .arg(case.root.join("operator.json"));
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{row}: {stderr}{stdout}");
+        assert!(stdout.is_empty(), "{row}: {stdout}");
+        assert_eq!(stderr, refusal, "{row}");
+        let hardware = case.state.join("hardware");
+        assert_eq!(names(&hardware), [".staging", ".state"], "{row}");
+        assert!(names(&hardware.join(".staging")).is_empty(), "{row}");
+        assert!(!case.root.join("launched").exists(), "{row}");
+    }
+    let case = Case::new("fleet-refused-held");
+    result(&case.run("marker", 0), 4);
     let manifest = case.root.join("fleet.json");
-    fs::write(
-        &manifest,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#,
-    )
-    .unwrap();
-    fs::write(&case.manifest, json!({"platforms": {"local": {"supported": true, "machine": "foreign"}}, "profiles": {"profile": {"platforms": {"local": "runs"}}}}).to_string()).unwrap();
+    create(&manifest, document);
+    let fleet = || {
+        case.command()
+            .arg("--fleet")
+            .arg(&manifest)
+            .output()
+            .unwrap()
+    };
+    let output = fleet();
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!case.dir(2).exists());
+    result(&case.dispose("contained: operator log /evidence/host"), 0);
+    let output = fleet();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refusal);
+    assert!(!case.dir(2).exists());
+    let case = Case::new("fleet-refused-twice");
     let output = case
         .command()
-        .arg("--fleet")
-        .arg(&manifest)
+        .args(["--fleet", "one.json", "--fleet", "two.json"])
         .output()
         .unwrap();
-    assert_eq!(result(&output, 0)["class"], "gated");
-    assert!(!case.dir(1).join("ready").exists());
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "campaign hardware: unknown or repeated --fleet\n"
+    );
+    assert!(!case.state.join("hardware").exists());
+}
+
+#[test]
+fn stored_fleet_runs_are_reported_admitted_by_class_and_disposed() {
+    for (code, class) in [(2, "rejected"), (4, "held")] {
+        let case = Case::alone(&format!("fleet-stored-{class}"));
+        let held = class == "held";
+        result(&case.run("exit", code), if held { 4 } else { 0 });
+        let store = Store::open(&case.state.join("hardware")).unwrap();
+        let runs = store
+            .open_dir(store.root(), &Name::new("runs").unwrap())
+            .unwrap()
+            .unwrap();
+        let run = store
+            .open_dir(&runs, &Name::new("0001").unwrap())
+            .unwrap()
+            .unwrap();
+        for phase in ["intent", "started", "finished"] {
+            let name = Name::new(phase).unwrap();
+            let mut record = store
+                .read_record::<Hardware>(&run, &name)
+                .unwrap()
+                .unwrap()
+                .record()
+                .clone();
+            record.kind = campaign_supervisor::record::HardwareKind::Fleet;
+            record.custody_directory = None;
+            fs::remove_file(case.dir(1).join(phase)).unwrap();
+            store.create_record(&run, &name, &record).unwrap();
+        }
+        drop(store);
+        let stored = &case.report()["hardware"][0];
+        assert_eq!(stored["kind"], "fleet");
+        assert_eq!(stored["phase"], "finished");
+        assert_eq!(stored["exit"], code);
+        assert_eq!(stored["class"], class);
+        if held {
+            assert_eq!(case.run("exit", 0).status.code(), Some(4));
+            assert!(!case.dir(2).exists());
+            result(&case.dispose("contained: operator log /evidence/host"), 0);
+        }
+        assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
+        assert!(case.dir(2).join("ready").exists());
+    }
 }
 
 #[test]
@@ -164,41 +347,6 @@ fn hardware_gate_exec_failure_records_exit_125_without_controller_spawn() {
     assert_eq!(row["exit"], 125);
     assert_eq!(row["class"], "infrastructure");
     assert!(!case.dir(1).join("ready").exists());
-}
-
-#[test]
-fn fleet_controller_rechecks_shared_custody_after_supervisor_disposition() {
-    let case = Case::new("fleet-shared-custody");
-    let manifest = case.root.join("fleet.json");
-    fs::write(
-        &manifest,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#,
-    )
-    .unwrap();
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .env("FAKE_FLEET_HELD", "1")
-        .env("FAKE_EXIT", "4")
-        .output()
-        .unwrap();
-    assert_eq!(result(&output, 4)["class"], "held");
-    let verdict = fs::read(case.state.join("hardware/fleet/verdict.json")).unwrap();
-    result(&case.dispose("operator containment evidence"), 0);
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .output()
-        .unwrap();
-    assert_eq!(result(&output, 4)["exit"], 4);
-    assert!(case.dir(2).join("ready").exists());
-    assert_eq!(
-        fs::read(case.state.join("hardware/fleet/verdict.json")).unwrap(),
-        verdict
-    );
-    assert!(case.state.join("hardware/fleet/held").exists());
 }
 
 #[test]
@@ -303,56 +451,6 @@ fn started_run_disposal_reconciles_directly_and_records_evidence_only() {
     result(&case.run("exit", 0), 0);
     fs::write(case.dir(1).join("release"), "go").unwrap();
     wait(&case.dir(1).join("exit-marker"));
-}
-
-#[test]
-fn fleet_held_and_lost_controllers_refuse_successors_without_local_custody() {
-    for mode in ["exit", "linger"] {
-        let case = Case::new(&format!("fleet-held-{mode}"));
-        fs::write(case.root.join("custody"), "unlistable local custody").unwrap();
-        let manifest = case.root.join("fleet.json");
-        fs::write(&manifest, r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#).unwrap();
-        let mut command = case.options(&[("--wall", Some("10"))]);
-        command
-            .arg("--fleet")
-            .arg(&manifest)
-            .env("FAKE_MODE", mode)
-            .env("FAKE_EXIT", "4");
-        if mode == "exit" {
-            assert_eq!(result(&command.output().unwrap(), 4)["class"], "held");
-        } else {
-            let mut supervisor = command
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            wait(&case.dir(1).join("ready"));
-            supervisor.kill().unwrap();
-            supervisor.wait().unwrap();
-        }
-        assert_eq!(case.run("exit", 0).status.code(), Some(4));
-        assert!(!case.dir(2).exists());
-        assert!(!case.dir(1).join("signals").exists());
-        if mode == "linger" {
-            fs::write(case.dir(1).join("release"), "go").unwrap();
-            wait(&case.dir(1).join("exit-marker"));
-        }
-    }
-    let case = Case::new("fleet-local-ignore");
-    fs::write(case.root.join("custody"), "unlistable local custody").unwrap();
-    let manifest = case.root.join("fleet.json");
-    fs::write(
-        &manifest,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#,
-    )
-    .unwrap();
-    let output = case
-        .command()
-        .arg("--fleet")
-        .arg(&manifest)
-        .output()
-        .unwrap();
-    assert_eq!(result(&output, 0)["class"], "completed");
 }
 
 #[test]
@@ -528,7 +626,7 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
         .arg("--fis-manifest")
         .arg(&fis_manifest)
         .arg("--fis")
-        .arg(&case.lane)
+        .arg(&case.fis)
         .output()
         .unwrap();
     let row = result(&output, 0);
@@ -539,10 +637,16 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
         "local"
     );
     let dir = case.dir(1);
-    let argv: Value = serde_json::from_slice(&fs::read(dir.join("argv.json")).unwrap()).unwrap();
+    let argv = Value::from(
+        recorded(&dir)
+            .into_iter()
+            .map(|word| word.into_string().expect("each argument is UTF-8"))
+            .collect::<Vec<_>>(),
+    );
     assert_eq!(
         argv,
         json!([
+            "fis-controller",
             "episode",
             "--profile",
             "fis",
@@ -561,45 +665,35 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
             "--kill-grace-seconds",
             "900",
             "--lane",
-            format!("python3 '{}'", case.lane.display())
+            format!("bash '{}' hardware-lane", case.lane.display())
         ])
     );
 }
 
 #[test]
-fn fleet_argv_uses_the_immutable_manifest_and_records_directory() {
-    let case = Case::new("argv-fleet");
-    let manifest = case.root.join("fleet.json");
+fn fis_episode_argv_names_no_lane_where_the_operator_gave_none() {
+    let case = Case::new("argv-fis-no-lane");
+    let fis_manifest = case.root.join("fis.json");
     fs::write(
-        &manifest,
-        r#"{"workload":{"profile":"profile"},"hosts":{"a":{}},"deadlines":{"grace_seconds":1}}"#,
+        &fis_manifest,
+        r#"{"profiles":{"fis":{"lane":{"profile":"profile"}}}}"#,
     )
     .unwrap();
     let output = case
-        .options(&[("--grace", None)])
-        .arg("--fleet")
-        .arg(&manifest)
+        .options(&[("--profile", Some("fis")), ("--lane", None)])
+        .arg("--operator")
+        .arg(case.root.join("operator.json"))
+        .arg("--fis-manifest")
+        .arg(&fis_manifest)
+        .arg("--fis")
+        .arg(&case.fis)
         .output()
         .unwrap();
-    result(&output, 0);
-    let dir = case.dir(1);
-    let argv: Value = serde_json::from_slice(&fs::read(dir.join("argv.json")).unwrap()).unwrap();
-    assert_eq!(
-        argv,
-        json!([
-            "fleet",
-            "--episode-manifest",
-            dir.join("episode-manifest.json"),
-            "--manifest",
-            case.manifest,
-            "--fis-manifest",
-            std::env::current_dir()
-                .unwrap()
-                .join("scripts/fis-profiles.json"),
-            "--state",
-            case.state.join("hardware/fleet")
-        ])
-    );
+    assert_eq!(result(&output, 0)["kind"], "episode");
+    let argv = recorded(&case.dir(1));
+    assert_eq!(argv[..2], ["fis-controller", "episode"]);
+    assert_eq!(argv[argv.len() - 2..], ["--kill-grace-seconds", "0.2"]);
+    assert!(!argv.iter().any(|word| word == "--lane"), "{argv:?}");
 }
 
 #[test]

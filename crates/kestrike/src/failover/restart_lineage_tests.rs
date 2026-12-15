@@ -7,7 +7,7 @@ use super::tests::{
     with_standby,
 };
 use super::*;
-use crate::failover::records::RecordedPair;
+use crate::failover::records::{RecordedPair, VolumeState};
 use crate::failover::takeover::tests::lineage_on;
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store_tests::{client, shard};
@@ -32,6 +32,35 @@ fn predecessor_holds() -> Card {
     let mut card = Card::new();
     card.entries = vec![holder(standby_pair(), 1)];
     card
+}
+
+/// The record states the arm's volume read is run under: active, as [`handed`] holds it, and the two past active,
+/// each a contradiction of the shard record, which still names the volume active.
+const STATES: [VolumeState; 3] = [
+    VolumeState::Active,
+    VolumeState::Retired,
+    VolumeState::Deleted,
+];
+
+/// Moves the stored volume record to `state` by a write of its own, and writes nothing where it reads `state`.
+fn store_state(store: &Shared, state: VolumeState) {
+    let mut writer = client(store);
+    let read = writer
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap();
+    if read.value().state != state {
+        let mut next = read.value().clone();
+        next.state = state;
+        writer.replace(&read, next).unwrap();
+    }
+}
+
+/// The state of the stored volume record.
+fn state_now(store: &Shared) -> VolumeState {
+    let read = client(store)
+        .read::<VolumeRecord>(Key::Volume(volume_id()))
+        .unwrap();
+    read.value().state
 }
 
 /// Runs the restart over a client that traces `store` and `card`'s commands together: the result and every request
@@ -226,42 +255,58 @@ fn a_record_moved_after_the_bump_refuses_at_the_reread_with_no_preempt() {
 
 /// ENDED-GRANTS-NOTHING at the arm: an end of the own attach that commits after Report #1's volume reread and before
 /// the arm's preempt, here right after the Register, refuses `Local::Ended` at the arm's volume read with no preempt,
-/// no flip and no recovery hint, after the bump.
+/// no flip and no recovery hint, after the bump. The read judges the own entry and not the record's state, so the arm
+/// refuses the same way where the record moves to retired or deleted behind that end ([`STATES`]).
 #[test]
 fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt() {
     use crate::failover::records::EventKind;
-    let store = seeded(shard_record(5), handed());
-    let mut card = predecessor_holds();
-    let writer = store.clone();
-    card.after_register = Some(Box::new(move |_| {
-        let mut writer = client(&writer);
-        let read = writer
-            .read::<VolumeRecord>(Key::Volume(volume_id()))
-            .unwrap();
-        let mut next = read.value().clone();
-        let own_attach = (next.events.iter_mut())
-            .rfind(|event| event.host == host() && event.kind == EventKind::Attach)
-            .expect("the target's attach");
-        own_attach.kind = EventKind::Ended;
-        writer.replace(&read, next).unwrap();
-    }));
-    let refused = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Local(Local::Ended), None, None)
-    );
-    assert_eq!(card.log, UNLISTED[..5], "no preempt");
-    assert!(card.preempted.is_empty());
-    assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
+    for state in STATES {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let writes = store.clone();
+        card.after_register = Some(Box::new(move |_| {
+            let mut writer = client(&writes);
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let mut next = read.value().clone();
+            let own_attach = (next.events.iter_mut())
+                .rfind(|event| event.host == host() && event.kind == EventKind::Attach)
+                .expect("the target's attach");
+            own_attach.kind = EventKind::Ended;
+            writer.replace(&read, next).unwrap();
+            store_state(&writes, state);
+        }));
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::Local(Local::Ended), None, None),
+            "{state:?}"
+        );
+        assert_eq!(card.log, UNLISTED[..5], "{state:?}: no preempt");
+        assert!(card.preempted.is_empty(), "{state:?}");
+        assert_eq!(
+            shard_now(&store).attempts,
+            6,
+            "{state:?}: the bump committed"
+        );
+        assert_eq!(state_now(&store), state, "{state:?}: the record's state");
+    }
 }
 
-/// ENDED-GRANTS-NOTHING at the arm's volume read applies to the entry that step 1 enrolled the own pair for.
+/// ENDED-GRANTS-NOTHING at the arm's volume read applies to the entry that step 1 enrolled the own pair for, under a
+/// record of each state of [`STATES`]: the record's state, which step 1 and each Report's reread judge, decides
+/// nothing at that read.
 #[test]
 fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
     use crate::failover::records::{ERA, EventKind};
-    for enrolled_again in [false, true] {
+    let histories = STATES
+        .into_iter()
+        .flat_map(|state| [(state, false), (state, true)]);
+    for (state, enrolled_again) in histories {
+        let case = format!("{state:?}, enrolled again: {enrolled_again}");
         let store = seeded(shard_record(5), handed());
         let mut card = predecessor_holds();
         let st = store.clone();
@@ -307,6 +352,7 @@ fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
                     next.events.remove(at);
                 });
             }
+            store_state(&st, state);
         }));
         let refused = restart()
             .run(&mut client(&store), &sample(), &mut card)
@@ -314,14 +360,12 @@ fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
         assert_eq!(
             (refused.check, refused.flip, refused.recovery),
             (Check::Local(Local::Ended), None, None),
-            "enrolled again: {enrolled_again}"
+            "{case}"
         );
-        assert_eq!(card.log, UNLISTED[..5], "enrolled again: {enrolled_again}");
-        assert!(
-            card.preempted.is_empty(),
-            "enrolled again: {enrolled_again}"
-        );
-        assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
+        assert_eq!(card.log, UNLISTED[..5], "{case}: no preempt");
+        assert!(card.preempted.is_empty(), "{case}");
+        assert_eq!(shard_now(&store).attempts, 6, "{case}: the bump committed");
+        assert_eq!(state_now(&store), state, "{case}: the record's state");
     }
 }
 
@@ -911,9 +955,11 @@ fn a_full_table_without_the_own_pair_holds_before_the_bump() {
 /// and ends in a refusal before the bump, with no command after Report #1 and no write. Every row admitted, the
 /// predecessor's recorded holder beside registrations under ended attaches' keys, refuses `Lineage::Full` with no
 /// flip; the own pair holding beside admitted rows refuses `Unobserved` with no flip; nobody holding among admitted
-/// rows refuses `Unheld` with no flip; an unknown registrant beside the recorded
-/// holder and an unrecorded holder refuse `ForeignHolder`, and an own-host row under another key and a count two
-/// above the bound refuse `Excess`, each with its flip.
+/// rows, under a type-2 reservation or none, refuses `Unheld` with no flip; an unknown registrant beside the recorded
+/// holder and an unrecorded holder refuse `ForeignHolder`, an unknown registrant beside the own pair holding or
+/// beside nobody holding under a type-2 reservation refuses `ForeignRegistrant`, an unknown registrant under no
+/// type-2 reservation refuses `ReservationType`, and an own-host row under another key and a count two above the
+/// bound refuse `Excess`, each with its flip.
 #[test]
 fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
     let unknown = Pair {
@@ -922,7 +968,7 @@ fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
     };
     let at = Target::of(&shard_record(5));
     type Row = (&'static str, u8, fn(&mut Card, Pair), Check, Option<Target>);
-    let rows: [Row; 7] = [
+    let rows: [Row; 11] = [
         (
             "every row admitted",
             n_reg(),
@@ -955,10 +1001,61 @@ fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
             None,
         ),
         (
+            "no type-2 reservation over admitted rows",
+            n_reg(),
+            |card, _| {
+                card.rtype = 0;
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false)
+            },
+            Check::Unheld,
+            None,
+        ),
+        (
             "an unknown registrant",
             n_reg(),
             |card, unknown| card.entries.last_mut().unwrap().pair = unknown,
             Check::NotHolding(NotSole::ForeignHolder),
+            Some(at),
+        ),
+        (
+            "the own pair holding beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries[1].pair = unknown;
+                let last = card.entries.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
+            Check::NotHolding(NotSole::ForeignRegistrant),
+            Some(at),
+        ),
+        (
+            "nobody holding beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries.last_mut().unwrap().pair = unknown;
+            },
+            Check::NotHolding(NotSole::ForeignRegistrant),
+            Some(at),
+        ),
+        (
+            "no type-2 reservation beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.rtype = 0;
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries.last_mut().unwrap().pair = unknown;
+            },
+            Check::NotHolding(NotSole::ReservationType),
             Some(at),
         ),
         (

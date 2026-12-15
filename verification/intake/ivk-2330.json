@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1894,
     "regression": {
       "path": "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
       "tests": [
@@ -22,7 +21,7 @@
       ]
     }
   },
-  "note": "Cause, evidence and catch set by M1b-1 (#332). The load's conversion is `convert` in crates/kestrike/src/storage/volume/warm.rs. The history judges the obligation through the rule text \"a retained entry outside every damage set was never served after host loss\", array ORACLE of crates/kestrike/src/net/world_tests/narrate/rules.rs. With `Recovery::retained` reverted locally to `deadline`'s verdict, the history wl4-expired-then-alive-served ended in that rule under roots 1, 2 and 4302617955180736441. The control wl4-clock-stepped-back-unserved plants the defect's state from the test tree, an entry restored over a unit another fill rewrote, with an attach clock that steps back between the two loads. The tenure between the two loads runs with no owner inside the world's one relaunch, since a run's manifest admits one relaunch.",
+  "note": "Cause, evidence and catch set by M1b-1. The load's conversion is `convert` in crates/kestrike/src/storage/volume/warm.rs. The history judges the obligation through the rule text \"a retained entry outside every damage set was never served after host loss\", array ORACLE of crates/kestrike/src/net/world_tests/narrate/rules.rs. With `Recovery::retained` reverted locally to `deadline`'s verdict, the history wl4-expired-then-alive-served ended in that rule under roots 1, 2 and 4302617955180736441. The control wl4-clock-stepped-back-unserved plants the defect's state from the test tree, an entry restored over a unit another fill rewrote, with an attach clock that steps back between the two loads. The tenure between the two loads runs with no owner inside the world's one relaunch, since a run's manifest admits one relaunch.",
   "cause": "workload",
   "evidence": {
     "steps": "The trigger needs two warm loads of one record placed inside one second of an entry's life (the first 0.6 s before its portable deadline at a monotonic sample 0.1 s into a second, the second 0.5 s before it at 0.8 s into a second), with a fill written and left unrecorded by the tenure between them. Before this unit no world placed a warm load's clocks or loaded one record warm twice: `rg -ln 'ScriptedClock|PhysicalClock|LoadClock' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` lists only `net/world_tests/relaunch.rs` and `histories/warm_loads.rs`, the files this unit changes; before it the search listed none, and every warm attach of the world read the fixture's fixed reading. The history wl4-expired-then-alive-served runs those steps.",

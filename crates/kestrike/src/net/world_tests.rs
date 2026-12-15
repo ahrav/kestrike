@@ -71,7 +71,7 @@ use super::session::RekeyError;
 use super::upload::UploadOutcome;
 use crate::oracle::Label;
 
-mod boundary;
+pub(crate) mod boundary;
 
 pub(crate) mod branch;
 
@@ -84,6 +84,7 @@ pub(crate) mod bundle;
 pub(crate) mod campaign_fuzz;
 pub(crate) mod catalog;
 pub(crate) mod cluster;
+pub(crate) mod fleet;
 mod peer;
 mod recovery;
 mod relation;
@@ -498,12 +499,19 @@ enum Geometry {
     /// [`Geometry::Fixture`]'s storage with three fill records, which give
     /// the scene six receive-write buffers.
     ThreeFills,
+    /// [`Geometry::Warm`]'s storage over simulated devices whose facts
+    /// report `BlockWrite::Sealed` for one block, from
+    /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
+    SealedWarm,
 }
 
 /// The metadata cap of [`Geometry::Sequenced`]: one extent's payload.
 const SEQUENCED_METADATA: usize = crate::storage::EXTENT_PAYLOAD as usize;
 
 impl Geometry {
+    fn warm_attach(self) -> bool {
+        matches!(self, Self::Warm | Self::SealedWarm)
+    }
     /// The storage's units and slots, and its record chunk length.
     fn shape(self) -> (crate::storage::owner_fixture::Shape, u32) {
         use crate::storage::owner_fixture::{CHUNK_LEN, FIXTURE, Shape};
@@ -511,6 +519,7 @@ impl Geometry {
         match self {
             Self::Fixture
             | Self::Warm
+            | Self::SealedWarm
             | Self::WideUnit
             | Self::OneReadCommand
             | Self::ThreeFills => (FIXTURE, CHUNK_LEN),
@@ -529,7 +538,7 @@ impl Geometry {
         match self {
             Self::Fixture | Self::Scaled | Self::Cramped => storage_shaped_as(shape, chunk_len),
             Self::WideUnit => storage_prefixed_as(shape, chunk_len),
-            Self::Warm => storage_warm_as(shape, chunk_len),
+            Self::Warm | Self::SealedWarm => storage_warm_as(shape, chunk_len),
             Self::Sequenced => {
                 assert_eq!(chunk_len, CHUNK_LEN, "the sequence storage's chunk length");
                 sequence_storage_shaped(SEQUENCED_METADATA, shape)
@@ -749,6 +758,9 @@ enum WorldKind {
     /// A cluster run of this shape, which sets its own operations, so the
     /// plan's operation budgets stay unused.
     Cluster(&'static cluster::Shape),
+    /// A run of the fleet world under this profile, which runs its own
+    /// scenario, so the plan's operation budgets stay unused.
+    Fleet(&'static fleet::Shape),
 }
 
 impl Plan {
@@ -768,7 +780,7 @@ impl Plan {
     fn recovery(&self) -> Option<Recovery> {
         match self.world {
             WorldKind::Recovery(recovery) => Some(recovery),
-            WorldKind::Mixed | WorldKind::Cluster(_) => None,
+            WorldKind::Mixed | WorldKind::Cluster(_) | WorldKind::Fleet(_) => None,
         }
     }
 
@@ -3161,6 +3173,11 @@ fn mixed_run(
         _unit = Some(Unit::hold(BUFFER));
         let _ = crate::storage::next_session();
     }
+    // A sealed warm run holds the sealed facts until it returns.
+    let _facts = (plan.geometry == Geometry::SealedWarm).then(|| {
+        use crate::storage::device::BlockWrite;
+        crate::storage::volume_fixture::OneBlock::hold(BlockWrite::Sealed)
+    });
     let draws: Draws = Rc::new(RefCell::new(chooser));
     let mut registered = Registry::new(MANIFEST.captures);
     // The object the scene's owner publishes before the run.
@@ -3169,23 +3186,29 @@ fn mixed_run(
     let first = FirstFailure::default();
     let mut refused = None;
     let (hasher, nonces) = setup_or_fallback(&mut draws.borrow_mut(), INDEX, ACTORS, &mut refused);
-    let shaped = |hasher| {
-        let mut storage = plan.geometry.storage();
-        storage.install_hasher(if plan.collide {
+    let keyed = |hasher| {
+        if plan.collide {
             crate::index::KeyHasher::with_seam(colliding)
         } else {
             hasher
-        });
+        }
+    };
+    let shaped = |hasher| {
+        let mut storage = plan.geometry.storage();
+        storage.install_hasher(hasher);
         storage
     };
-    let storage = shaped(hasher);
+    let storage = shaped(keyed(hasher));
     // Each later incarnation draws its index key pair and boot nonces as
     // the first one did, as its actors' next incarnations. A warm load
     // fingerprints each restored key under the successor's own pair.
+    let mut hashers = Vec::new();
     let mut successors: Vec<_> = (0..plan.relaunches)
         .map(|_| {
             let (hasher, nonces) =
                 setup_or_fallback(&mut draws.borrow_mut(), INDEX, ACTORS, &mut refused);
+            let hasher = keyed(hasher);
+            hashers.push(hasher.clone());
             Successor {
                 storage: shaped(hasher),
                 nonces,
@@ -3204,7 +3227,7 @@ fn mixed_run(
             &mut refused,
         );
         successors.push(Successor {
-            storage: shaped(hasher),
+            storage: shaped(keyed(hasher)),
             nonces,
             links: PEER_LINKS,
             relaunched: false,
@@ -3286,6 +3309,7 @@ fn mixed_run(
             relaunches: relaunch::Relaunches {
                 life,
                 fresh,
+                hashers,
                 config,
                 audit: Verdict::Pass,
             },

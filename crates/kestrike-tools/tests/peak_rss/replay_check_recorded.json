@@ -1,0 +1,1550 @@
+{
+ "recorded": {
+  "script": "scripts/peak-rss.py",
+  "base": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "blob": "2996a86f52d5a633f18d922d0fe9296f51184f4c",
+  "python": "Python 3.9.25",
+  "start": "python3 -B <scratch>/peak-rss.py WORDS, with PYTHONDONTWRITEBYTECODE=1",
+  "seam": "bash scripts/tool.sh peak-rss check ...",
+  "normalized": "the case's directory as {dir}, the script's scratch directory as {script}, the 32 random hexadecimal digits of the probe's file name as {random}, and the peak of each row of a file that the case names under peaks as {peak}",
+  "unchecked": "python3 on PATH, whose release this head records; the host's /bin/sh, /bin/cat, true and bash; the kernel's Landlock domain; the recording process's PATH, RUSTUP_HOME and CARGO_HOME",
+  "differences": {
+   "name": {
+    "why": "the tool's name stands where the script's file name stood",
+    "stream": "stderr",
+    "script": "peak-rss.py",
+    "tool": "peak-rss"
+   },
+   "errno-2": {
+    "why": "an error's text is the system's message, where the script printed the interpreter's [Errno N] form",
+    "stream": "stdout",
+    "script": "[Errno 2] ",
+    "tool": ""
+   },
+   "errno-21": {
+    "why": "an error's text is the system's message, where the script printed the interpreter's [Errno N] form",
+    "stream": "stdout",
+    "script": "[Errno 21] ",
+    "tool": ""
+   },
+   "errno-36": {
+    "why": "an error's text is the system's message, where the script printed the interpreter's [Errno N] form",
+    "stream": "stderr",
+    "script": "[Errno 36] ",
+    "tool": ""
+   },
+   "utf-8": {
+    "why": "the decoding error behind `is not UTF-8 text: ` is the Rust library's, where the script printed the interpreter's",
+    "stream": "stdout",
+    "script": "'utf-8' codec can't decode byte 0xff in position 92: invalid start byte",
+    "tool": "invalid utf-8 sequence of 1 bytes from index 92"
+   },
+   "record-none": {
+    "why": "a failed append names the system's message alone, where the script printed the interpreter's error with its file name",
+    "stream": "stderr",
+    "script": "failed: [Errno 2] No such file or directory: ''",
+    "tool": "failed: No such file or directory"
+   },
+   "record-missing": {
+    "why": "a failed append names the system's message alone, where the script printed the interpreter's error with its file name",
+    "stream": "stderr",
+    "script": "failed: [Errno 2] No such file or directory: '{dir}/missing/peak-rss.txt'",
+    "tool": "failed: No such file or directory"
+   },
+   "record-directory": {
+    "why": "a failed append names the system's message alone, where the script printed the interpreter's error with its file name",
+    "stream": "stderr",
+    "script": "failed: [Errno 21] Is a directory: '{dir}/evidence'",
+    "tool": "failed: Is a directory"
+   },
+   "absent": {
+    "why": "a binary that does not start ends the run with one line that names it and the system's message, where the script ended with the interpreter's traceback",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: '{dir}/absent': No such file or directory\n"
+   },
+   "denied": {
+    "why": "a binary that does not start ends the run with one line that names it and the system's message, where the script ended with the interpreter's traceback",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: '{dir}/plain': Permission denied\n"
+   },
+   "separator-stderr": {
+    "why": "a binary whose file name holds a tab or a line feed is refused before it starts, where the script started it and wrote a row of more than three fields",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: '{dir}/a\\tb': binary name contains a record separator\n"
+   },
+   "separator-stdout": {
+    "why": "a binary whose file name holds a tab or a line feed is refused before it starts, where the script started it and wrote a row of more than three fields",
+    "stream": "stdout",
+    "script": "",
+    "tool": ""
+   },
+   "separator-exit": {
+    "why": "a binary whose file name holds a tab or a line feed is refused before it starts, where the script started it and wrote a row of more than three fields",
+    "stream": "exit",
+    "script": "exit 0",
+    "tool": "exit 1"
+   },
+   "separator-row": {
+    "why": "a binary whose file name holds a tab or a line feed is refused before it starts, where the script started it and wrote a row of more than three fields",
+    "stream": "files",
+    "script": "evidence/peak-rss.txt",
+    "tool": ""
+   },
+   "bound": {
+    "why": "a BOUND_MIB that is no integer ends 1 with one line, where the script ended 1 with the interpreter's traceback",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: invalid int value: 'x'\n"
+   },
+   "pattern-stdout": {
+    "why": "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile",
+    "stream": "stdout",
+    "script": "",
+    "tool": "peak-rss: unsupported NAME '(': unclosed group\n"
+   },
+   "pattern-stderr": {
+    "why": "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile",
+    "stream": "stderr",
+    "script": "",
+    "tool": ""
+   },
+   "pattern-exit": {
+    "why": "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile",
+    "stream": "exit",
+    "script": "exit 1",
+    "tool": "exit 2"
+   },
+   "subset-stdout": {
+    "why": "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile",
+    "stream": "stdout",
+    "script": "",
+    "tool": "peak-rss: unsupported NAME '.*': '.*'\n"
+   },
+   "subset-exit": {
+    "why": "NAME admits literal characters and positive classes, each with an optional ?, * or +, and a NAME outside that set ends 2 with its line on standard output, where the script compiled any Python pattern and ended 1 with a traceback on one it could not compile",
+    "stream": "exit",
+    "script": "exit 0",
+    "tool": "exit 2"
+   },
+   "probe-absent": {
+    "why": "the probe's child is a fork of the tool, whose failed create ends the probe with one line, where the script's child was an interpreter that ended with its traceback",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: No such file or directory: '{dir}/absent/peak-rss.holds.{random}'\n"
+   },
+   "probe-file": {
+    "why": "the probe's child is a fork of the tool, whose failed create ends the probe with one line, where the script's child was an interpreter that ended with its traceback",
+    "stream": "stderr",
+    "script": "",
+    "tool": "peak-rss: Not a directory: '{dir}/evidence/file/peak-rss.holds.{random}'\n"
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "the lane's peak bound",
+   "source": "lane",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "the lane's compiler bound",
+   "source": "lane",
+   "words": [
+    "check",
+    "{dir}/evidence/build-library-peak.txt",
+    "cargo",
+    "11264",
+    "the largest process of the build-library step,"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/build-library-peak.txt",
+     420,
+     "cargo\texit 0\t7404236\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the largest process of the build-library step, cargo (exit 0) peaked at 7231 MiB resident, within its bound of 11264 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/build-library-peak.txt",
+     "file",
+     "cargo\texit 0\t7404236\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "the lane's compiler bound above it",
+   "source": "lane",
+   "words": [
+    "check",
+    "{dir}/evidence/build-library-peak.txt",
+    "cargo",
+    "11264",
+    "the largest process of the build-library step,"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/build-library-peak.txt",
+     420,
+     "cargo\texit 0\t13622880\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": "the largest process of the build-library step, cargo (exit 0) peaked at 13304 MiB resident, above its bound of 11264 MiB",
+   "stdout": "the largest process of the build-library step, cargo (exit 0) peaked at 13304 MiB resident, above its bound of 11264 MiB\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/build-library-peak.txt",
+     "file",
+     "cargo\texit 0\t13622880\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a stopped step's record",
+   "source": "lane",
+   "words": [
+    "check",
+    "{dir}/evidence/build-library-peak.txt",
+    "cargo",
+    "11264",
+    "the largest process of the build-library step,"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "errno-2"
+   ],
+   "refusal": "no peak resident memory recorded: [Errno 2] No such file or directory: '{dir}/evidence/build-library-peak.txt'",
+   "stdout": "no peak resident memory recorded: [Errno 2] No such file or directory: '{dir}/evidence/build-library-peak.txt'\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "no record",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "errno-2"
+   ],
+   "refusal": "no peak resident memory recorded: [Errno 2] No such file or directory: '{dir}/evidence/peak-rss.txt'",
+   "stdout": "no peak resident memory recorded: [Errno 2] No such file or directory: '{dir}/evidence/peak-rss.txt'\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a record that is a directory",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence",
+    "kestrike-[0-9a-f]+",
+    "1"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "errno-21"
+   ],
+   "refusal": "no peak resident memory recorded: [Errno 21] Is a directory: '{dir}/evidence'",
+   "stdout": "no peak resident memory recorded: [Errno 21] Is a directory: '{dir}/evidence'\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "an empty record path",
+   "source": "generated",
+   "words": [
+    "check",
+    "",
+    "kestrike-[0-9a-f]+",
+    "1"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "errno-21"
+   ],
+   "refusal": "no peak resident memory recorded: [Errno 21] Is a directory: '.'",
+   "stdout": "no peak resident memory recorded: [Errno 21] Is a directory: '.'\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a record path with dot names",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/./evidence/../evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound that is no integer",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "x"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "bound"
+   ],
+   "refusal": "ValueError: invalid literal for int() with base 10: 'x'",
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"{script}/peak-rss.py\", line 277, in <module>\n    sys.exit(main(sys.argv[1:]))\n  File \"{script}/peak-rss.py\", line 268, in main\n    return check(argv[1], argv[2], int(argv[3]), *argv[4:])\nValueError: invalid literal for int() with base 10: 'x'\n",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound with a sign",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "+4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound in white space",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    " 4096 "
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound with an underscore",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "4_096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound of other digits",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "\u0663"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, above its bound of 3 MiB",
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, above its bound of 3 MiB\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a negative bound",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "-1"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, above its bound of -1 MiB",
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, above its bound of -1 MiB\n",
+   "stderr": "",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a bound past every peak",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "123456789012345678901234567890"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 123456789012345678901234567890 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a NAME outside the admitted forms",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    ".*",
+    "4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "subset-stdout",
+    "subset-exit"
+   ],
+   "refusal": null,
+   "stdout": "the library's test process kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a NAME that does not compile",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "(",
+    "4096"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "pattern-stdout",
+    "pattern-stderr",
+    "pattern-exit"
+   ],
+   "refusal": "re.error: missing ), unterminated subpattern at position 0",
+   "stdout": "",
+   "stderr": "Traceback (most recent call last):\n  File \"{script}/peak-rss.py\", line 277, in <module>\n    sys.exit(main(sys.argv[1:]))\n  File \"{script}/peak-rss.py\", line 268, in main\n    return check(argv[1], argv[2], int(argv[3]), *argv[4:])\n  File \"{script}/peak-rss.py\", line 236, in check\n    code, line = verdict(data, Path(record).name, name, bound_mib, *what)\n  File \"{script}/peak-rss.py\", line 200, in verdict\n    pattern = re.compile(name)\n  File \"/usr/lib64/python3.9/re.py\", line 252, in compile\n    return _compile(pattern, flags)\n  File \"/usr/lib64/python3.9/re.py\", line 304, in _compile\n    p = sre_compile.compile(pattern, flags)\n  File \"/usr/lib64/python3.9/sre_compile.py\", line 788, in compile\n    p = sre_parse.parse(p, flags)\n  File \"/usr/lib64/python3.9/sre_parse.py\", line 955, in parse\n    p = _parse_sub(source, state, flags & SRE_FLAG_VERBOSE, 0)\n  File \"/usr/lib64/python3.9/sre_parse.py\", line 444, in _parse_sub\n    itemsappend(_parse(source, state, verbose, nested + 1,\n  File \"/usr/lib64/python3.9/sre_parse.py\", line 843, in _parse\n    raise source.error(\"missing ), unterminated subpattern\",\nre.error: missing ), unterminated subpattern at position 0\n",
+   "exit": "exit 1",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "too few words",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "name"
+   ],
+   "refusal": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY",
+   "stdout": "",
+   "stderr": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n",
+   "exit": "exit 2",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "too many words",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "1",
+    "w",
+    "x"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [
+    "name"
+   ],
+   "refusal": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY",
+   "stdout": "",
+   "stderr": "usage: peak-rss.py run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n",
+   "exit": "exit 2",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  },
+  {
+   "name": "a label",
+   "source": "generated",
+   "words": [
+    "check",
+    "{dir}/evidence/peak-rss.txt",
+    "kestrike-[0-9a-f]+",
+    "4096",
+    "the label"
+   ],
+   "stdin": "",
+   "setup": [
+    [
+     "dir",
+     "home"
+    ],
+    [
+     "dir",
+     "tmp"
+    ],
+    [
+     "dir",
+     "evidence"
+    ],
+    [
+     "file",
+     "evidence/peak-rss.txt",
+     420,
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ]
+   ],
+   "env": [
+    [
+     "HOME",
+     "{dir}/home"
+    ],
+    [
+     "TMPDIR",
+     "{dir}/tmp"
+    ],
+    [
+     "LC_ALL",
+     "C.UTF-8"
+    ]
+   ],
+   "peaks": [],
+   "landlock": false,
+   "differences": [],
+   "refusal": null,
+   "stdout": "the label kestrike-b42c7cc1393e6040 (exit 0) peaked at 2048 MiB resident, within its bound of 4096 MiB\n",
+   "stderr": "",
+   "exit": "exit 0",
+   "files": [
+    [
+     "evidence",
+     "dir"
+    ],
+    [
+     "evidence/peak-rss.txt",
+     "file",
+     "kestrike-b42c7cc1393e6040\texit 0\t2097152\nsim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\nnet_unit-7e1c9a3b5d2f4068\texit 0\t1048576\nfailover_unit-2b4d6f8091a3c5e7\texit 0\t1048576\n"
+    ],
+    [
+     "home",
+     "dir"
+    ],
+    [
+     "tmp",
+     "dir"
+    ]
+   ]
+  }
+ ]
+}

@@ -56,7 +56,7 @@
 
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{
-    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reader, Record,
+    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader, Record,
     ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
 };
 use crate::failover::report::{Gauge, HostReport, RecordedRole, VolumeEntry};
@@ -280,12 +280,14 @@ impl Census {
         self.rows().iter().filter_map(entry)
     }
 
-    /// HEADROOM: a reservation of another shard than `shard` for `candidate`'s writer counts against its attachment
+    /// HEADROOM: a reservation of another shard than `exempt` for `candidate`'s writer counts against its attachment
     /// headroom unless `known` gives that shard's active volume at the entry's generation or a later one and
-    /// `candidate`'s report lists that shard in the standby role on that volume.
+    /// `candidate`'s report lists that shard in the standby role on that volume. A caller that admits one shard's
+    /// own reservation passes that shard as `exempt`. `None` counts every shard's reservation under the same
+    /// credit: the caller's attach is of another volume than any reservation's.
     pub(crate) fn pending(
         &self,
-        shard: Shard,
+        exempt: Option<Shard>,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
     ) -> u64 {
@@ -297,6 +299,7 @@ impl Census {
                     && lists_standby(candidate, held, active.volume)
             })
         };
+        let exempt = exempt.map(Shard::get);
         let mut pending = 0;
         for chunk in self.rows().chunks(64) {
             let named_bit = |mask: u64, (bit, row): (usize, &Row)| {
@@ -305,7 +308,7 @@ impl Census {
             let mut named_rows = chunk.iter().enumerate().fold(0, named_bit);
             while named_rows != 0 {
                 let (held, generation, ..) = fields(&chunk[named_rows.trailing_zeros() as usize]);
-                pending += u64::from(held != shard.get() && !credited(held, generation));
+                pending += u64::from(exempt != Some(held) && !credited(held, generation));
                 named_rows &= named_rows - 1;
             }
         }
@@ -415,11 +418,15 @@ pub enum Need {
 }
 
 /// The need of the shard `record` holds, judged with `lost`, the reconciler's evidence that a host is gone. A record
-/// at `E = 0`, whose fresh first acquisition has not run, and a record naming a standby `lost` does not show gone
-/// need nothing. [`need_of`] also counts the owner or named standby as lost if its attach to the active volume has
-/// ended, and, with the owner lost, a named standby whose live attach of the active volume holds no enrolled pair.
+/// of `Instance` or `Attached` reach, a record at `E = 0`, whose fresh first acquisition has not run, and a record
+/// naming a standby `lost` does not show gone need nothing. [`need_of`] also counts the owner or named standby as lost
+/// if its attach to the active volume has ended, and, with the owner lost, a named standby whose live attach of the
+/// active volume holds no enrolled pair.
 pub fn need(record: &ShardRecord, lost: impl Fn(Host) -> bool) -> Option<Need> {
-    if record.attempts == 0 || record.standby.is_some_and(|standby| !lost(standby)) {
+    if record.reach != Reach::Shared
+        || record.attempts == 0
+        || record.standby.is_some_and(|standby| !lost(standby))
+    {
         return None;
     }
     Some(if lost(record.owner) {
@@ -665,7 +672,7 @@ impl Population {
             Attach::Live => true,
             Attach::Open => room(
                 headroom.attachments,
-                census.pending(record.shard, candidate, known),
+                census.pending(Some(record.shard), candidate, known),
             ),
             Attach::Closed => return Err(Refusal::Closed),
         };

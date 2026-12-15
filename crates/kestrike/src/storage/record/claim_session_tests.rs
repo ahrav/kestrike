@@ -1,6 +1,6 @@
 //! `claim_header`, which serves diagnostic scans that carry no authority, reports the identity it finds and
 //! skips the reader check. The read predicate refuses a session whose epoch part is odd or zero for every
-//! reader, so a record sealed under such a session separates the two paths: a volume read of it
+//! reader, so a record sealed under such a session separates the two paths: header verification of it
 //! (`verify_header`) ends `ForeignSession`, and a scan of the same bytes (`claim_header`, and `inspect` above
 //! it) reports the record whole, with the session its header names.
 
@@ -87,8 +87,8 @@ fn seen(session: u64) -> Seen {
     }
 }
 
-/// A record whose session no reader accepts is refused by a volume read and reported whole by a scan: the scan
-/// carries no reader, so it names the identity the header holds and applies no session check.
+/// A record whose session no reader accepts is refused by header verification and reported whole by a scan: the
+/// scan carries no reader, so it names the identity the header holds and applies no session check.
 #[test]
 fn a_scan_reports_a_record_whose_session_every_reader_refuses() {
     for session in [ODD_EPOCH, ZERO_EPOCH] {
@@ -111,7 +111,8 @@ fn a_scan_reports_a_record_whose_session_every_reader_refuses() {
                 own_reader: foreign(session),
                 later_reader: foreign(LATER_READER),
             },
-            "session {session:#x}: the scan reports the identity the header names, the read refuses the session"
+            "session {session:#x}: the scan reports the identity the header names, \
+             verify_header refuses the session"
         );
     }
 }

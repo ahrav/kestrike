@@ -49,6 +49,7 @@
 //!   unchanged. A pool dropped without the proof is disarmed and its state
 //!   detached from the native pool, which stays allocated for the life of
 //!   the process.
+//! - `OpsState` holds a `PoolAnchor`, so the ops of a pool forgotten with `mem::forget`, whose native pool stays armed, act on the arena's pool after the arena value moves or drops. Safe code reaches a pool's state only through its `PacketMempool`, which borrows the arena, so a buffer handle made through the state ends before the arena releases its backing.
 //! - Each constructor charges its pool's retained heap state, the boxed ops
 //!   state and, for a payload pool, its descriptor stack, out flags and
 //!   descriptor memory, to a copy of the engine budget after its shape
@@ -70,7 +71,7 @@ use spdk_sys as sys;
 
 use super::registration::{ArenaRegistration, DeviceId, DeviceLease, DeviceStopped};
 use crate::net::PacketPool;
-use crate::storage::device::{PRIVATE, Pool, object_overhead};
+use crate::storage::device::{PRIVATE, Pool, PoolAnchor, object_overhead};
 use crate::storage::{
     BufferArena, EngineBudget, EngineBudgetExceeded, PacketLayout, Platform, PoolKind,
 };
@@ -262,8 +263,8 @@ impl Tracking {
 /// What one pool's ops act on; lives at a fixed address, which the pool's `pool_data` names while the pool is armed.
 pub(crate) struct OpsState {
     role: Role,
-    /// The arena pool whose buffers the objects are, or, for payload descriptors, whose buffers their tokens reference.
-    pool: NonNull<Pool>,
+    /// The arena pool whose buffers the objects are, or, for payload descriptors, whose buffers their tokens reference. The anchor keeps it allocated at one address while the state lives, through a move or a drop of the arena value.
+    pool: PoolAnchor,
     carving: Carving,
     /// The payload descriptor stack: free indices at `0..top`.
     stack: Box<[Cell<u32>]>,
@@ -278,13 +279,23 @@ pub(crate) struct OpsState {
 }
 
 impl OpsState {
-    /// The state of a pool of `count` objects `1 << shift` bytes apart from the mbuf at `base`.
-    pub(crate) fn new(role: Role, pool: &Pool, base: usize, shift: u32, count: u32) -> Self {
+    /// The state of a pool of `count` objects `1 << shift` bytes apart from the mbuf at `base`, over the pool `pool` anchors.
+    ///
+    /// # Safety
+    ///
+    /// Every buffer handle that safe code makes through the state's [`pool`](Self::pool) is made and dropped while the backing of the arena `pool` came from is mapped.
+    pub(crate) unsafe fn new(
+        role: Role,
+        pool: PoolAnchor,
+        base: usize,
+        shift: u32,
+        count: u32,
+    ) -> Self {
         let descriptors = if role == Role::Payload { count } else { 0 };
         let tracked = if role == Role::Payload { count } else { 0 };
         Self {
             role,
-            pool: NonNull::from(pool),
+            pool,
             carving: Carving { base, shift, count },
             stack: (0..descriptors).map(Cell::new).collect(),
             top: Cell::new(descriptors),
@@ -297,9 +308,16 @@ impl OpsState {
         }
     }
 
+    #[inline]
     pub(crate) fn pool(&self) -> &Pool {
-        // SAFETY: the arena outlives the state while the pool serves; a dropped pool's state is detached from the native pool first.
-        unsafe { self.pool.as_ref() }
+        // SAFETY: `new`'s caller keeps every handle made through this reference inside the life of the arena's backing.
+        unsafe { self.pool.pool() }
+    }
+
+    /// The anchors and arena that own the pools the state's anchor holds.
+    #[cfg(test)]
+    pub(crate) fn pool_owners(&self) -> usize {
+        self.pool.owners()
     }
 
     /// Which objects the pool's ops serve.
@@ -955,6 +973,8 @@ pub enum MempoolError {
 ///     drop(pool);
 /// }
 /// ```
+///
+/// `mem::forget` of a pool leaves its native pool armed and ends the borrow. The ops state holds a `PoolAnchor`, so the device's takes and returns act on the arena's pool after the arena value moves or drops.
 pub struct PacketMempool<'a> {
     mp: NonNull<sys::rte_mempool>,
     state: NonNull<OpsState>,
@@ -984,7 +1004,7 @@ impl<'a> PacketMempool<'a> {
         budget: &mut EngineBudget,
     ) -> Result<Self, MempoolError> {
         Self::arena_pool(
-            view.served(),
+            view.anchor().clone(),
             registration,
             device,
             name,
@@ -1005,8 +1025,14 @@ impl<'a> PacketMempool<'a> {
         name: &CStr,
         budget: &mut EngineBudget,
     ) -> Result<Self, MempoolError> {
-        let pool = arena.pools().pool(PoolKind::PacketHeader);
-        Self::arena_pool(pool, registration, device, name, Role::Header, budget)
+        Self::arena_pool(
+            arena.pool_anchor(PoolKind::PacketHeader),
+            registration,
+            device,
+            name,
+            Role::Header,
+            budget,
+        )
     }
 
     /// The bytes an arena pool keeps on the heap: its boxed ops state.
@@ -1056,13 +1082,15 @@ impl<'a> PacketMempool<'a> {
     }
 
     fn arena_pool(
-        arena: &'a Pool,
+        anchor: PoolAnchor,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         name: &CStr,
         role: Role,
         budget: &mut EngineBudget,
     ) -> Result<Self, MempoolError> {
+        // SAFETY: this call makes no buffer handle through the reference.
+        let arena = unsafe { anchor.pool() };
         let (span, spec) = arena.span();
         let kind = spec.kind;
         let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
@@ -1105,13 +1133,16 @@ impl<'a> PacketMempool<'a> {
         }
         let stride = spec.buffer_len as usize;
         let (header, trailer) = object_overhead();
-        let state = OpsState::new(
-            role,
-            arena,
-            span + layout.mbuf_offset,
-            spec.buffer_len.trailing_zeros(),
-            spec.count,
-        );
+        // SAFETY: safe code reaches the state only through the returned pool, which borrows the arena for `'a`, so every handle made through it drops before `BufferArena::release` can take the arena.
+        let state = unsafe {
+            OpsState::new(
+                role,
+                anchor.clone(),
+                span + layout.mbuf_offset,
+                spec.buffer_len.trailing_zeros(),
+                spec.count,
+            )
+        };
         let ops = if viewed { HEADER_OPS } else { RECEIVE_OPS };
         let pool = Self::create(
             name,
@@ -1195,13 +1226,16 @@ impl<'a> PacketMempool<'a> {
         staged.charge(charge).map_err(MempoolError::Budget)?;
         let descriptors = NonNull::from(Box::leak(Box::<[Line]>::new_uninit_slice(lines)));
         let base = descriptors.as_ptr().cast::<Line>().expose_provenance();
-        let state = OpsState::new(
-            Role::Payload,
-            arena.pools().pool(PoolKind::ReadResponse),
-            base + header,
-            stride.trailing_zeros(),
-            count,
-        );
+        // SAFETY: safe code reaches the state only through the returned pool, which borrows the arena for `'a`, so every handle made through it drops before `BufferArena::release` can take the arena.
+        let state = unsafe {
+            OpsState::new(
+                Role::Payload,
+                arena.pool_anchor(PoolKind::ReadResponse),
+                base + header,
+                stride.trailing_zeros(),
+                count,
+            )
+        };
         let pool = Self::create(
             name,
             PAYLOAD_OPS,

@@ -1,9 +1,16 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::campaign::tests::numbers;
-use super::draw;
-use super::test_support::{BUILD, CELL, MAIN, RATE, REQUESTS, SEED, document, filled};
+use super::judgment::formatted_id;
+use super::safety::tests::SAFETY;
+use super::test_support::{
+    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled,
+    fitting, ids,
+};
+use super::{Counts, ObligationIds, Refusal, draw, judge, schedule};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -25,6 +32,31 @@ pub(crate) fn address(role: &str) -> &'static str {
 
 pub(crate) fn peer(role: &str) -> &'static str {
     address(if role == "owner" { "client" } else { "owner" })
+}
+
+fn rekeyed(roles: &mut Value, name: &str) {
+    let found = as_object(roles);
+    assert!(found.get("client").is_some(), "{roles:?} hold a client");
+    assert!(found.get(name).is_none(), "{roles:?} hold no {name}");
+    let mut renamed = Object::new();
+    for (key, value) in found.iter() {
+        if *key == "client" {
+            renamed.insert(name, value.clone());
+        } else {
+            renamed.insert(key.clone(), value.clone());
+        }
+    }
+    *roles = Value::Object(renamed);
+}
+
+/// `client_named` writes the key `client` as `name` in the roles of the qualification's profile and
+/// in `qualification.interface.roles`. It panics where either object lacks `client` or holds `name`.
+pub(crate) fn client_named(document: &mut Value, name: &str) {
+    let profile = as_text(at(at(document, "qualification"), "profile")).to_owned();
+    let profile = at_mut(at_mut(document, "profiles"), &profile);
+    rekeyed(at_mut(profile, "roles"), name);
+    let interface = at_mut(at_mut(document, "qualification"), "interface");
+    rekeyed(at_mut(interface, "roles"), name);
 }
 
 pub(crate) fn text(value: &str) -> Value {
@@ -122,10 +154,16 @@ pub(crate) fn printed_hits(observed: &mut Object, count: u64) {
 }
 
 pub(crate) fn body(weights: &[u64], latency: u64, shift: u64) -> String {
+    body_under(SEED, weights, latency, shift)
+}
+
+/// `body_under` draws each sample's record under `seed`, the seed of the campaign the samples
+/// belong to.
+fn body_under(seed: u64, weights: &[u64], latency: u64, shift: u64) -> String {
     let mut lines = String::new();
     for i in 0..REQUESTS {
         let t = i * 1_000_000 / RATE;
-        let record = draw(SEED, i, weights).expect("the weights draw");
+        let record = draw(seed, i, weights).expect("the weights draw");
         let end = t + latency + (i + shift) % 100;
         lines.push_str(&format!("[{t},{t},{t},{end},{record},\"hit\",0]\n"));
     }
@@ -139,12 +177,16 @@ pub(crate) struct Arranged {
 
 impl Arranged {
     pub(crate) fn new() -> Self {
-        let scratch = Scratch::new("hit-gate-run");
+        Self::labeled("hit-gate-run")
+    }
+
+    pub(crate) fn quoted() -> Self {
+        Self::labeled("hit-gate-\"run")
+    }
+
+    fn labeled(label: &str) -> Self {
+        let scratch = Scratch::new(label);
         let path = scratch.0.to_str().expect("the scratch path is UTF-8");
-        assert!(
-            !path.contains('"'),
-            "the fixtures write the scratch path inside a JSON text"
-        );
         assert_eq!(
             Text::from(path).repr().to_string(),
             format!("'{path}'"),
@@ -247,6 +289,7 @@ impl Arranged {
         observed: usize,
     ) -> Object {
         let path = self.dir().join(format!("{episode}.samples"));
+        fitting(&path, samples.len());
         fs::write(&path, samples).expect("the samples file is written");
         let detail = format!(
             "samples {count} hits {count} sha256 {}",
@@ -273,7 +316,8 @@ impl Arranged {
                     Value::Null
                 },
             );
-            mappings.insert("address", text(address(role)));
+            let placed = if role == "owner" { "owner" } else { "client" };
+            mappings.insert("address", text(address(placed)));
             let digest = python::hexdigest(role.as_bytes());
             mappings.insert("sha256", text(&digest));
             let mut inputs = Object::new();
@@ -348,6 +392,19 @@ impl Arranged {
 }
 
 pub(crate) const EPISODE: &str = "r0";
+
+/// `escaped_path` returns the text of `dir`, a `/`, `stem`, the surrogates U+DCC3 and U+DCA9, which
+/// stand for the two UTF-8 bytes of `é` in a file's name, and `rest`.
+pub(crate) fn escaped_path(dir: &Path, stem: &str, rest: &str) -> Value {
+    let dir = dir.to_str().expect("the scratch path is UTF-8");
+    let mut path = Text::from(format!("{dir}/{stem}"));
+    for code in [0xdcc3, 0xdca9] {
+        path.push_code_point(code)
+            .expect("a surrogate is a code point");
+    }
+    path.push_str(rest);
+    Value::String(path)
+}
 
 pub(crate) fn stand_in(
     _platforms: &Value,
@@ -479,4 +536,184 @@ pub(crate) fn assert_prefix(
         .expect("the gate's sentence holds the split");
     assert_eq!(found_head, gate_head, "{name}");
     assert_eq!(found, own, "{name}");
+}
+
+pub(crate) static IDS: LazyLock<ObligationIds> = LazyLock::new(ids);
+
+pub(crate) static WEIGHTS: LazyLock<Vec<u64>> =
+    LazyLock::new(|| weights(at(&document(), "qualification")));
+
+pub(crate) type Bodies = Mutex<HashMap<(u64, u64), Arc<String>>>;
+
+pub(crate) static BODIES: LazyLock<Bodies> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) const JUDGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+pub(crate) fn rows(latency: u64, shift: u64) -> Arc<String> {
+    let mut bodies = BODIES
+        .lock()
+        .expect("the bodies' lock is held by no panicked case");
+    bodies
+        .entry((latency, shift))
+        .or_insert_with(|| Arc::new(body(&WEIGHTS, latency, shift)))
+        .clone()
+}
+
+/// `rows_under` shares the cached bodies of [`SEED`] and builds a body of any other seed for its
+/// one caller.
+fn rows_under(seed: u64, latency: u64, shift: u64) -> Arc<String> {
+    if seed == SEED {
+        rows(latency, shift)
+    } else {
+        Arc::new(body_under(seed, &WEIGHTS, latency, shift))
+    }
+}
+
+pub(crate) fn judged_by(arranged: &Arranged, campaign: &Value) -> Result<Value, Refusal> {
+    judge(
+        &arranged.document,
+        &Text::from(DIGEST),
+        &IDS,
+        campaign,
+        &stand_in,
+        None,
+        &Text::from(JUDGE),
+    )
+}
+
+pub(crate) fn receipt_of(arranged: &Arranged, campaign: &Value) -> Value {
+    judged_by(arranged, campaign)
+        .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
+}
+
+pub(crate) fn q_of(arranged: &Arranged) -> &Object {
+    as_object(arranged.q())
+}
+
+pub(crate) fn counts(q: &Object) -> Counts {
+    let protocol = q.get("protocol").expect("a protocol");
+    let count = |key: &str| u32::try_from(number(at(protocol, key))).expect("a u32 count");
+    Counts {
+        null_blocks: count("null_blocks"),
+        blocks: count("blocks"),
+        repeats: count("repeats"),
+    }
+}
+
+pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
+    positions_under(arranged, SEED)
+}
+
+pub(crate) fn positions_under(arranged: &Arranged, seed: u64) -> Vec<crate::hit_gate::Position> {
+    let share = Text::from(CELL.2.to_string());
+    let cell = [&Text::from(CELL.0), &Text::from(CELL.1), &share];
+    schedule(&Text::from(seed.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
+}
+
+pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]) -> String {
+    let template = as_text(at(at(arranged.q(), "interface"), "run_identity"));
+    let cell = (Text::from(CELL.0), Text::from(CELL.1), CELL.2);
+    formatted_id(
+        &Text::from(template),
+        &Text::from(campaign),
+        &cell,
+        coordinates,
+    )
+    .unwrap_or_else(|refusal| panic!("the template formats a run's id: {refusal}"))
+    .to_string()
+}
+
+pub(crate) type Replace<'a> = &'a dyn Fn(&Arranged, usize, Value) -> Option<String>;
+
+pub(crate) fn campaign_with(
+    arranged: &Arranged,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
+    campaign_under(arranged, CANDIDATE, SEED, b_us, unchained, replaced)
+}
+
+/// `campaign_under` writes the runs of [`CELL`]'s schedule under `seed` into `arranged`'s scratch
+/// directory and returns their campaign, whose id is `seed`'s and whose candidate is `candidate`.
+/// `seed` is the seed [`super::campaign_seed`] gives for the manifest digest the campaign is
+/// judged under, [`MAIN`] and `candidate`. The samples `replaced` returns for a run stand as given.
+pub(crate) fn campaign_under(
+    arranged: &Arranged,
+    candidate: &str,
+    seed: u64,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
+    let q = arranged.q();
+    assert_eq!(
+        (
+            weights(q),
+            number(at(at(q, "protocol"), "requests")),
+            number(at(q, "offered_rate"))
+        ),
+        (WEIGHTS.clone(), REQUESTS, RATE),
+        "the campaign builder writes the samples of the committed weights, REQUESTS and RATE"
+    );
+    let id = super::campaign_id(seed);
+    let mut runs = Vec::new();
+    let mut previous = text("none");
+    for (index, position) in positions_under(arranged, seed).into_iter().enumerate() {
+        let main = position.null || position.arm == crate::hit_gate::Arm::A;
+        let written = replaced.and_then(|replace| replace(arranged, index, previous.clone()));
+        let written = written.unwrap_or_else(|| {
+            let latency = if main { 200 } else { b_us };
+            let named = if unchained == Some(index) {
+                text("none")
+            } else {
+                previous.clone()
+            };
+            let shift = u64::try_from(index).expect("an index fits a u64");
+            let lines = rows_under(seed, latency, shift);
+            let header = [("seed", integer_value(seed))];
+            arranged.samples_text(latency, named, Some(&lines), &header)
+        });
+        let coordinates = [
+            position.block,
+            u64::from(position.slot),
+            u64::from(position.repeat),
+        ];
+        let run_id = episode(arranged, &id, coordinates);
+        let revision = if main { MAIN } else { candidate };
+        let mut run = arranged.write_run(&run_id, revision, &written, REQUESTS, 1);
+        for (key, value) in ["block", "slot", "repeat"].into_iter().zip(coordinates) {
+            run.insert(key, integer_value(value));
+        }
+        runs.push(Value::Object(run));
+        previous = text(&python::hexdigest(written.as_bytes()));
+    }
+    campaign_named(runs, &id, candidate)
+}
+
+pub(crate) fn campaign_of(runs: Vec<Value>) -> Value {
+    campaign_named(runs, CAMPAIGN, CANDIDATE)
+}
+
+/// `campaign_named` returns a campaign object containing `runs`. Its safety manifest carries `id` in
+/// its dedicated tag and in each created resource's campaign tag.
+fn campaign_named(runs: Vec<Value>, id: &str, candidate: &str) -> Value {
+    let mut safety = SAFETY.clone();
+    as_object_mut(at_mut(&mut safety, "tag")).insert("value", text(id));
+    if let Value::Array(resources) = at_mut(&mut safety, "resources") {
+        for resource in resources {
+            as_object_mut(at_mut(resource, "tags")).insert("kestrike-campaign", text(id));
+        }
+    }
+    let mut campaign = Object::new();
+    campaign.insert("campaign", text(id));
+    campaign.insert("main", text(MAIN));
+    campaign.insert("candidate", text(candidate));
+    campaign.insert("safety", safety);
+    campaign.insert("runs", Value::Array(runs));
+    Value::Object(campaign)
+}
+
+pub(crate) fn campaign(arranged: &Arranged) -> Value {
+    campaign_with(arranged, 200, None, None)
 }

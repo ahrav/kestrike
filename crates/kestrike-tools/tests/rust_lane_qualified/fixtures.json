@@ -1,0 +1,61 @@
+{
+  "long-run": {
+    "command": "--test sim_worker -- --ignored --nocapture --exact",
+    "title": "Long-run gate",
+    "header": "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)",
+    "obligations": ["long-run-gate-passes-every-check-within-its-bounds", "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each", "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery", "warm-cycles-expose-no-entry-of-a-torn-row-unit", "a-next-generation-load-restores-nothing-of-a-superseded-record", "publishing-restart-cycles-load-the-published-cut-plus-the-suffix", "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation", "fleet-runs-pass-on-roots-1-to-16", "fleet-scenarios-end-in-their-required-outcomes", "fleet-cycles-keep-fleet-oracles-under-legal-faults", "fleet-cycles-under-link-delays-keep-fleet-oracles", "fleet-cycles-under-device-errors-keep-fleet-oracles", "fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles", "slot-reuse-cycles-pass-on-seeds-1-to-16-as-unpowered-discovery", "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts", "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16"],
+    "witnesses": {
+      "long_run::the_long_run_gate_passes": [[412, 416]],
+      "scaled::every_seed_passes_on_one_engine_each": [[420, 433]],
+      "scaled::every_larger_geometry_passes_on_one_engine_each": [[435, 461]],
+      "cycles::seeded_warm_cycles_pass_on_seeds_1_to_16": [[464, 484]],
+      "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11": [[489, 496]],
+      "histories::a_next_generation_load_is_refused_on_the_pinned_roots": [[501, 511]],
+      "fleet::fleet_runs_pass_on_roots_1_to_16": [[513, 546]],
+      "fleet::every_scenario_passes_on_roots_1_to_16": [[549, 2504]],
+      "fleet::seeded_fleet_cycles_pass_on_roots_1_to_8": [[2511, 2522]],
+      "fleet::seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4": [[2526, 2531]],
+      "fleet::seeded_fleet_cycles_pass_under_device_errors_on_roots_1_to_4": [[2533, 2538]],
+      "fleet::seeded_fleet_cycles_pass_on_two_reconcilers_a_zone_on_roots_1_to_2": [[2540, 2543]],
+      "publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix": [[2545, 2562]],
+      "rolling::seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation": [[2564, 2581]],
+      "cycles::slot_reuse_cycles_replace_a_host_every_cycle_on_seeds_1_to_16": [[2583, 2600]],
+      "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts": [[2602, 2619]],
+      "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16": [[2621, 2638]],
+      "suffix::deeper_composed_bounded_trees_account_every_leaf_and_frontier": [[2640, 2643]]
+    }
+  },
+  "campaigns": {
+    "command": "--test sim_worker -- --nocapture --exact",
+    "title": "Worker campaigns",
+    "header": "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)",
+    "obligations": ["worker-campaigns-replay-bundles-and-trees-in-fresh-processes", "lane-credit-derives-the-selection-verdict-from-the-raw-run", "barrier-credit-derives-the-scan-verdict-from-the-extents", "aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence", "qualified-row-lines-match-inside-the-rows-own-tests", "miri-controls-and-guest-exit-derive-from-their-bound-logs", "aggregation-reads-lane-files-under-the-acceptance-guards", "aggregation-bounds-each-lanes-reading-and-judgment", "lane-outputs-replace-only-regular-files", "envelope-names-its-install-record-by-repository-path", "aggregation-binds-a-receipts-run-to-its-artifact-name", "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry", "fleet-pinned-runs-report-one-digest-in-fresh-processes", "deploy-wave-and-planned-handoff-report-one-digest-in-fresh-processes", "owner-path-cells-report-one-digest-in-fresh-processes"],
+    "witnesses": {
+      "choice::derivation_vectors_match_in_a_fresh_process": [[0, 10]],
+      "histories::each_history_replays_in_a_fresh_process": [[20, 39]],
+      "fleet::pinned_runs_report_their_digests": [[40, 52]]
+    }
+  },
+  "search": {
+    "command": "--test net_unit -- --nocapture --test-threads=1 --exact",
+    "title": "ServeCore search, pull-request bound",
+    "header": "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)",
+    "obligations": ["serve-search-exhausts-its-pull-request-bound"],
+    "witnesses": {
+      "net::serve_search_tests::the_shallow_search_exhausts_its_bound": [[54, 55]]
+    }
+  },
+  "search-nightly": {
+    "command": "--test net_unit -- --ignored --nocapture --test-threads=1 --exact",
+    "title": "ServeCore search, nightly bounds",
+    "header": "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)",
+    "obligations": ["serve-search-exhausts-its-nightly-bound", "serve-search-exhausts-its-prefinal-ack-bound", "serve-search-exhausts-its-completed-held-bound", "serve-search-due-get-stages-within-k-under-reply-pressure", "fleet-alarm-sets-match-on-root-1-of-every-scenario", "fleet-cycles-held-restart-on-root-6-is-taken-over-at-the-record-s-attempt", "fleet-cycles-device-error-windows-fail-their-commands", "deploy-wave-cases-hold-for-an-unenrolled-shard-halt-on-a-held-restart-and-keep-partners-apart", "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over", "deploy-wave-admissions-wait-for-the-checkpoints-of-the-new-tenures", "fleet-volume-scenarios-pass-on-their-second-root-and-every-replacement-crash-cell", "fleet-zone-repair-and-host-scenarios-pass-on-their-second-root", "fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots", "fleet-zone-hold-ends-only-a-down-zones-leftover-entries", "fleet-zone-return-witnesses-fail-their-live-controls", "fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three", "dependency-fault-scenarios-pass-on-their-scheduled-roots", "successive-owner-scenarios-pass-on-their-scheduled-roots", "a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing", "a-refused-restart-rerun-and-a-repeated-nomination-fail-their-rules-when-dropped", "a-restart-whose-step-one-record-read-fails-is-rerun-by-the-fleet-and-serves", "a-takeovers-fenced-step-precedes-every-turn-after-its-compare-and-swap"],
+    "witnesses": {
+      "net::serve_search_tests::the_nightly_search_exhausts_its_bound": [[56, 57]],
+      "net::serve_search_tests::the_prefinal_ack_search_exhausts_its_bound": [[58, 59]],
+      "net::serve_search_tests::the_completed_held_search_exhausts_its_bound": [[62, 63]],
+      "net::serve_search_tests::negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get": [[66, 67]],
+      "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [[69, 406]]
+    }
+  }
+}

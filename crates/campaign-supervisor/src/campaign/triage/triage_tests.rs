@@ -435,6 +435,59 @@ impl Fixture {
     }
 }
 
+/// The filter fails the open of `/proc` on the case's thread, so the case
+/// runs in a process of its own.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_refused_proc_check_fails_a_triage_start_before_it_mints_its_step() {
+    let _processes = processes();
+    if std::env::var_os("CAMPAIGN_PROC_PREFLIGHT_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "campaign::triage::tests::a_refused_proc_check_fails_a_triage_start_before_it_mints_its_step",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env("CAMPAIGN_PROC_PREFLIGHT_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let f = Fixture::new(21025);
+    let mut custody = f.host.custody(Duration::from_secs(1));
+    crate::sys::tests::proc_root_open_is_refused();
+    let refused = start(
+        &f.store,
+        &mut custody,
+        Request {
+            id: &f.id,
+            kind: StepKind::Replay,
+            archive: None,
+        },
+        &f.config,
+        f.launch(StepKind::Replay, "reproduced", 1),
+        0,
+    )
+    .map(drop);
+    let refused = refused.expect_err("a triage step starts under a refused check of `/proc`");
+    assert!(
+        refused
+            .to_string()
+            .contains("check `/proc`: open `/proc`: "),
+        "{refused}"
+    );
+    assert!(
+        history::root(&f.store, &f.id).unwrap().is_none(),
+        "the refused start made the finding's step root"
+    );
+}
+
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn rerun_pass_and_another_identity_stay_unresolved() {

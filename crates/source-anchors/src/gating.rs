@@ -7,8 +7,14 @@
 //! that an unknown option could satisfy leaves its item in production.
 //! Two occurrences of one option are read apart, so `all(unix, not(unix))` is
 //! unknown and its item stays in production.
+//!
+//! A name is read as the compiler reads it, with a raw prefix removed:
+//! `r#cfg`, `r#all` and `r#test` are `cfg`, `all` and `test`. The bare words
+//! `true` and `false` are the boolean literals, and `r#true` and `r#false`
+//! are options like any other.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::{Attribute, Meta, Path};
 
 /// Whether one of `attributes` removes its item from every build without
@@ -42,7 +48,7 @@ fn unfold(condition: Option<bool>, meta: &Meta, found: &mut Vec<(Option<bool>, M
         found.push((condition, meta.clone()));
         return;
     };
-    if !list.path.is_ident("cfg_attr") {
+    if !is_named(&list.path, "cfg_attr") {
         found.push((condition, meta.clone()));
         return;
     }
@@ -62,10 +68,21 @@ fn unfold(condition: Option<bool>, meta: &Meta, found: &mut Vec<(Option<bool>, M
     }
 }
 
+/// Whether `path` is the one identifier `name`, written plainly or with a
+/// raw prefix.
+pub(crate) fn is_named(path: &Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| plain(ident) == name)
+}
+
+/// The name `ident` spells, without a raw prefix.
+fn plain(ident: &Ident) -> String {
+    ident.unraw().to_string()
+}
+
 fn names(path: &Path) -> Vec<String> {
     path.segments
         .iter()
-        .map(|segment| segment.ident.to_string())
+        .map(|segment| plain(&segment.ident))
         .collect()
 }
 
@@ -92,7 +109,7 @@ fn applies_gate(arguments: &TokenStream) -> bool {
             let names: Vec<String> = attribute
                 .iter()
                 .filter_map(|tree| match tree {
-                    TokenTree::Ident(ident) => Some(ident.to_string()),
+                    TokenTree::Ident(ident) => Some(plain(ident)),
                     _ => None,
                 })
                 .collect();
@@ -108,9 +125,12 @@ fn applies_gate(arguments: &TokenStream) -> bool {
 /// depends on another option.
 fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
     match predicate {
+        // The written text tells the literals from the options `r#true` and
+        // `r#false`; every other name is read without its raw prefix.
         [TokenTree::Ident(name)] => match name.to_string().as_str() {
-            "test" | "false" => Some(false),
+            "false" => Some(false),
             "true" => Some(true),
+            _ if plain(name) == "test" => Some(false),
             _ => None,
         },
         [TokenTree::Ident(name), TokenTree::Group(group)]
@@ -120,7 +140,7 @@ fn evaluate(predicate: &[TokenTree]) -> Option<bool> {
                 .iter()
                 .map(|argument| evaluate(argument))
                 .collect();
-            match name.to_string().as_str() {
+            match plain(name).as_str() {
                 "all" if values.contains(&Some(false)) => Some(false),
                 "all" if values.iter().all(|value| *value == Some(true)) => Some(true),
                 "any" if values.contains(&Some(true)) => Some(true),
@@ -179,6 +199,50 @@ mod tests {
                 item_gated(attributes),
                 "{attributes} leaves its item in production"
             );
+        }
+    }
+
+    /// The compiler reads `r#name` as `name` in an attribute's path, in a
+    /// predicate's operator and in an option, so each raw spelling gates as
+    /// its plain one does.
+    #[test]
+    fn a_raw_spelling_of_a_name_gates_as_the_plain_name_does() {
+        for attributes in [
+            "#[cfg(r#test)]",
+            "#[r#cfg(test)]",
+            "#[r#cfg(r#test)]",
+            "#[cfg(r#all(r#test, unix))]",
+            "#[cfg(r#any(r#test))]",
+            "#[cfg(r#not(r#not(test)))]",
+            "#[r#test]",
+            "#[tokio::r#test]",
+            "#[r#cfg_attr(all(), cfg(test))]",
+            "#[cfg_attr(all(), r#cfg(r#test))]",
+            "#[cfg_attr(r#not(r#test), r#test)]",
+            "#[cfg_attr(true, r#cfg_attr(r#all(), cfg(test)))]",
+        ] {
+            assert!(
+                item_gated(attributes),
+                "{attributes} leaves its item in production"
+            );
+        }
+    }
+
+    /// `r#true` and `r#false` name options that a build may set, where the
+    /// bare words are the boolean literals, so a predicate that rests on one
+    /// is decided by that option.
+    #[test]
+    fn a_raw_true_or_false_is_an_option_and_leaves_its_item_in_production() {
+        for attributes in [
+            "#[cfg(r#false)]",
+            "#[cfg(not(r#true))]",
+            "#[cfg(all(r#false, unix))]",
+            "#[cfg_attr(r#true, cfg(test))]",
+            "#[r#cfg_attr(r#true, r#cfg(r#test))]",
+            "#[cfg(r#unix)]",
+            "#[cfg(not(r#test))]",
+        ] {
+            assert!(!item_gated(attributes), "{attributes} gates its item");
         }
     }
 

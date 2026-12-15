@@ -1,0 +1,78 @@
+pub struct plain {    pub a: u8,
+    pub b: u32,
+        pub indented: u8,
+}
+pub union either {
+    pub x: u32,
+    pub y: u64,
+}
+pub struct generic<T> {
+    pub value: T,
+}
+pub struct counter_t {
+    pub n: usize,
+}
+pub union value_t {
+    pub n: usize,
+}
+pub struct outer {
+    pub head: u8,
+    pub __bindgen_anon_1: outer__bindgen_ty_1,
+    pub __bindgen_anon_2: crate::nested::outer__bindgen_ty_2,
+    pub __bindgen_anon_3: outer__bindgen_ty_3,
+    pub __bindgen_anon_4: missing_type,
+    pub tail:
+        u8,
+}
+pub struct outer__bindgen_ty_1 {
+    pub inner: u16,
+    pub __bindgen_anon_1: outer__bindgen_ty_1__bindgen_ty_1,
+}
+pub union outer__bindgen_ty_1__bindgen_ty_1 {
+    pub deep: u8,
+}
+pub struct outer__bindgen_ty_2 {
+    pub pathed: u8,
+}
+pub struct outer__bindgen_ty_3 {
+    pub _bindgen_opaque_blob: [u8; 4],
+}
+pub struct opaque_entry {
+    pub _bindgen_opaque_blob: [u64; 2],
+}
+pub struct _leading {
+    pub a: u8,
+}
+pub struct has_unused {
+    pub _unused: [u8; 0],
+}
+pub struct address_only {
+    pub _address: u8,
+}
+pub struct skipped_fields {
+    pub _private: u8,
+    pub _bitfield_1: u8,
+    pub field_bindgen_x: u8,
+    pub kept: u8,
+}
+pub struct keywords {
+    pub type_: u8,
+    pub match_: u8,
+    pub gen_: u8,
+    pub plain_: u8,
+    pub fn__: u8,
+}
+pub struct repeated {
+    pub first: u8,
+}
+pub type color = ::core::ffi::c_uint;
+pub type shade_dark = ::core::ffi::c_uint;
+pub type shade_empty = ;
+pub type hue = ::core::ffi::c_uint;
+pub struct repeated {
+    pub second: u16,
+}
+pub union after_enums {
+    pub z: u8,
+}
+pub struct unclosed;

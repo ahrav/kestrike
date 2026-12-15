@@ -39,6 +39,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use sha2::{Digest, Sha256};
 
 use super::host::Host;
+use super::identity::Mounts;
+use super::joined_threads::joined;
 
 /// The VFIO modules on the path that maps a device's BARs for user space.
 const VFIO_MODULES: [&str; 3] = ["vfio", "vfio_pci_core", "vfio_pci"];
@@ -351,7 +353,7 @@ pub(super) fn hex(digest: impl IntoIterator<Item = u8>) -> String {
 /// The threads that hash module files while the calling thread checks the
 /// kernel configuration and the loaded modules; threads claim module files
 /// largest first.
-const HELPERS: usize = 2;
+pub(super) const HELPERS: usize = 2;
 
 /// The key of the `.modinfo` entry that declares a module's `srcversion`.
 const SRCVERSION_KEY: &[u8] = b"srcversion=";
@@ -434,13 +436,20 @@ impl Host {
     /// Up to two scoped helper threads hash module files, largest first,
     /// while this thread checks the kernel and the loaded modules and then
     /// takes the files still unclaimed, or stops the queue if either check
-    /// refuses. This thread reads every result after all threads return.
+    /// refuses. This thread joins every helper it started and then reads
+    /// every result, so each helper thread has exited when the check
+    /// returns or panics.
     ///
     /// # Errors
     ///
     /// In this order: `Kernel`, then `Interface`, then `Loaded` for the
     /// first loaded-state failure, then `Module` for the first file in
     /// manifest order that fails.
+    ///
+    /// # Panics
+    ///
+    /// With the panic of this thread's share of the check, or else of a
+    /// helper thread, once every helper has exited.
     pub fn check_wc(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let matches: Vec<OnceLock<bool>> =
             manifest.modules.iter().map(|_| OnceLock::new()).collect();
@@ -466,19 +475,23 @@ impl Host {
             }
         };
         let checked = std::thread::scope(|scope| {
-            for _ in 0..HELPERS.min(jobs.len()) {
-                // `thread::scope` returns once every spawned closure returns,
-                // so each handle drops unjoined. A failed spawn leaves its
-                // jobs to the threads that run `work()`.
-                let _ = std::thread::Builder::new().spawn_scoped(scope, work);
+            // A failed spawn leaves its jobs to the threads that run `work()`.
+            let mut helpers = [const { None }; HELPERS];
+            for helper in helpers.iter_mut().take(jobs.len()) {
+                *helper = std::thread::Builder::new().spawn_scoped(scope, work).ok();
             }
-            let checked = self.check_wc_running(manifest);
-            if checked.is_err() {
-                // A refusal empties the queue, so each helper stops after its current file.
-                next.store(jobs.len(), Ordering::Relaxed);
-            }
-            work();
-            checked
+            // Every helper is joined before its handle goes, also where this
+            // thread's share below panics: a handle that drops unjoined
+            // detaches a helper that may be exiting.
+            joined(&mut helpers, || {
+                let checked = self.check_wc_running(manifest);
+                if checked.is_err() {
+                    // A refusal empties the queue, so each helper stops after its current file.
+                    next.store(jobs.len(), Ordering::Relaxed);
+                }
+                work();
+                checked
+            })
         });
         checked?;
         // Results are read in manifest order after the kernel and loaded
@@ -591,19 +604,20 @@ impl Host {
     /// absence, fails as a loaded one; so does one whose `initstate` is
     /// missing under a mount of another type the mount table lists over it,
     /// or missing while the mount table cannot be read. An approved module
-    /// whose `srcversion` a mount [covers](Self::sysfs_covered), or is read
+    /// whose `srcversion` a mount covers (`Host::sysfs_covered`), or is read
     /// beside an unreadable mount table, fails as one that reports no
     /// `srcversion`.
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let module = |name: &str| self.sys.join("module").join(name);
-        let mounts = self.mount_table().ok();
+        let text = self.mount_table().ok();
+        let mounts = (text.as_deref()).and_then(|text| Mounts::of(text, self).ok());
         // `initstate` exists for every loaded module, including one with no `srcversion` attribute, so it judges the unapproved VFIO modules.
         // Only its observed absence shows a module unloaded: a stat that fails any other way leaves the module unobserved, and it counts as loaded.
         // A covering mount shows its own directory, not the kernel's, so a missing entry under one observes nothing.
         // Only the mount table shows such a mount, so a missing entry beside an unreadable table observes nothing either.
         let loaded = |name: &str| {
             let initstate = module(name).join("initstate");
-            let Some(mounts) = mounts.as_deref() else {
+            let Some(mounts) = mounts.as_ref() else {
                 return true;
             };
             match self.shown(mounts, &initstate).and_then(fs::metadata) {
@@ -615,7 +629,7 @@ impl Host {
         let srcversion = |name: &str| {
             let path = module(name).join("srcversion");
             mounts
-                .as_deref()
+                .as_ref()
                 .and_then(|mounts| self.shown(mounts, &path).ok())
                 .and_then(Self::attribute)
         };
@@ -636,7 +650,7 @@ impl Host {
     }
 
     /// Checks that `bdf` is on `vfio-pci` and its prefetchable memory BAR is
-    /// mapped write-combining, by this architecture's [`MappingEvidence`]: on
+    /// mapped write-combining, by this architecture's `MappingEvidence`: on
     /// x86_64 a covering write-combining entry in the kernel's PAT table, on
     /// aarch64 the approved modules of `manifest` loaded with their approved
     /// `srcversion`, whose mmap maps an ENA's prefetchable BAR write-combining.
@@ -649,7 +663,7 @@ impl Host {
     /// `Loaded` as [`check_wc_loaded`](Self::check_wc_loaded) on aarch64;
     /// `Unverifiable` for a device off `vfio-pci`, an unreadable mount
     /// table, a `resource` file or a PAT table a mount of the mount table
-    /// [covers](Self::shown), an unreadable PAT table, or an architecture
+    /// covers (`Host::shown`), an unreadable PAT table, or an architecture
     /// with no evidence.
     pub fn check_wc_mapping(&self, bdf: &str, manifest: &WcManifest) -> Result<(), WcError> {
         self.check_wc_mapping_by(bdf, manifest, MappingEvidence::HOST)
@@ -665,7 +679,8 @@ impl Host {
         // A mount over the device's driver link or its `resource` file
         // shows its own entries, so each counts only where the mount table,
         // read once for the check, shows none.
-        let mounts = self.mount_table().map_err(|_| WcError::Unverifiable)?;
+        let text = self.mount_table().map_err(|_| WcError::Unverifiable)?;
+        let mounts = Mounts::of(&text, self).map_err(|_| WcError::Unverifiable)?;
         if self.driver_link_in(&mounts, bdf).flatten().as_deref() != Some("vfio-pci") {
             return Err(WcError::Unverifiable);
         }

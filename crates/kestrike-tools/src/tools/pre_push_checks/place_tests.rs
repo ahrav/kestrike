@@ -1,21 +1,40 @@
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
-    Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence, unlisted,
+    Facts, Fault, Kind, Place, Seen, Stand, Tag, allowed, directory, entry, screened, sentence,
+    unlisted,
 };
-use crate::ownership::{SHARED, real_uid};
-use crate::paths::tests::Scratch;
+use crate::ownership::{PathError, SHARED, real_uid, shared_directories};
+use crate::paths::tests::{Scratch, private_dir};
 
 const USER: u32 = 1000;
 const GROUP: u32 = 100;
+
+/// The tests use the highest group ID below the kernel-reserved `u32::MAX` to distinguish the
+/// overflow group from `GROUP`.
+const OVERFLOW_GROUP: u32 = u32::MAX - 1;
+
+/// `apart_group` is a stand-in overflow group id that differs from the runner's own group id, which
+/// the layouts' directories carry: [`OVERFLOW_GROUP`], or the id below it for a runner of that group.
+fn apart_group() -> u32 {
+    // SAFETY: `getegid` always succeeds.
+    if unsafe { libc::getegid() } == OVERFLOW_GROUP {
+        OVERFLOW_GROUP - 1
+    } else {
+        OVERFLOW_GROUP
+    }
+}
 
 fn read_as(mapping: Mapping) -> Reading {
     Reading {
         mapping,
         root: Some(0),
+        group: Some(apart_group()),
     }
 }
 
@@ -302,7 +321,47 @@ struct Layout {
 
 impl Layout {
     fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        Self::on(Scratch::new(label))
+    }
+
+    /// The judgment of a linked entry reads each directory of its route from `/`, so the
+    /// layout's own lineage must pass [`shared_directories`] with an empty result.
+    fn secluded(label: &str) -> Self {
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let beside = exe.parent().expect("the test executable has a directory");
+        Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+    }
+
+    fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for tried in candidates {
+            let Ok(parent) = tried.canonicalize() else {
+                continue;
+            };
+            if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
+                continue;
+            }
+            for _ in 0..64 {
+                let at = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = parent.join(format!(
+                    "kestrike-tools-{label}-{}-secluded-{at}",
+                    std::process::id()
+                ));
+                match private_dir(&path) {
+                    Ok(()) => return Self::on(Scratch(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        panic!(
+            "premise: this user or root owns each directory on the route of the temporary \
+             directory or of the test executable's directory, only its owner writes it, and \
+             this user can make a directory in it"
+        );
+    }
+
+    fn on(scratch: Scratch) -> Self {
         // SAFETY: `getegid` always succeeds.
         let own = unsafe { libc::getegid() };
         let reported = fs::metadata(&scratch.0)
@@ -356,8 +415,15 @@ impl Layout {
     }
 
     fn faults(&self) -> Vec<(String, Fault)> {
-        self.place()
-            .faults(real_uid(), read_as(Mapping::Whole))
+        self.faults_as(read_as(Mapping::Whole))
+    }
+
+    fn faults_as(&self, reading: Reading) -> Vec<(String, Fault)> {
+        self.inside(self.place().faults(real_uid(), reading))
+    }
+
+    fn inside(&self, faults: Result<Vec<(PathBuf, Fault)>, PathError>) -> Vec<(String, Fault)> {
+        faults
             .expect("the layout reads")
             .into_iter()
             .filter_map(|(path, fault)| {
@@ -370,6 +436,67 @@ impl Layout {
 
 fn named(name: &str, fault: Fault) -> Vec<(String, Fault)> {
     vec![(name.to_owned(), fault)]
+}
+
+#[test]
+fn a_group_id_that_reads_as_the_overflow_group_id_passes_no_group_write_bit() {
+    let top = facts(USER, GROUP, 0o040_775);
+    let reading = |group: Option<u32>| Reading {
+        group,
+        ..read_as(Mapping::Whole)
+    };
+    let below = |mode: u32, group: Option<u32>| {
+        let found = facts(USER, GROUP, mode);
+        directory(Stand::Below, found, top, USER, reading(group))
+    };
+    let unmapped = cfg!(target_os = "linux").then_some(Fault::Unmapped);
+    assert_eq!(below(0o040_775, Some(OVERFLOW_GROUP)), None);
+    assert_eq!(below(0o040_775, Some(GROUP)), unmapped);
+    assert_eq!(below(0o040_775, None), unmapped);
+    assert_eq!(below(0o040_755, Some(GROUP)), None);
+    assert_eq!(
+        directory(Stand::Top, top, top, USER, reading(Some(GROUP))),
+        None
+    );
+    let layout = Layout::new("place-overflow-group");
+    layout.directory("top/.cargo", 0o775);
+    layout.file("top/.cargo/config.toml", 0o664);
+    layout.mode("top", 0o775);
+    layout.mode("top/target", 0o775);
+    let own = fs::metadata(layout.at("top")).expect("the top reads").gid();
+    let apart = apart_group();
+    assert_ne!(
+        own, apart,
+        "the stand-in differs from the runner's group id"
+    );
+    let refused: Vec<(String, Fault)> = ["top/target", "top/.cargo", "top/.cargo/config.toml"]
+        .iter()
+        .map(|name| ((*name).to_owned(), Fault::Unmapped))
+        .collect();
+    for group in [Some(own), None] {
+        let faults = layout.faults_as(reading(group));
+        if cfg!(target_os = "linux") {
+            assert_eq!(faults, refused, "{group:?}");
+        }
+    }
+    let mapped = layout.faults_as(reading(Some(apart)));
+    assert!(
+        !mapped.iter().any(|(_, fault)| *fault == Fault::Unmapped),
+        "{mapped:?}"
+    );
+    let line = sentence(
+        "/work".as_ref(),
+        &[("/work/target".into(), Fault::Unmapped)],
+    )
+    .expect("the fault has a sentence");
+    assert_eq!(
+        line,
+        "its group can write /work/target, and the group id of the checkout's top /work is the \
+         kernel's overflow group id or that id cannot be read from \
+         /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the host; \
+         clear the group write bit of each named path. Where that file can be read, a checkout \
+         whose group id differs from the id in it passes too"
+    );
 }
 
 #[test]
@@ -413,6 +540,13 @@ fn a_cargo_or_rustup_entry_is_judged_in_each_directory_above_the_worktree() {
         named("top/.cargo/config.toml", Fault::Unallowed)
     );
     layout.mode("top", 0o775);
+    if super::listed(&layout.at("top")) != Some(false) {
+        eprintln!(
+            "skipped: the file system of the layout cannot report that an entry carries no \
+             access list, so the row gives no entry its group's write bit here"
+        );
+        return;
+    }
     assert_eq!(layout.faults(), []);
     layout.mode("top/.cargo", 0o775);
     layout.mode("top/target", 0o775);
@@ -728,10 +862,10 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     assert!(!names_root(Mapping::Whole));
     let here = host_reading();
     let verified = match here.mapping {
-        Mapping::Whole => true,
+        Mapping::Whole | Mapping::Covering => true,
         Mapping::Partial { root, .. } => root == Root::Zero,
         Mapping::Unread => !cfg!(target_os = "linux") || here.root == Some(0),
-        Mapping::Indistinct { .. } => false,
+        Mapping::Unverified | Mapping::Indistinct { .. } => false,
     };
     assert_eq!(
         named(here),
@@ -749,6 +883,7 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
     let unread = |root: Option<u32>| Reading {
         mapping: Mapping::Unread,
         root,
+        group: Some(OVERFLOW_GROUP),
     };
     assert!(
         !named(unread(Some(0))),
@@ -762,4 +897,188 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
              file whose owner reads as 0: {root:?}"
         );
     }
+}
+
+thread_local! {
+    /// The entry tags that [`scripted`] answers on this thread, by path.
+    static LISTS: std::cell::RefCell<Vec<(PathBuf, Option<Vec<Tag>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `scripted` answers the tags that `LISTS` holds for `path`, and a list with zero entries for
+/// every other path.
+fn scripted(path: &Path) -> Option<Vec<Tag>> {
+    LISTS.with_borrow(|lists| {
+        let scripted = lists.iter().find(|(listed, _)| listed == path);
+        scripted.map_or_else(|| Some(Vec::new()), |(_, tags)| tags.clone())
+    })
+}
+
+impl Layout {
+    /// The faults of the layout where the read of entry tags answers `lists`, each a name
+    /// below the scratch directory with its tags, `None` for a failed read.
+    fn faults_with(&self, lists: &[(&str, Option<Vec<Tag>>)]) -> Vec<(String, Fault)> {
+        let lists = lists
+            .iter()
+            .map(|(name, tags)| (self.at(name), tags.clone()));
+        LISTS.set(lists.collect());
+        let mut place = self.place();
+        place.tags = scripted;
+        self.inside(place.faults(real_uid(), read_as(Mapping::Whole)))
+    }
+}
+
+#[test]
+fn a_list_passes_only_where_its_read_succeeded_and_each_entry_is_a_deny_entry() {
+    let passing: [&[Tag]; 3] = [&[], &[Tag::Deny], &[Tag::Deny, Tag::Deny]];
+    for tags in passing {
+        assert_eq!(screened(Some(tags)), None, "{tags:?}");
+    }
+    let refused: [&[Tag]; 5] = [
+        &[Tag::Allow],
+        &[Tag::Deny, Tag::Allow],
+        &[Tag::Allow, Tag::Deny],
+        &[Tag::Other],
+        &[Tag::Deny, Tag::Other],
+    ];
+    for tags in refused {
+        assert_eq!(screened(Some(tags)), Some(Fault::Listed), "{tags:?}");
+    }
+    assert_eq!(screened(None), Some(Fault::Unread), "a failed read");
+}
+
+/// A deny entry on every judged directory and entry, as a stock macOS home directory carries
+/// one, leaves the layout without a fault. An allow entry, an entry of another tag or a failed
+/// read on one judged path names that path, and a fault of the path's mode is named in its place.
+#[test]
+fn a_judged_path_is_named_for_a_list_that_holds_more_than_deny_entries() {
+    let layout = Layout::new("place-listed");
+    layout.directory("top/.cargo", 0o755);
+    layout.file("top/.cargo/config.toml", 0o644);
+    let judged = [
+        "",
+        "top",
+        "top/target",
+        "top/target/tools",
+        "top/target/pre-push.d",
+        "top/.cargo",
+        "top/.cargo/config.toml",
+    ];
+    let deny = Some(vec![Tag::Deny]);
+    assert_eq!(
+        layout.faults_with(&judged.map(|name| (name, deny.clone()))),
+        []
+    );
+    let refused = [
+        (Some(vec![Tag::Deny, Tag::Allow]), Fault::Listed),
+        (Some(vec![Tag::Other]), Fault::Listed),
+        (None, Fault::Unread),
+    ];
+    for name in judged {
+        for (tags, fault) in &refused {
+            assert_eq!(
+                layout.faults_with(&[(name, tags.clone())]),
+                named(name, *fault),
+                "{name}: {tags:?}"
+            );
+        }
+    }
+    layout.mode("top/target", 0o775);
+    assert_eq!(
+        layout.faults_with(&[("top/target", refused[0].0.clone())]),
+        named("top/target", Fault::Wider)
+    );
+}
+
+/// A linked entry is named for a list on a directory of its route and for a list read through
+/// the entry's own name, which on macOS covers the link and its target. A deny entry on the
+/// route passes, and a route directory that its group can write keeps the entry's fault for a
+/// link.
+#[test]
+fn a_linked_entry_is_named_for_a_list_on_its_route_or_under_its_own_name() {
+    let layout = Layout::secluded("place-listed-link");
+    layout.directory("elsewhere", 0o755);
+    layout.file("elsewhere/toolchain", 0o644);
+    symlink(
+        layout.at("elsewhere/toolchain"),
+        layout.at("top/rust-toolchain"),
+    )
+    .expect("the link is made");
+    let allow = Some(vec![Tag::Allow]);
+    assert_eq!(layout.faults_with(&[]), []);
+    assert_eq!(
+        layout.faults_with(&[("elsewhere", Some(vec![Tag::Deny]))]),
+        []
+    );
+    for name in ["elsewhere", "top/rust-toolchain"] {
+        assert_eq!(
+            layout.faults_with(&[(name, allow.clone())]),
+            named("top/rust-toolchain", Fault::Listed),
+            "{name}"
+        );
+        assert_eq!(
+            layout.faults_with(&[(name, None)]),
+            named("top/rust-toolchain", Fault::Unread),
+            "{name}"
+        );
+    }
+    layout.mode("elsewhere", 0o775);
+    assert_eq!(
+        layout.faults_with(&[("elsewhere", allow)]),
+        named("top/rust-toolchain", Fault::Linked)
+    );
+}
+
+#[test]
+fn a_secluded_layout_stands_in_the_next_candidate_where_a_creation_fails() {
+    let base = Layout::secluded("place-candidates");
+    base.file("taken", 0o644);
+    base.directory("free", 0o700);
+    assert_eq!(
+        shared_directories(&base.at("taken")).ok(),
+        Some(Vec::new()),
+        "premise: the lineage of the first candidate, a regular file, passes"
+    );
+    let layout = Layout::among([base.at("taken"), base.at("free")], "place-candidate");
+    let free = base
+        .at("free")
+        .canonicalize()
+        .expect("the directory resolves");
+    assert!(
+        layout.scratch.0.starts_with(&free),
+        "{}",
+        layout.scratch.0.display()
+    );
+}
+
+#[test]
+fn the_sentences_of_a_list_and_of_a_failed_read_name_their_paths_and_their_remedies() {
+    let listed = sentence(
+        Path::new("/work"),
+        &[(PathBuf::from("/work/.cargo/config.toml"), Fault::Listed)],
+    );
+    assert_eq!(
+        listed.as_deref(),
+        Some(
+            "an access control list on /work/.cargo/config.toml, or on a directory on the way \
+             to the target of a link among them, holds an entry that is no deny entry, and \
+             such an entry can give another user access beyond the owner, group and mode; \
+             remove each such entry with chmod -a, or the whole list with chmod -N, or push \
+             from a checkout below directories that carry no such entry"
+        )
+    );
+    let unread = sentence(
+        Path::new("/work"),
+        &[(PathBuf::from("/work/target"), Fault::Unread)],
+    );
+    assert_eq!(
+        unread.as_deref(),
+        Some(
+            "the access control list of /work/target, or of a directory on the way to the \
+             target of a link among them, cannot be read, so the row cannot tell whether an \
+             entry of it gives another user access beyond the owner, group and mode; push \
+             from a checkout whose directories and whose Cargo and rustup entries let you \
+             read their lists"
+        )
+    );
 }

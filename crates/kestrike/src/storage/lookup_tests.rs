@@ -8,6 +8,10 @@
 //! records and from the ledgers the lookup does not write, never from a
 //! lookup result recycled as its own oracle.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -1285,9 +1289,13 @@ fn concurrent_readers_at_a_tight_limit_conserve_credits() {
                     }
                     hits.fetch_add(held.len(), Ordering::Relaxed);
                     // Every other round the leases drop on another thread.
+                    // The handle is joined: one that dropped unjoined would
+                    // detach the thread beside the thread's exit.
                     if round % 2 == 1 {
                         std::thread::scope(|inner| {
-                            inner.spawn(move || drop(held));
+                            if let Err(panic) = inner.spawn(move || drop(held)).join() {
+                                std::panic::resume_unwind(panic);
+                            }
                         });
                     } else {
                         drop(held);

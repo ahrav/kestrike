@@ -1,0 +1,900 @@
+//! The child exercises the log hold; the parent checks the child's standard error.
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::format;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::string::String;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+
+use crate::{
+    rte_eth_dev_get_port_by_name, spdk_nvme_transport_id, spdk_nvme_transport_id_parse,
+    spdk_sys_log_disable_syslog, spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
+};
+
+type Render = unsafe extern "C" fn(*mut c_void, *const c_void, *const *const c_void) -> c_int;
+type Arguments = unsafe extern "C" fn(*const c_void, usize, *mut c_int, *mut c_int) -> c_int;
+
+unsafe extern "C" {
+    fn spdk_log(
+        level: c_int,
+        file: *const c_char,
+        line: c_int,
+        func: *const c_char,
+        format: *const c_char,
+        ...
+    );
+    fn rte_log(level: u32, logtype: u32, format: *const c_char, ...) -> c_int;
+    fn register_printf_specifier(spec: c_int, render: Render, arguments: Arguments) -> c_int;
+    fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
+    fn dup2(from: c_int, to: c_int) -> c_int;
+    fn __errno_location() -> *mut c_int;
+    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+    fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32)
+    -> c_int;
+}
+
+/// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
+const ERROR: c_int = 0;
+const NOTICE: c_int = 2;
+const DEBUG: c_int = 4;
+
+const HELD: usize = 65536;
+const LINE: usize = 1279;
+
+/// The length of `[YYYY-MM-DD HH:MM:SS.UUUUUU] `.
+const STAMP: usize = 29;
+const SAID: &str = "case.c:   7:said: *ERROR*: ";
+
+const CHILD: &str = "log_tests::a_log_child_holds_takes_and_releases_the_library_s_lines";
+const MARKER: &str = "SPDK_SYS_LOG_CHILD";
+
+/// SPDK logs these two lines for a transport ID whose key has no separator.
+const REFUSED_PARSE: [&str; 2] = [
+    ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
+    ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
+];
+
+fn refused_parse() {
+    let mut id = spdk_nvme_transport_id::default();
+    // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+    let parsed = unsafe { spdk_nvme_transport_id_parse(&raw mut id, c"traddr".as_ptr()) };
+    assert_ne!(parsed, 0);
+}
+
+fn said(level: c_int, text: &CStr) -> bool {
+    let line = [text.to_bytes(), b"\n"].concat();
+    said_bare(level, &CString::new(line).unwrap())
+}
+
+fn said_bare(level: c_int, text: &CStr) -> bool {
+    if !(ERROR..=DEBUG).contains(&level) {
+        return false;
+    }
+    let (file, func, format) = (c"case.c", c"said", c"%s");
+    // SAFETY: each string is NUL-terminated and outlives the call, the format's one `%s` reads `text`, and `level` is within `ERROR..=DEBUG`.
+    unsafe {
+        spdk_log(
+            level,
+            file.as_ptr(),
+            7,
+            func.as_ptr(),
+            format.as_ptr(),
+            text.as_ptr(),
+        );
+    }
+    true
+}
+
+fn hold() {
+    unsafe { spdk_sys_log_hold() };
+}
+
+fn release() {
+    unsafe { spdk_sys_log_release() };
+}
+
+fn taken(capacity: usize) -> (String, u64) {
+    let mut out = std::vec![0u8; capacity];
+    let mut refused = u64::MAX;
+    // SAFETY: `out` is writable for `capacity` bytes and `refused` for one count.
+    let len = unsafe { spdk_sys_log_take(out.as_mut_ptr().cast(), capacity, &raw mut refused) };
+    assert!(len <= capacity, "a take of {len} bytes into {capacity}");
+    out.truncate(len);
+    (String::from_utf8(out).unwrap(), refused)
+}
+
+fn is_refused_parse(lines: &[&str]) -> bool {
+    let stamped = |line: &&str| line.starts_with('[') && line[..STAMP].ends_with("] ");
+    lines.len() == REFUSED_PARSE.len()
+        && lines.iter().all(stamped)
+        && (lines.iter().zip(REFUSED_PARSE)).all(|(line, told)| line.ends_with(told))
+}
+
+#[test]
+fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    refused_parse();
+    hold();
+    refused_parse();
+    said(NOTICE, c"below the print level");
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert!(is_refused_parse(&lines), "{held:?}");
+    assert_eq!(refused, 0);
+    assert_eq!(taken(HELD), (String::new(), 0));
+
+    let long = CString::new("x".repeat(4000)).unwrap();
+    said(ERROR, &long);
+    let (held, refused) = taken(HELD);
+    let cut = format!("{SAID}{}\n", "x".repeat(LINE - STAMP - SAID.len() - 1));
+    assert_eq!((held.len(), &held[STAMP..], refused), (LINE, &*cut, 0));
+
+    for (body, last) in [
+        (LINE - STAMP - SAID.len(), 'z'),
+        (LINE - STAMP - SAID.len() + 1, '\n'),
+    ] {
+        said_bare(ERROR, &CString::new("z".repeat(body)).unwrap());
+        let (held, refused) = taken(HELD);
+        assert_eq!(
+            (held.len(), held.chars().last(), refused),
+            (LINE, Some(last), 0)
+        );
+    }
+
+    // Each line is 1000 bytes, so 65 fit and 536 bytes stay free.
+    let body = "y".repeat(1000 - STAMP - SAID.len() - 6);
+    for line in 0..70 {
+        said(ERROR, &CString::new(format!("{line:04} {body}")).unwrap());
+    }
+    said(ERROR, c"a line that fits the free bytes");
+    for line in 0..65 {
+        let (part, refused) = taken(1000);
+        let counted = if line == 64 { 6 } else { 0 };
+        assert_eq!(
+            (&part[STAMP..], refused),
+            (&*format!("{SAID}{line:04} {body}\n"), counted)
+        );
+    }
+    assert_eq!(taken(1000), (String::new(), 0));
+
+    said(ERROR, c"held behind an emptied buffer");
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (&held[STAMP..], refused),
+        (&*format!("{SAID}held behind an emptied buffer\n"), 0)
+    );
+
+    said(ERROR, c"100%% and %d stay as the text has them");
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (&held[STAMP..], refused),
+        (
+            &*format!("{SAID}100%% and %d stay as the text has them\n"),
+            0
+        )
+    );
+
+    assert!(!said(DEBUG + 1, c"past the last named level"));
+    assert!(!said(ERROR - 1, c"below the first level of a line"));
+    assert_eq!(taken(HELD), (String::new(), 0));
+
+    release();
+    refused_parse();
+    said(NOTICE, c"below the print level");
+    said(ERROR, &long);
+    assert_eq!(taken(HELD), (String::new(), 0));
+
+    hold();
+    said(ERROR, c"held by a second hold");
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (&held[STAMP..], refused),
+        (&*format!("{SAID}held by a second hold\n"), 0)
+    );
+    release();
+}
+
+#[test]
+fn held_lines_stay_off_standard_error_and_lines_outside_a_hold_reach_it_whole() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD, "--test-threads=1", "--nocapture"])
+        .env(MARKER, "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the child exited {:?}:\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran its case:\n{stdout}"
+    );
+    let lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), 5, "{stderr:?}");
+    let (native, printed) = (&lines[..2], &lines[2..4]);
+    assert!(is_refused_parse(native), "{stderr:?}");
+    assert!(is_refused_parse(printed), "{stderr:?}");
+    let unstamped = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| String::from(&line[STAMP..]))
+            .collect()
+    };
+    assert_eq!(unstamped(native), unstamped(printed));
+    assert_eq!(&lines[4][STAMP..], format!("{SAID}{}\n", "x".repeat(4000)));
+}
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// `child_stderr` returns the child's standard error when `case` passes in isolation and panics when `case` fails.
+fn child_stderr(case: &str) -> String {
+    spawned_stderr(case, None)
+}
+
+/// `check_printf=0` suppresses ASan's printf diagnostics on the stderr these tests inspect.
+fn converting_child_stderr(case: &str) -> String {
+    let mut options = std::env::var_os("ASAN_OPTIONS").unwrap_or_default();
+    if !options.is_empty() {
+        options.push(":");
+    }
+    options.push("check_printf=0");
+    spawned_stderr(case, Some(options))
+}
+
+fn spawned_stderr(case: &str, sanitizer: Option<std::ffi::OsString>) -> String {
+    fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = stream.read_to_end(&mut text);
+            text
+        })
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", case, "--test-threads=1", "--nocapture"])
+        .env(MARKER, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(options) = sanitizer {
+        child.env("ASAN_OPTIONS", options);
+    }
+    let mut child = child.spawn().unwrap();
+    let out = drained(child.stdout.take().unwrap());
+    let err = drained(child.stderr.take().unwrap());
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if began.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{case}: the child ran past {LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = String::from_utf8_lossy(&out.join().unwrap()).into_owned();
+    let stderr = String::from_utf8(err.join().unwrap()).unwrap();
+    assert!(
+        status.success(),
+        "{case}: the child exited {status:?}:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "{case}: the child ran its case:\n{stdout}"
+    );
+    stderr
+}
+
+const DPDK_ERROR: u32 = 4;
+const DPDK_EAL: u32 = 0;
+
+const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
+
+fn refused_port() {
+    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
+    let found = unsafe { rte_eth_dev_get_port_by_name(c"none".as_ptr(), std::ptr::null_mut()) };
+    assert!(found < 0);
+}
+
+fn dpdk_said(text: &str) {
+    let text = CString::new(text).unwrap();
+    // SAFETY: both strings are NUL-terminated and outlive the call, and the format's one `%s` reads `text`.
+    unsafe { rte_log(DPDK_ERROR, DPDK_EAL, c"%s".as_ptr(), text.as_ptr()) };
+}
+
+const DPDK_CHILD: &str = "log_tests::a_dpdk_child_writes_under_a_hold_and_behind_it";
+
+#[test]
+fn a_dpdk_child_writes_under_a_hold_and_behind_it() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    refused_port();
+    hold();
+    refused_port();
+    assert_eq!(taken(HELD), (String::from(REFUSED_PORT), 0));
+
+    dpdk_said("one\ntwo\n");
+    said(ERROR, c"between");
+    dpdk_said("three\n");
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (4, 0), "{held:?}");
+    assert_eq!(
+        (lines[0], lines[1], lines[3]),
+        ("one\n", "two\n", "three\n")
+    );
+    assert_eq!(&lines[2][STAMP..], format!("{SAID}between\n"));
+
+    dpdk_said(&format!("{}\n", "x".repeat(4000)));
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (held.len(), held.ends_with("x\n"), refused),
+        (LINE, true, 0)
+    );
+
+    let body = "y".repeat(999);
+    for _ in 0..65 {
+        dpdk_said(&format!("{body}\n"));
+    }
+    let last = format!("{}\n", "z".repeat(535));
+    dpdk_said(&last);
+    dpdk_said("refused one\nrefused two\n");
+    said(ERROR, c"refused three");
+    let (held, refused) = taken(HELD);
+    assert_eq!((held.len(), refused), (HELD, 3));
+    assert!(held.ends_with(&format!("y\n{last}")), "the last held line");
+
+    release();
+    refused_port();
+    dpdk_said(&format!("{}\n", "w".repeat(4000)));
+    assert_eq!(taken(HELD), (String::new(), 0));
+
+    hold();
+    refused_port();
+    assert_eq!(taken(HELD), (String::from(REFUSED_PORT), 0));
+    release();
+}
+
+#[test]
+fn dpdk_s_lines_wait_in_the_hold_and_reach_standard_error_whole_outside_it() {
+    let stderr = child_stderr(DPDK_CHILD);
+    let printed = format!("{REFUSED_PORT}{REFUSED_PORT}{}\n", "w".repeat(4000));
+    assert_eq!(stderr, printed);
+}
+
+static NESTS: AtomicBool = AtomicBool::new(false);
+static RENDERS: AtomicUsize = AtomicUsize::new(0);
+static FAILS: AtomicBool = AtomicBool::new(false);
+static HOLDS: AtomicBool = AtomicBool::new(false);
+
+static CROSSES: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+static ANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// `CROSS_WAIT` limits how long `rendered` polls for the DPDK writer's acknowledgment before logging its own line.
+const CROSS_WAIT: Duration = Duration::from_secs(2);
+
+unsafe extern "C" fn rendered(
+    stream: *mut c_void,
+    _: *const c_void,
+    _: *const *const c_void,
+) -> c_int {
+    RENDERS.fetch_add(1, Ordering::Relaxed);
+    if FAILS.load(Ordering::Relaxed) {
+        // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
+        unsafe { *__errno_location() = EINVAL };
+        return -1;
+    }
+    if HOLDS.load(Ordering::Relaxed) {
+        hold();
+    }
+    if NESTS.load(Ordering::Relaxed) {
+        said(ERROR, c"nested");
+    }
+    if CROSSES.load(Ordering::Relaxed) {
+        let turn = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+        let began = Instant::now();
+        while ANSWERED.load(Ordering::SeqCst) < turn && began.elapsed() < CROSS_WAIT {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        dpdk_said(FROM_FORMAT);
+    }
+    let text = c"rendered";
+    unsafe { fputs(text.as_ptr(), stream) };
+    c_int::try_from(text.count_bytes()).unwrap()
+}
+
+unsafe extern "C" fn no_arguments(
+    _: *const c_void,
+    _: usize,
+    _: *mut c_int,
+    _: *mut c_int,
+) -> c_int {
+    0
+}
+
+fn said_rendered() {
+    let (file, func, format) = (c"case.c", c"said", c"%K\n");
+    unsafe { spdk_log(ERROR, file.as_ptr(), 7, func.as_ptr(), format.as_ptr()) };
+}
+
+const FORMATTER_CHILD: &str = "log_tests::a_formatter_child_logs_from_inside_a_held_line_s_format";
+
+#[test]
+fn a_formatter_child_logs_from_inside_a_held_line_s_format() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    let registered =
+        unsafe { register_printf_specifier(c_int::from(b'K'), rendered, no_arguments) };
+    assert_eq!(registered, 0);
+    hold();
+    NESTS.store(true, Ordering::Relaxed);
+    said_rendered();
+    NESTS.store(false, Ordering::Relaxed);
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (2, 0), "{held:?}");
+    assert_eq!(&lines[0][STAMP..], format!("{SAID}nested\n"));
+    assert_eq!(&lines[1][STAMP..], format!("{SAID}rendered\n"));
+    assert_eq!(RENDERS.swap(0, Ordering::Relaxed), 1);
+
+    let body = "y".repeat(1000 - STAMP - SAID.len() - 1);
+    for _ in 0..66 {
+        said(ERROR, &CString::new(&*body).unwrap());
+    }
+    said_rendered();
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        0,
+        "a refused line's format ran"
+    );
+    let (held, refused) = taken(HELD);
+    assert_eq!((held.len(), refused), (65_000, 2));
+    release();
+}
+
+#[test]
+fn a_format_that_logs_is_held_with_its_line_and_a_refused_line_is_not_formatted() {
+    assert_eq!(converting_child_stderr(FORMATTER_CHILD), "");
+}
+
+/// `LONG` is a body length whose line exceeds `LINE` bytes.
+const LONG: usize = 2000;
+const FROM_FORMAT: &str = "from the format\n";
+const FROM_WRITER: &str = "from the writer\n";
+
+fn said_long_rendered() {
+    let (file, func, format) = (c"case.c", c"said", c"%s%K\n");
+    let text = CString::new("x".repeat(LONG)).unwrap();
+    // SAFETY: each string is NUL-terminated and outlives the call, the format's `%s` reads `text`, and `%K` reads no argument.
+    unsafe {
+        spdk_log(
+            ERROR,
+            file.as_ptr(),
+            7,
+            func.as_ptr(),
+            format.as_ptr(),
+            text.as_ptr(),
+        );
+    }
+}
+
+/// Releasing the hold leaves the shim's callback installed for subsequent lines on standard error.
+fn printing_with_the_conversion() {
+    unsafe { spdk_sys_log_disable_syslog() };
+    let registered =
+        unsafe { register_printf_specifier(c_int::from(b'K'), rendered, no_arguments) };
+    assert_eq!(registered, 0);
+    hold();
+    release();
+}
+
+const WRITE_CHILD: &str = "log_tests::a_write_child_prints_a_line_within_the_limit_outside_a_hold";
+
+#[test]
+fn a_write_child_prints_a_line_within_the_limit_outside_a_hold() {
+    use std::os::fd::{AsFd, AsRawFd};
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    read.set_nonblocking(true).unwrap();
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { dup2(write.as_raw_fd(), 2) }, 2);
+    said(ERROR, c"one line");
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { dup2(saved.as_raw_fd(), 2) }, 2);
+    let mut part = [0u8; 2048];
+    let first = read.recv(&mut part).unwrap();
+    let text = std::str::from_utf8(&part[..first]).unwrap();
+    assert_eq!(
+        text.get(STAMP..),
+        Some(&*format!("{SAID}one line\n")),
+        "the first write to standard error"
+    );
+    let second = read.recv(&mut part).map_err(|error| error.kind());
+    assert_eq!(
+        second,
+        Err(std::io::ErrorKind::WouldBlock),
+        "a second write"
+    );
+}
+
+/// The child's datagram socket preserves write boundaries, so a single datagram containing both the prefix and text identifies a single write to descriptor 2.
+#[test]
+fn a_line_within_the_limit_outside_a_hold_reaches_standard_error_in_one_write() {
+    assert_eq!(child_stderr(WRITE_CHILD), "");
+}
+
+const ONCE_CHILD: &str = "log_tests::a_long_child_prints_a_line_above_the_limit_outside_a_hold";
+
+#[test]
+fn a_long_child_prints_a_line_above_the_limit_outside_a_hold() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    said_long_rendered();
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of a printed line's conversion"
+    );
+}
+
+#[test]
+fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
+    let stderr = converting_child_stderr(ONCE_CHILD);
+    let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
+    assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
+}
+
+/// `EINVAL`, `EIO`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
+const EINVAL: c_int = 22;
+const EIO: c_int = 5;
+const SOL_SOCKET: c_int = 1;
+const SO_SNDBUF: c_int = 7;
+
+const FAILED_CHILD: &str = "log_tests::a_failed_child_prints_a_line_whose_conversion_fails";
+
+#[test]
+fn a_failed_child_prints_a_line_whose_conversion_fails() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    FAILS.store(true, Ordering::Relaxed);
+    said_long_rendered();
+    FAILS.store(false, Ordering::Relaxed);
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of a failed conversion"
+    );
+}
+
+/// When a conversion makes `vasprintf` fail with `EINVAL`, the line's conversions run once and standard error receives the line's prefix alone.
+#[test]
+fn a_line_whose_conversion_fails_outside_a_hold_runs_its_conversions_once() {
+    let stderr = converting_child_stderr(FAILED_CHILD);
+    assert_eq!(stderr.get(STAMP..), Some(SAID), "{stderr:?}");
+}
+
+const ERRNO_CHILD: &str = "log_tests::an_errno_child_reads_errno_behind_an_unheld_line";
+
+#[test]
+fn an_errno_child_reads_errno_behind_an_unheld_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    said(ERROR, c"first");
+    let line = c"unheld\n";
+    // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
+    unsafe { *__errno_location() = EIO };
+    said_bare(ERROR, line);
+    // SAFETY: `__errno_location` returns a valid, readable pointer to the calling thread's `errno`.
+    let read = unsafe { *__errno_location() };
+    assert_eq!(read, EIO, "errno behind the unheld line");
+}
+
+#[test]
+fn an_unheld_line_leaves_the_caller_s_errno() {
+    let stderr = child_stderr(ERRNO_CHILD);
+    let lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+    let bodies: Vec<Option<&str>> = lines.iter().map(|line| line.get(STAMP..)).collect();
+    let first = format!("{SAID}first\n");
+    let unheld = format!("{SAID}unheld\n");
+    assert_eq!(bodies, [Some(&*first), Some(&*unheld)], "{stderr:?}");
+}
+
+const LATE_CHILD: &str = "log_tests::a_late_child_starts_a_hold_inside_an_unheld_line_s_format";
+
+#[test]
+fn a_late_child_starts_a_hold_inside_an_unheld_line_s_format() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    HOLDS.store(true, Ordering::Relaxed);
+    said_long_rendered();
+    HOLDS.store(false, Ordering::Relaxed);
+    let (held, refused) = taken(HELD);
+    let cut = format!("{SAID}{}\n", "x".repeat(LINE - STAMP - SAID.len() - 1));
+    assert_eq!(
+        (held.len(), held.get(STAMP..), refused),
+        (LINE, Some(&*cut), 0)
+    );
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of the conversion"
+    );
+    release();
+}
+
+/// A conversion that starts a hold during an unheld line's format leaves the line held, cut to `LINE` bytes, and standard error empty.
+#[test]
+fn a_hold_that_starts_during_an_unheld_line_s_format_holds_the_line_cut() {
+    assert_eq!(converting_child_stderr(LATE_CHILD), "");
+}
+
+const PARTS_CHILD: &str =
+    "log_tests::a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold";
+
+/// `PARTED` is a body length above the largest datagram the child's socket takes.
+const PARTED: usize = 20_000;
+/// `PART` matches Linux's `PIPE_BUF`, the largest pipe write the kernel guarantees is atomic.
+const PART: usize = 4096;
+
+#[test]
+fn a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold() {
+    use std::os::fd::{AsFd, AsRawFd};
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let asked: c_int = 1;
+    let mut buffer: c_int = 0;
+    let mut len: u32 = 4;
+    // SAFETY: `asked` and `buffer` are live four-byte `c_int` values, and `buffer` and `len` are writable.
+    let sized = unsafe {
+        let set = (&raw const asked).cast::<c_void>();
+        let rc = setsockopt(write.as_raw_fd(), SOL_SOCKET, SO_SNDBUF, set, 4);
+        let got = (&raw mut buffer).cast::<c_void>();
+        (
+            rc,
+            getsockopt(write.as_raw_fd(), SOL_SOCKET, SO_SNDBUF, got, &raw mut len),
+        )
+    };
+    assert_eq!(sized, (0, 0));
+    let buffer = usize::try_from(buffer).unwrap();
+    assert!(
+        PART < buffer && buffer < PARTED,
+        "premise: a send buffer of {buffer} bytes takes a part and refuses the line's text"
+    );
+    let reader = std::thread::spawn(move || {
+        let (mut parts, mut part) = (Vec::new(), std::vec![0u8; 2 * PARTED]);
+        loop {
+            let len = read.recv(&mut part).unwrap();
+            if &part[..len] == b"end" {
+                return parts;
+            }
+            parts.push(part[..len].to_vec());
+        }
+    });
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: Both descriptors are open. Descriptor 2 is managed outside `OwnedFd`, so `dup2` can replace it.
+    assert_eq!(unsafe { dup2(write.as_raw_fd(), 2) }, 2);
+    said(ERROR, &CString::new("s".repeat(PARTED)).unwrap());
+    let dpdk = format!("{}\n", "d".repeat(6000));
+    dpdk_said(&dpdk);
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { dup2(saved.as_raw_fd(), 2) }, 2);
+    write.send(b"end").unwrap();
+    let parts = reader.join().unwrap();
+    let joined = String::from_utf8(parts.concat()).unwrap();
+    let whole = format!("{SAID}{}\n{dpdk}", "s".repeat(PARTED));
+    assert_eq!(joined.get(STAMP..), Some(&*whole), "the parts joined");
+    let sizes: Vec<usize> = parts.iter().map(Vec::len).collect();
+    assert!(sizes.iter().all(|&size| size <= PART), "{sizes:?}");
+}
+
+/// The child sets its datagram socket's send buffer to Linux's minimum, where one write of a line's text fails whole. Each line reaches standard error in parts of at most `PIPE_BUF` bytes that join to the line.
+#[test]
+fn a_line_above_a_datagram_s_limit_outside_a_hold_reaches_standard_error_in_parts() {
+    assert_eq!(child_stderr(PARTS_CHILD), "");
+}
+
+const CROSS_CHILD: &str =
+    "log_tests::a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer";
+
+#[test]
+fn a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut answered = 0;
+            while !stop.load(Ordering::SeqCst) {
+                if ASKED.load(Ordering::SeqCst) > answered {
+                    dpdk_said(FROM_WRITER);
+                    answered += 1;
+                    ANSWERED.store(answered, Ordering::SeqCst);
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        CROSSES.store(true, Ordering::Relaxed);
+        said_long_rendered();
+        CROSSES.store(false, Ordering::Relaxed);
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(
+        (
+            ASKED.load(Ordering::SeqCst),
+            ANSWERED.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "the writer's lines beside the format's one run"
+    );
+}
+
+#[test]
+fn a_format_that_logs_through_dpdk_outside_a_hold_returns_beside_a_dpdk_writer() {
+    let stderr = converting_child_stderr(CROSS_CHILD);
+    let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
+    let native = format!("{FROM_WRITER}{FROM_FORMAT}");
+    assert_eq!(stderr.get(..native.len()), Some(&*native), "{stderr:?}");
+    assert_eq!(
+        stderr.get(native.len() + STAMP..),
+        Some(&*whole),
+        "{stderr:?}"
+    );
+}
+
+const LIMIT_CHILD: &str = "log_tests::a_limit_child_offers_a_line_at_the_buffer_s_last_byte";
+
+#[test]
+fn a_limit_child_offers_a_line_at_the_buffer_s_last_byte() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    let line = |len: usize| CString::new("y".repeat(len - STAMP - SAID.len() - 1)).unwrap();
+    for (last, kept, counted) in [(536, HELD, 1), (537, 65_000, 2)] {
+        for _ in 0..65 {
+            said(ERROR, &line(1000));
+        }
+        said(ERROR, &line(last));
+        said(ERROR, &line(536));
+        let (held, refused) = taken(HELD);
+        assert_eq!(
+            (held.len(), refused),
+            (kept, counted),
+            "a last line of {last} bytes"
+        );
+    }
+    release();
+}
+
+/// With 536 bytes free, the buffer holds a 536-byte line and refuses the next line; it refuses a 537-byte line and every line behind it.
+#[test]
+fn a_line_that_ends_at_the_buffer_s_last_byte_is_held_and_one_a_byte_longer_is_refused() {
+    assert_eq!(child_stderr(LIMIT_CHILD), "");
+}
+
+const THREADS_CHILD: &str = "log_tests::a_threads_child_holds_from_two_threads_and_logs_from_five";
+
+#[test]
+fn a_threads_child_holds_from_two_threads_and_logs_from_five() {
+    const WRITERS: usize = 4;
+    const LINES: usize = 100;
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    let gate = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                gate.wait();
+                hold();
+            });
+        }
+    });
+    let gate = Barrier::new(WRITERS + 1);
+    std::thread::scope(|scope| {
+        for writer in 0..WRITERS {
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                for line in 0..LINES {
+                    said(
+                        ERROR,
+                        &CString::new(format!("s{writer} {line:03}")).unwrap(),
+                    );
+                }
+            });
+        }
+        scope.spawn(|| {
+            gate.wait();
+            for line in 0..LINES {
+                dpdk_said(&format!("d {line:03}\n"));
+            }
+        });
+    });
+    let (held, refused) = taken(HELD);
+    assert_eq!(refused, 0);
+    let mut next = [0usize; WRITERS + 1];
+    for line in held.split_inclusive('\n') {
+        let (writer, text) = match line.strip_prefix("d ") {
+            Some(text) => (WRITERS, text),
+            None => {
+                let said = line[STAMP..]
+                    .strip_prefix(SAID)
+                    .and_then(|said| said.strip_prefix('s'));
+                let (writer, text) = said.and_then(|said| said.split_once(' ')).expect(line);
+                (writer.parse::<usize>().expect(line), text)
+            }
+        };
+        assert_eq!(text, format!("{:03}\n", next[writer]), "{line:?}");
+        next[writer] += 1;
+    }
+    assert_eq!(next, [LINES; WRITERS + 1]);
+
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| {
+            hold();
+            refused_port();
+            said(ERROR, c"from the second thread")
+        });
+        assert!(second.join().unwrap());
+    });
+    said(ERROR, c"from the first thread");
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (3, 0), "{held:?}");
+    assert_eq!(lines[0], REFUSED_PORT);
+    assert_eq!(
+        &lines[1][STAMP..],
+        format!("{SAID}from the second thread\n")
+    );
+    assert_eq!(&lines[2][STAMP..], format!("{SAID}from the first thread\n"));
+    release();
+}
+
+#[test]
+fn two_threads_start_one_hold_and_the_lines_of_five_threads_are_each_held_whole_in_their_order() {
+    assert_eq!(child_stderr(THREADS_CHILD), "");
+}

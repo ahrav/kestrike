@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use super::dir::{names, open_dir};
 use super::file::{Identity, Opened};
-use super::read::{absent_as_none, bounded, listed, shared};
+use super::read::{absent_as_none, bounded, capped, listed, shared};
 use super::{Dir, Error, Name, Read, Refusal, Unreadable, mount};
 use crate::step::{self, Step};
 use crate::sys;
@@ -65,6 +65,25 @@ impl View {
                 .open(&path)
         })
         .map_err(unreadable)?;
+        Self::over(path, file)
+    }
+
+    /// A symlink in any component of `path` prevents `open_no_symlinks`
+    /// from opening the directory.
+    pub(crate) fn open_no_symlinks(path: &Path) -> Result<Self, Error> {
+        let unreadable = |error| Error::Unreadable(Unreadable::from(error));
+        let absolute = step::call(Step::Open, || std::path::absolute(path)).map_err(unreadable)?;
+        let spelled = std::ffi::CString::new(absolute.as_os_str().as_encoded_bytes())
+            .map_err(|_| unreadable(std::io::ErrorKind::InvalidInput.into()))?;
+        let file =
+            step::call(Step::Open, || sys::open_dir_nofollow(&spelled)).map_err(unreadable)?;
+        let path = super::lexical(&absolute);
+        ancestors(&path)?;
+        Self::over(path, file)
+    }
+
+    fn over(path: PathBuf, file: std::fs::File) -> Result<Self, Error> {
+        let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let status = step::call(Step::Stat, || file.metadata()).map_err(unreadable)?;
         mount::viewable(&file, &status)?;
         let root = Dir {
@@ -115,7 +134,24 @@ impl View {
     }
 
     pub(crate) fn require_state_marker(&self) -> Result<(), Error> {
-        match bounded(&self.root, super::MARKER, super::MARKER_BYTES.len() as u64) {
+        self.require_marker(&self.root)
+    }
+
+    /// Requires the state marker in `dir`, a directory this view opened
+    /// beneath its root, read through `dir`'s own handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] holding [`Refusal::Unmarked`] for a directory
+    /// without the marker and [`Refusal::Marker`] for a marker of other
+    /// bytes; [`Error::Unreadable`] for a marker that fails to read.
+    ///
+    /// # Panics
+    ///
+    /// When `dir` lies under another view.
+    pub(crate) fn require_marker(&self, dir: &Dir) -> Result<(), Error> {
+        self.owns(dir);
+        match bounded(dir, super::MARKER, super::MARKER_BYTES.len() as u64) {
             Ok(Some(marker)) if marker.bytes() == super::MARKER_BYTES => Ok(()),
             Ok(None) => Err(Refusal::Unmarked.into()),
             Ok(Some(_)) | Err(Unreadable::Oversize) => Err(Refusal::Marker.into()),
@@ -251,6 +287,38 @@ impl View {
             Ok(Some(Identity::from(&status)))
         })()
         .inspect_err(|error| self.note_unreadable(error))
+    }
+
+    /// `held` returns the identity of the directory referenced by `dir`'s
+    /// handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable::Io`] for a failed status query.
+    ///
+    /// # Panics
+    ///
+    /// When `dir` lies under another view.
+    pub fn held(&self, dir: &Dir) -> Result<Identity, Unreadable> {
+        self.owns(dir);
+        step::call(Step::Stat, || dir.file.metadata())
+            .map(|status| Identity::from(&status))
+            .map_err(Unreadable::from)
+            .inspect_err(|error| self.note_unreadable(error))
+    }
+
+    /// `read_opened` returns the bytes of `file` when it holds at most
+    /// `bound`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable::Oversize`] for a file past `bound`, and
+    /// [`Unreadable::Io`] for a failed read.
+    pub fn read_opened(&self, file: &Opened, bound: u64) -> Result<Vec<u8>, Unreadable> {
+        capped(&file.file, bound, file.len())
+            .map_err(Unreadable::from)
+            .and_then(|bytes| bytes.ok_or(Unreadable::Oversize))
+            .inspect_err(|error| self.note_unreadable(error))
     }
 
     /// Reads the regular file `name` beneath `dir`, as

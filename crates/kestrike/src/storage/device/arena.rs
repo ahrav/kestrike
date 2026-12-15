@@ -25,6 +25,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use super::super::init::{InitError, InitPhase, os};
 use super::super::ledger::EngineBudget;
@@ -34,7 +35,7 @@ use super::super::owner::PlacementReport;
 use super::super::placement::{check_nodes, verify_chunk};
 use super::area::DmaArea;
 use super::config::{PoolKind, ValidatedBufferConfig};
-use super::pool::{Buffer, BufferPoolReport, PoolExhausted, Pools, RxPosted};
+use super::pool::{Buffer, BufferPoolReport, PoolAnchor, PoolExhausted, Pools, RxPosted};
 
 /// Owner of one verified hugepage mapping and the platform that made it.
 ///
@@ -109,7 +110,8 @@ pub struct BufferArena<P: Platform> {
     platform: P,
     mapping: Mapping,
     config: ValidatedBufferConfig,
-    pools: Pools,
+    /// Moving the arena preserves the `Pools` address. A [`PoolAnchor`] retained by a device mempool's ops state keeps the `Pools` allocation alive.
+    pools: Rc<Pools>,
     /// Outstanding [`RegistrationHold`]s, ended or not.
     registrations: Cell<u32>,
 }
@@ -170,10 +172,10 @@ pub struct ArenaBacking<'a> {
     arena: PhantomData<&'a ()>,
 }
 
-/// A device registration's claim on the arena, from [`BufferArena::hold_registration`].
+/// A device registration's claim on the arena, from `BufferArena::hold_registration`.
 ///
 /// The hold borrows the arena, so release does not compile while it lives,
-/// and it counts against release at run time until [`end`](Self::end) runs.
+/// and it counts against release at run time until `end` runs.
 /// Dropping or forgetting a hold without ending it keeps the arena
 /// unreleasable: a registration whose undo was never proven retains the
 /// backing for the life of the process.
@@ -276,9 +278,12 @@ impl<P: Platform> BufferArena<P> {
         let whole = unsafe { DmaArea::new(base, 0, arena.mapping.len()) }.unwrap_or_else(|_| {
             unreachable!("the backing is a positive hugepage multiple at an aligned base")
         });
+        let pools = Rc::get_mut(&mut arena.pools).unwrap_or_else(|| {
+            unreachable!("an arena under construction has handed its pools to no mempool")
+        });
         // SAFETY: `whole` is the entire backing, sized from the configuration the pools were built from, and this is the arena's only carve.
-        // The arena owns the pools and the mapping together and unmaps only in `release`, which consumes both, so the backing outlives every handle.
-        unsafe { arena.pools.carve(whole) };
+        // The arena unmaps only in `release`, which takes the arena by value. Safe code makes a handle only under a borrow of the arena, and a forgotten handle keeps its buffer held, which refuses the release. A `PoolAnchor` outlives the borrow and reads its pool only through an `unsafe` call that carries this requirement, so the backing outlives every handle.
+        unsafe { pools.carve(whole) };
         *budget = charged;
         Ok(arena)
     }
@@ -327,7 +332,7 @@ impl<P: Platform> BufferArena<P> {
     /// Releases the mapping if still owned, and reports it if the kernel
     /// refused.
     fn release_mapping(&mut self) -> Option<RetainedMapping> {
-        // SAFETY: every reference into the mapping comes from a `Buffer` byte view, and every `Buffer` and `ArenaBacking` borrows the arena, so none survives into a call that holds the arena mutably or by value.
+        // SAFETY: every reference into the mapping comes from a `Buffer` byte view. Every `ArenaBacking` and every `Buffer` safe code makes borrows the arena, and `PoolAnchor::pool` requires a `Buffer` made through an anchor to drop while the backing is mapped, so none survives into a call that holds the arena mutably or by value.
         unsafe { self.mapping.release(&self.platform) }.err()?;
         self.mapping.retained()
     }
@@ -376,10 +381,7 @@ impl<P: Platform> BufferArena<P> {
     /// leases alone take its buffers, or a device mempool serves it; other
     /// kinds are unaffected and nothing changes.
     pub fn acquire(&self, kind: PoolKind) -> Result<Buffer<'_>, PoolExhausted> {
-        if self.pools.viewed(kind) || self.pools.served(kind) {
-            return Err(PoolExhausted { kind });
-        }
-        self.pools.acquire(kind)
+        self.pools.acquire_unclaimed(kind)
     }
 
     /// Pops a free buffer of `kind` and posts it to a device for receive; see [`RxPosted`].
@@ -424,6 +426,11 @@ impl<P: Platform> BufferArena<P> {
 
     pub(crate) fn pools(&self) -> &Pools {
         &self.pools
+    }
+
+    /// An anchor on the pool of `kind`, for a device mempool's ops state.
+    pub(crate) fn pool_anchor(&self, kind: PoolKind) -> PoolAnchor {
+        PoolAnchor::new(&self.pools, kind)
     }
 
     /// The backing for device registration; see [`ArenaBacking`].

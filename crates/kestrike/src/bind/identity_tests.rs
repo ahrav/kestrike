@@ -1,21 +1,45 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
-use std::fs::{self, OpenOptions};
+use std::array;
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use super::fixture::{
-    BDF, Fixture, TRACER, VOLUME, hold_readers, hold_ring, make_fifo, release, ring_info,
+    BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise,
+    make_fifo, mountinfo, release, ring_info, tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
-use super::walk::Node;
+use super::joined_threads::joined;
+use super::kind::{DeviceKind, DeviceRequest};
+use super::rings::Kernel;
+use super::walk::{Directory, Node};
 use crate::exact_child;
+
+/// The check's result is no wider with the path of the claimed node beside
+/// the claim than with the claim alone, so a refusal moves the same bytes
+/// as a check that returns the claim alone. A `PathBuf` in the result
+/// fails this, 40 bytes against 32; a boxed path passes it.
+#[test]
+fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
+    fn width_of<T>(_: fn(&Host, &str, bool) -> T) -> usize {
+        size_of::<T>()
+    }
+    assert_eq!(
+        width_of(Host::check_unused_through),
+        size_of::<Result<File, IdentityError>>()
+    );
+}
 
 #[test]
 fn the_process_walk_returns_every_matching_descriptor_target() {
@@ -109,9 +133,20 @@ fn the_volume_resolves_to_its_controller_with_or_without_the_hyphen() {
             nsid: 1,
             sector_size: sector,
             capacity: 64 << 30,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
         };
-        assert_eq!(fixture.host.resolve(VOLUME), Ok(expected.clone()));
-        assert_eq!(fixture.host.resolve("vol0123456789abcdef0"), Ok(expected));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            fixture
+                .host
+                .resolve(&DeviceRequest::ebs("vol0123456789abcdef0")),
+            Ok(expected)
+        );
     }
 }
 
@@ -120,38 +155,58 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
     let fixture = Fixture::new(4096);
     for bad in ["", "vol-", "vol-xyz", "VOL-0123"] {
         assert_eq!(
-            fixture.host.resolve(bad),
+            fixture.host.resolve(&DeviceRequest::ebs(bad)),
             Err(IdentityError::VolumeId),
             "{bad:?}"
         );
     }
     assert_eq!(
-        fixture.host.resolve("vol-0123456789abcdef1"),
+        fixture
+            .host
+            .resolve(&DeviceRequest::ebs("vol-0123456789abcdef1")),
         Err(IdentityError::NotFound)
     );
     // A second controller reporting the same serial.
     fixture.controller("nvme2", "0000:00:1e.0", "vol0123456789abcdef0", 4096);
-    assert_eq!(fixture.host.resolve(VOLUME), Err(IdentityError::Duplicate));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Duplicate)
+    );
 
     let wrong_model = Fixture::new(4096);
     wrong_model.file(
         "sys/class/nvme/nvme1/model",
         "Amazon EC2 NVMe Instance Storage\n",
     );
-    assert_eq!(wrong_model.host.resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        wrong_model.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some("Amazon EC2 NVMe Instance Storage".to_owned())
+        })
+    );
     let wrong_device = Fixture::new(4096);
     wrong_device.file(&format!("sys/bus/pci/devices/{BDF}/device"), "0xcd00\n");
     assert_eq!(
-        wrong_device.host.resolve(VOLUME),
-        Err(IdentityError::NotEbs)
+        wrong_device.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindPci {
+            kind: DeviceKind::Ebs,
+            read: Some((0x1d0f, 0xcd00))
+        })
     );
 
     let two = Fixture::new(4096);
     fs::create_dir_all(two.host.sys.join("class/nvme/nvme1/nvme1n2")).unwrap();
-    assert_eq!(two.host.resolve(VOLUME), Err(IdentityError::Namespaces(2)));
+    assert_eq!(
+        two.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Namespaces(2))
+    );
     let none = Fixture::new(4096);
     fs::remove_dir_all(none.host.sys.join("class/nvme/nvme1/nvme1n1")).unwrap();
-    assert_eq!(none.host.resolve(VOLUME), Err(IdentityError::Namespaces(0)));
+    assert_eq!(
+        none.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Namespaces(0))
+    );
 }
 
 #[test]
@@ -163,7 +218,7 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
     fs::remove_file(&serial).unwrap();
     fs::create_dir(&serial).unwrap();
     assert_eq!(
-        fixture.host.resolve(VOLUME),
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Attribute("serial"))
     );
 }
@@ -333,8 +388,7 @@ fn a_kernel_with_configfs_and_no_configfs_mount_does_not_show_its_entries_absent
             None => fs::remove_file(fixture.host.proc.join("filesystems")).unwrap(),
         }
         if mounted {
-            fixture.file(
-                "proc/self/mounts",
+            fixture.mounts(
                 "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /sys/kernel/config configfs rw 0 0\n",
             );
         }
@@ -372,10 +426,9 @@ fn a_symbol_table_a_mount_covers_does_not_show_the_layout_driver_absent() {
     let checked = |tail: &str| {
         let fixture = Fixture::new(4096);
         fixture.file("proc/kallsyms", "ffffffffa1b2c3d0 T blk_mq_alloc_request\n");
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
+        ));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -1144,6 +1197,58 @@ fn a_thread_sharing_the_leader_s_table_is_read_through_the_leader() {
     );
 }
 
+// The case runs in a fresh child of the test executable, so the descriptor
+// number it plants in the leader's table is free of every other test's files.
+#[test]
+fn a_network_device_opened_on_a_thread_with_its_own_table_is_read_through_that_table() {
+    exact_child::run(
+        "bind::identity_tests::a_network_device_opened_on_a_thread_with_its_own_table_is_read_through_that_table",
+        CHILD_DEADLINE,
+        a_network_device_is_read_through_the_calling_thread_s_table,
+    );
+}
+
+/// A thread with its own descriptor table opens the ENI's device directory
+/// at a number the leader's table holds for `ens5`, another function's
+/// device; the index read through that opened directory is the ENI's.
+fn a_network_device_is_read_through_the_calling_thread_s_table() {
+    let fixture = Fixture::new(4096);
+    let ((plant, planted), (place, placed)) = (mpsc::channel(), mpsc::channel::<()>());
+    let host = &fixture.host;
+    let index = thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            assert!(unshare_files(), "premise: the thread unshares its table");
+            let free = fs::File::open("/dev/null").unwrap().as_raw_fd();
+            plant.send(free).unwrap();
+            placed.recv().unwrap();
+            host.netdev_index_on(ENI_NETDEV, ENI_BDF)
+        });
+        let place = place;
+        let free = planted.recv().unwrap();
+        // SAFETY: `fcntl` with `F_GETFD` reads one descriptor's flags.
+        let taken = unsafe { libc::fcntl(free, libc::F_GETFD) } != -1;
+        assert!(!taken, "premise: {free} is free in the leader's table");
+        let other = fs::File::open(fixture.host.sys.join("class/net/ens5")).unwrap();
+        let _held = if other.as_raw_fd() == free {
+            other
+        } else {
+            // SAFETY: `free` names no open file of this table, so `dup2`
+            // closes none, and the returned `File` alone owns the copy.
+            unsafe {
+                assert_eq!(libc::dup2(other.as_raw_fd(), free), free);
+                fs::File::from_raw_fd(free)
+            }
+        };
+        place.send(()).unwrap();
+        reader.join().unwrap()
+    });
+    assert_eq!(
+        index,
+        Some(6),
+        "the ENI's index, read through the thread's own table"
+    );
+}
+
 #[test]
 fn a_share_read_through_a_thread_is_kept_only_while_that_thread_uses_the_leader_s_table() {
     exact_child::run(
@@ -1572,7 +1677,7 @@ fn a_heartbeat_region_under_another_configfs_mount_is_in_use() {
     );
     let idle = Fixture::new(4096);
     idle.file("config/cluster/c1/heartbeat/mode", "global\n");
-    idle.file("proc/self/mounts", MOUNTS);
+    idle.mounts(MOUNTS);
     assert_eq!(
         idle.host.check_unused("nvme1n1").map(drop),
         Ok(()),
@@ -1581,7 +1686,7 @@ fn a_heartbeat_region_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     region(&elsewhere, "config");
-    elsewhere.file("proc/self/mounts", MOUNTS);
+    elsewhere.mounts(MOUNTS);
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -2238,8 +2343,9 @@ fn a_file_backstore_over_a_link_to_the_namespace_is_in_use() {
     );
 }
 
-/// Bounds the ring-pass case's fresh child, which runs 2000 passes over its
-/// own process table beside threads that start and exit.
+/// Bounds the ring-pass case's fresh child, which makes the reads of 2000
+/// passes over its own process table, and sixteen whole passes, beside
+/// threads that start and exit.
 const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 
 /// On the running kernel, [`Host::registered`] completes while threads of
@@ -2248,6 +2354,12 @@ const RING_PASS_DEADLINE: Duration = Duration::from_secs(300);
 /// skips that thread as vanished. The process table read is the test
 /// process's own, under its own process ID, where its leader's start tick
 /// reads, and holds no ring, so each pass must complete.
+///
+/// A whole pass waits behind its closing pass, so the case makes the reads
+/// of a pass 2000 times without that wait: the runs, as
+/// [`Host::ring_runs`] makes them, and one closing pass, each of which
+/// reads the process as the pass reads it. Sixteen whole passes follow
+/// them.
 ///
 /// The case runs in a fresh child of the test executable that runs only
 /// this case, so the table holds this case's threads and descriptors and no
@@ -2270,20 +2382,52 @@ fn a_ring_pass_beside_exiting_threads_completes() {
     symlink("/proc/self", own).unwrap();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // Each of these handles drops at its spawn, which detaches a thread
+        // that runs until `stop`. This thread sets `stop` behind the pass,
+        // so no detach here runs beside its thread's exit.
         for _ in 0..4 {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::scope(|short| {
-                        for _ in 0..8 {
-                            short.spawn(|| drop(fs::File::open("/proc/self/stat")));
-                        }
-                    });
+                    burst();
                 }
             });
         }
-        let complete = (0..2000).all(|_| fixture.host.registered(|_| true).is_some());
+        let kernel = Kernel::read(&fixture.host.proc);
+        let every = |_: &str| true;
+        let reads = || {
+            let mut names = BTreeSet::new();
+            (fixture.host)
+                .ring_runs(kernel, &every, &mut names)
+                .is_some()
+                && (fixture.host)
+                    .ring_closing(kernel, &every, &mut names)
+                    .is_some()
+        };
+        let complete =
+            (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
         stop.store(true, Ordering::Relaxed);
         assert!(complete, "a pass beside exiting threads completes");
+    });
+}
+
+/// The threads one [`burst`] starts.
+pub(super) const BURST: usize = 8;
+
+/// Starts [`BURST`] threads that each open a procfs file of this process
+/// and exit, and returns once each of them has exited.
+///
+/// Each handle is kept and joined through [`joined`], so no handle goes
+/// before its thread has exited. A handle that drops unjoined detaches its
+/// thread, and the C library's detach reads the thread's descriptor after
+/// it has published the detached state, while a thread that is exiting
+/// frees that descriptor with its stack. A burst that left its handles to
+/// the scope would make that call on each of its threads as the thread
+/// exits.
+pub(super) fn burst() {
+    thread::scope(|short| {
+        let mut started: [_; BURST] =
+            array::from_fn(|_| Some(short.spawn(|| drop(fs::File::open("/proc/self/stat")))));
+        joined(&mut started, || ());
     });
 }
 
@@ -2886,10 +3030,7 @@ fn an_nvme_target_export_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     export(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -2897,13 +3038,92 @@ fn an_nvme_target_export_under_another_configfs_mount_is_in_use() {
     );
 }
 
+/// A configfs subtree mount exposes only entries beneath its mount root, so `check_unused` answers
+/// `Unverifiable("configfs")` for a table whose top configfs mounts are subtrees.
+#[test]
+fn a_configfs_subtree_at_a_directory_does_not_show_configfs() {
+    let fixture = Fixture::new(4096);
+    let namespace = "config/nvmet/subsystems/nqn.2026-11.test:export/namespaces/1";
+    fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    fixture.file(&format!("{namespace}/enable"), "1\n");
+    let checked = |parts: &[(&str, &str)]| {
+        fixture.rooted_mounts(parts);
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let root = ("/dev/nvme0n1p1 / xfs rw 0 0\n", "/");
+    let configfs = "configfs /config configfs rw 0 0\n";
+    assert_eq!(
+        checked(&[root, (configfs, "/")]),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "premise: a whole configfs at /config shows the export"
+    );
+    let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+    for subtree in ["/usb_gadget", "/x\\04"] {
+        assert_eq!(
+            checked(&[root, (configfs, subtree)]),
+            unverifiable,
+            "a configfs subtree {subtree} alone"
+        );
+        assert_eq!(
+            checked(&[root, (configfs, "/"), (configfs, subtree)]),
+            unverifiable,
+            "a configfs subtree {subtree} over a whole configfs"
+        );
+    }
+    let unused = Fixture::new(4096);
+    for (subtree, expected) in [("/", Ok(())), ("/usb_gadget", unverifiable)] {
+        unused.rooted_mounts(&[root, (configfs, subtree)]);
+        let checked = unused.host.check_unused("nvme1n1").map(drop);
+        assert_eq!(checked, expected, "an unused namespace under {subtree}");
+    }
+}
+
+/// A moved mount can precede configfs in mountinfo even when its parent link places it over configfs or inside it.
+#[test]
+fn a_mount_over_or_inside_configfs_is_placed_by_its_parent_link() {
+    let fixture = Fixture::new(4096);
+    let checked = |mounts: &str| {
+        let root =
+            "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+        fixture.table(&format!("{root}{mounts}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let configfs = "31 20 0:61 / /config rw - configfs configfs rw\n";
+    assert_eq!(checked(configfs), Ok(()), "premise");
+    let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+    for moved in ["/config", "/config/nvmet"] {
+        let tmpfs = format!("30 31 0:60 / {moved} rw - tmpfs tmpfs rw\n");
+        assert_eq!(
+            checked(&format!("{tmpfs}{configfs}")),
+            unverifiable,
+            "{moved}"
+        );
+        let after = checked(&format!("{configfs}{tmpfs}"));
+        assert_eq!(after, unverifiable, "{moved} listed after configfs");
+    }
+    let lower = "29 20 0:59 / /config rw - tmpfs tmpfs rw\n";
+    let stacked = "31 29 0:61 / /config rw - configfs configfs rw\n";
+    let inside = "32 29 0:60 / /config/nvmet rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        checked(&format!("{lower}{stacked}{inside}")),
+        Ok(()),
+        "a mount on the lower mount"
+    );
+    let sysfs = "22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    let conventional = "23 21 0:60 / /sys/kernel/config/nvmet rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        checked(&format!("{sysfs}{conventional}")),
+        Ok(()),
+        "a mount inside the conventional directory on the lower sysfs"
+    );
+}
+
 #[test]
 fn another_configfs_mount_is_read_as_the_conventional_one() {
     let mounted = |fixture: &Fixture, kind: &str| {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let subsystem = "config/nvmet/subsystems/nqn.2026-11.test:export";
     let fixture = Fixture::new(4096);
@@ -2967,10 +3187,7 @@ fn a_scsi_target_file_backstore_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     backstore(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3000,10 +3217,7 @@ fn an_nvme_target_passthrough_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     passthrough(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3018,10 +3232,9 @@ fn an_nvme_target_passthrough_under_another_configfs_mount_is_in_use() {
 fn a_passthrough_listing_under_another_mount_is_read_as_the_conventional_one() {
     let mounted = |fixture: &Fixture, kind: &str| {
         fixture.file("dev/nvme1", "controller 1");
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let unlisted = Fixture::new(4096);
     mounted(&unlisted, "configfs");
@@ -3062,10 +3275,7 @@ fn a_usb_gadget_lun_under_another_configfs_mount_is_in_use() {
 
     let elsewhere = Fixture::new(4096);
     lun(&elsewhere, "config");
-    elsewhere.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n",
-    );
+    elsewhere.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /config configfs rw,relatime 0 0\n");
     assert_eq!(
         elsewhere.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::InUse("nvme1n1".into())),
@@ -3081,10 +3291,9 @@ fn a_usb_gadget_lun_under_another_configfs_mount_is_in_use() {
 #[test]
 fn another_configfs_mount_is_read_as_the_conventional_gadget_listing() {
     let mounted = |fixture: &Fixture, kind: &str| {
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nnone /config {kind} rw,relatime 0 0\n"
+        ));
     };
     let function = "config/usb_gadget/g1/functions/mass_storage.usb0";
     let fixture = Fixture::new(4096);
@@ -3288,10 +3497,7 @@ fn admitted_exports(lines: &[(&'static str, &'static str)]) -> Vec<&'static str>
                 format!("{directory}/nvmet/subsystems/nqn.2026-11.test:export/namespaces/1");
             fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
             fixture.file(&format!("{namespace}/enable"), "1\n");
-            fixture.file(
-                "proc/self/mounts",
-                &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{line}\n"),
-            );
+            fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{line}\n"));
             let checked = fixture.host.check_unused("nvme1n1").map(drop);
             (checked != Err(IdentityError::InUse("nvme1n1".into()))).then_some(line)
         })
@@ -3585,10 +3791,8 @@ fn an_nvme_target_export_under_a_configfs_mount_at_an_escaped_directory_is_in_us
 #[test]
 fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /my\\04config configfs rw,relatime 0 0\n",
-    );
+    fixture
+        .mounts("/dev/nvme0n1p1 / xfs rw 0 0\nconfigfs /my\\04config configfs rw,relatime 0 0\n");
     let checked = fixture.host.check_unused("nvme1n1").map(drop);
     assert!(
         matches!(checked, Err(IdentityError::Unverifiable(_))),
@@ -3607,10 +3811,7 @@ fn a_configfs_mount_at_a_malformed_escape_leaves_the_listings_unverifiable() {
 fn a_configfs_mount_another_mount_covers_is_not_read_as_an_empty_listing() {
     let host = |table: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"),
-        );
+        fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -3663,10 +3864,7 @@ fn a_configfs_mount_another_mount_covers_is_not_read_as_an_empty_listing() {
 fn an_nvme_target_export_under_a_mount_inside_configfs_is_not_read_as_no_export() {
     let host = |table: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"),
-        );
+        fixture.mounts(&format!("/dev/nvme0n1p1 / xfs rw 0 0\n{table}"));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -4051,10 +4249,9 @@ fn a_ring_inherited_by_a_child_forked_during_the_ring_pass_is_in_use() {
 fn a_sysfs_listing_another_mount_covers_is_not_read_as_an_empty_listing() {
     let checked = |covering: &str, kallsyms: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{covering}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{covering}"
+        ));
         fixture.file("proc/kallsyms", kallsyms);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
@@ -4097,10 +4294,9 @@ fn an_rnbd_export_listing_a_mount_hides_behind_the_class_link_is_not_read_as_emp
             fixture.root.join("sys/class/rnbd-server/ctl"),
         )
         .unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"
+        ));
         fixture
     };
     let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
@@ -4134,8 +4330,7 @@ fn an_rnbd_export_listing_a_mount_hides_behind_the_class_link_is_not_read_as_emp
 #[test]
 fn a_sysfs_bind_mount_over_the_rnbd_class_is_not_read_as_no_export() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
+    fixture.mounts(
         "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
          sysfs /sys/class/rnbd-server sysfs rw 0 0\n",
     );
@@ -4151,10 +4346,9 @@ fn a_sysfs_bind_mount_over_the_rnbd_class_is_not_read_as_no_export() {
 fn a_mount_that_does_not_cover_a_sysfs_listing_leaves_the_namespace_unused() {
     let checked = |later: &str| {
         let fixture = Fixture::new(4096);
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{later}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{later}"
+        ));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     for later in [
@@ -4318,7 +4512,11 @@ fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -5276,6 +5474,7 @@ fn checked_with_paused_backend(
             let _reader = release(pause);
             thread::sleep(Duration::from_millis(10));
         }
+        writer.join().unwrap();
         checked
     })
 }
@@ -5386,13 +5585,13 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         fixture
     };
     let fixture = host();
-    fixture.file("proc/self/mounts", STOCK);
+    fixture.mounts(STOCK);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Ok(()),
         "premise: the host under a stock mount table is admitted"
     );
-    let rows: [(&str, &'static str); 13] = [
+    let rows: [(&str, &'static str); 14] = [
         ("/sys/class/block/nvme1n1/dev", "dev"),
         ("/sys/block/nvme1n1", "partitions"),
         ("/proc/swaps", "swaps"),
@@ -5407,16 +5606,14 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ("/sys/class/nvme/nvme1/dev", "devices"),
         ("/proc/loadavg", "processes"),
         ("/proc/uptime", "processes"),
+        ("/proc/stat", "processes"),
         ("/proc/sys/kernel/osrelease", "processes"),
         ("/proc/sys", "processes"),
     ];
     let mut read = Vec::new();
     for (covered, label) in rows {
         let fixture = host();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("{STOCK}tmpfs {covered} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!("{STOCK}tmpfs {covered} tmpfs rw 0 0\n"));
         let checked = fixture.host.check_unused("nvme1n1").map(drop);
         if checked != Err(IdentityError::Unverifiable(label)) {
             read.push((covered, checked));
@@ -5439,7 +5636,7 @@ fn checked_with_cover(configure: fn(&Fixture), covered: &str) -> [Result<(), Ide
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str(&format!("tmpfs /{covered} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     })
 }
@@ -5493,12 +5690,9 @@ fn a_legacy_gadget_lun_under_a_mount_below_class_udc_is_not_read_as_no_lun() {
     }
     let fixture = Fixture::new(4096);
     fixture.file(&format!("{LUN}/file"), "");
-    fixture.file(
-        "proc/self/mounts",
-        &format!(
-            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /{LUN}/file tmpfs rw 0 0\n"
-        ),
-    );
+    fixture.mounts(&format!(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /{LUN}/file tmpfs rw 0 0\n"
+    ));
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         unverifiable,
@@ -5519,10 +5713,9 @@ fn a_mount_that_does_not_cover_class_udc_leaves_the_lun_listing_read() {
         for backing in [true, false] {
             let fixture = Fixture::new(4096);
             fixture.file(lun, if backing { "/dev/nvme1n1\n" } else { "\n" });
-            fixture.file(
-                "proc/self/mounts",
-                &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{tail}"),
-            );
+            fixture.mounts(&format!(
+                "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{tail}"
+            ));
             let expected = if backing {
                 Err(IdentityError::InUse("nvme1n1".into()))
             } else {
@@ -5574,7 +5767,7 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
         if let Some(at) = listed {
             mounts.push_str(&format!("tmpfs {at} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     for ring in [false, true] {
@@ -5615,8 +5808,7 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
 #[test]
 fn a_mount_inside_proc_outside_every_process_directory_admits_an_unused_namespace() {
     let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/mounts",
+    fixture.mounts(
         "proc /proc proc rw 0 0\nbinfmt_misc /proc/sys/fs/binfmt_misc binfmt_misc rw 0 0\n",
     );
     assert_eq!(fixture.host.check_unused("nvme1n1").map(drop), Ok(()));
@@ -5641,7 +5833,7 @@ fn a_generic_node_under_a_covered_controller_directory_is_not_read_as_unregister
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str("tmpfs /sys/class/nvme/nvme1 tmpfs rw 0 0\n");
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -5686,7 +5878,7 @@ fn a_generic_node_hidden_behind_the_class_link_is_not_read_as_unregistered() {
             fs::remove_dir_all(&directory).unwrap();
             fs::create_dir_all(&directory).unwrap();
         }
-        fixture.file("proc/self/mounts", &format!("{SYSFS}{mount}"));
+        fixture.mounts(&format!("{SYSFS}{mount}"));
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
@@ -5717,14 +5909,14 @@ fn a_generic_node_hidden_behind_the_class_link_is_not_read_as_unregistered() {
     }
 }
 
-/// What one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the pass.
+/// What the runs of one ring pass reported beside a ring that holds `nvme1n1` registered, and whether the ring's change of process fell inside the first run.
 struct RingReading {
     names: Option<Vec<String>>,
-    /// The pass read the early process's table, then the ring changed processes, then the pass read the late process's.
+    /// The first run read the early process's table, then the ring changed processes, then that run read the late process's.
     moved_inside: bool,
 }
 
-/// Runs [`Host::registered`] once while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant.
+/// Makes the runs of one ring pass ([`Host::ring_runs`]) while a ring that holds `nvme1n1` registered is descriptor 5 of some process at every instant. A whole pass follows its runs with a closing pass, which reads every process after the change and would report the ring whatever the runs read, so the cases judge the runs alone.
 /// Three processes are listed in the order the fixture's `proc` yields them. With `moves`, the ring starts in the last-listed process; once the pass opens the middle process's many tasks, the first-listed process receives the ring (as over `SCM_RIGHTS` or by `pidfd_getfd`) and only then the last-listed one closes it. Without `moves`, the first-listed process holds the ring throughout when `early_holds`, else the last-listed one.
 fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     const TASKS: u32 = 20_000;
@@ -5760,7 +5952,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -5789,9 +5985,11 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
             fs::write(marks.join("moved"), "").unwrap();
             seen
         });
-        let names = fixture.host.registered(|_| true);
+        let kernel = Kernel::read(&fixture.host.proc);
+        let mut names = BTreeSet::new();
+        let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        names
+        made.map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -5820,17 +6018,17 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
     }
 }
 
-/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace.
+/// The ring pass reports "the name of every file a ring some task holds as a descriptor has registered" ([`Host::registered`]). A ring that holds the namespace registered and that changes processes during the pass, the receiver holding it before the sender closes it, is a descriptor of some task at every instant, so the pass reports the namespace. The run after the change reads the receiver, so the runs report it before any closing pass.
 #[test]
 fn a_ring_that_changes_processes_during_the_ring_pass_is_reported() {
     let reading = (0..5)
         .map(|_| read_beside_a_moving_ring(true, false))
         .find(|reading| reading.moved_inside)
-        .expect("premise: the ring changed processes inside one pass in five tries");
+        .expect("premise: the ring changed processes inside a first run in five tries");
     assert_eq!(
         reading.names,
         Some(vec!["nvme1n1".to_owned()]),
-        "the pass missed a ring a process held throughout"
+        "the runs missed a ring a process held throughout"
     );
 }
 
@@ -5959,7 +6157,7 @@ fn checked_with_covered_loop(covered: &str) -> [Result<(), IdentityError>; 2] {
             fs::create_dir_all(&directory).unwrap();
             mounts.push_str(&format!("tmpfs /{covered} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     })
 }
@@ -5997,7 +6195,7 @@ fn a_loop_device_a_mount_over_the_block_listing_hides_is_not_read_as_absent() {
             }
             mounts.push_str(&format!("tmpfs /{cover} tmpfs rw 0 0\n"));
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     let in_use = Err(IdentityError::InUse("nvme1n1".into()));
@@ -6035,7 +6233,7 @@ fn a_loop_device_covered_at_or_above_its_link_target_is_not_read_as_unconfigured
         )
         .unwrap();
         let table = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
-        fixture.file("proc/self/mounts", table);
+        fixture.mounts(table);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Err(IdentityError::InUse("nvme1n1".into())),
@@ -6044,10 +6242,7 @@ fn a_loop_device_covered_at_or_above_its_link_target_is_not_read_as_unconfigured
         let directory = fixture.root.join(covered);
         fs::remove_dir_all(&directory).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("{table}tmpfs /{covered} tmpfs rw 0 0\n"),
-        );
+        fixture.mounts(&format!("{table}tmpfs /{covered} tmpfs rw 0 0\n"));
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Err(IdentityError::Unverifiable("loops")),
@@ -6069,10 +6264,9 @@ fn an_unconfigured_loop_device_no_mount_covers_leaves_the_namespace_unused() {
     ] {
         let fixture = Fixture::new(4096);
         fs::create_dir_all(fixture.root.join("sys/block/loop0/loop")).unwrap();
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{extra}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{extra}"
+        ));
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
             Ok(()),
@@ -6093,9 +6287,7 @@ fn an_unconfigured_linked_loop_device_beside_a_covered_directory_leaves_the_name
         fixture.root.join("sys/block/loop0"),
     )
     .unwrap();
-    fixture.file(
-        "proc/self/mounts",
-        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/devices/virtual/block/loop1 tmpfs rw 0 0\n",
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/devices/virtual/block/loop1 tmpfs rw 0 0\n",
     );
     assert_eq!(fixture.host.check_unused("nvme1n1").map(drop), Ok(()));
 }
@@ -6332,59 +6524,122 @@ struct ExportCheck {
     partition: String,
 }
 
+/// The names a directory lists, in the order of one listing.
+fn listed(directory: &Path) -> Vec<String> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// The order one directory lists its entries in, as far as [`check_beside_a_moving_export`] builds on it. The order belongs to the file system that holds the directory.
+enum ListingOrder {
+    /// The newest entry lists first, as on tmpfs.
+    NewestFirst,
+    /// The names alone decide the order, as on ext4, which lists by a hash of each name that it keys with a seed of the one file system. `partition` is the partition of `nvme1n1`, of sixteen, whose name lists last, after the namespace's.
+    ByName { partition: String },
+    /// Neither of the two, and a new entry comes to list first once the first-listed entry is removed: it takes the free slot at the front, as on xfs. [`a_new_entry_takes_the_front_slot`] reads that, and the fixture asserts it again where it builds on it.
+    BySlot,
+}
+
+/// The partition whose name lists last in `order`, a by-name listing of the namespace's name and its partitions', or `None` where the namespace's name lists last: no export of a partition then lists after the namespace's.
+fn last_listed_partition(order: &[String]) -> Option<&str> {
+    order
+        .last()
+        .map(String::as_str)
+        .filter(|&last| last != "nvme1n1")
+}
+
+/// The name a directory lists first, or `None` for an empty one.
+fn first_listed(directory: &Path) -> Option<String> {
+    let entry = fs::read_dir(directory).unwrap().next()?.unwrap();
+    Some(entry.file_name().into_string().unwrap())
+}
+
+/// Whether a new entry of a directory comes to list first once the directory's first-listed entry is removed. The call makes `directory` with enough entries that it has left the forms a file system keeps a short directory in, removes the first-listed, and makes new entries until one lists first: on xfs a new entry of the same size takes a later free slot first, and the front one once those are filled. Where none of the new entries lists first, a new entry lists behind the older ones. The call removes `directory` again.
+fn a_new_entry_takes_the_front_slot(directory: &Path) -> bool {
+    const ENTRIES: u32 = 2_000;
+    const FILLERS: u32 = 10_000;
+    for entry in 0..ENTRIES {
+        fs::create_dir_all(directory.join(format!("nvme0n{entry}"))).unwrap();
+    }
+    let first = first_listed(directory).unwrap();
+    fs::remove_dir(directory.join(first)).unwrap();
+    let took = (0..FILLERS).any(|filler| {
+        let name = format!("nvme2n{filler}");
+        fs::create_dir(directory.join(&name)).unwrap();
+        first_listed(directory).as_ref() == Some(&name)
+    });
+    fs::remove_dir_all(directory).unwrap();
+    took
+}
+
+/// Reads the order a directory under `base` lists in, from directories it makes there and removes again. `None` where the fixture cannot be built on the order, which is a fixed property of the file system in both cases. In one the names alone decide the order and the namespace's name lists after each of its sixteen partitions', one seed in seventeen on ext4: a fixture there cannot list a partition's export after the namespace's. In the other a new entry lists behind every older one, as on a tmpfs that lists the oldest entry first: a fixture there cannot make the namespace's export ahead of a reading's position.
+fn listing_order(base: &Path) -> Option<ListingOrder> {
+    let probe = crate::scratch::own_dir(base, "listing-order", 0o777);
+    let probed = |made: &[String]| -> Vec<String> {
+        let directory = probe.join("made");
+        for name in made {
+            fs::create_dir_all(directory.join(name)).unwrap();
+        }
+        let order = listed(&directory);
+        fs::remove_dir_all(&directory).unwrap();
+        order
+    };
+    let ascending: Vec<String> = (0..8).map(|entry| entry.to_string()).collect();
+    let descending: Vec<String> = ascending.iter().rev().cloned().collect();
+    let order = probed(&ascending);
+    // Two directories that make the same entries in opposite orders list them alike only where the names alone decide the order.
+    let found = if order == probed(&descending) {
+        let names: Vec<String> = (1..=16)
+            .map(|number| format!("nvme1n1p{number}"))
+            .chain(["nvme1n1".to_owned()])
+            .collect();
+        last_listed_partition(&probed(&names)).map(|partition| ListingOrder::ByName {
+            partition: partition.to_owned(),
+        })
+    } else if order == descending {
+        Some(ListingOrder::NewestFirst)
+    } else if a_new_entry_takes_the_front_slot(&probe.join("slot")) {
+        Some(ListingOrder::BySlot)
+    } else {
+        None
+    };
+    fs::remove_dir_all(&probe).unwrap();
+    found
+}
+
+/// [`last_listed_partition`] takes the partition that lists last, and none from a listing that ends with the namespace's name: the fixture's export of a partition has to list after the namespace's.
+#[test]
+fn the_export_fixture_takes_a_partition_that_lists_after_the_namespace() {
+    let order = |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+    assert_eq!(
+        last_listed_partition(&order(&["nvme1n1p3", "nvme1n1", "nvme1n1p1", "nvme1n1p2"])),
+        Some("nvme1n1p2")
+    );
+    assert_eq!(
+        last_listed_partition(&order(&["nvme1n1p3", "nvme1n1p1", "nvme1n1p2", "nvme1n1"])),
+        None
+    );
+}
+
 /// Runs [`Host::check_unused`] on `nvme1n1` once while the RNBD server exports the namespace or one of its partitions at every instant: `nvme1n1p2`, or on a filesystem that lists entries by name the partition there named to list after the namespace.
 /// The listing holds many exports of other devices, which take one reading long enough for a change, and the partition's export lists in its second half. With `moves`, the export changes three times, each new export created before the old one ends. Once the check's first reading has returned its first entries, the namespace's export is created at the front of the listing, and the partition's ends. Once the process walk has opened `proc`, the partition's export is created again, in the second half, and the namespace's ends, while the walk waits at its read of the uptime, a FIFO here. Once the next reading after that has returned its first entries, the export changes to the namespace as the first time. On the kernel the listing is ordered by name hash, so an export created during a reading lists before the reading's position whenever its hash is lower; the front of the listing stands in for that order. Without `moves` the partition's export stays.
 /// Where a new entry lists depends on the filesystem that holds the fixture. Where the newest entry lists first, as on tmpfs, a new export is at the front, and the partition's is put in the second half by more entries of other devices made after it. Where entries list by their names alone, as on ext4, which orders by name hash, the partition is the one of sixteen whose name lists last after the namespace's, and only names of other devices that list after the namespace's are kept, until more than half of them list before the partition's. Otherwise the directory keeps one free entry slot, at the front of the listing, which the namespace's export takes and frees again, and the partition's export is made while the slot is taken, so it lists after the other exports.
-fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
+/// Of the file system that holds `base` the fixture rests on that order alone, and reads it before it builds on it ([`listing_order`]). `None` where the fixture cannot be built under `base`: where `listing_order` reads an order it cannot build on, and where a by-name order puts no more than half of `OTHERS` names between the namespace's and the partition's among sixteen times `OTHERS` names made, which the file system's seed decides and only the making shows. An order that is neither by name nor newest first gives a new entry the front slot the fixture freed, which the fixture asserts where it builds. Where the host's scheduling puts the changes among the check's readings is a premise of the two cases that run the fixture, each over five tries under the first base that holds it ([`on_a_base_that_holds_the_fixture`]).
+fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck> {
     use std::io::Write;
     const OTHERS: u32 = 50_000;
     const DEVICES: &str = "sys/class/rnbd-server/ctl/devices";
-    let fixture = Fixture::new(4096);
+    let order = listing_order(base)?;
+    let fixture = Fixture::under(base, 4096);
     let devices = fixture.root.join(DEVICES);
-    let listed = |directory: &Path| -> Vec<String> {
-        fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect()
-    };
-    let probed = |made: &[u32]| -> Vec<String> {
-        let probe = fixture.root.join("probe");
-        for entry in made {
-            fs::create_dir_all(probe.join(entry.to_string())).unwrap();
-        }
-        let order = listed(&probe);
-        fs::remove_dir_all(&probe).unwrap();
-        order
-    };
-    let ascending: Vec<u32> = (0..8).collect();
-    let descending: Vec<u32> = ascending.iter().rev().copied().collect();
-    let order = probed(&ascending);
-    // Two directories that make the same entries in opposite orders list them alike only where the names alone decide the order.
-    let by_name = order == probed(&descending);
-    let newest_first = !by_name
-        && order
-            == descending
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
+    let by_name = matches!(order, ListingOrder::ByName { .. });
+    let newest_first = matches!(order, ListingOrder::NewestFirst);
     fs::create_dir_all(&devices).unwrap();
-    let partition = if by_name {
-        let candidates: Vec<String> = (1..=16).map(|number| format!("nvme1n1p{number}")).collect();
-        for name in candidates.iter().map(String::as_str).chain(["nvme1n1"]) {
-            fs::create_dir(devices.join(name)).unwrap();
-        }
-        let order = listed(&devices);
-        for name in &order {
-            fs::remove_dir(devices.join(name)).unwrap();
-        }
-        let last = order.last().unwrap().clone();
-        assert_ne!(
-            last, "nvme1n1",
-            "premise: the export of a partition lists after the namespace's"
-        );
-        last
-    } else {
-        "nvme1n1p2".to_owned()
+    let partition = match order {
+        ListingOrder::ByName { partition } => partition,
+        ListingOrder::NewestFirst | ListingOrder::BySlot => "nvme1n1p2".to_owned(),
     };
     fixture.partition("nvme1n1", &partition);
     let export = |device: &str| {
@@ -6405,10 +6660,6 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
         }
         fs::remove_dir_all(devices.join(from)).unwrap();
     };
-    let first_listed = |devices: &Path| -> Option<String> {
-        let entry = fs::read_dir(devices).unwrap().next()?.unwrap();
-        Some(entry.file_name().into_string().unwrap())
-    };
     if newest_first {
         export(&partition);
         (0..OTHERS).for_each(|_| other());
@@ -6426,10 +6677,10 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
             if at(&partition) - namespace > OTHERS as usize / 2 + 1 {
                 break;
             }
-            assert!(
-                others.load(Ordering::Relaxed) < 16 * OTHERS,
-                "premise: more than half of {OTHERS} names list between the namespace's and the partition's"
-            );
+            if others.load(Ordering::Relaxed) >= 16 * OTHERS {
+                // The seed puts the partition's name too close behind the namespace's for half of `OTHERS` names to list between them.
+                return None;
+            }
             (0..OTHERS / 2).for_each(|_| other());
         }
         fs::remove_dir(devices.join("nvme1n1")).unwrap();
@@ -6482,7 +6733,11 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
 
     // SAFETY: the call takes no pointer.
     let watch = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-    assert!(watch >= 0);
+    assert!(
+        watch >= 0,
+        "{}",
+        inotify_premise(io::Error::last_os_error())
+    );
     let add = |path: &Path, mask: u32| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
@@ -6575,21 +6830,92 @@ fn check_beside_a_moving_export(moves: bool) -> ExportCheck {
         }
         _ => false,
     };
-    ExportCheck {
+    Some(ExportCheck {
         checked,
         moved_inside,
         namespace_at: listed(&devices).iter().position(|name| name == "nvme1n1"),
         partition,
+    })
+}
+
+/// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
+fn export_bases() -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    let shm = tmpfs_or_temp_dir();
+    if shm == temp {
+        vec![temp]
+    } else {
+        vec![temp, shm]
     }
 }
 
-/// [`Host::check_unused`] refuses a namespace "exported ... by the RNBD server", and a namespace with an exported partition. It reads the export listing before the process walk and after it. An export of the partition that is replaced by an export of the whole namespace during the reading before the walk, replaced by one of the partition during the walk, and replaced by one of the namespace again during the reading after it, each new export created before the old one ends, exports the namespace's blocks at every instant, so the check refuses it wherever its readings of the export listing fall.
+/// What a case of the export fixture reports where no base holds the fixture.
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the temporary directory nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+
+/// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
+///
+/// # Panics
+///
+/// With `premise`, if none of the five runs under the base that holds the fixture placed it.
+fn on_a_base_that_holds_the_fixture<T>(
+    bases: &[PathBuf],
+    check: impl Fn(&Path) -> Option<T>,
+    placed: impl Fn(&T) -> bool,
+    premise: &str,
+) -> Option<T> {
+    bases.iter().find_map(|base| {
+        let mut runs = (0..5).map_while(|_| check(base)).peekable();
+        runs.peek()?;
+        Some(runs.find(&placed).expect(premise))
+    })
+}
+
+/// [`on_a_base_that_holds_the_fixture`] leaves a base whose first run answers that it cannot hold the fixture, without a second run there, and takes the next; under a base that holds the fixture it returns the first of the runs that placed; and it answers `None` where no base holds the fixture.
+#[test]
+fn the_export_fixture_takes_the_first_base_that_holds_it() {
+    let bases = [PathBuf::from("seeded"), PathBuf::from("ordered")];
+    let left = AtomicU32::new(0);
+    let check = |base: &Path| {
+        if base == Path::new("seeded") {
+            left.fetch_add(1, Ordering::Relaxed);
+            None
+        } else {
+            Some(base.to_path_buf())
+        }
+    };
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(&bases, check, |_| true, "premise"),
+        Some(PathBuf::from("ordered"))
+    );
+    assert_eq!(left.load(Ordering::Relaxed), 1);
+    let runs = AtomicU32::new(0);
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(
+            &bases[1..],
+            |_| Some(runs.fetch_add(1, Ordering::Relaxed)),
+            |&run| run == 3,
+            "premise"
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        on_a_base_that_holds_the_fixture(&bases, |_| None::<u32>, |_| true, "premise"),
+        None
+    );
+}
+
+/// [`Host::check_unused`] refuses a namespace "exported ... by the RNBD server", and a namespace with an exported partition. It reads the export listing before the process walk and after it. An export of the partition that is replaced by an export of the whole namespace during the reading before the walk, replaced by one of the partition during the walk, and replaced by one of the namespace again during the reading after it, each new export created before the old one ends, exports the namespace's blocks at every instant, so the check refuses it wherever its readings of the export listing fall. Of the host the case rests on what its fixture does: [`check_beside_a_moving_export`] states it. On a host where neither base holds the fixture the scenario cannot be made: the case reports that it did not run and asserts nothing.
 #[test]
 fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use() {
-    let check = (0..5)
-        .map(|_| check_beside_a_moving_export(true))
-        .find(|check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100))
-        .expect("premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading");
+    let Some(check) = on_a_base_that_holds_the_fixture(
+        &export_bases(),
+        |base| check_beside_a_moving_export(base, true),
+        |check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100),
+        "premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading",
+    ) else {
+        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        return;
+    };
     assert_eq!(
         check.checked,
         Err(IdentityError::InUse("nvme1n1".to_owned())),
@@ -6597,13 +6923,18 @@ fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_
     );
 }
 
-/// The sibling of [`an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use`] with the partition's export left in place: the same listing and the same readings refuse the partition.
+/// The sibling of [`an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_is_in_use`] with the partition's export left in place: the same listing and the same readings refuse the partition. It rests on the host as its sibling does, through the one fixture, and reports that it did not run where its sibling does.
 #[test]
 fn an_rnbd_export_of_a_partition_that_stays_during_the_check_is_in_use() {
-    let check = (0..5)
-        .map(|_| check_beside_a_moving_export(false))
-        .find(|check| check.moved_inside)
-        .expect("premise: in five tries the marks fell where the changes fall");
+    let Some(check) = on_a_base_that_holds_the_fixture(
+        &export_bases(),
+        |base| check_beside_a_moving_export(base, false),
+        |check| check.moved_inside,
+        "premise: in five tries the marks fell where the changes fall",
+    ) else {
+        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        return;
+    };
     assert_eq!(check.checked, Err(IdentityError::InUse(check.partition)),);
 }
 
@@ -6627,9 +6958,12 @@ fn a_serial_that_is_the_volume_id_only_after_a_tab_or_no_break_space_is_removed_
     .filter_map(|serial| {
         let fixture = Fixture::new(4096);
         fixture.controller("nvme2", "0000:00:1e.0", "vol0123abcd", 4096);
-        assert!(fixture.host.resolve(volume).is_ok());
+        assert!(fixture.host.resolve(&DeviceRequest::ebs(volume)).is_ok());
         fixture.file("sys/class/nvme/nvme2/serial", serial);
-        let found = fixture.host.resolve(volume).map(|found| found.bdf);
+        let found = fixture
+            .host
+            .resolve(&DeviceRequest::ebs(volume))
+            .map(|found| found.bdf);
         (found != Err(IdentityError::NotFound)).then_some((serial, found))
     })
     .collect();
@@ -6643,7 +6977,7 @@ fn a_serial_that_is_the_volume_id_only_after_a_tab_or_no_break_space_is_removed_
 /// A model is padded with spaces alone, so a model field that holds a tab
 /// before the EBS model, after it or after its padding, or a no-break space
 /// after it, states another model, and resolving the controller's volume
-/// answers `NotEbs`. Each case first resolves the controller under the EBS
+/// answers `KindModel`. Each case first resolves the controller under the EBS
 /// model, so the model field alone decides the refusal. Every case is
 /// resolved, and the cases that answer anything else are reported together.
 #[test]
@@ -6659,10 +6993,19 @@ fn a_model_that_is_the_ebs_model_only_after_a_tab_or_no_break_space_is_removed_i
     ] {
         let fixture = Fixture::new(4096);
         fixture.controller("nvme2", "0000:00:1e.0", "vol0123abcd", 4096);
-        assert!(fixture.host.resolve(volume).is_ok());
+        assert!(fixture.host.resolve(&DeviceRequest::ebs(volume)).is_ok());
         fixture.file("sys/class/nvme/nvme2/model", &model);
-        let answer = fixture.host.resolve(volume).map(|found| found.bdf);
-        if answer != Err(IdentityError::NotEbs) {
+        let answer = fixture
+            .host
+            .resolve(&DeviceRequest::ebs(volume))
+            .map(|found| found.bdf);
+        if !matches!(
+            answer,
+            Err(IdentityError::KindModel {
+                kind: DeviceKind::Ebs,
+                ..
+            })
+        ) {
             accepted.push((model, answer));
         }
     }
@@ -6709,10 +7052,9 @@ fn host(class: Option<&str>, device: Option<&str>, mounted: &str) -> Fixture {
     if let Some(class) = class {
         symlink(class, fixture.root.join("sys/class/rnbd-server/ctl")).unwrap();
     }
-    fixture.file(
-        "proc/self/mounts",
-        &format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"),
-    );
+    fixture.mounts(&format!(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n{mounted}"
+    ));
     fixture
 }
 
@@ -6720,7 +7062,8 @@ fn host(class: Option<&str>, device: Option<&str>, mounted: &str) -> Fixture {
 /// a kind other than `NotFound`.
 fn refused(fixture: &Fixture, listing: &str) -> bool {
     let entry = fixture.host.sys.join(listing);
-    let mounts = fixture.host.mount_table().unwrap();
+    let text = fixture.host.mount_table().unwrap();
+    let mounts = super::identity::Mounts::of(&text, &fixture.host).unwrap();
     matches!(fixture.host.shown(&mounts, &entry), Err(error) if error.kind() != io::ErrorKind::NotFound)
 }
 
@@ -6798,8 +7141,1587 @@ fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
         (format!("{own}{cover}"), true),
         (format!("{cover}{own}"), false),
     ] {
-        fixture.file("proc/self/mounts", &table);
+        fixture.mounts(&table);
         assert_eq!(refused(&fixture, entry), expected, "{table:?}");
         assert!(!refused(&fixture, "example/result"));
     }
+}
+
+#[test]
+fn the_instance_and_boot_reads_refuse_a_file_one_byte_past_their_bound() {
+    let fixture = Fixture::new(512);
+    let (instance, boot) = fixture.host.instance_and_boot().unwrap();
+    for (file, first) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", true),
+        ("proc/sys/kernel/random/boot_id", false),
+    ] {
+        fixture.file(file, &"i".repeat(4096));
+        let fits = fixture.host.instance_and_boot().unwrap();
+        assert_eq!(if first { fits.0 } else { fits.1 }, "i".repeat(4096));
+        fixture.file(file, &"i".repeat(4097));
+        assert_eq!(fixture.host.instance_and_boot(), None, "{file}");
+        fixture.file(file, if first { &instance } else { &boot });
+    }
+    assert_eq!(fixture.host.instance_and_boot(), Some((instance, boot)));
+}
+
+/// `instance_and_boot` and `shown_instance_and_boot` apply the 4096-byte limit before trimming either ID.
+#[test]
+fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
+    let fixture = Fixture::new(512);
+    let recorded = fixture.host.instance_and_boot();
+    assert_eq!(fixture.host.shown_instance_and_boot(), recorded);
+    let (instance, boot) = recorded.unwrap();
+    for (file, first) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", true),
+        ("proc/sys/kernel/random/boot_id", false),
+    ] {
+        for (text, id) in [
+            ("i".repeat(4096), "i".repeat(4096)),
+            (format!(" \t{}\n", "i".repeat(4093)), "i".repeat(4093)),
+        ] {
+            fixture.file(file, &text);
+            let attach = fixture.host.instance_and_boot().unwrap();
+            assert_eq!(if first { &attach.0 } else { &attach.1 }, &id, "{file}");
+            assert_eq!(
+                fixture.host.shown_instance_and_boot(),
+                Some(attach),
+                "{file}"
+            );
+        }
+        for text in ["i".repeat(4097), format!("{}\n", "i".repeat(4096))] {
+            fixture.file(file, &text);
+            assert_eq!(fixture.host.instance_and_boot(), None, "{file}");
+            assert_eq!(fixture.host.shown_instance_and_boot(), None, "{file}");
+        }
+        fixture.file(file, if first { &instance } else { &boot });
+    }
+}
+
+/// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
+fn within_five_seconds<T: Send + 'static>(
+    fifo: &Path,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (done, outcome) = mpsc::channel();
+    let reader = thread::spawn(move || done.send(read()).unwrap());
+    let answer = outcome.recv_timeout(Duration::from_secs(5));
+    while answer.is_err() && !reader.is_finished() {
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo),
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
+    answer.expect("the read returned within five seconds")
+}
+
+#[test]
+fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
+    let fixture = Fixture::new(512);
+    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
+    fixture.file("proc/self/status", &status);
+    let ids = fixture.host.instance_and_boot();
+    let table = fixture.host.mount_table().ok();
+    assert!(ids.is_some() && table.is_some());
+    let reads = |host: &Host| {
+        (
+            host.instance_and_boot(),
+            host.shown_instance_and_boot(),
+            host.mount_table().ok(),
+            super::walk::numbers_tasks_as_kcmp(&host.proc),
+        )
+    };
+    assert_eq!(
+        reads(&fixture.host),
+        (ids.clone(), ids.clone(), table.clone(), true)
+    );
+    for (file, expected) in [
+        (
+            "sys/devices/virtual/dmi/id/board_asset_tag",
+            (None, None, table.clone(), true),
+        ),
+        (
+            "proc/sys/kernel/random/boot_id",
+            (None, None, table.clone(), true),
+        ),
+        (
+            "proc/thread-self/mountinfo",
+            (ids.clone(), None, None, true),
+        ),
+        (
+            "proc/self/status",
+            (ids.clone(), ids.clone(), table.clone(), false),
+        ),
+    ] {
+        let path = fixture.root.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        make_fifo(&path);
+        let host = fixture.host.clone();
+        let read = within_five_seconds(&path, move || reads(&host));
+        assert_eq!(read, expected, "{file}");
+        fs::remove_file(&path).unwrap();
+        fixture.file(file, &text);
+    }
+    assert_eq!(reads(&fixture.host), (ids.clone(), ids, table, true));
+}
+
+struct FailsBehind(usize);
+
+impl io::Read for FailsBehind {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let given = self.0.min(buffer.len());
+        if given == 0 {
+            return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+        }
+        buffer[..given].fill(b'i');
+        self.0 -= given;
+        Ok(given)
+    }
+}
+
+#[test]
+fn a_read_that_fails_behind_a_valid_prefix_returns_its_error_and_no_text() {
+    for limit in [8, 9, 4096] {
+        let failed = Host::fitting(FailsBehind(8), limit);
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::ConnectionReset),
+            "{limit}"
+        );
+        assert_eq!(Host::bounded(FailsBehind(8), limit), None, "{limit}");
+    }
+    assert_eq!(Host::fitting(FailsBehind(8), 7).unwrap(), None);
+    assert_eq!(
+        Host::fitting(&b"iiiiiiii"[..], 8).unwrap().as_deref(),
+        Some("iiiiiiii")
+    );
+}
+
+#[test]
+fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
+    let fixture = Fixture::new(512);
+    let table = fixture.host.mount_table().unwrap();
+    let mounts = fs::OpenOptions::new()
+        .write(true)
+        .open(fixture.host.proc.join("thread-self/mountinfo"))
+        .unwrap();
+    mounts.set_len(super::host::MOUNT_TABLE_BYTES).unwrap();
+    let fits = fixture.host.mount_table().unwrap();
+    assert!(fits.starts_with(&table) && fits.len() == 64 << 20);
+    mounts.set_len(super::host::MOUNT_TABLE_BYTES + 1).unwrap();
+    let refused = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        refused,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
+    std::os::unix::fs::FileExt::write_all_at(
+        &mounts,
+        "\u{e9}".as_bytes(),
+        super::host::MOUNT_TABLE_BYTES,
+    )
+    .unwrap();
+    assert_eq!(
+        mounts.metadata().unwrap().len(),
+        super::host::MOUNT_TABLE_BYTES + 2
+    );
+    let cut = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        cut,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
+    fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
+    let absent = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
+}
+
+fn own_thread_status(fixture: &Fixture) {
+    let thread = fixture.host.proc.join("thread-self");
+    fs::remove_file(&thread).unwrap();
+    fs::create_dir(&thread).unwrap();
+}
+
+#[test]
+fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
+    let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
+    let limit = usize::try_from(super::host::STATUS_BYTES).unwrap();
+    let padded = |status: String| format!("{status}{}", " ".repeat(limit - status.len()));
+    let leader = padded(format!(
+        "Name:\ttest\nNStgid:\t{}\nCapEff:\t0000000000000000\n",
+        std::process::id()
+    ));
+    let thread = padded(format!("Name:\ttest\n{TRACER}"));
+    fixture.file("proc/self/status", &leader);
+    fixture.file("proc/thread-self/status", &thread);
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/thread-self/status", &format!("{thread} "));
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
+    fixture.file("proc/thread-self/status", &thread);
+    fixture.file("proc/self/status", &format!("{leader} "));
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    fixture.file("proc/self/status", &leader);
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/self/status", &thread);
+    fixture.file("proc/thread-self/status", &leader);
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
+}
+
+#[test]
+fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
+    let fixture = Fixture::new(512);
+    own_thread_status(&fixture);
+    let proc = &fixture.host.proc;
+    let named = |fields: String| {
+        let mut status = b"Name:\tcache\xff\xfe\n".to_vec();
+        status.extend_from_slice(fields.as_bytes());
+        assert!(std::str::from_utf8(&status).is_err());
+        status
+    };
+    let leader = named(format!("NStgid:\t{}\n", std::process::id()));
+    fs::write(proc.join("self/status"), &leader).unwrap();
+    fs::write(proc.join("thread-self/status"), named(TRACER.to_owned())).unwrap();
+    assert!(super::walk::numbers_tasks_as_kcmp(proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    let mut torn = named(String::new());
+    torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
+    fs::write(proc.join("thread-self/status"), torn).unwrap();
+    assert_eq!(fixture.host.opened(|_| true), None);
+    let mut other = leader.clone();
+    other.truncate(leader.len() - 1);
+    other.extend_from_slice(b"\xff\n");
+    fs::write(proc.join("self/status"), other).unwrap();
+    assert!(!super::walk::numbers_tasks_as_kcmp(proc));
+}
+
+#[test]
+fn a_bounded_read_counts_its_bytes_ahead_of_decoding_them() {
+    let cut = "a\u{e9}".as_bytes();
+    assert_eq!(cut.len(), 3);
+    assert_eq!(Host::fitting(cut, 1).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 2).unwrap(), None);
+    assert_eq!(Host::fitting(cut, 3).unwrap().as_deref(), Some("a\u{e9}"));
+    let outside = Host::fitting(&b"a\xff"[..], 2);
+    assert_eq!(
+        outside.map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    assert_eq!(Host::fitting(&b"a\xff"[..], 1).unwrap(), None);
+    assert_eq!(
+        Host::bytes_within(&b"a\xff"[..], 2).unwrap().as_deref(),
+        Some(&b"a\xff"[..])
+    );
+}
+
+#[test]
+fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_under_it() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let rows = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
+                tmpfs /sys/fs/cgroup tmpfs rw 0 0\ntmpfs /sys/fs/caf\u{e9} tmpfs rw 0 0\n";
+    let netdev = |name: &[u8]| {
+        let dir = host.sys.join("class/net").join(OsStr::from_bytes(name));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("address"), "0a:00:00:00:00:07\n").unwrap();
+        dir.join("address")
+    };
+    let (below, beside) = (netdev(b"eth\xff"), netdev(b"eth\xfe"));
+    let judged = [
+        host.sys.join("class/net/ens5/address"),
+        host.sys.join("kernel/uevent_seqnum"),
+        host.proc.join("uptime"),
+        host.sys.join("fs/cgroup/cgroup.procs"),
+        host.sys.join("fs/caf\u{e9}/state"),
+    ];
+    let kernel_s_own = |entry: &Path| {
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, &fixture.host).unwrap();
+        match host.shown(&mounts, entry) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_ne!(error.kind(), io::ErrorKind::NotFound);
+                false
+            }
+        }
+    };
+    let verdicts = || {
+        judged
+            .iter()
+            .map(|entry| kernel_s_own(entry))
+            .collect::<Vec<_>>()
+    };
+
+    fixture.mounts(rows);
+    let plain = verdicts();
+    assert_eq!(plain, [true, true, true, false, false]);
+    assert!(
+        kernel_s_own(&below) && kernel_s_own(&beside),
+        "premise: with no mount over them both entries are the kernel's own"
+    );
+
+    let records = mountinfo(rows, "/");
+    let mut table = records.as_bytes().to_vec();
+    table.extend_from_slice(b"30 1 0:30 / /sys/class/net/eth\xff rw - tmpfs tmpfs rw\n");
+    table.extend_from_slice(b"31 1 0:31 / /mnt/p\xff rw - proc proc rw\n");
+    assert!(std::str::from_utf8(&table).is_err());
+    fs::write(host.proc.join("thread-self/mountinfo"), &table).unwrap();
+    let mounts = host.mount_table().unwrap();
+    let mut kept = mounts.lines();
+    for row in records.lines() {
+        assert_eq!(kept.next(), Some(row));
+    }
+    assert_eq!(
+        kept.next(),
+        Some("30 1 0:30 / /sys/class/net/eth\\377 rw - tmpfs tmpfs rw")
+    );
+    assert_eq!(
+        kept.next(),
+        Some("31 1 0:31 / /mnt/p\\377 rw - proc proc rw")
+    );
+    assert_eq!(kept.next(), None);
+    assert_eq!(verdicts(), plain);
+    assert!(
+        !kernel_s_own(&below),
+        "the entry below the mount is the mount's own"
+    );
+    assert!(kernel_s_own(&beside));
+    assert_eq!(
+        host.proc_mounts().unwrap(),
+        [
+            fixture.root.join("proc"),
+            fixture.root.join("mnt").join(OsStr::from_bytes(b"p\xff"))
+        ]
+    );
+}
+
+/// A mount over the controller listing, or over a directory above it, shows the mount's entries in place of the
+/// kernel's, and a listing that exists and fails to open is unread. Either way no scan read the kernel's controllers,
+/// so resolution answers `Unverifiable("controllers")`, which keeps an unread listing apart from a device that is
+/// gone.
+#[test]
+fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    assert!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /sys/fs/x tmpfs rw 0 0\n");
+    assert!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "premise: a mount beside the listing leaves it read"
+    );
+    for cover in ["/sys/class/nvme", "/sys/class"] {
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "a mount at {cover}"
+        );
+    }
+    let unopened = Fixture::new(4096);
+    let class = unopened.host.sys.join("class/nvme");
+    fs::remove_dir_all(&class).unwrap();
+    fs::write(&class, "").unwrap();
+    assert_eq!(
+        unopened.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that is a file fails its open with an error other than not found"
+    );
+}
+
+/// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
+/// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
+/// `Unverifiable("controllers")`.
+#[test]
+fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound)
+    );
+    for cover in ["/sys/class/nvme", "/sys/class"] {
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a mount at {cover}"
+        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {cover} tmpfs rw 0 0\n"
+        ));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a mount at {cover} over a whole sysfs"
+        );
+    }
+    let rooted = |root: &str| {
+        fixture.rooted_mounts(&[
+            ("/dev/nvme0n1p1 / xfs rw 0 0\n", "/"),
+            ("sysfs /sys sysfs rw 0 0\n", root),
+        ]);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    assert_eq!(rooted("/"), Err(IdentityError::NotFound), "premise");
+    for root in ["/devices", "/class", "/class\\040x", "/x\\04"] {
+        assert_eq!(
+            rooted(root),
+            Err(IdentityError::Unverifiable("controllers")),
+            "an absent listing under a sysfs subtree {root} at the base"
+        );
+    }
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "an absent listing with no sysfs at the base"
+    );
+
+    let listed = Fixture::new(4096);
+    let unmatched = DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb");
+    assert_eq!(
+        listed.host.resolve(&unmatched),
+        Err(IdentityError::NotFound),
+        "a clean end with no match under a whole sysfs"
+    );
+    listed.mounts("/dev/nvme0n1p1 / xfs rw 0 0\n");
+    assert_eq!(
+        listed.host.resolve(&unmatched),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a clean end with no match and no sysfs at the base"
+    );
+    assert!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
+        "a found answer with no sysfs at the base keeps today's rule"
+    );
+}
+
+/// In `mountinfo`, ` - ` ends the optional fields. If a record lacks the separator, `resolve` and `check_unused`
+/// return `Unverifiable("mounts")`, but `mount_table` returns the raw text.
+#[test]
+fn the_mount_table_s_records_split_at_their_separator_and_one_without_it_is_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let table = |sysfs: &str| {
+        let root = "20 1 259:1 / / rw,relatime shared:1 - xfs /dev/nvme0n1p1 rw\n";
+        fixture.file("proc/thread-self/mountinfo", &format!("{root}{sysfs}"));
+    };
+    table("21 20 0:25 / /sys rw shared:2 master:7 propagate_from:3 - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs behind three optional fields"
+    );
+    table("21 20 0:25 / /sys rw sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record with no separator"
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("mounts"))
+    );
+    assert!(
+        fixture
+            .host
+            .mount_table()
+            .unwrap()
+            .ends_with("/sys rw sysfs sysfs rw")
+    );
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    assert_eq!(
+        fixture.host.kernel_text(&seqnum),
+        None,
+        "a reader of the unchecked table reads every entry as covered"
+    );
+    assert_eq!(
+        fixture.host.proc_mounts().map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+    table("21 20 0:25 / /sys - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record that lacks its options field"
+    );
+    table("21 20 0:25 / /sys rw - sysfs sysfs\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a record that lacks its superblock options"
+    );
+    table("21 20 0:25 / /sys rw - sysfs sysfs rw\n");
+    assert_eq!(fixture.host.kernel_text(&seqnum), Some("7065".to_owned()));
+    for record in [
+        "2x 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "21 2x 0:25 / /sys rw - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys  - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys shared:2 - sysfs sysfs rw\n",
+        "21 20 0:25 / /sys rw - sysfs sysfs shared:2\n",
+    ] {
+        table(record);
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("mounts")),
+            "{record}"
+        );
+    }
+    table("21 20 0:25 / /sys rw - sysfs - rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs whose source is -"
+    );
+    table(
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:30 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+    );
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs with a mount below it beside the listing"
+    );
+}
+
+#[test]
+fn a_record_with_an_empty_or_malformed_mandatory_field_makes_the_table_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let table = |rows: &str| fixture.file("proc/thread-self/mountinfo", &format!("{root}{rows}"));
+    table("21 20 0:25 / /sys rw - sysfs sysfs rw\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "premise: a whole sysfs and an absent listing"
+    );
+    table("21 20 0:25 / /sys ro,nosuid - sysfs sysfs ro\n");
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a whole sysfs mounted read-only, ro first in both options fields"
+    );
+    let cover =
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    table(cover);
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "premise: a tmpfs over the listing covers it"
+    );
+    for rows in [
+        "21 20  / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 x:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 025 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 :25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "+21 20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 +20 0:25 / /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25  /sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25 / sys rw - sysfs sysfs rw\n".to_owned(),
+        "21 20 0:25 / /sys rw -  sysfs rw\n".to_owned(),
+        format!("{cover}23 21 0:41 /  rw - tmpfs tmpfs rw\n"),
+    ] {
+        table(&rows);
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Err(IdentityError::Unverifiable("mounts")),
+            "{rows}"
+        );
+        assert_eq!(
+            fixture.host.proc_mounts().map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidData),
+            "{rows}"
+        );
+    }
+}
+
+/// The kernel lists mounts by ID, and a mount moved over another keeps its older ID, so it can list ahead of the
+/// mount it stands on. Each table holds the root file system and two mounts in the order the witness's
+/// `mount --move` leaves them: the first listed stands on the second by its parent link.
+#[test]
+fn a_mount_moved_over_another_is_on_top_by_its_parent_link_wherever_the_table_lists_it() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    let read = |moved: &str, under: &str| {
+        let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+        let table =
+            format!("{root}30 31 {moved} rw - sysfs sysfs rw\n31 20 {under} rw - sysfs sysfs rw\n");
+        fixture.table(&table);
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        (found, fixture.host.kernel_text(&seqnum).is_some())
+    };
+    let (whole, subtree) = ("0:25 / /sys", "0:25 /devices /sys");
+    let covered = Err(IdentityError::Unverifiable("controllers"));
+    assert_eq!(
+        read(subtree, whole),
+        (covered.clone(), false),
+        "a subtree moved over a whole sysfs"
+    );
+    assert_eq!(
+        read(whole, subtree),
+        (Err(IdentityError::NotFound), true),
+        "a whole sysfs moved over a subtree"
+    );
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let listing =
+        "30 31 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n31 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    fixture.table(&format!("{root}{listing}"));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        covered,
+        "a mount moved onto the listing over a whole sysfs"
+    );
+}
+
+/// Path lookup follows the upper `/sys` mount in the stack.
+#[test]
+fn a_mount_attached_under_a_stacked_mount_is_hidden_from_every_cover() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    let resolve = |table: &str| {
+        fixture.table(table);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let covered = Err(IdentityError::Unverifiable("controllers"));
+    for (parent, expected) in [(21, Err(IdentityError::NotFound)), (22, covered.clone())] {
+        let listing = format!("23 {parent} 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n");
+        let last = resolve(&format!("{root}{stack}{listing}"));
+        let first = resolve(&format!("{root}{listing}{stack}"));
+        assert_eq!(
+            (&last, &first),
+            (&expected, &expected),
+            "a listing mount on {parent}"
+        );
+    }
+    let over = "22 20 0:50 / / rw - tmpfs tmpfs rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n";
+    assert_eq!(
+        resolve(&format!("{root}{over}")),
+        Err(IdentityError::NotFound),
+        "a whole sysfs on the root mount beside a mount stacked on the root"
+    );
+    let stacked = concat!(
+        "231 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "259 20 0:50 / / rw - tmpfs tmpfs rw\n",
+        "260 259 0:25 / /sys rw - sysfs sysfs rw\n",
+        "261 231 0:51 / /sys rw - tmpfs tmpfs rw\n",
+    );
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    assert_eq!(
+        (
+            resolve(&format!("{root}{stacked}")),
+            fixture.host.kernel_text(&seqnum)
+        ),
+        (covered.clone(), None),
+        "a tmpfs over the root mount's sysfs, beside a whole sysfs on a mount stacked on the root"
+    );
+    let child =
+        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    fixture.file("sys/class/nvme/state", "1\n");
+    assert_eq!(
+        resolve(&format!("{root}{child}")),
+        covered,
+        "a tmpfs on the root mount over the listing, beside a mount stacked on the root"
+    );
+    let listed = fixture.host.sys.join("class/nvme/state");
+    assert_eq!(
+        fixture.host.kernel_text(&listed),
+        None,
+        "a reader under the tmpfs over the listing"
+    );
+    let hidden =
+        "22 20 0:50 / / rw - tmpfs tmpfs rw\n23 22 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        (
+            resolve(&format!("{root}{hidden}")),
+            fixture.host.kernel_text(&listed)
+        ),
+        (covered.clone(), None),
+        "every candidate on a mount stacked on the root, so nothing proves a whole sysfs"
+    );
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let state = fixture.host.sys.join("kernel/debug/state");
+    let debug = |tmpfs: &str, debugfs: u32| {
+        let debugfs = format!("24 {debugfs} 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+        fixture.table(&format!("{root}{stack}{tmpfs}{debugfs}"));
+        fixture.host.kernel_text(&state).is_some()
+    };
+    let tmpfs = "23 22 0:40 / /sys/kernel/debug rw - tmpfs tmpfs rw\n";
+    assert!(debug("", 22), "premise: a debugfs on the upper sysfs");
+    assert!(
+        !debug(tmpfs, 21),
+        "a tmpfs over a debugfs on the lower sysfs"
+    );
+}
+
+/// A parent ID that names no record, or the record's own ID, ends its links, as the root mount of a namespace does.
+/// A table whose links form a loop, or that lists one ID twice, is unreadable.
+#[test]
+fn a_mount_table_whose_parent_links_loop_or_repeat_an_id_is_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let seqnum = fixture.host.sys.join("kernel/uevent_seqnum");
+    let read = |links: [&str; 2], linked: bool| {
+        let [root, sysfs] = links;
+        let table = format!(
+            "{root} 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n{sysfs} 0:25 / /sys rw - sysfs sysfs rw\n"
+        );
+        let checked = super::identity::Mounts::of(&table, &fixture.host).is_ok();
+        assert_eq!(checked, linked, "the links of {links:?}");
+        fixture.file("proc/thread-self/mountinfo", &table);
+        let unused = fixture.host.check_unused("nvme1n1").err();
+        (
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            unused,
+            fixture.host.kernel_text(&seqnum).is_some(),
+        )
+    };
+    for links in [["20 999", "21 20"], ["20 20", "21 20"]] {
+        assert_eq!(
+            read(links, true).0,
+            Err(IdentityError::NotFound),
+            "{links:?}"
+        );
+    }
+    let unreadable = Some(IdentityError::Unverifiable("mounts"));
+    for links in [["20 21", "21 20"], ["21 1", "21 20"], ["20 1", "20 20"]] {
+        let refused = (
+            Err(IdentityError::Unverifiable("mounts")),
+            unreadable.clone(),
+            false,
+        );
+        assert_eq!(read(links, false), refused, "{links:?}");
+    }
+}
+
+/// When sysfs, proc, or debugfs mounts a subtree at its usual base, `kernel_text` treats entries beneath that base
+/// as covered. A mount rooted at `/` preserves their visibility.
+#[test]
+fn a_subtree_of_the_base_s_own_file_system_at_the_base_covers_it_for_every_reader() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    let host = &fixture.host;
+    let entries = [
+        ("sysfs /sys sysfs", host.sys.join("kernel/uevent_seqnum")),
+        ("proc /proc proc", host.proc.join("uptime")),
+        (
+            "debugfs /sys/kernel/debug debugfs",
+            host.sys.join("kernel/debug/state"),
+        ),
+    ];
+    for (mount, entry) in &entries {
+        for (root, shown) in [("/", true), ("/kernel", false), ("/x\\04", false)] {
+            fixture.rooted_mounts(&[
+                (
+                    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n",
+                    "/",
+                ),
+                (&format!("{mount} rw 0 0\n"), root),
+            ]);
+            let read = host.kernel_text(entry);
+            assert_eq!(read.is_some(), shown, "{mount} with root {root}: {read:?}");
+        }
+    }
+}
+
+/// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
+/// directory that was opened.
+#[test]
+fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
+    let fixture = Fixture::new(4096);
+    let listing = fixture.host.sys.join("class/nvme");
+    let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
+    let opened = Directory::open(libc::AT_FDCWD, &path).unwrap();
+    let at_open = opened.status().unwrap();
+    assert!(Host::names_opened(&listing, &at_open), "premise");
+    let away = fixture.host.sys.join("class/nvme-away");
+    fs::rename(&listing, &away).unwrap();
+    assert!(!Host::names_opened(&listing, &at_open), "a moved listing");
+    fs::create_dir(&listing).unwrap();
+    assert!(!Host::names_opened(&listing, &at_open), "another directory");
+}
+
+/// The FIFO lets the writer rename the listing after the scan opens the final serial but before it reads the
+/// mismatching value.
+#[test]
+fn a_listing_moved_away_during_its_scan_is_unverifiable() {
+    for moved in [false, true] {
+        let fixture = Fixture::new(4096);
+        let listing = fixture.host.sys.join("class/nvme");
+        fs::remove_dir_all(listing.join("nvme0")).unwrap();
+        let serial = listing.join("nvme1/serial");
+        make_fifo(&serial);
+        let away = fixture.host.sys.join("class/nvme-away");
+        let unblock = serial.clone();
+        let writer = thread::spawn(move || {
+            for _ in 0..500 {
+                let mut open = OpenOptions::new();
+                open.write(true).custom_flags(libc::O_NONBLOCK);
+                if let Ok(mut sink) = open.open(&serial) {
+                    if moved {
+                        fs::rename(&listing, &away).unwrap();
+                    }
+                    return io::Write::write_all(&mut sink, b"vol0cccccccccccccccc\n").is_ok();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        });
+        let host = fixture.host.clone();
+        let found = within_five_seconds(&unblock, move || {
+            host.resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"))
+        });
+        assert!(writer.join().unwrap(), "the scan opened the serial");
+        let expected = match moved {
+            true => IdentityError::Unverifiable("controllers"),
+            false => IdentityError::NotFound,
+        };
+        assert_eq!(found, Err(expected), "moved: {moved}");
+    }
+}
+
+/// When mode `0o400` permits listing `class/nvme` but denies entry lookup, `Host::resolve` returns
+/// `IdentityError::NotFound` for an empty listing and `IdentityError::Attribute("serial")` for a listed controller.
+#[test]
+fn a_listing_that_reads_and_denies_a_search_inside_it_answers_by_its_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root can bypass the directory search permission that the test relies on.
+    // SAFETY: `geteuid` has no caller-side preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let listing = fixture.host.sys.join("class/nvme");
+    let mode = |bits: u32| fs::set_permissions(&listing, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o400);
+    let path = std::ffi::CString::new(listing.as_os_str().as_bytes()).unwrap();
+    let opened = Directory::open(libc::AT_FDCWD, &path);
+    assert!(opened.is_ok(), "premise: the listing opens");
+    let mut names = 0;
+    let read = opened.unwrap().rest(&mut vec![0; 4096], |_| names += 1);
+    assert!(
+        read.is_ok() && names > 0,
+        "premise: the listing lists its entries"
+    );
+    assert!(
+        fs::metadata(&listing).is_ok(),
+        "premise: the listing's path reads"
+    );
+    assert_eq!(
+        fs::metadata(listing.join("."))
+            .map_err(|error| error.kind())
+            .err(),
+        Some(io::ErrorKind::PermissionDenied),
+        "premise: a search inside the listing is denied"
+    );
+    let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    mode(0o755);
+    assert_eq!(found.err(), Some(IdentityError::Attribute("serial")));
+    fs::remove_dir_all(&listing).unwrap();
+    fs::create_dir(&listing).unwrap();
+    mode(0o400);
+    let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    mode(0o755);
+    assert_eq!(found, Err(IdentityError::NotFound), "an empty listing");
+}
+
+/// The scan answers a match or not found only behind a read of every entry: an entry that fails to read, behind a
+/// controller that holds the serial or behind one that does not, leaves unknown whether another controller holds
+/// it, and the scan answers `Unverifiable("controllers")`.
+#[test]
+fn the_controller_scan_refuses_an_entry_that_fails_to_read_behind_a_good_one() {
+    let serial = "vol0123456789abcdef0";
+    let (good, other) = (Path::new("/c/nvme1"), Path::new("/c/nvme2"));
+    let unreadable = Path::new("/c/nvme3");
+    let twin = Path::new("/c/nvme4");
+    let identity = |path: &Path| {
+        let controller = path.parent()?;
+        if controller == unreadable {
+            return None;
+        }
+        Some(
+            if controller == good || controller == twin {
+                serial
+            } else {
+                "vol0aaaaaaaaaaaaaaaaa"
+            }
+            .to_owned(),
+        )
+    };
+    let failed = || Err(io::Error::other("the listing's read failed"));
+    let scan =
+        |listed: Vec<io::Result<std::path::PathBuf>>| Host::serial_match(listed, serial, identity);
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(other.into())]),
+        Ok(good.into()),
+        "premise: a whole scan finds the controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into())]),
+        Err(IdentityError::NotFound),
+        "premise: a whole scan with no match is not found"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(other.into()), failed()]),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a failed entry behind a controller of another serial"
+    );
+    assert_eq!(
+        scan(vec![Ok(unreadable.into()), failed()]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial ahead of a failed entry: the first refusal in listing order"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(unreadable.into())]),
+        Err(IdentityError::Attribute("serial")),
+        "an unreadable serial behind the matching controller"
+    );
+    assert_eq!(
+        scan(vec![Ok(good.into()), Ok(twin.into()), failed()]),
+        Err(IdentityError::Duplicate),
+        "a second match ahead of a failed entry: the first refusal in listing order"
+    );
+}
+
+/// Installs a seccomp filter that returns `EIO` for every `getdents64` call of the calling thread, so a directory
+/// the thread opens yields a failed read. The filter lasts for the thread's life.
+fn fail_directory_reads() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_getdents64 as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
+    ];
+    crate::seccomp::install(&filter, 0);
+}
+
+/// `resolve` returns `Err(IdentityError::Unverifiable("controllers"))` when the controller listing opens and its
+/// first read fails. A fresh child runs this case alone, so a host that refuses the filter ends that child.
+#[test]
+fn a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable() {
+    exact_child::run(
+        "bind::identity_tests::a_controller_listing_that_opens_and_whose_read_fails_is_unverifiable",
+        CHILD_DEADLINE,
+        a_listing_read_under_the_filter_is_unverifiable,
+    );
+}
+
+fn a_listing_read_under_the_filter_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let request = DeviceRequest::ebs(VOLUME);
+    assert!(
+        fixture.host.resolve(&request).is_ok(),
+        "premise: the stock fixture resolves"
+    );
+    let listing = fixture.host.sys.join("class/nvme");
+    let (first, resolved) = thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            fail_directory_reads();
+            let first = fs::read_dir(&listing).map(|mut entries| {
+                let first = entries.next().map(|entry| entry.map(|entry| entry.path()));
+                first.map(|entry| entry.map_err(|error| error.raw_os_error()))
+            });
+            (first.ok(), fixture.host.resolve(&request))
+        });
+        filtered.join().expect("the filtered thread returns")
+    });
+    assert_eq!(
+        first,
+        Some(Some(Err(Some(libc::EIO)))),
+        "premise: under the filter the listing opens and its first read fails"
+    );
+    assert_eq!(
+        resolved,
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that opens and whose read fails"
+    );
+}
+
+#[test]
+fn a_configfs_mount_point_outside_the_root_makes_the_table_unverifiable() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    const VALID: &str = "configfs /config configfs rw,relatime 0 0\n";
+    let unused = Fixture::new(4096);
+    assert_ne!(unused.host.root, Path::new("/"), "premise: a fixture root");
+    unused.mounts(&format!("{ROOT}{VALID}"));
+    assert_eq!(
+        unused.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the valid mount alone leaves the namespace unused"
+    );
+    let exported = Fixture::new(4096);
+    let namespace = "config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+    exported.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+    exported.file(&format!("{namespace}/enable"), "1\n");
+    exported.mounts(&format!("{ROOT}{VALID}"));
+    assert_eq!(
+        exported.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "the valid mount at /config is scanned"
+    );
+    for point in ["/../outside", "relative/config", "/mnt\\000/config"] {
+        let fixture = Fixture::new(4096);
+        let unusable = format!("configfs {point} configfs rw,relatime 0 0\n");
+        fixture.mounts(&format!("{ROOT}{VALID}{unusable}"));
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a configfs mount at {point}"
+        );
+    }
+}
+
+#[test]
+fn a_miss_in_the_calling_thread_s_one_whole_view_is_not_found() {
+    let fixture = Fixture::new(4096);
+    own_thread_status(&fixture);
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    fs::remove_file(fixture.host.proc.join("self/mountinfo")).unwrap();
+    assert_eq!(
+        (fixture.host)
+            .resolve(&DeviceRequest::ebs("vol-0123456789abcdef1"))
+            .map(drop),
+        Err(IdentityError::NotFound),
+        "the thread's own table, a whole sysfs, admits the miss"
+    );
+}
+
+#[test]
+fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
+    let fixture = Fixture::new(4096);
+    let base = concat!(
+        "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n",
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n",
+        "22 20 0:24 / /proc rw - proc proc rw\n",
+        "23 22 0:24 / /proc rw - proc proc rw\n",
+    );
+    let check = |rows: &str| {
+        fixture.file("proc/thread-self/mountinfo", &format!("{base}{rows}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(""),
+        Ok(()),
+        "premise: two whole procfs mounts at /proc"
+    );
+    let covered = Err(IdentityError::Unverifiable("processes"));
+    for (parent, expected) in [(23, covered.clone()), (22, Ok(()))] {
+        let tmpfs = format!("24 {parent} 0:40 / /proc/4242/fd rw - tmpfs tmpfs rw\n");
+        assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
+    }
+    let parent_step = "24 20 0:40 / /x/../proc/4242/fd rw - tmpfs tmpfs rw\n";
+    let sibling = "25 20 0:41 / /x rw - tmpfs tmpfs rw\n";
+    let escaped = "24 20 0:40 / /x/\\056\\056/proc/4242/fd rw - tmpfs tmpfs rw\n";
+    let nul = "24 20 0:40 / /proc/4242\\000/fd rw - tmpfs tmpfs rw\n";
+    for rows in [
+        parent_step,
+        &format!("{parent_step}{sibling}"),
+        escaped,
+        nul,
+    ] {
+        assert_eq!(
+            check(rows),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a mount point with a parent step or a NUL: {rows:?}"
+        );
+    }
+    fixture.file(
+        "proc/thread-self/mountinfo",
+        &format!("{base}24 20 0:41 / /../outside rw - proc proc rw\n"),
+    );
+    assert_eq!(
+        fixture.host.proc_mounts().map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidData)
+    );
+}
+
+#[test]
+fn mounts_that_share_an_omitted_parent_shadow_each_other() {
+    let fixture = Fixture::new(4096);
+    fixture.file("sys/kernel/debug/state", "1\n");
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 5 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let read = |rows: [&str; 2]| {
+        let [first, second] = rows;
+        fixture.file(
+            "proc/thread-self/mountinfo",
+            &format!("{root}{first}{second}"),
+        );
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let sysfs = "21 5 0:25 / /sys rw - sysfs sysfs rw\n";
+    let listing = "22 5 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    for rows in [[sysfs, listing], [listing, sysfs]] {
+        assert_eq!(
+            read(rows),
+            Err(IdentityError::NotFound),
+            "a listing mount the sysfs on the same omitted parent hides: {rows:?}"
+        );
+    }
+    let apart = "22 6 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    for rows in [[sysfs, apart], [apart, sysfs]] {
+        assert_eq!(
+            read(rows),
+            Err(IdentityError::Unverifiable("mounts")),
+            "a listing mount on another omitted parent: {rows:?}"
+        );
+    }
+    let state = fixture.host.sys.join("kernel/debug/state");
+    let kernel = "22 5 0:41 / /sys/kernel rw - tmpfs tmpfs rw\n";
+    let debugfs = "23 5 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n";
+    for rows in [[kernel, debugfs], [debugfs, kernel]] {
+        fixture.file(
+            "proc/thread-self/mountinfo",
+            &format!("{root}{sysfs}{}{}", rows[0], rows[1]),
+        );
+        assert_eq!(
+            fixture.host.kernel_text(&state),
+            None,
+            "a debugfs the tmpfs at /sys/kernel on the same omitted parent hides: {rows:?}"
+        );
+    }
+}
+
+/// When a thread's root directory lies inside a mount, `mountinfo` omits that containing mount, and its child
+/// mounts keep its ID as their parent ID. Path lookup from the thread's root starts in the containing mount, so a
+/// mount attached at `/` is hidden from an absolute path the binder reads. A record at `/` whose omitted parent
+/// also holds a record at another mount point is hidden, and so is each mount attached below it.
+#[test]
+fn a_mount_on_the_root_directory_of_an_omitted_mount_is_hidden_with_the_mounts_below_it() {
+    let fixture = Fixture::new(4096);
+    let seen = concat!(
+        "20 5 0:24 / /proc rw - proc proc rw\n",
+        "21 5 0:25 / /sys rw - sysfs sysfs rw\n",
+        "22 5 0:40 / / rw - tmpfs tmpfs rw\n",
+    );
+    let check = |rows: &str| {
+        fixture.table(&format!("{seen}{rows}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check("30 5 0:30 / /config rw - configfs configfs rw\n"),
+        Ok(()),
+        "premise: a whole configfs on the omitted parent is reached"
+    );
+    assert_eq!(
+        check("30 22 0:30 / /config rw - configfs configfs rw\n"),
+        Err(IdentityError::Unverifiable("configfs")),
+        "the one configfs mount stands on the mount over the root directory"
+    );
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    fixture.file(
+        "proc/thread-self/mountinfo",
+        &format!("{seen}23 22 0:25 /devices /sys rw - sysfs sysfs rw\n"),
+    );
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::NotFound),
+        "a subtree of sysfs at /sys on the mount over the root directory, beside a whole sysfs"
+    );
+}
+
+/// A record at `/` that alone names its omitted parent reads the same for the namespace's root mount and for a mount
+/// on the root directory of the omitted mount, so the thread's root mount ID decides: the record's own ID reaches
+/// the whole sysfs at `/sys`, the omitted parent's ID hides that sysfs, and an unrelated or missing ID leaves the
+/// mount table unverifiable.
+#[test]
+fn a_lone_record_at_the_root_on_an_omitted_parent_is_judged_by_the_thread_s_root_mount() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    fixture.table("22 5 0:40 / / rw - tmpfs tmpfs rw\n23 22 0:25 / /sys rw - sysfs sysfs rw\n");
+    let resolve = |root: Option<u64>| {
+        fixture.root_mount(root);
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    assert_eq!(
+        resolve(Some(22)),
+        Err(IdentityError::NotFound),
+        "the root mount"
+    );
+    assert_eq!(
+        resolve(Some(5)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a mount over the root directory of the omitted mount"
+    );
+    assert_eq!(
+        resolve(Some(7)),
+        Err(IdentityError::Unverifiable("mounts")),
+        "an unrelated root mount"
+    );
+    assert_eq!(
+        resolve(None),
+        Err(IdentityError::Unverifiable("mounts")),
+        "no root mount ID"
+    );
+}
+
+#[test]
+fn a_mount_point_spelled_with_an_octal_escape_is_placed_as_its_plain_spelling() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    for sys in ["/sys", "/\\163ys"] {
+        let sysfs = format!("21 20 0:25 / {sys} rw - sysfs sysfs rw\n");
+        let listing = "22 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+        for rows in [[sysfs.as_str(), listing], [listing, sysfs.as_str()]] {
+            let table = format!("{root}{}{}", rows[0], rows[1]);
+            fixture.file("proc/thread-self/mountinfo", &table);
+            assert_eq!(
+                fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+                Err(IdentityError::NotFound),
+                "a listing mount the sysfs at {sys} hides: {rows:?}"
+            );
+        }
+    }
+    for config in ["/config", "/\\143onfig"] {
+        let table = format!(
+            "{root}21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+             22 20 0:30 / /config rw - configfs configfs rw\n\
+             23 22 0:40 / {config} rw - tmpfs tmpfs rw\n"
+        );
+        fixture.table(&table);
+        assert_eq!(
+            fixture.host.check_unused("nvme1n1").map(drop),
+            Err(IdentityError::Unverifiable("configfs")),
+            "a tmpfs at {config} over the configfs mount at /config"
+        );
+    }
+}
+
+#[test]
+fn a_parent_link_to_a_mount_point_below_the_child_makes_the_table_unreadable() {
+    let fixture = Fixture::new(4096);
+    fs::remove_dir_all(fixture.host.sys.join("class/nvme")).unwrap();
+    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let resolve = |rows: &str| {
+        fixture.table(&format!("{root}{rows}"));
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    let inverted =
+        "21 22 0:25 / /sys rw - sysfs sysfs rw\n22 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        resolve(inverted),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a sysfs at /sys whose parent is a tmpfs at /sys/class/nvme"
+    );
+    let below =
+        "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        resolve(below),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a tmpfs on the listing below the sysfs"
+    );
+    let stack = "21 20 0:25 / /sys rw - sysfs sysfs rw\n22 21 0:25 / /sys rw - sysfs sysfs rw\n";
+    assert_eq!(
+        resolve(stack),
+        Err(IdentityError::NotFound),
+        "two whole sysfs mounts stacked at /sys"
+    );
+    let bridged = concat!(
+        "21 23 0:25 / /sys rw - sysfs sysfs rw\n",
+        "22 20 0:40 / /sys/class/nvme rw - tmpfs tmpfs rw\n",
+        "23 22 0:41 / /x\\04 rw - tmpfs tmpfs rw\n",
+    );
+    assert_eq!(
+        resolve(bridged),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a sysfs at /sys below a tmpfs at /sys/class/nvme through an undecodable point"
+    );
+    let consistent =
+        "21 23 0:25 / /sys rw - sysfs sysfs rw\n23 20 0:41 / /x\\04 rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        resolve(consistent),
+        Err(IdentityError::Unverifiable("mounts")),
+        "a sysfs at /sys on an undecodable point on the root"
+    );
+}
+
+#[test]
+fn the_conventional_configfs_directory_is_scanned_only_where_the_table_lists_no_mount_there() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    const WHOLE: &str = "configfs /config configfs rw,relatime 0 0\n";
+    const FOREIGN: &str = "tmpfs /sys/kernel/config tmpfs rw 0 0\n";
+    let check = |under: &str, table: &str| {
+        let fixture = Fixture::new(4096);
+        let namespace = format!("{under}/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1");
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        fixture.mounts(&format!("{ROOT}{table}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let in_use = Err(IdentityError::InUse("nvme1n1".into()));
+    assert_eq!(
+        check("sys/kernel/config", &format!("{FOREIGN}{WHOLE}")),
+        Ok(()),
+        "entries under a foreign mount at the conventional path, beside a whole configfs"
+    );
+    assert_eq!(
+        check("config", &format!("{FOREIGN}{WHOLE}")),
+        in_use,
+        "the same entries under the whole configfs"
+    );
+    assert_eq!(
+        check("sys/kernel/config", ""),
+        in_use,
+        "entries at the conventional path with no record there"
+    );
+    let stacked = "configfs /sys/kernel/config configfs rw 0 0\n".repeat(2);
+    assert_eq!(
+        check("sys/kernel/config", &stacked),
+        in_use,
+        "entries under a whole configfs on top of a covered one at the conventional path"
+    );
+    let raw = |parent: u32| {
+        let fixture = Fixture::new(4096);
+        let namespace = "sys/kernel/config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        let table = format!(
+            "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n\
+             22 20 0:40 / / rw - tmpfs tmpfs rw\n23 {parent} 0:41 / /sys/kernel/config rw - tmpfs tmpfs rw\n\
+             24 20 0:30 / /config rw - configfs configfs rw\n"
+        );
+        fixture.table(&table);
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        raw(22),
+        in_use,
+        "entries at the conventional path under a tmpfs on the mount over the root directory"
+    );
+    assert_eq!(
+        raw(21),
+        Ok(()),
+        "the same tmpfs on the sysfs, which path lookup reaches"
+    );
+}
+
+fn aliased(fixture: &mut Fixture, base: &str, alias: &str) {
+    symlink(base, fixture.root.join(alias)).unwrap();
+    let place = fixture.root.join(alias);
+    match base {
+        "sys" => fixture.host.sys = place,
+        _ => fixture.host.proc = place,
+    }
+}
+
+#[test]
+fn a_sys_base_named_by_a_link_chooses_the_conventional_configfs_directory_as_its_own_path_does() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    const WHOLE: &str = "configfs /config configfs rw,relatime 0 0\n";
+    const FOREIGN: &str = "tmpfs /sys/kernel/config tmpfs rw 0 0\n";
+    let check = |linked: bool, under: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "sys", "sysalias");
+        }
+        let namespace = format!("{under}/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1");
+        fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+        fixture.file(&format!("{namespace}/enable"), "1\n");
+        fixture.mounts(&format!("{ROOT}{FOREIGN}{WHOLE}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    let in_use = Err(IdentityError::InUse("nvme1n1".into()));
+    for linked in [false, true] {
+        assert_eq!(
+            check(linked, "sys/kernel/config"),
+            Ok(()),
+            "entries under the foreign mount at the conventional path, sys linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "config"),
+            in_use,
+            "an export under the whole configfs, sys linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_miss_under_a_sys_base_named_by_a_link_is_judged_by_the_mount_at_its_resolved_path() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\n";
+    let resolve = |linked: bool, sys: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "sys", "sysalias");
+        }
+        fs::remove_dir_all(fixture.root.join("sys/class/nvme")).unwrap();
+        fixture.mounts(&format!("{ROOT}{sys}"));
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME))
+    };
+    for linked in [false, true] {
+        assert_eq!(
+            resolve(linked, "sysfs /sys sysfs rw 0 0\n"),
+            Err(IdentityError::NotFound),
+            "a whole sysfs at /sys, sys linked: {linked}"
+        );
+        assert_eq!(
+            resolve(linked, ""),
+            Err(IdentityError::Unverifiable("controllers")),
+            "no mount at /sys, sys linked: {linked}"
+        );
+        assert_eq!(
+            resolve(linked, "sysfs /sysalias sysfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("controllers")),
+            "a whole sysfs recorded at the link's own path, sys linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_cover_recorded_at_the_resolved_path_of_a_linked_proc_base_is_seen() {
+    const ROOT: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let check = |linked: bool, cover: &str| {
+        let mut fixture = Fixture::new(4096);
+        if linked {
+            aliased(&mut fixture, "proc", "procalias");
+        }
+        fixture.mounts(&format!("{ROOT}{cover}"));
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    for linked in [false, true] {
+        assert_eq!(
+            check(linked, ""),
+            Ok(()),
+            "premise: no cover, proc linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "tmpfs /proc/swaps tmpfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("swaps")),
+            "a mount over the swap table, proc linked: {linked}"
+        );
+        assert_eq!(
+            check(linked, "tmpfs /proc/4242/fd tmpfs rw 0 0\n"),
+            Err(IdentityError::Unverifiable("processes")),
+            "a mount inside a process's directory, proc linked: {linked}"
+        );
+    }
+}
+
+#[test]
+fn a_sys_base_whose_link_leaves_the_root_is_refused() {
+    let mut fixture = Fixture::new(4096);
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the same tree with sys inside the root"
+    );
+    let outside = Fixture::new(4096);
+    let link = fixture.root.join("sysout");
+    symlink(outside.host.sys.clone(), &link).unwrap();
+    fixture.host.sys = link;
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("dev")),
+        "sys links to a tree outside the root"
+    );
+}
+
+#[test]
+fn a_configfs_mount_whose_ancestor_is_renamed_behind_the_table_read_is_not_read_as_no_export() {
+    const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+        configfs /mnt/config configfs rw 0 0\n";
+    let check = |exported: bool, renamed: bool, replaced: bool| {
+        let fixture = Fixture::new(4096);
+        fixture.mounts(TABLE);
+        if exported {
+            let namespace = "mnt/config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
+            fixture.file(&format!("{namespace}/device_path"), "/dev/nvme1n1\n");
+            fixture.file(&format!("{namespace}/enable"), "1\n");
+        }
+        if renamed {
+            fs::rename(fixture.root.join("mnt"), fixture.root.join("moved")).unwrap();
+        }
+        if replaced {
+            fs::create_dir_all(fixture.root.join("mnt/config")).unwrap();
+        }
+        fixture.host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(false, false, false),
+        Ok(()),
+        "premise: an idle host with its one whole configfs at /mnt/config"
+    );
+    assert_eq!(
+        check(true, false, false),
+        Err(IdentityError::InUse("nvme1n1".into())),
+        "premise: a live export under that configfs"
+    );
+    let refused = Err(IdentityError::Unverifiable("configfs"));
+    assert_eq!(
+        check(true, true, false),
+        refused,
+        "/mnt renamed after the table read, the listed path absent"
+    );
+    assert_eq!(
+        check(true, true, true),
+        refused,
+        "/mnt renamed after the table read and an empty directory at the listed path"
+    );
+}
+
+#[test]
+fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
+    let fixture = Fixture::new(4096);
+    fixture.mounts(
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n",
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Ok(()),
+        "premise: the fixture's planted mount ID matches the record"
+    );
+    let live = Host {
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    assert_eq!(
+        live.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("configfs")),
+        "statx reads the planted directory as no mount's root"
+    );
+    fixture.file("config/.mount-id", "99\n");
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("configfs")),
+        "a held directory of another mount ID"
+    );
 }

@@ -1274,7 +1274,6 @@ fn a_bootstrap_step_naming_another_peer_is_a_code_defect() {
     replay.bootstrap_frame(1, &hello);
 }
 
-/// Quint Connect generates traces of `quint/replay.qnt` and replays each action against `Sessions`, comparing every projected state. The report line counts executions of each action; `quint/check.py` reads the model's actions from `quint/session.qnt` and requires every action to be reached. Quint Connect requires `quint` on `PATH`, which the scheduled `quint` lane provides.
 #[test]
 #[ignore = "generated Q1 traces; the quint lane runs it with Quint on PATH"]
 fn connect_replays_generated_q1_traces() {

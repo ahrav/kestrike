@@ -319,8 +319,9 @@ fn parse_refuses_a_value_outside_its_listed_form() {
 }
 
 /// Each fixed profile's listed class matches its scenario: a recovery
-/// profile's cut table makes it a recovery run, a planted fault or a
-/// corrupted resident a control, and any other scenario a live run.
+/// profile's cut table makes it a recovery run, a planted fault, a
+/// corrupted resident or a control shape of the cluster or the fleet world
+/// a control, and any other scenario a live run.
 #[test]
 fn every_fixed_class_matches_its_scenario() {
     for entry in &FIXED {
@@ -329,9 +330,14 @@ fn every_fixed_class_matches_its_scenario() {
             plan.world,
             super::super::WorldKind::Cluster(shape) if shape.control()
         );
+        let fleet_control = matches!(
+            plan.world,
+            super::super::WorldKind::Fleet(shape) if shape.control
+        );
         let expected = if plan.recovery().is_some() {
             Class::Recovery
         } else if cluster_control
+            || fleet_control
             || plan.corrupt_resident
             || plan.plant != super::super::Plant::None
         {

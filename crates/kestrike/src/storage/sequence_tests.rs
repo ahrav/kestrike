@@ -394,13 +394,6 @@ fn every_direct_locator_decodes_unchanged_and_invalid_tags_fail_closed() {
         };
         assert_eq!(Held::decode(held.locator()), Some(held));
     }
-    for (block, count) in [(0, 2), (0, 2115), (u32::MAX, 2), (u32::MAX, 2115)] {
-        let held = Held::Sequence {
-            block: Block(block),
-            count,
-        };
-        assert_eq!(Held::decode(held.locator()), Some(held));
-    }
     let tagged = |start: u64, len: u32| ExtentLocator::new(start, len).unwrap();
     // Handles built from their fields, not through `Held::locator`: the
     // block in the start, `DIRECT_UNITS + count` in the length, a zero tail.

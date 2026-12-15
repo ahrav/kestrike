@@ -3,6 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::{Leg, Record, record};
+use crate::json::Value;
 use crate::red_green::evidence::{Evidence, Readings};
 use crate::red_green::options::{DEFAULT_WATCHDOG, Options};
 use crate::red_green::reasons::NO_EVIDENCE;
@@ -32,6 +33,7 @@ const PROVEN: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "860ebd846fe743c125dc562151f7e0ec10392d082826092fd05bd8724a358a3b"
       },
+      "codegen_units": null,
       "exit": 1,
       "expect_streams": [
         "stdout"
@@ -46,6 +48,7 @@ const PROVEN: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
       },
+      "codegen_units": null,
       "exit": 0,
       "seconds": 0.001,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
@@ -55,10 +58,6 @@ const PROVEN: &str = r#"{
   "package": "p",
   "release": true,
   "result": "proven",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -91,6 +90,7 @@ const WITHOUT_THE_TEXT: &str = r#"{
         "stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         "stdout": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
       },
+      "codegen_units": null,
       "exit": 1,
       "expect_streams": [],
       "seconds": 3.0,
@@ -101,10 +101,6 @@ const WITHOUT_THE_TEXT: &str = r#"{
   "package": "p",
   "release": true,
   "result": "refused: the test failed on the base without the expected text",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -134,6 +130,7 @@ const REFUSED_AT_THE_BASE: &str = r#"{
     "base": {
       "artifact": null,
       "attempt_sha256": {},
+      "codegen_units": null,
       "evidence_error": "an error",
       "exit": 1,
       "seconds": 2.062,
@@ -144,10 +141,6 @@ const REFUSED_AT_THE_BASE: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg failed but x",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -177,6 +170,7 @@ const SIGNAL_DEATH: &str = r#"{
     "base": {
       "artifact": null,
       "attempt_sha256": {},
+      "codegen_units": null,
       "exit": -9,
       "seconds": 1.5,
       "sha256": null,
@@ -186,10 +180,6 @@ const SIGNAL_DEATH: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: exit -9",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -219,10 +209,6 @@ const NO_LEG: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg's tree differs",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -254,6 +240,7 @@ const PARTIAL: &str = r#"{
       "attempt_sha256": {
         "stdout": "95aebb28195b8d737effe0df18d71d39c8d8ba6569286fd3930fbc9f9767181e"
       },
+      "codegen_units": null,
       "exit": 1,
       "seconds": 4.0,
       "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
@@ -263,10 +250,6 @@ const PARTIAL: &str = r#"{
   "package": "p",
   "release": false,
   "result": "refused: the base leg failed but left no readable artifact.json or attempt output of its own in the receipt: reproduced: on attempt 1",
-  "scripts": {
-    "reproduce-test.py": "1111111111111111111111111111111111111111111111111111111111111111",
-    "select-tests.py": "2222222222222222222222222222222222222222222222222222222222222222"
-  },
   "target": "lib",
   "test": "storage::device::table_tests::a_poll_reports_each_completion_once",
   "tool": {
@@ -318,10 +301,6 @@ fn record_writes_each_state_of_the_receipt() {
     let carried = [
         (Text::from("t.rs"), Text::from("a".repeat(40))),
         (Text::from("caf\u{e9}.rs"), Text::from("b".repeat(40))),
-    ];
-    let scripts = [
-        ("reproduce-test.py", "1".repeat(64)),
-        ("select-tests.py", "2".repeat(64)),
     ];
     let executable = "3".repeat(64);
     let read = Evidence::Read(Readings {
@@ -432,7 +411,6 @@ fn record_writes_each_state_of_the_receipt() {
             head: &head,
             carried: &carried,
             cargo_target_dir: Path::new("/t/red-green/build"),
-            scripts: &scripts,
             executable: (name != "refused without the expected text")
                 .then_some(executable.as_str()),
             legs: &legs,
@@ -440,6 +418,69 @@ fn record_writes_each_state_of_the_receipt() {
             command: if release { &released_command } else { &command },
         });
         assert_eq!(written.as_deref(), Ok(expected), "{name}");
+    }
+}
+
+/// A leg's `codegen_units` is the text its `artifact.json` records for
+/// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
+/// such member, a member that is no text, an `environment` or a document that is no object, and bytes
+/// that are no JSON or no UTF-8.
+#[test]
+fn a_leg_holds_the_codegen_units_its_artifact_records() {
+    let named =
+        br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": ""}}"#;
+    let rows: [(&[u8], Option<&str>); 10] = [
+        (named, Some("16")),
+        (
+            b"\xef\xbb\xbf{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"16\", \"RUSTFLAGS\": \"\"}}",
+            None,
+        ),
+        (
+            br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": ""}}"#,
+            Some(""),
+        ),
+        (br#"{"environment": {"RUSTFLAGS": ""}}"#, None),
+        (
+            br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": 16}}"#,
+            None,
+        ),
+        (
+            br#"{"environment": ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]}"#,
+            None,
+        ),
+        (br#"{"release": true}"#, None),
+        (br#"["environment"]"#, None),
+        (b"{\"environment\": {", None),
+        (
+            b"{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"\xff\"}}",
+            None,
+        ),
+    ];
+    for (data, units) in rows {
+        let read = Evidence::Read(Readings {
+            artifact: PathBuf::from("/r/artifact.json"),
+            data: data.to_vec(),
+            outputs: [None, None],
+        });
+        let entry = super::leg("head", &leg(0, "", 0.0, read));
+        let Value::Object(entry) = entry else {
+            panic!("a leg's entry is an object");
+        };
+        assert_eq!(
+            entry.get("codegen_units"),
+            Some(&units.map_or(Value::Null, |units| Value::String(Text::from(units)))),
+            "{}",
+            String::from_utf8_lossy(data)
+        );
+    }
+    for evidence in [
+        Evidence::Absent,
+        Evidence::Unreadable(Text::from("an error")),
+    ] {
+        let Value::Object(entry) = super::leg("head", &leg(0, "", 0.0, evidence)) else {
+            panic!("a leg's entry is an object");
+        };
+        assert_eq!(entry.get("codegen_units"), Some(&Value::Null));
     }
 }
 
@@ -454,7 +495,6 @@ fn a_non_finite_seconds_is_refused() {
         head: &empty,
         carried: &[],
         cargo_target_dir: Path::new("/t"),
-        scripts: &[],
         executable: None,
         legs: &legs,
         reason: None,

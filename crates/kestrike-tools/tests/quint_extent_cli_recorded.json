@@ -1,0 +1,2752 @@
+{
+  "family": "extent",
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/extent_check.py": "66adf248fb448a6d7485cb658f4e5140b0adb340",
+      "quint/extent.qnt": "49daad43f87c30650a3e9759b28f35811eeec7f5"
+    }
+  },
+  "quint": "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n    printf '%s\n' 0.33.0\n    exit 0\nfi\nfor word do printf 'arg=%s\n' \"$word\"; done\nprobe=\"${0%/*}/logs/${PWD##*/}\"\ncat \"$probe.log\" >&2\nread -r code < \"$probe.exit\"\nexit \"$code\"\n",
+  "git": "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf \"%s\\n\" 7592e8ab22ec6810fe3fce64e2ad1d23224842c1;;\nstatus) :;;\n*) exit 99;;\nesac\n",
+  "names": [
+    "extent-typecheck",
+    "extent-safety",
+    "extent-reach-witnessIndexed",
+    "extent-reach-witnessIndexedExact",
+    "extent-reach-witnessBestBeatsLowest",
+    "extent-reach-witnessFallback",
+    "extent-reach-witnessNoFit",
+    "extent-reach-witnessNoFitWithFree",
+    "extent-reach-witnessAlone",
+    "extent-reach-witnessJoined",
+    "extent-reach-witnessJoinedBothSides",
+    "extent-reach-witnessNotHeld",
+    "extent-reach-witnessDropped",
+    "extent-reach-witnessDropKeepsOffered",
+    "extent-reach-witnessDropLeavesOut",
+    "extent-reach-witnessWholeAgain",
+    "extent-run-bestFit",
+    "extent-run-bestFit-reached",
+    "extent-run-fullIndexDrop",
+    "extent-run-fullIndexDrop-reached",
+    "extent-run-fallback",
+    "extent-run-fallback-reached",
+    "extent-run-notHeld",
+    "extent-run-notHeld-reached",
+    "extent-mutant-join-keeps-neighbour-key",
+    "extent-mutant-split-forgets-remainder",
+    "extent-mutant-full-offer-drops-nothing",
+    "extent-mutant-indexed-fit-by-start",
+    "extent-mutant-reservation-leaves-units-free"
+  ],
+  "logs": {
+    "extent-typecheck": [
+      0,
+      ""
+    ],
+    "extent-safety": [
+      0,
+      "Model checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+    ],
+    "extent-reach-witnessIndexed": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessIndexedExact": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n308871 states generated, 24754 distinct states found, 15061 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessBestBeatsLowest": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n37571 states generated, 3514 distinct states found, 2578 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessFallback": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n845155 states generated, 58857 distinct states found, 30706 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessNoFit": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2528 states generated, 791 distinct states found, 730 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessNoFitWithFree": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n27377 states generated, 3113 distinct states found, 2402 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessAlone": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n329 states generated, 176 distinct states found, 154 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessJoined": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n149 states generated, 103 distinct states found, 85 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessJoinedBothSides": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n3052 states generated, 777 distinct states found, 704 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessNotHeld": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n42 states generated, 42 distinct states found, 26 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessDropped": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n22558 states generated, 2844 distinct states found, 2269 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessDropKeepsOffered": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n38676 states generated, 3469 distinct states found, 2498 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessDropLeavesOut": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n11756 states generated, 1927 distinct states found, 1647 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-reach-witnessWholeAgain": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n207955 states generated, 17760 distinct states found, 11538 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n"
+    ],
+    "extent-run-bestFit": [
+      0,
+      "Model checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n"
+    ],
+    "extent-run-bestFit-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "extent-run-fullIndexDrop": [
+      0,
+      "Model checking completed. No error has been found.\n11 states generated, 11 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n"
+    ],
+    "extent-run-fullIndexDrop-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\n11 states generated, 11 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[violation] Found an issue.\n"
+    ],
+    "extent-run-fallback": [
+      0,
+      "Model checking completed. No error has been found.\n16 states generated, 16 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+    ],
+    "extent-run-fallback-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\n16 states generated, 16 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[violation] Found an issue.\n"
+    ],
+    "extent-run-notHeld": [
+      0,
+      "Model checking completed. No error has been found.\n6 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[ok] No violation found.\n"
+    ],
+    "extent-run-notHeld-reached": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-mutant-join-keeps-neighbour-key": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+    ],
+    "extent-mutant-split-forgets-remainder": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+    ],
+    "extent-mutant-full-offer-drops-nothing": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n"
+    ],
+    "extent-mutant-indexed-fit-by-start": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n"
+    ],
+    "extent-mutant-reservation-leaves-units-free": [
+      1,
+      "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-extent-typecheck",
+      "names": [
+        "extent-typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-typecheck\nPASS extent-typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-typecheck",
+            "command": [
+              "typecheck",
+              "extent.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "15"
+            },
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-typecheck/": "",
+        "extent-typecheck/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-typecheck/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-typecheck/quint.log": "arg=typecheck\narg=extent.qnt\n",
+        "extent-typecheck/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-safety",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\nPASS extent-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              16477465,
+              733625,
+              0
+            ],
+            "depth": 16,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessIndexed",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\nPASS extent-reach-witnessIndexed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessIndexed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessIndexed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              2,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessIndexedExact",
+      "names": [
+        "extent-reach-witnessIndexedExact"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexedExact\nPASS extent-reach-witnessIndexedExact\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessIndexedExact",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessIndexedExact/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              308871,
+              24754,
+              15061
+            ],
+            "depth": 9,
+            "trace": 9,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "78be3891b0498470239e1577060286fdc1eb34eea2043c59dd123e566b9d81aa"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexedExact/": "",
+        "extent-reach-witnessIndexedExact/case.qnt": "78be3891b0498470239e1577060286fdc1eb34eea2043c59dd123e566b9d81aa",
+        "extent-reach-witnessIndexedExact/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexedExact/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexedExact/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n308871 states generated, 24754 distinct states found, 15061 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "extent-reach-witnessIndexedExact/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessBestBeatsLowest",
+      "names": [
+        "extent-reach-witnessBestBeatsLowest"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessBestBeatsLowest\nPASS extent-reach-witnessBestBeatsLowest\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessBestBeatsLowest",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessBestBeatsLowest/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              37571,
+              3514,
+              2578
+            ],
+            "depth": 7,
+            "trace": 5,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "cdf34b01dfcd4f591b33785e75bc8b2947fe159bd92b92446cfa3fb4dae4505f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessBestBeatsLowest/": "",
+        "extent-reach-witnessBestBeatsLowest/case.qnt": "cdf34b01dfcd4f591b33785e75bc8b2947fe159bd92b92446cfa3fb4dae4505f",
+        "extent-reach-witnessBestBeatsLowest/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessBestBeatsLowest/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessBestBeatsLowest/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n37571 states generated, 3514 distinct states found, 2578 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-reach-witnessBestBeatsLowest/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessFallback",
+      "names": [
+        "extent-reach-witnessFallback"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessFallback\nPASS extent-reach-witnessFallback\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessFallback",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessFallback/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              845155,
+              58857,
+              30706
+            ],
+            "depth": 10,
+            "trace": 10,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "7ef9091fb6dc3d76ae64279ec53659c3c559c8654dde248b7506a3adce7ef67d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessFallback/": "",
+        "extent-reach-witnessFallback/case.qnt": "7ef9091fb6dc3d76ae64279ec53659c3c559c8654dde248b7506a3adce7ef67d",
+        "extent-reach-witnessFallback/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessFallback/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessFallback/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\n845155 states generated, 58857 distinct states found, 30706 states left on queue.\nThe depth of the complete state graph search is 10.\n[violation] Found an issue.\n",
+        "extent-reach-witnessFallback/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessNoFit",
+      "names": [
+        "extent-reach-witnessNoFit"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessNoFit\nPASS extent-reach-witnessNoFit\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessNoFit",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessNoFit/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              2528,
+              791,
+              730
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "965351e5b10e15afa867ca23280b7a691466389003f734b2802bdd7b0f29b770"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessNoFit/": "",
+        "extent-reach-witnessNoFit/case.qnt": "965351e5b10e15afa867ca23280b7a691466389003f734b2802bdd7b0f29b770",
+        "extent-reach-witnessNoFit/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessNoFit/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessNoFit/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n2528 states generated, 791 distinct states found, 730 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-reach-witnessNoFit/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessNoFitWithFree",
+      "names": [
+        "extent-reach-witnessNoFitWithFree"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessNoFitWithFree\nPASS extent-reach-witnessNoFitWithFree\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessNoFitWithFree",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessNoFitWithFree/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              27377,
+              3113,
+              2402
+            ],
+            "depth": 7,
+            "trace": 6,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "b31fca20be19537e96511d8e1c5cd0da33e52db4dd9910773500325cf886b3b9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessNoFitWithFree/": "",
+        "extent-reach-witnessNoFitWithFree/case.qnt": "b31fca20be19537e96511d8e1c5cd0da33e52db4dd9910773500325cf886b3b9",
+        "extent-reach-witnessNoFitWithFree/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessNoFitWithFree/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessNoFitWithFree/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n27377 states generated, 3113 distinct states found, 2402 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-reach-witnessNoFitWithFree/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessAlone",
+      "names": [
+        "extent-reach-witnessAlone"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessAlone\nPASS extent-reach-witnessAlone\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessAlone",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessAlone/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              329,
+              176,
+              154
+            ],
+            "depth": 5,
+            "trace": 4,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "5e7a16927cfe672a7a25fc63a1dd8b128a643b216ac2f19b41643ed800d9cf73"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessAlone/": "",
+        "extent-reach-witnessAlone/case.qnt": "5e7a16927cfe672a7a25fc63a1dd8b128a643b216ac2f19b41643ed800d9cf73",
+        "extent-reach-witnessAlone/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessAlone/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessAlone/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n329 states generated, 176 distinct states found, 154 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-reach-witnessAlone/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessJoined",
+      "names": [
+        "extent-reach-witnessJoined"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessJoined\nPASS extent-reach-witnessJoined\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessJoined",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessJoined/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              149,
+              103,
+              85
+            ],
+            "depth": 5,
+            "trace": 3,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "cafbbf0185b6af4bf2a316479d4deef7b30d7f96ff10e7a3ab50b4de22701382"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessJoined/": "",
+        "extent-reach-witnessJoined/case.qnt": "cafbbf0185b6af4bf2a316479d4deef7b30d7f96ff10e7a3ab50b4de22701382",
+        "extent-reach-witnessJoined/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessJoined/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessJoined/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\n149 states generated, 103 distinct states found, 85 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-reach-witnessJoined/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessJoinedBothSides",
+      "names": [
+        "extent-reach-witnessJoinedBothSides"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessJoinedBothSides\nPASS extent-reach-witnessJoinedBothSides\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessJoinedBothSides",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessJoinedBothSides/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              3052,
+              777,
+              704
+            ],
+            "depth": 6,
+            "trace": 5,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "7f90cad936755c42cbb49f96e5f6768363fff2b3df2e3c8e9d5fb3f1296e01a6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessJoinedBothSides/": "",
+        "extent-reach-witnessJoinedBothSides/case.qnt": "7f90cad936755c42cbb49f96e5f6768363fff2b3df2e3c8e9d5fb3f1296e01a6",
+        "extent-reach-witnessJoinedBothSides/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessJoinedBothSides/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessJoinedBothSides/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n3052 states generated, 777 distinct states found, 704 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "extent-reach-witnessJoinedBothSides/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessNotHeld",
+      "names": [
+        "extent-reach-witnessNotHeld"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessNotHeld\nPASS extent-reach-witnessNotHeld\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessNotHeld",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessNotHeld/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              42,
+              42,
+              26
+            ],
+            "depth": 5,
+            "trace": 2,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "a07eb7b30e306eac6d98cbb0f98b8e91dfd6f5fc709bcae3ae1c4aff59fe704e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessNotHeld/": "",
+        "extent-reach-witnessNotHeld/case.qnt": "a07eb7b30e306eac6d98cbb0f98b8e91dfd6f5fc709bcae3ae1c4aff59fe704e",
+        "extent-reach-witnessNotHeld/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessNotHeld/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessNotHeld/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n42 states generated, 42 distinct states found, 26 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-reach-witnessNotHeld/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessDropped",
+      "names": [
+        "extent-reach-witnessDropped"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessDropped\nPASS extent-reach-witnessDropped\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessDropped",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessDropped/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              22558,
+              2844,
+              2269
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "fd5b77c99f219e622806f9869ca28c0f94ddf35ac1f4bde37de6e31207616d55"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessDropped/": "",
+        "extent-reach-witnessDropped/case.qnt": "fd5b77c99f219e622806f9869ca28c0f94ddf35ac1f4bde37de6e31207616d55",
+        "extent-reach-witnessDropped/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessDropped/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessDropped/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n22558 states generated, 2844 distinct states found, 2269 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-reach-witnessDropped/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessDropKeepsOffered",
+      "names": [
+        "extent-reach-witnessDropKeepsOffered"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessDropKeepsOffered\nPASS extent-reach-witnessDropKeepsOffered\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessDropKeepsOffered",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessDropKeepsOffered/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              38676,
+              3469,
+              2498
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "33e0d0d087ffa3f3348413069f5899fe7e0f5c6afb95f30d571a7a8686ce84b7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessDropKeepsOffered/": "",
+        "extent-reach-witnessDropKeepsOffered/case.qnt": "33e0d0d087ffa3f3348413069f5899fe7e0f5c6afb95f30d571a7a8686ce84b7",
+        "extent-reach-witnessDropKeepsOffered/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessDropKeepsOffered/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessDropKeepsOffered/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n38676 states generated, 3469 distinct states found, 2498 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-reach-witnessDropKeepsOffered/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessDropLeavesOut",
+      "names": [
+        "extent-reach-witnessDropLeavesOut"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessDropLeavesOut\nPASS extent-reach-witnessDropLeavesOut\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessDropLeavesOut",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessDropLeavesOut/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              11756,
+              1927,
+              1647
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "df966cd50946b7657c1f59614463d4422f3bebda4352fe17e4f37d06a101e340"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessDropLeavesOut/": "",
+        "extent-reach-witnessDropLeavesOut/case.qnt": "df966cd50946b7657c1f59614463d4422f3bebda4352fe17e4f37d06a101e340",
+        "extent-reach-witnessDropLeavesOut/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessDropLeavesOut/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessDropLeavesOut/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n11756 states generated, 1927 distinct states found, 1647 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-reach-witnessDropLeavesOut/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-reach-witnessWholeAgain",
+      "names": [
+        "extent-reach-witnessWholeAgain"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessWholeAgain\nPASS extent-reach-witnessWholeAgain\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-reach-witnessWholeAgain",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-reach-witnessWholeAgain/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              207955,
+              17760,
+              11538
+            ],
+            "depth": 9,
+            "trace": 9,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "757ddbd56a12d22127833c20ae40c4b6c4684ec67960fda45b6bac50ac9a06eb"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessWholeAgain/": "",
+        "extent-reach-witnessWholeAgain/case.qnt": "757ddbd56a12d22127833c20ae40c4b6c4684ec67960fda45b6bac50ac9a06eb",
+        "extent-reach-witnessWholeAgain/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessWholeAgain/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessWholeAgain/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\n207955 states generated, 17760 distinct states found, 11538 states left on queue.\nThe depth of the complete state graph search is 9.\n[violation] Found an issue.\n",
+        "extent-reach-witnessWholeAgain/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-bestFit",
+      "names": [
+        "extent-run-bestFit"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-bestFit\nPASS extent-run-bestFit\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-bestFit",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-bestFit/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "daa7ce4751dd37a40e189ff37539264bfbc2732733abb28786d64f1daec45c4d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-bestFit/": "",
+        "extent-run-bestFit/case.qnt": "daa7ce4751dd37a40e189ff37539264bfbc2732733abb28786d64f1daec45c4d",
+        "extent-run-bestFit/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-bestFit/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-bestFit/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[ok] No violation found.\n",
+        "extent-run-bestFit/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-bestFit-reached",
+      "names": [
+        "extent-run-bestFit-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-bestFit-reached\nPASS extent-run-bestFit-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-bestFit-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-bestFit-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "trace": 6,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "abc727253e2bd07b05830f92afa26ea23f035633ad053b7f4b723290eef53f0d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-bestFit-reached/": "",
+        "extent-run-bestFit-reached/case.qnt": "abc727253e2bd07b05830f92afa26ea23f035633ad053b7f4b723290eef53f0d",
+        "extent-run-bestFit-reached/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-bestFit-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-bestFit-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "extent-run-bestFit-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-fullIndexDrop",
+      "names": [
+        "extent-run-fullIndexDrop"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-fullIndexDrop\nPASS extent-run-fullIndexDrop\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-fullIndexDrop",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-fullIndexDrop/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10"
+            },
+            "states": [
+              11,
+              11,
+              0
+            ],
+            "depth": 11,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "a4ee92038a1697c54491e12303a11f2f9a15b64eb0bf1162722d263191362ff9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-fullIndexDrop/": "",
+        "extent-run-fullIndexDrop/case.qnt": "a4ee92038a1697c54491e12303a11f2f9a15b64eb0bf1162722d263191362ff9",
+        "extent-run-fullIndexDrop/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-fullIndexDrop/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-fullIndexDrop/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n11 states generated, 11 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[ok] No violation found.\n",
+        "extent-run-fullIndexDrop/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-fullIndexDrop-reached",
+      "names": [
+        "extent-run-fullIndexDrop-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-fullIndexDrop-reached\nPASS extent-run-fullIndexDrop-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-fullIndexDrop-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-fullIndexDrop-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10"
+            },
+            "states": [
+              11,
+              11,
+              0
+            ],
+            "depth": 11,
+            "trace": 11,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "7825ff829546a49208dddd3a89a05ce946f7ab62ea804018ca41b39e70c58aa4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-fullIndexDrop-reached/": "",
+        "extent-run-fullIndexDrop-reached/case.qnt": "7825ff829546a49208dddd3a89a05ce946f7ab62ea804018ca41b39e70c58aa4",
+        "extent-run-fullIndexDrop-reached/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-fullIndexDrop-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-fullIndexDrop-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\n11 states generated, 11 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 11.\n[violation] Found an issue.\n",
+        "extent-run-fullIndexDrop-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-fallback",
+      "names": [
+        "extent-run-fallback"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-fallback\nPASS extent-run-fallback\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-fallback",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-fallback/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              16,
+              16,
+              0
+            ],
+            "depth": 16,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "c60febce9bb05a608f8ec1f751eb21f3b120922ffcc681dc6258b8f72cc61540"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-fallback/": "",
+        "extent-run-fallback/case.qnt": "c60febce9bb05a608f8ec1f751eb21f3b120922ffcc681dc6258b8f72cc61540",
+        "extent-run-fallback/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-fallback/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-fallback/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n16 states generated, 16 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-run-fallback/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-fallback-reached",
+      "names": [
+        "extent-run-fallback-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-fallback-reached\nPASS extent-run-fallback-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-fallback-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-fallback-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "15"
+            },
+            "states": [
+              16,
+              16,
+              0
+            ],
+            "depth": 16,
+            "trace": 16,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "4d9baef13f7b8e1d320556e92dc29eb7dc34b3d9dc950306608c76279da9512c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-fallback-reached/": "",
+        "extent-run-fallback-reached/case.qnt": "4d9baef13f7b8e1d320556e92dc29eb7dc34b3d9dc950306608c76279da9512c",
+        "extent-run-fallback-reached/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-fallback-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-fallback-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\nState 8: observed\nState 9: observed\nState 10: observed\nState 11: observed\nState 12: observed\nState 13: observed\nState 14: observed\nState 15: observed\nState 16: observed\n16 states generated, 16 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[violation] Found an issue.\n",
+        "extent-run-fallback-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-notHeld",
+      "names": [
+        "extent-run-notHeld"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-notHeld\nPASS extent-run-notHeld\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-notHeld",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-notHeld/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              6,
+              5,
+              0
+            ],
+            "depth": 5,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "72afa8d0c22312bb4699d2f15e67696c45522842b0f070e1a57c9a4facdfcc9c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-notHeld/": "",
+        "extent-run-notHeld/case.qnt": "72afa8d0c22312bb4699d2f15e67696c45522842b0f070e1a57c9a4facdfcc9c",
+        "extent-run-notHeld/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-notHeld/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-notHeld/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n6 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[ok] No violation found.\n",
+        "extent-run-notHeld/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-run-notHeld-reached",
+      "names": [
+        "extent-run-notHeld-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-notHeld-reached\nPASS extent-run-notHeld-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-run-notHeld-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-run-notHeld-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+              "case.qnt": "b61ad6b0ca3e8c264d08a19d884a3e6e0fb703732ab1327eb048dbbbd21ab7dc"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-notHeld-reached/": "",
+        "extent-run-notHeld-reached/case.qnt": "b61ad6b0ca3e8c264d08a19d884a3e6e0fb703732ab1327eb048dbbbd21ab7dc",
+        "extent-run-notHeld-reached/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-notHeld-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-notHeld-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-run-notHeld-reached/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-mutant-join-keeps-neighbour-key",
+      "names": [
+        "extent-mutant-join-keeps-neighbour-key"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-join-keeps-neighbour-key\nPASS extent-mutant-join-keeps-neighbour-key\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-mutant-join-keeps-neighbour-key",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-mutant-join-keeps-neighbour-key/tlc.json",
+              "--invariant",
+              "IndexNamesMaximalRuns",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "4"
+            },
+            "states": [
+              5,
+              5,
+              0
+            ],
+            "depth": 5,
+            "trace": 5,
+            "inputs": {
+              "extent.qnt": "566f04ead9bdbdbed1e37f65fbe2abdbeb71e35c80ce46a62de370f83efb4971",
+              "case.qnt": "bd9c67a43eea1dd33f28210ed7ee3ae9537a4ccff693197863ff22b6fdfce417"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-join-keeps-neighbour-key/": "",
+        "extent-mutant-join-keeps-neighbour-key/case.qnt": "bd9c67a43eea1dd33f28210ed7ee3ae9537a4ccff693197863ff22b6fdfce417",
+        "extent-mutant-join-keeps-neighbour-key/extent.qnt": "566f04ead9bdbdbed1e37f65fbe2abdbeb71e35c80ce46a62de370f83efb4971",
+        "extent-mutant-join-keeps-neighbour-key/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-join-keeps-neighbour-key/tlc.json\narg=--invariant\narg=IndexNamesMaximalRuns\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-mutant-join-keeps-neighbour-key/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-mutant-split-forgets-remainder",
+      "names": [
+        "extent-mutant-split-forgets-remainder"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-split-forgets-remainder\nPASS extent-mutant-split-forgets-remainder\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-mutant-split-forgets-remainder",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-mutant-split-forgets-remainder/tlc.json",
+              "--invariant",
+              "NoDropsMeansWholeFreeSet",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "1"
+            },
+            "states": [
+              2,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "extent.qnt": "36f099649f847a59ac06e2513650fa3df754d44821d9d73e03cf89173e594327",
+              "case.qnt": "1c788f4e1e076f7c0c476fae5e7b6aadd196d9c3a2a1041a511f924f42145c64"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-split-forgets-remainder/": "",
+        "extent-mutant-split-forgets-remainder/case.qnt": "1c788f4e1e076f7c0c476fae5e7b6aadd196d9c3a2a1041a511f924f42145c64",
+        "extent-mutant-split-forgets-remainder/extent.qnt": "36f099649f847a59ac06e2513650fa3df754d44821d9d73e03cf89173e594327",
+        "extent-mutant-split-forgets-remainder/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-split-forgets-remainder/tlc.json\narg=--invariant\narg=NoDropsMeansWholeFreeSet\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-mutant-split-forgets-remainder/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-mutant-full-offer-drops-nothing",
+      "names": [
+        "extent-mutant-full-offer-drops-nothing"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-full-offer-drops-nothing\nPASS extent-mutant-full-offer-drops-nothing\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-mutant-full-offer-drops-nothing",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-mutant-full-offer-drops-nothing/tlc.json",
+              "--invariant",
+              "IndexWithinCapacity",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "6"
+            },
+            "states": [
+              7,
+              7,
+              0
+            ],
+            "depth": 7,
+            "trace": 7,
+            "inputs": {
+              "extent.qnt": "cca70ef2797ba31988d78c76088ea09aee04ea89213c04a9b03c156f83c64468",
+              "case.qnt": "e6f535b020461da0ce389c3b97393a8262d375145f5a212124bf7ffd2bbe0219"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-full-offer-drops-nothing/": "",
+        "extent-mutant-full-offer-drops-nothing/case.qnt": "e6f535b020461da0ce389c3b97393a8262d375145f5a212124bf7ffd2bbe0219",
+        "extent-mutant-full-offer-drops-nothing/extent.qnt": "cca70ef2797ba31988d78c76088ea09aee04ea89213c04a9b03c156f83c64468",
+        "extent-mutant-full-offer-drops-nothing/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-full-offer-drops-nothing/tlc.json\narg=--invariant\narg=IndexWithinCapacity\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\nState 7: observed\n7 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 7.\n[violation] Found an issue.\n",
+        "extent-mutant-full-offer-drops-nothing/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-mutant-indexed-fit-by-start",
+      "names": [
+        "extent-mutant-indexed-fit-by-start"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-indexed-fit-by-start\nPASS extent-mutant-indexed-fit-by-start\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-mutant-indexed-fit-by-start",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-mutant-indexed-fit-by-start/tlc.json",
+              "--invariant",
+              "PlacementFollowsFit",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              6,
+              6,
+              0
+            ],
+            "depth": 6,
+            "trace": 6,
+            "inputs": {
+              "extent.qnt": "64d813f8473ef5fb9148ccaf7f9867edbe56e3b5bbc3bd215c2bfe1d34fc1352",
+              "case.qnt": "ca34bd416cf1910b7f1300e28c982399c379f3c039675df4b9740ede23d56fe5"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-indexed-fit-by-start/": "",
+        "extent-mutant-indexed-fit-by-start/case.qnt": "ca34bd416cf1910b7f1300e28c982399c379f3c039675df4b9740ede23d56fe5",
+        "extent-mutant-indexed-fit-by-start/extent.qnt": "64d813f8473ef5fb9148ccaf7f9867edbe56e3b5bbc3bd215c2bfe1d34fc1352",
+        "extent-mutant-indexed-fit-by-start/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-indexed-fit-by-start/tlc.json\narg=--invariant\narg=PlacementFollowsFit\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\nState 5: observed\nState 6: observed\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 6.\n[violation] Found an issue.\n",
+        "extent-mutant-indexed-fit-by-start/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "run-extent-mutant-reservation-leaves-units-free",
+      "names": [
+        "extent-mutant-reservation-leaves-units-free"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-reservation-leaves-units-free\nPASS extent-mutant-reservation-leaves-units-free\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "extent-mutant-reservation-leaves-units-free",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "extentCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/extent-mutant-reservation-leaves-units-free/tlc.json",
+              "--invariant",
+              "HeldDisjoint",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "1"
+            },
+            "states": [
+              2,
+              2,
+              0
+            ],
+            "depth": 2,
+            "trace": 2,
+            "inputs": {
+              "extent.qnt": "06a6ad24f22ca7fe034c59a8417fc1d00be4e99406c1c3c07ba42ad069a98d5a",
+              "case.qnt": "1c788f4e1e076f7c0c476fae5e7b6aadd196d9c3a2a1041a511f924f42145c64"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-reservation-leaves-units-free/": "",
+        "extent-mutant-reservation-leaves-units-free/case.qnt": "1c788f4e1e076f7c0c476fae5e7b6aadd196d9c3a2a1041a511f924f42145c64",
+        "extent-mutant-reservation-leaves-units-free/extent.qnt": "06a6ad24f22ca7fe034c59a8417fc1d00be4e99406c1c3c07ba42ad069a98d5a",
+        "extent-mutant-reservation-leaves-units-free/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-reservation-leaves-units-free/tlc.json\narg=--invariant\narg=HeldDisjoint\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-mutant-reservation-leaves-units-free/tlc.json": "{\"workers\": 2}\n"
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "extent-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-typecheck\n",
+      "stderr": "quint-check: extent-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-typecheck",
+          "reason": "extent-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-typecheck/": "",
+        "extent-typecheck/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-typecheck/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-typecheck/quint.log": "arg=typecheck\narg=extent.qnt\n\nerror\n",
+        "extent-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "\nerror\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: expected a completed check without violation (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: expected a completed check without violation (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Model checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "unordered-violation",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\n",
+      "stderr": "quint-check: extent-reach-witnessIndexed: the violation's trace holds 2 states labelled ['0', '2'], not states 1 to N in order\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-reach-witnessIndexed",
+          "reason": "extent-reach-witnessIndexed: the violation's trace holds 2 states labelled ['0', '2'], not states 1 to N in order"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 0: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "short-search",
+      "names": [
+        "extent-run-bestFit"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-run-bestFit\n",
+      "stderr": "quint-check: extent-run-bestFit: recipe stopped before its final action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-run-bestFit",
+          "reason": "extent-run-bestFit: recipe stopped before its final action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-run-bestFit/": "",
+        "extent-run-bestFit/case.qnt": "daa7ce4751dd37a40e189ff37539264bfbc2732733abb28786d64f1daec45c4d",
+        "extent-run-bestFit/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-run-bestFit/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-run-bestFit/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n",
+        "extent-run-bestFit/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n6 states generated, 6 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 1.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "typecheck-status",
+      "names": [
+        "extent-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-typecheck\n",
+      "stderr": "quint-check: extent-typecheck: the model does not typecheck\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-typecheck",
+          "reason": "extent-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-typecheck/": "",
+        "extent-typecheck/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-typecheck/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-typecheck/quint.log": "arg=typecheck\narg=extent.qnt\n",
+        "extent-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        ""
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "incomplete",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 124,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: incomplete command exit 124"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        124,
+        "Model checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+      ],
+      "python_exception": null
+    },
+    {
+      "id": "pass-marker",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] unread.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "pass-terminal",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: expected a completed check without violation (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: expected a completed check without violation (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\nError: Other terminal.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n16477465 states generated, 733625 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-status",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\n",
+      "stderr": "quint-check: extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 0)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-reach-witnessIndexed",
+          "reason": "extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 0)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-marker",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\n",
+      "stderr": "quint-check: extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-reach-witnessIndexed",
+          "reason": "extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] unread.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] unread.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "violation-terminal",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\n",
+      "stderr": "quint-check: extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 1)\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-reach-witnessIndexed",
+          "reason": "extent-reach-witnessIndexed: expected 'Error: Invariant q_inv is violated.' (exit 1)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\nError: Other terminal.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\nError: Other terminal.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "missing-states",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "zero-states",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: TLC reports no explored state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: TLC reports no explored state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n1 states generated, 0 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "queued",
+      "names": [
+        "extent-safety"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-safety\n",
+      "stderr": "quint-check: extent-safety: the search stopped with 1 states left on its queue\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-safety",
+          "reason": "extent-safety: the search stopped with 1 states left on its queue"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-safety/": "",
+        "extent-safety/case.qnt": "11b1ae4d2b71f96dc8e69fd663f6a956be9a1054e41f7888941d83c613ce21fa",
+        "extent-safety/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-safety/tlc.json\narg=--invariant\narg=safety\nModel checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n",
+        "extent-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        0,
+        "Model checking completed. No error has been found.\n2 states generated, 1 distinct states found, 1 states left on queue.\nThe depth of the complete state graph search is 16.\n[ok] No violation found.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "initial-violation",
+      "names": [
+        "extent-reach-witnessIndexed"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-reach-witnessIndexed\n",
+      "stderr": "quint-check: extent-reach-witnessIndexed: the violation holds in the initial state\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-reach-witnessIndexed",
+          "reason": "extent-reach-witnessIndexed: the violation holds in the initial state"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-reach-witnessIndexed/": "",
+        "extent-reach-witnessIndexed/case.qnt": "5f4238ecfee11037faefaa9e12d7bbb39626bb45148279aa3080c90745beeb0e",
+        "extent-reach-witnessIndexed/extent.qnt": "6401188aaf1f928f2ae69b3de0d9d8287afa33c23f5cf86b2e8423734dd13249",
+        "extent-reach-witnessIndexed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-reach-witnessIndexed/tlc.json\narg=--invariant\narg=unreached\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n",
+        "extent-reach-witnessIndexed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\n2 states generated, 2 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 2.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "mutant-recipe-end",
+      "names": [
+        "extent-mutant-join-keeps-neighbour-key"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  extent-mutant-join-keeps-neighbour-key\n",
+      "stderr": "quint-check: extent-mutant-join-keeps-neighbour-key: the violation's trace holds 4 states, not states 1 to 5 in order, which end at its recipe's last action\n",
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "extent-mutant-join-keeps-neighbour-key",
+          "reason": "extent-mutant-join-keeps-neighbour-key: the violation's trace holds 4 states, not states 1 to 5 in order, which end at its recipe's last action"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "files": {
+        "extent-mutant-join-keeps-neighbour-key/": "",
+        "extent-mutant-join-keeps-neighbour-key/case.qnt": "bd9c67a43eea1dd33f28210ed7ee3ae9537a4ccff693197863ff22b6fdfce417",
+        "extent-mutant-join-keeps-neighbour-key/extent.qnt": "566f04ead9bdbdbed1e37f65fbe2abdbeb71e35c80ce46a62de370f83efb4971",
+        "extent-mutant-join-keeps-neighbour-key/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=extentCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/extent-mutant-join-keeps-neighbour-key/tlc.json\narg=--invariant\narg=IndexNamesMaximalRuns\narg=--step\narg=recipe\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n",
+        "extent-mutant-join-keeps-neighbour-key/tlc.json": "{\"workers\": 2}\n"
+      },
+      "override": [
+        1,
+        "Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: observed\nState 2: observed\nState 3: observed\nState 4: observed\n5 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 5.\n[violation] Found an issue.\n"
+      ],
+      "python_exception": "RuntimeError"
+    }
+  ]
+}

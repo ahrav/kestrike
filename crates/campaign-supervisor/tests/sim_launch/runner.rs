@@ -10,6 +10,10 @@ use super::cases::*;
 
 const CASES: &[(&str, fn())] = &[
     (
+        "the_gate_starts_the_verified_worker_behind_a_replaced_name",
+        the_gate_starts_the_verified_worker_behind_a_replaced_name,
+    ),
+    (
         "session_end_budget_and_lossy_diagnostics_have_reached_oracles",
         session_end_budget_and_lossy_diagnostics_have_reached_oracles,
     ),

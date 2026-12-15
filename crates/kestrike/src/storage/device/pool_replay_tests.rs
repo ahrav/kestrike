@@ -8,7 +8,10 @@
 //!
 //! The model's `lent` and `raw` counts are the replay's own holds and outstanding raw references, and its `issued` history stays inside the model, where `safety` checks it as each trace is generated.
 //!
-//! `python3 quint/pool_check.py --quint QUINT --output DIR` writes the traces with `quint run --mbt`: six directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
+//! `plain` takes each number of a trace as an `i64`, from a single-member `#bigint` object whose text parses as an `i64` or from a JSON integer an `i64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
+//!
+//! `bash scripts/tool.sh pool_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: six directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
 
 use std::collections::BTreeSet;
@@ -78,20 +81,22 @@ enum Driver {
 }
 
 /// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
+fn plain(v: &mut Value) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
                 .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
+                .filter(|_| map.len() == 1)
+                .and_then(|text| text.parse::<i64>().ok())
+                .ok_or("fixture number")?
                 .into();
         }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
+        Value::Number(number) if !number.is_i64() => return Err("fixture number".into()),
+        Value::Object(map) => map.values_mut().try_for_each(plain)?,
+        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
         _ => {}
     }
+    Ok(())
 }
 
 fn n(v: &Value, key: &str) -> i64 {
@@ -117,9 +122,16 @@ struct Kept<'a> {
 ///
 /// A trace that fails to parse or whose model digest or length is wrong; a step that names a handle, record, posting or hold the replay does not keep; otherwise the first step whose action name, outcome, named buffer and incarnation, buffer classes and incarnations, reference counts, free stack or counters differ from the model's state, named with its index.
 ///
+/// A `ret` whose buffer number does not fit a `u32` pool index fails before its call.
+///
+/// A trace number that `plain` cannot take as an `i64` fails the trace as `fixture number` before any state replays.
+/// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
+///
+/// `replay` requires state 0 to record `init`, and the sum of the base and each incarnation that a state's event or buffer records to fit a `u64`; on failure the error names the state.
+///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer; if a step that ends, lends, gives, hands off, views, stores, restores, detaches, discards, completes or unposts names a buffer outside `0..=1`; or if a production call other than a view panics.
+/// `replay` panics if a field read by `n` is missing or has a non-integer value, or if `as_i64` returns `None` for a model `stack` entry. A `drop`, `lend`, `give`, `unlend`, `handoff`, `view`, `store`, `restore`, `detach`, `discard`, `complete` or `unpost` panics for a buffer number outside `0..=1`. `view` catches panics from `bytes_mut`; `replay` propagates other production-call panics.
 fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -129,9 +141,10 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
     if trace["#meta"]["pool"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["pool"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["pool"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let pools = [PoolSpec {
@@ -159,6 +172,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
     let mut kept = Kept::default();
     let mut counts = Vec::new();
     let mut reached = Vec::new();
+    let planted = |inc: i64| base.checked_add_signed(inc);
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
         let ev = &model["ev"];
@@ -166,12 +180,17 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         // A trace of the model's `step` names the action, or `someRet`, which draws a raw return's arguments.
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
         if taken != act && (taken, act) != ("someRet", "ret") {
             return Err(format!("action {i}: the event names another action"));
         }
-        let (b, incarnation) = (n(ev, "buf"), base.wrapping_add(n(ev, "inc") as u64));
+        let (b, inc) = (n(ev, "buf"), n(ev, "inc"));
+        let incarnation =
+            planted(inc).ok_or_else(|| format!("{act} at {i}: incarnation {inc} overflows"))?;
         let at = b as usize;
         let missing = |what: &str| format!("premise at {i}: no {what} for buffer {b}");
         // A step on a kept handle, record, posting or hold names its buffer at the incarnation the buffer holds before the call.
@@ -201,15 +220,12 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
             },
             "post" => match arena.post(KIND) {
                 Ok(posting) => {
-                    // The posting names no index; it is the one posted buffer the replay keeps no posting for.
-                    let index = pools
-                        .snapshot(KIND)
-                        .iter()
-                        .enumerate()
-                        .position(|(index, (class, _))| {
-                            CLASSES[*class] == "Posted" && kept.posted[index].is_none()
-                        })
-                        .ok_or(format!("post at {i}: no new posting"))?;
+                    let index = posting
+                        .offset()
+                        .checked_sub(validated.start(KIND))
+                        .map(|bytes| bytes / LEN as usize)
+                        .filter(|index| *index < kept.posted.len())
+                        .ok_or(format!("post at {i}: a posting outside the pool"))?;
                     named = Some((index as i64, pools.snapshot(KIND)[index].1));
                     if kept.posted[index].replace(posting).is_some() {
                         return Err(format!("post at {i}: buffer {index} has a posting"));
@@ -258,10 +274,14 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
             }
             "ret" if driver == Driver::ReturnDropped && res == "Matched" => res.into(),
             "ret" => {
-                let sent = if driver == Driver::StaleNamesCurrent && res == "Mismatched" && at < 2 {
-                    pools.snapshot(KIND)[at].1
-                } else {
-                    incarnation
+                // For `b` in `0..2`, `nic_return` targets the record the reference check reads. Indices `2..=u32::MAX` remain outside the pool.
+                let index = u32::try_from(b)
+                    .map_err(|_| format!("ret at {i}: buffer {b} does not fit a pool index"))?;
+                let sent = match before {
+                    Some(current) if driver == Driver::StaleNamesCurrent && res == "Mismatched" => {
+                        current
+                    }
+                    _ => incarnation,
                 };
                 if before == Some(sent) {
                     pools.device_counts_into(KIND, &mut counts);
@@ -273,7 +293,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                     }
                 }
                 // SAFETY: a return names a live reference when it names the buffer's current incarnation while the buffer's count is positive, and the check above passes such a return only when the count exceeds the holds in `kept.lent`. The replay takes every device reference of this pool with `hold` and keeps the hold, hands it over with `into_raw`, or hands it over with `into_device`, so a count above the kept holds is a handed-over reference the device has yet to return, and this call is that reference's only return.
-                if unsafe { arena.nic_return(KIND, b as u32, sent) } {
+                if unsafe { arena.nic_return(KIND, index, sent) } {
                     "Matched".into()
                 } else {
                     "Mismatched".into()
@@ -343,9 +363,11 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                 .iter()
                 .position(|class| buffer["set"] == *class)
                 .ok_or("buffer class")?;
+            let inc = n(buffer, "inc");
             let expected = (
                 class,
-                base.wrapping_add(n(buffer, "inc") as u64),
+                planted(inc)
+                    .ok_or_else(|| format!("buffer {index} at {i}: incarnation {inc} overflows"))?,
                 n(buffer, "nic"),
             );
             let seen = (
@@ -478,19 +500,67 @@ fn negative_control_a_wrong_pool_driver_fails_at_the_step_it_changes() {
     );
 }
 
-#[test]
-fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
-    // A matched `ret` requires an outstanding raw reference beyond those owned by `kept.lent`.
+/// In `posting`, `drop(0)` at state 4 leaves buffer 0's sole device reference in the kept hold. The matched `ret` replaces the `unlend(0)` that releases that hold at state 5.
+fn posting_returned(buffer: i64) -> String {
     let mut trace: Value = serde_json::from_str(fixture("posting")).unwrap();
     let state = &mut trace["states"][5];
     state["mbt::actionTaken"] = "ret".into();
     state[STATE]["ev"]["act"] = "ret".into();
     state[STATE]["ev"]["res"] = "Matched".into();
+    state[STATE]["ev"]["buf"] = serde_json::json!({ "#bigint": buffer.to_string() });
+    trace.to_string()
+}
+
+#[test]
+fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
+    // A matched `ret` requires an outstanding raw reference beyond those owned by `kept.lent`.
+    let trace = posting_returned(0);
     for base in [0, PLANTED] {
         assert_eq!(
-            replay(&trace.to_string(), base, Driver::Faithful).unwrap_err(),
-            "ret at 5: buffer 0 has 1 references and 1 kept holds"
+            replay(&trace, base, Driver::Faithful),
+            Err("ret at 5: buffer 0 has 1 references and 1 kept holds".into())
         );
+    }
+}
+
+/// Raw-return validation checks `u32` representability before the call. In `step_c`, `u32::MAX` preserves the original replay result.
+#[test]
+fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_call() {
+    let oversized = [1_i64 << 32, -(1_i64 << 32)];
+    let step_c = fixture("step_c");
+    let reached = replay(step_c, 0, Driver::Faithful).unwrap();
+    let refused = |buffer: i64| {
+        Err(format!(
+            "ret at 6: buffer {buffer} does not fit a pool index"
+        ))
+    };
+    for (buffer, expected) in [
+        (oversized[0], refused(oversized[0])),
+        (oversized[1], refused(oversized[1])),
+        (i64::from(u32::MAX), Ok(reached)),
+    ] {
+        let mut trace: Value = serde_json::from_str(step_c).unwrap();
+        trace["states"][6][STATE]["ev"]["buf"] =
+            serde_json::json!({ "#bigint": buffer.to_string() });
+        let trace = trace.to_string();
+        for base in [0, PLANTED] {
+            assert_eq!(
+                replay(&trace, base, Driver::Faithful),
+                expected,
+                "buffer {buffer} at base {base}"
+            );
+        }
+    }
+    for buffer in oversized {
+        let trace = posting_returned(buffer);
+        for base in [0, PLANTED] {
+            assert_eq!(
+                replay(&trace, base, Driver::Faithful),
+                Err(format!(
+                    "ret at 5: buffer {buffer} does not fit a pool index"
+                ))
+            );
+        }
     }
 }
 
@@ -551,5 +621,101 @@ fn negative_control_an_altered_pool_trace_fails_at_the_altered_state() {
     assert_eq!(
         replay(&trace.to_string(), 0, Driver::Faithful).unwrap_err(),
         "fixture length"
+    );
+    for steps in [Some((-1).into()), Some(Value::Null), None] {
+        let mut trace: Value = serde_json::from_str(json).unwrap();
+        trace["states"] = serde_json::json!([]);
+        let meta = trace["#meta"]["pool"].as_object_mut().unwrap();
+        match steps.clone() {
+            Some(steps) => meta.insert("steps".into(), steps),
+            None => meta.remove("steps"),
+        };
+        assert_eq!(
+            replay(&trace.to_string(), 0, Driver::Faithful),
+            Err("fixture length".into()),
+            "{steps:?}"
+        );
+    }
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    trace["#meta"]["pool"]["steps"] = serde_json::json!({ "#bigint": "x" });
+    assert_eq!(
+        replay(&trace.to_string(), 0, Driver::Faithful),
+        Err("fixture number".into())
+    );
+}
+
+fn edited(
+    name: &str,
+    base: u64,
+    edit: impl FnOnce(&mut Value),
+) -> Result<Vec<(String, String)>, String> {
+    let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+    edit(&mut trace);
+    replay(&trace.to_string(), base, Driver::Faithful)
+}
+
+#[test]
+fn negative_control_an_incarnation_past_the_last_fails_at_its_state() {
+    let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
+    let event = edited("step_c", PLANTED, |trace| {
+        trace["states"][6][STATE]["ev"]["inc"] = number(4);
+    });
+    assert_eq!(event, Err("ret at 6: incarnation 4 overflows".into()));
+    let buffer = edited("heldThroughDrop", PLANTED, |trace| {
+        trace["states"][4][STATE]["bufs"]["#map"][0][1]["inc"] = number(4);
+    });
+    assert_eq!(buffer, Err("buffer 0 at 4: incarnation 4 overflows".into()));
+}
+
+#[test]
+fn negative_control_a_negative_incarnation_fails_only_where_its_sum_with_the_base_does_not_fit() {
+    let returned = |base: u64| {
+        edited("step_c", base, |trace| {
+            trace["states"][6][STATE]["ev"]["inc"] = serde_json::json!({ "#bigint": "-1" });
+        })
+    };
+    let reached = replay(fixture("step_c"), PLANTED, Driver::Faithful).unwrap();
+    assert_eq!(returned(PLANTED), Ok(reached));
+    assert_eq!(
+        returned(0),
+        Err("ret at 6: incarnation -1 overflows".into())
+    );
+}
+
+#[test]
+fn negative_control_a_trace_that_starts_past_init_fails_at_its_first_state() {
+    let cut = edited("heldThroughDrop", 0, |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        let steps = states.len() - 1;
+        trace["#meta"]["pool"]["steps"] = steps.into();
+    });
+    assert_eq!(
+        cut,
+        Err("action 0: the trace starts at acquire, not at init".into())
+    );
+}
+
+#[test]
+fn negative_control_a_number_in_another_form_than_the_models_fails_the_trace() {
+    for buffer in [
+        serde_json::json!({ "#bigint": "0", "extra": "0" }),
+        serde_json::json!({ "#bigint": "9223372036854775808" }),
+        serde_json::json!(u64::MAX),
+        serde_json::json!(1.5),
+    ] {
+        let replayed = edited("heldThroughDrop", 0, |trace| {
+            trace["states"][2][STATE]["ev"]["buf"] = buffer.clone();
+        });
+        assert_eq!(replayed, Err("fixture number".into()), "{buffer}");
+    }
+    // Replay accepts i64::MAX as a fixture number but rejects it as a pool index.
+    let largest = edited("step_c", 0, |trace| {
+        trace["states"][6][STATE]["ev"]["buf"] =
+            serde_json::json!({ "#bigint": i64::MAX.to_string() });
+    });
+    assert_eq!(
+        largest,
+        Err("ret at 6: buffer 9223372036854775807 does not fit a pool index".into())
     );
 }

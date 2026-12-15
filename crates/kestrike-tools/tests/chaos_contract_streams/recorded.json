@@ -1,0 +1,1295 @@
+{
+ "block": 4096,
+ "command": "python3 -I -B chaos-validate-contract <args>, a copy of the script under the tool's name",
+ "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+ "python": "3.9.25",
+ "rows": [
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 0,
+   "id": "help-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\n\nValidate a chaos campaign contract and render its readiness claim.\n\npositional arguments:\n  ledger\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --root ROOT           repository root: check judge scripts, receipt digests\n                        and frozen paths against the tree\n  --project PROJECT     chaos/project.yaml\n  --receipts RECEIPTS   directory of judge and probe receipts: check every\n                        status against them\n  --build BUILD         full digest of the build now on the copy, as the\n                        harness records it: a status about another build is a\n                        finding\n\nfreeze:\n  --freeze-commit FULL-ID\n                        compare rows and frozen paths with this commit, which\n                        the owner names by its full id\n  --frozen FROZEN       compare rows with a saved copy of the frozen ledger\n\nclaim:\n  --claim               print READINESS.md for a valid contract\n  --check-claim FILE    report a READINESS.md that differs from what --claim\n                        prints\n",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-plain",
+   "mode": "plain",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nchaos-validate-contract: error: the following arguments are required: ledger\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 0,
+   "id": "claim-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": "# Readiness claim: kestrike-simulated\n\nGenerated from `chaos/ledger.json`, `chaos/project.yaml` and the receipts. Edit those and render again.\n\n0 of 1 scenarios held on the copy under test: 0 held, 0 held after a fix, 0 broken, 1 open.\n\n## Scenarios\n\n| Id | Scenario | Status | Live runs | Load | Fault | Invariants checked | Held runs required |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| `ks-upload-no-fault` | One sweep of the profile upload at default counts, with no fault drawn, runs 28 workers in batches of 30 s for 120 s on a new root, and runs beside it the controls of upload that its control batches reach in that time, in the control table's order. | open | not compared with receipts | 1 times upload; no production figure applies: a sweep runs seeds in virtual time at the rate the worker's cores allow, so its load is a count of runs and not a rate of requests | none | `ks-bound-record-passes-its-checks` | 2 |\n\n## Invariants\n\n| Id | Property | Kind | Agreed by | Threshold | Control |\n| --- | --- | --- | --- | --- | --- |\n| `ks-bound-record-passes-its-checks` | Every bound slot's record passes its header and chunk checks at each stopped boundary and at teardown: no run of a scenario that lists this row ends in the observer's violation \"a bound slot's record fails its header or chunk checks\", of the obligation Bytes. | state | owner | none | seeded-defect |\n\n## Fences\n\n- `ks-fleet-object-storage-is-unreachable`: The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed. Enforced by: S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit\n\n## What this claim does not show\n\n- The copy differs from production: every result is evidence about the simulation\n- `ks-upload-no-fault` is open and carries no hold.\n\n## Trusted base\n\n- the harness and the judges\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 1,
+   "id": "small-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 1,
+   "id": "small-claim-plain",
+   "mode": "plain",
+   "stderr": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-plain",
+   "mode": "plain",
+   "stderr": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4096-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 4096,
+    "sha256": "cd384f4d73a8e0ee6729878abd0b1f547f83e317fd498f5c32b0c4f495f04624"
+   },
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4097-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 4097,
+    "sha256": "d91a93020dcdb399ccf79ee5f76648678d2b94d5ba8d6e8b5a031e1aa99e1220"
+   },
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8191-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 8191,
+    "sha256": "5c05c5a0c9fc3adac79e94ff432e0022c654f91bbfa123c672b7b298233d9e51"
+   },
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8192-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 8192,
+    "sha256": "36f56bbde1dfd19b13dde036f5f0e61c10fb6185489b72048101d1a04d039068"
+   },
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8193-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 8193,
+    "sha256": "36e44e09af479ea1eb1c8bf96c825e03d610146d7b734526ff82a4d2b8c24092"
+   },
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-16385-plain",
+   "mode": "plain",
+   "stderr": "",
+   "stdout": {
+    "length": 16385,
+    "sha256": "73d17b9209a173d7baf5287ea579d7b360e2724613393f943e42db4fb12fddf1"
+   },
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 0,
+   "id": "help-closed-out",
+   "mode": "closed-out",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\n\nValidate a chaos campaign contract and render its readiness claim.\n\npositional arguments:\n  ledger\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --root ROOT           repository root: check judge scripts, receipt digests\n                        and frozen paths against the tree\n  --project PROJECT     chaos/project.yaml\n  --receipts RECEIPTS   directory of judge and probe receipts: check every\n                        status against them\n  --build BUILD         full digest of the build now on the copy, as the\n                        harness records it: a status about another build is a\n                        finding\n\nfreeze:\n  --freeze-commit FULL-ID\n                        compare rows and frozen paths with this commit, which\n                        the owner names by its full id\n  --frozen FROZEN       compare rows with a saved copy of the frozen ledger\n\nclaim:\n  --claim               print READINESS.md for a valid contract\n  --check-claim FILE    report a READINESS.md that differs from what --claim\n                        prints\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-closed-out",
+   "mode": "closed-out",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nchaos-validate-contract: error: the following arguments are required: ledger\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-closed-out",
+   "mode": "closed-out",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 2,
+   "id": "claim-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 2,
+   "id": "small-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 1,
+   "id": "small-claim-closed-out",
+   "mode": "closed-out",
+   "stderr": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-4096-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-4097-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8191-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8192-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8193-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-16385-closed-out",
+   "mode": "closed-out",
+   "stderr": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 0,
+   "id": "help-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\n\nValidate a chaos campaign contract and render its readiness claim.\n\npositional arguments:\n  ledger\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --root ROOT           repository root: check judge scripts, receipt digests\n                        and frozen paths against the tree\n  --project PROJECT     chaos/project.yaml\n  --receipts RECEIPTS   directory of judge and probe receipts: check every\n                        status against them\n  --build BUILD         full digest of the build now on the copy, as the\n                        harness records it: a status about another build is a\n                        finding\n\nfreeze:\n  --freeze-commit FULL-ID\n                        compare rows and frozen paths with this commit, which\n                        the owner names by its full id\n  --frozen FROZEN       compare rows with a saved copy of the frozen ledger\n\nclaim:\n  --claim               print READINESS.md for a valid contract\n  --check-claim FILE    report a READINESS.md that differs from what --claim\n                        prints\n",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nvalidate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 0,
+   "id": "claim-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "# Readiness claim: kestrike-simulated\n\nGenerated from `chaos/ledger.json`, `chaos/project.yaml` and the receipts. Edit those and render again.\n\n0 of 1 scenarios held on the copy under test: 0 held, 0 held after a fix, 0 broken, 1 open.\n\n## Scenarios\n\n| Id | Scenario | Status | Live runs | Load | Fault | Invariants checked | Held runs required |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| `ks-upload-no-fault` | One sweep of the profile upload at default counts, with no fault drawn, runs 28 workers in batches of 30 s for 120 s on a new root, and runs beside it the controls of upload that its control batches reach in that time, in the control table's order. | open | not compared with receipts | 1 times upload; no production figure applies: a sweep runs seeds in virtual time at the rate the worker's cores allow, so its load is a count of runs and not a rate of requests | none | `ks-bound-record-passes-its-checks` | 2 |\n\n## Invariants\n\n| Id | Property | Kind | Agreed by | Threshold | Control |\n| --- | --- | --- | --- | --- | --- |\n| `ks-bound-record-passes-its-checks` | Every bound slot's record passes its header and chunk checks at each stopped boundary and at teardown: no run of a scenario that lists this row ends in the observer's violation \"a bound slot's record fails its header or chunk checks\", of the obligation Bytes. | state | owner | none | seeded-defect |\n\n## Fences\n\n- `ks-fleet-object-storage-is-unreachable`: The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed. Enforced by: S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit\n\n## What this claim does not show\n\n- The copy differs from production: every result is evidence about the simulation\n- `ks-upload-no-fault` is open and carries no hold.\n\n## Trusted base\n\n- the harness and the judges\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 1,
+   "id": "small-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 2,
+   "id": "small-claim-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "validate_contract: the check itself failed and decided nothing: AttributeError: 'NoneType' object has no attribute 'write'\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4096-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 4096,
+    "sha256": "cd384f4d73a8e0ee6729878abd0b1f547f83e317fd498f5c32b0c4f495f04624"
+   },
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4097-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 4097,
+    "sha256": "d91a93020dcdb399ccf79ee5f76648678d2b94d5ba8d6e8b5a031e1aa99e1220"
+   },
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8191-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 8191,
+    "sha256": "5c05c5a0c9fc3adac79e94ff432e0022c654f91bbfa123c672b7b298233d9e51"
+   },
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8192-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 8192,
+    "sha256": "36f56bbde1dfd19b13dde036f5f0e61c10fb6185489b72048101d1a04d039068"
+   },
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8193-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 8193,
+    "sha256": "36e44e09af479ea1eb1c8bf96c825e03d610146d7b734526ff82a4d2b8c24092"
+   },
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-16385-closed-err",
+   "mode": "closed-err",
+   "stderr": "",
+   "stdout": {
+    "length": 16385,
+    "sha256": "73d17b9209a173d7baf5287ea579d7b360e2724613393f943e42db4fb12fddf1"
+   },
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 2,
+   "id": "help-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 2,
+   "id": "claim-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 2,
+   "id": "small-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 2,
+   "id": "small-claim-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-4096-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-4097-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8191-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8192-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8193-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-16385-closed-both",
+   "mode": "closed-both",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 120,
+   "id": "help-full",
+   "mode": "full",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-full",
+   "mode": "full",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nchaos-validate-contract: error: the following arguments are required: ledger\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-full",
+   "mode": "full",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 120,
+   "id": "claim-full",
+   "mode": "full",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 120,
+   "id": "small-full",
+   "mode": "full",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 1,
+   "id": "small-claim-full",
+   "mode": "full",
+   "stderr": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-full",
+   "mode": "full",
+   "stderr": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 120,
+   "id": "wide-4096-full",
+   "mode": "full",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4097-full",
+   "mode": "full",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8191-full",
+   "mode": "full",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8192-full",
+   "mode": "full",
+   "stderr": "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8193-full",
+   "mode": "full",
+   "stderr": "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-16385-full",
+   "mode": "full",
+   "stderr": "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No space left on device\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 120,
+   "id": "help-pipe",
+   "mode": "pipe",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nBrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-pipe",
+   "mode": "pipe",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nchaos-validate-contract: error: the following arguments are required: ledger\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-pipe",
+   "mode": "pipe",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 120,
+   "id": "claim-pipe",
+   "mode": "pipe",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nBrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 120,
+   "id": "small-pipe",
+   "mode": "pipe",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nBrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 1,
+   "id": "small-claim-pipe",
+   "mode": "pipe",
+   "stderr": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-pipe",
+   "mode": "pipe",
+   "stderr": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 120,
+   "id": "wide-4096-pipe",
+   "mode": "pipe",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nBrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4097-pipe",
+   "mode": "pipe",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8191-pipe",
+   "mode": "pipe",
+   "stderr": "",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8192-pipe",
+   "mode": "pipe",
+   "stderr": "validate_contract: the check itself failed and decided nothing: BrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-8193-pipe",
+   "mode": "pipe",
+   "stderr": "validate_contract: the check itself failed and decided nothing: BrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-16385-pipe",
+   "mode": "pipe",
+   "stderr": "validate_contract: the check itself failed and decided nothing: BrokenPipeError: [Errno 32] Broken pipe\n",
+   "stdout": "",
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exit": 0,
+   "id": "help-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\n\nValidate a chaos campaign contract and render its readiness claim.\n\npositional arguments:\n  ledger\n\noptional arguments:\n  -h, --help            show this help message and exit\n  --root ROOT           repository root: check judge scripts, receipt digests\n                        and frozen paths against the tree\n  --project PROJECT     chaos/project.yaml\n  --receipts RECEIPTS   directory of judge and probe receipts: check every\n                        status against them\n  --build BUILD         full digest of the build now on the copy, as the\n                        harness records it: a status about another build is a\n                        finding\n\nfreeze:\n  --freeze-commit FULL-ID\n                        compare rows and frozen paths with this commit, which\n                        the owner names by its full id\n  --frozen FROZEN       compare rows with a saved copy of the frozen ledger\n\nclaim:\n  --claim               print READINESS.md for a valid contract\n  --check-claim FILE    report a READINESS.md that differs from what --claim\n                        prints\n",
+   "wide": null
+  },
+  {
+   "args": [],
+   "exit": 2,
+   "id": "usage-limit",
+   "mode": "limit",
+   "stderr": "usage: chaos-validate-contract [-h] [--root ROOT] [--project PROJECT]\n                               [--receipts RECEIPTS] [--build BUILD]\n                               [--freeze-commit FULL-ID | --frozen FROZEN]\n                               [--claim | --check-claim FILE]\n                               ledger\nchaos-validate-contract: error: the following arguments are required: ledger\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml"
+   ],
+   "exit": 0,
+   "id": "clean-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 0,
+   "id": "claim-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": "# Readiness claim: kestrike-simulated\n\nGenerated from `chaos/ledger.json`, `chaos/project.yaml` and the receipts. Edit those and render again.\n\n0 of 1 scenarios held on the copy under test: 0 held, 0 held after a fix, 0 broken, 1 open.\n\n## Scenarios\n\n| Id | Scenario | Status | Live runs | Load | Fault | Invariants checked | Held runs required |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| `ks-upload-no-fault` | One sweep of the profile upload at default counts, with no fault drawn, runs 28 workers in batches of 30 s for 120 s on a new root, and runs beside it the controls of upload that its control batches reach in that time, in the control table's order. | open | not compared with receipts | 1 times upload; no production figure applies: a sweep runs seeds in virtual time at the rate the worker's cores allow, so its load is a count of runs and not a rate of requests | none | `ks-bound-record-passes-its-checks` | 2 |\n\n## Invariants\n\n| Id | Property | Kind | Agreed by | Threshold | Control |\n| --- | --- | --- | --- | --- | --- |\n| `ks-bound-record-passes-its-checks` | Every bound slot's record passes its header and chunk checks at each stopped boundary and at teardown: no run of a scenario that lists this row ends in the observer's violation \"a bound slot's record fails its header or chunk checks\", of the obligation Bytes. | state | owner | none | seeded-defect |\n\n## Fences\n\n- `ks-fleet-object-storage-is-unreachable`: The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed. Enforced by: S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit\n\n## What this claim does not show\n\n- The copy differs from production: every result is evidence about the simulation\n- `ks-upload-no-fault` is open and carries no hold.\n\n## Trusted base\n\n- the harness and the judges\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json"
+   ],
+   "exit": 1,
+   "id": "small-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "wide": null
+  },
+  {
+   "args": [
+    "empty.json",
+    "--project",
+    "project.yaml",
+    "--claim"
+   ],
+   "exit": 1,
+   "id": "small-claim-limit",
+   "mode": "limit",
+   "stderr": "ledger: bad-schema: schema must be the integer 1\nledger: bad-schema: system must name the enrolled system\nledger: no-fences: fences must hold at least one row\nledger: no-invariants: invariants must hold at least one row\nledger: no-scenarios: scenarios must hold at least one row\nexcluded: bad-excluded: excluded is a list of entries, empty when no property was left out\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "ledger.json",
+    "--freeze-commit",
+    "abc"
+   ],
+   "exit": 2,
+   "id": "fatal-limit",
+   "mode": "limit",
+   "stderr": "validate_contract: --freeze-commit needs --root and --project: the frozen paths are read from the project file\n",
+   "stdout": "",
+   "wide": null
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4096-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": {
+    "length": 4096,
+    "sha256": "cd384f4d73a8e0ee6729878abd0b1f547f83e317fd498f5c32b0c4f495f04624"
+   },
+   "wide": [
+    2938,
+    664
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-4097-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": {
+    "length": 4097,
+    "sha256": "d91a93020dcdb399ccf79ee5f76648678d2b94d5ba8d6e8b5a031e1aa99e1220"
+   },
+   "wide": [
+    2938,
+    665
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8191-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": {
+    "length": 8191,
+    "sha256": "5c05c5a0c9fc3adac79e94ff432e0022c654f91bbfa123c672b7b298233d9e51"
+   },
+   "wide": [
+    2938,
+    2938,
+    1759
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 1,
+   "id": "wide-8192-limit",
+   "mode": "limit",
+   "stderr": "",
+   "stdout": {
+    "length": 8192,
+    "sha256": "36f56bbde1dfd19b13dde036f5f0e61c10fb6185489b72048101d1a04d039068"
+   },
+   "wide": [
+    2938,
+    2938,
+    1760
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 120,
+   "id": "wide-8193-limit",
+   "mode": "limit",
+   "stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 27] File too large\n",
+   "stdout": {
+    "length": 8192,
+    "sha256": "0644bfa3124e932b7dcb3db5125c9c2e1396b595ae6fb38f318f311f2620fd16"
+   },
+   "wide": [
+    2938,
+    2938,
+    1761
+   ]
+  },
+  {
+   "args": [
+    "wide.json"
+   ],
+   "exit": 2,
+   "id": "wide-16385-limit",
+   "mode": "limit",
+   "stderr": "validate_contract: the check itself failed and decided nothing: OSError: [Errno 27] File too large\n",
+   "stdout": {
+    "length": 8192,
+    "sha256": "bfe62d607b6e0cee7aed7572333ad71c1006adaa3a9efb8545a356f0c64b1aa1"
+   },
+   "wide": [
+    2938,
+    2938,
+    2938,
+    2938,
+    2938,
+    953
+   ]
+  }
+ ],
+ "script": "chaos/tools/validate_contract.py"
+}

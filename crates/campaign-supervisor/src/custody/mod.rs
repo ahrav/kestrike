@@ -32,4 +32,8 @@ pub struct Custody {
     held: Option<Text>,
     resource_faults: std::collections::BTreeSet<Text>,
     retained: Vec<Running>,
+    /// The gates whose descriptor open was refused and whose end the
+    /// bounded cleanup did not see; `launch` and `wait_any` reap those
+    /// that have ended.
+    unreaped_gates: Vec<std::process::Child>,
 }

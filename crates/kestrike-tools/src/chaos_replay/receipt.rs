@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use crate::chaos_contract::tools::judge_tool;
 use crate::environ;
 use crate::json::{self, Value};
 use crate::ownership::PathError;
@@ -110,12 +111,18 @@ fn get<'a>(value: &'a Value, name: &str) -> Result<Option<&'a Value>, Text> {
     }
 }
 
+const IMAGE: &str = "/proc/self/exe";
+
 pub(super) struct Judging<'a> {
     pub(super) top: &'a Top,
     pub(super) environ: &'a [(OsString, OsString)],
     pub(super) interrupt: &'a Interrupt,
     pub(super) limit: Duration,
     pub(super) ledger: &'a Ledger,
+    pub(super) program: &'a Path,
+    /// The replay calls `sources` before each judge starts. An error explains why `top` lacks the
+    /// judges' sources.
+    pub(super) sources: &'a dyn Fn() -> Result<(), Text>,
 }
 
 #[cfg(test)]
@@ -168,7 +175,7 @@ pub(super) fn foreign(path: &Path) -> String {
 /// A user who can rename the entries of the scratch parent can put another directory of the caller's
 /// under the scratch tree's name. The parent's owner can rename entries. Group and other writers can
 /// rename them when the sticky bit is clear.
-pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
+pub(crate) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> {
     if parent.uid() != user && parent.uid() != 0 {
         Some("it belongs to another account than the effective user and root")
     } else if parent.mode() & 0o022 != 0 && parent.mode() & 0o1000 == 0 {
@@ -178,7 +185,7 @@ pub(super) fn exposed(parent: &fs::Metadata, user: u32) -> Option<&'static str> 
     }
 }
 
-pub(super) fn effective_user() -> u32 {
+pub(crate) fn effective_user() -> u32 {
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     unsafe { libc::geteuid() }
 }
@@ -312,10 +319,21 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     opened_at(parent, name.as_c_str(), flags)
 }
 
-fn opened_at(parent: BorrowedFd<'_>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+/// `opened_at` refuses flags that ask for a creation, `O_CREAT` or the whole of `O_TMPFILE`, with
+/// `ErrorKind::InvalidInput`; otherwise it adds `O_CLOEXEC` and returns the opened descriptor or
+/// propagates any error.
+pub(crate) fn opened_at(
+    parent: BorrowedFd<'_>,
+    path: &CStr,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
+    if flags & libc::O_CREAT != 0 || flags & libc::O_TMPFILE == libc::O_TMPFILE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: `path` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
-    // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
+    // The guard above refuses `O_CREAT` and `O_TMPFILE`, so the flags open an existing entry and
+    // `openat` takes only `dirfd`, `path` and `flags`.
     let opened = unsafe { libc::openat(parent.as_raw_fd(), path.as_ptr(), flags) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
@@ -347,6 +365,7 @@ fn spawned_in(mut command: Command, top: &File) -> io::Result<Child> {
             Ok(())
         });
     }
+    process::exec_last(&mut command, process::Environment::Cleared)?;
     command.spawn()
 }
 
@@ -375,17 +394,25 @@ pub(super) fn replay(
         return Err(text!("a ", python::type_name(judge), " serves as a judge").into());
     };
     let words = judge.split();
-    let [file, word] = words.as_slice() else {
+    let [tool, word] = words.as_slice() else {
         return Err(text!("the judge ", judge.repr(), " is not two words").into());
     };
+    if judging.program == Path::new(IMAGE) && !judge_tool(tool) {
+        return Err(text!(
+            "the judge ",
+            judge.repr(),
+            " names no judge tool of this binary"
+        )
+        .into());
+    }
     judging.top.stands().map_err(Failed::Scratch)?;
     judging
         .top
         .below(receipt.parent().unwrap_or(Path::new("")))?;
+    let here = Text::from(".");
     let words = [
-        &Text::from("-I"),
-        &Text::from("-B"),
-        file,
+        &here,
+        tool,
         word,
         &Text::from("--evidence"),
         &evidence,
@@ -399,6 +426,7 @@ pub(super) fn replay(
                 .ok_or_else(|| text!(word.repr(), " holds a surrogate that no byte encodes"))
         })
         .collect::<Result<Vec<_>, Text>>()?;
+    (judging.sources)().map_err(|reason| text!("cannot copy the judges' sources: ", reason))?;
     judging.interrupt.check().map_err(Failed::Interrupted)?;
     let output = started(judging, &arguments)?;
     let code = python::returncode(output.status);
@@ -476,10 +504,15 @@ pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<O
         .read(true)
         .write(true)
         .open("/dev/null")
-        .map_err(|error| text!("python3 cannot be started: /dev/null: ", error.to_string()))?;
+        .map_err(|error| {
+            text!(
+                "the judge cannot be started: /dev/null: ",
+                error.to_string()
+            )
+        })?;
     environ::check(judging.environ)
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
-    let mut command = Command::new("python3");
+        .map_err(|error| text!("the judge cannot be started: ", error.to_string()))?;
+    let mut command = Command::new(judging.program);
     command
         .args(arguments)
         .env_clear()
@@ -488,7 +521,7 @@ pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<O
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
     let child = spawned_in(command, &judging.top.held.borrow())
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
+        .map_err(|error| text!("the judge cannot be started: ", error.to_string()))?;
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),
         Ok(Err(error)) => {

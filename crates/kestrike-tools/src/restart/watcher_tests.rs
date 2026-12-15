@@ -1,0 +1,2024 @@
+use std::ffi::{CStr, OsString};
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Read as _};
+use std::os::fd::{AsRawFd as _, BorrowedFd, IntoRawFd as _, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+use rustix::process::{
+    DumpableBehavior, parent_process_death_signal, set_dumpable_behavior,
+    set_parent_process_death_signal,
+};
+
+use super::{
+    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, Held, Info, Queued, REPORT, Record,
+    SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer,
+    answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued, received,
+    record, said, sent, signalled, stands, turned,
+};
+use crate::chaos_harness::Stopper;
+use crate::fixtures::tests::script;
+use crate::json::Integer;
+use crate::paths::tests::Scratch;
+use crate::process::{Interrupt, pidfd};
+use crate::process_support::{Pinned, marker};
+use crate::restart::bounded::bounded_started;
+use crate::restart::{Start, case_id, rerun, started_again};
+use crate::rust_tokens::{self, Bracket, Kind};
+use crate::stand_in::waitable;
+
+const START: &str = "KESTRIKE_TOOLS_WATCHER_ROLE";
+const BENCH: &str = "KESTRIKE_TOOLS_WATCHER_BENCH";
+const TOKEN: &str = "KESTRIKE_TOOLS_WATCHER_TOKEN";
+const CAPABLE: &str = "KESTRIKE_TOOLS_WATCHER_CAPABLE";
+
+/// `held` names two live processes of one group: the sleeping stand-in and its looping child,
+/// in that order. `descriptors` lists the targets of the stand-in's descriptors. The loop
+/// requests 2,400 sleeps of 0.05 seconds, and the stand-in requests one 120-second sleep. Both
+/// exceed the observation window.
+const HOLDS: &str = r#"#!/bin/sh
+(i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done) &
+for d in /proc/$$/fd/*; do /usr/bin/readlink "$d"; done > "$PWD/descriptors"
+echo "$$ $!" > "$PWD/held.new" && /usr/bin/mv "$PWD/held.new" "$PWD/held"
+exec /usr/bin/sleep 120
+"#;
+
+/// `left` names the looping child of a stand-in that has exited.
+const LEAVES: &str = r#"#!/bin/sh
+(i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done) &
+echo "$!" > "$PWD/left"
+"#;
+
+const LIMIT: Duration = Duration::from_secs(60);
+const BOUND: Duration = Duration::from_secs(10);
+
+const UNHELD: &str = "the case holds its role unreaped";
+const UNWAITED: &str = "left no status to wait for";
+
+const ALL: Arranged = Arranged {
+    withheld: true,
+    handled: true,
+    watched: true,
+    grouped: true,
+};
+
+fn ran(bench: &Path, name: &str) -> bool {
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::new(&interrupt, &Integer::from(3600_u64));
+    let argv = [bench.join(name).into_os_string(), OsString::from("sweep")];
+    let environ = vec![(OsString::from(TOKEN), bench.as_os_str().to_owned())];
+    let (out, err) = (
+        bench.join(format!("{name}.out")),
+        bench.join(format!("{name}.err")),
+    );
+    matches!(stopper.run(&argv, &environ, bench, &out, &err), Ok(Some(0)))
+}
+
+/// The empty `pre_exec` hook forces the standard library to use `fork`, so the child runs the
+/// fork handlers.
+fn sleeper() -> Command {
+    let mut sleeper = Command::new("/usr/bin/sleep");
+    sleeper
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the hook calls nothing.
+    unsafe {
+        sleeper.pre_exec(|| Ok(()));
+    }
+    sleeper
+}
+
+fn plain(bench: &Path) {
+    let mut sleeper = sleeper();
+    sleeper.env(TOKEN, bench);
+    // The hook runs after the fork handler and clears the parent-death signal that the handler
+    // set. The sleeper inherits the role's process group, so a group signal through the
+    // sleeper's descriptor has an empty target. The abort case observes the sleeper's
+    // termination.
+    // SAFETY: the hook runs between `fork` and `exec` and makes one `prctl` system call.
+    unsafe {
+        sleeper.pre_exec(|| Ok(set_parent_process_death_signal(None)?));
+    }
+    let id = sleeper.spawn().expect("the plain sleeper starts").id();
+    fs::write(bench.join("plain"), format!("{id}\n")).expect("the role writes the id");
+}
+
+fn aborts(bench: &Path) -> ! {
+    assert_eq!(arranged(), ALL);
+    let kept = [&REPORT, &SPARE].map(|kept| kept.load(Ordering::SeqCst));
+    assert!(
+        kept.iter().all(|&kept| kept >= FLOOR),
+        "the role keeps the record socket on a standard stream's number: {kept:?}"
+    );
+    plain(bench);
+    assert!(ran(bench, "leaves"), "the stand-in that exits ran");
+    let held = bench.to_owned();
+    std::thread::spawn(move || ran(&held, "holds"));
+    let mut rest = Vec::new();
+    let _an_error_ends_the_wait_too = io::stdin().read_to_end(&mut rest);
+    // Clearing dumpability suppresses both core-file creation and core-handler invocation on
+    // `SIGABRT`.
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).expect("the role turns its core dump off");
+    std::process::abort()
+}
+
+fn ids(bench: &Path, name: &str) -> Vec<libc::pid_t> {
+    let line = marker(&bench.join(name)).expect("the stand-in's marker reads");
+    let line = String::from_utf8(line).expect("a marker is text");
+    assert!(line.ends_with('\n'), "{name} holds a whole line: {line:?}");
+    let parsed = |id: &str| id.parse().expect("a process id");
+    line.split_whitespace().map(parsed).collect()
+}
+
+fn shown(output: &Output) -> String {
+    format!(
+        "{}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn settled(child: Child, input: Option<ChildStdin>) -> Output {
+    drop(input);
+    bounded_started(child, LIMIT)
+}
+
+fn ended_carriers(bench: &Path) -> usize {
+    let token = [TOKEN.as_bytes(), b"=", bench.as_os_str().as_bytes()].concat();
+    let carries = |id: &libc::pid_t| {
+        fs::read(format!("/proc/{id}/environ"))
+            .is_ok_and(|environ| environ.split(|&byte| byte == 0).any(|entry| entry == token))
+    };
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
+        .filter(carries)
+        .filter_map(|id| Pinned::carrying(id, TOKEN, bench.as_os_str()).ok())
+        .fold(0, |found, carrier| {
+            let _a_reaped_carrier_takes_none = carrier.signal(libc::SIGKILL);
+            carrier.released();
+            found + 1
+        })
+}
+
+const SWEEPS: usize = 50;
+
+fn cleared(mut sweep: impl FnMut() -> usize) -> bool {
+    let mut empty = 0;
+    for _ in 0..SWEEPS {
+        empty = if sweep() == 0 { empty + 1 } else { 0 };
+        if empty == 2 {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_sweep_ends_behind_two_empty_sweeps_in_a_row() {
+    let mut found = [0, 3, 0, 1, 0, 0, 7].into_iter();
+    assert!(cleared(|| found.next().expect("the sweep ended")));
+    assert_eq!(found.next(), Some(7), "the sweeps that ran");
+    let mut sweeps = 0;
+    let alternating = cleared(|| {
+        sweeps += 1;
+        sweeps % 2
+    });
+    assert!(!alternating, "a process showed in every second sweep");
+    assert_eq!(sweeps, SWEEPS);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Abort,
+    GroupKill,
+}
+
+fn leaves_nothing(name: &str, ending: Ending, streams_closed: bool) {
+    if started_again(START).is_some() {
+        let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
+        aborts(&bench);
+    }
+    ended_role_leaves_nothing(name, ending, streams_closed);
+}
+
+fn ended_role_leaves_nothing(name: &str, ending: Ending, streams_closed: bool) {
+    if let Err(reaped) = waitable() {
+        panic!("{UNHELD}: {reaped}");
+    }
+    let bench = Scratch::new("watcher");
+    let body = || role_leaves_nothing(&bench.0, name, ending, streams_closed);
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(body));
+    let cleared = cleared(|| ended_carriers(&bench.0));
+    if let Err(failure) = outcome {
+        std::panic::resume_unwind(failure);
+    }
+    assert!(
+        cleared,
+        "a process that carries the bench's token showed through {SWEEPS} sweeps"
+    );
+}
+
+fn role_leaves_nothing(bench: &Path, name: &str, ending: Ending, streams_closed: bool) {
+    script(&bench.join("holds"), HOLDS);
+    script(&bench.join("leaves"), LEAVES);
+    let path = bench.join("pre-push.lock");
+    let lock = File::create_new(&path).expect("the lock file is made");
+    lock.try_lock().expect("the case takes its lock");
+    let descriptor = lock.as_raw_fd();
+    let (mut role, start) = role(name, bench);
+    role.process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: the hook makes `fcntl` system calls on descriptors that stay open in the child,
+    // and `fcntl` is async-signal-safe after `fork`.
+    unsafe {
+        role.pre_exec(move || {
+            fcntl_setfd(BorrowedFd::borrow_raw(descriptor), FdFlags::empty())?;
+            for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+                if streams_closed {
+                    fcntl_setfd(BorrowedFd::borrow_raw(stream), FdFlags::CLOEXEC)?;
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = role.spawn().expect("the role starts");
+    drop(lock);
+    let input = child.stdin.take();
+    let running = Pinned::child(&child);
+    let cutoff = Instant::now() + LIMIT;
+    while !bench.join("held").exists() {
+        if running.ended() || Instant::now() >= cutoff {
+            drop(running);
+            let output = settled(child, input);
+            panic!("the role's stand-ins did not start: {}", shown(&output));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = ["held", "left", "plain"]
+        .map(|name| ids(bench, name))
+        .concat();
+    assert_eq!(held.len(), 4, "{held:?}");
+    let pin = |&id: &libc::pid_t| {
+        Pinned::carrying(id, TOKEN, bench.as_os_str())
+            .unwrap_or_else(|error| panic!("the process {id} of {held:?}: {error}"))
+    };
+    let pinned: Vec<Pinned> = held.iter().map(pin).collect();
+    let again = File::open(&path).expect("the lock file opens");
+    assert!(
+        matches!(again.try_lock(), Err(TryLockError::WouldBlock)),
+        "the running role holds the lock it was started with"
+    );
+
+    let expected = match ending {
+        Ending::Abort => libc::SIGABRT,
+        Ending::GroupKill => {
+            signalled(&running, libc::SIGKILL, libc::PIDFD_SIGNAL_PROCESS_GROUP)
+                .expect("the role's group takes the signal through the role's descriptor");
+            libc::SIGKILL
+        }
+    };
+    running.released();
+    let output = settled(child, input);
+    assert_eq!(output.status.signal(), Some(expected), "{}", shown(&output));
+    start.expect_taken();
+    let reaped = Instant::now();
+    let free = || again.try_lock().is_ok();
+    while !(pinned.iter().all(Pinned::ended) && free()) && reaped.elapsed() < BOUND {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let names = [
+        "the stand-in that slept",
+        "its looping child",
+        "the looping child of the stand-in that exited",
+        "the sleeper in the role's group",
+    ];
+    for (process, name) in pinned.iter().zip(names) {
+        assert!(
+            process.ended(),
+            "{name} ran on {BOUND:?} past the role's end"
+        );
+    }
+    assert!(free(), "the lock stayed held {BOUND:?} past the role's end");
+
+    let listed = marker(&bench.join("descriptors")).expect("the stand-in's listing reads");
+    let listed = String::from_utf8(listed).expect("a listing is text");
+    let lists = |target: &Path| listed.lines().any(|line| Path::new(line) == target);
+    assert!(
+        lists(&bench.join("holds.err")),
+        "the stand-in listed its descriptors: {listed}"
+    );
+    assert!(
+        !lists(&path),
+        "the stand-in held a descriptor of the lock: {listed}"
+    );
+}
+
+#[test]
+fn an_aborted_process_leaves_no_stand_in_running_and_no_holder_of_the_lock_it_started_with() {
+    const NAME: &str =
+        "an_aborted_process_leaves_no_stand_in_running_and_no_holder_of_the_lock_it_started_with";
+    leaves_nothing(NAME, Ending::Abort, false);
+}
+
+#[test]
+fn a_process_whose_group_is_killed_leaves_no_stand_in_running() {
+    const NAME: &str = "a_process_whose_group_is_killed_leaves_no_stand_in_running";
+    leaves_nothing(NAME, Ending::GroupKill, false);
+}
+
+#[test]
+fn a_process_started_with_two_standard_streams_closed_leaves_no_stand_in_running() {
+    const NAME: &str =
+        "a_process_started_with_two_standard_streams_closed_leaves_no_stand_in_running";
+    leaves_nothing(NAME, Ending::Abort, true);
+}
+
+struct Owned {
+    id: libc::pid_t,
+    pin: OwnedFd,
+    reaped: bool,
+}
+
+impl Owned {
+    fn forked(id: libc::pid_t) -> Self {
+        let Some(pin) = own_child(id) else {
+            panic!("the forked child {id} {UNWAITED}: no descriptor of an unreaped child opens");
+        };
+        Self {
+            id,
+            pin,
+            reaped: false,
+        }
+    }
+
+    fn started(child: Child) -> Self {
+        Self::forked(libc::pid_t::try_from(child.id()).expect("an id fits"))
+    }
+
+    fn status(&mut self) -> Option<libc::c_int> {
+        let mut status = 0;
+        loop {
+            // SAFETY: `status` remains writable until `waitpid` returns.
+            match unsafe { libc::waitpid(self.id, &raw mut status, libc::WNOHANG) } {
+                0 => return None,
+                reaped if reaped == self.id => {
+                    self.reaped = true;
+                    return Some(status);
+                }
+                _ => {
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        self.reaped = true;
+                        panic!("the forked child {} {UNWAITED}: {error}", self.id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn within(mut self, bound: Duration, name: &str) -> libc::c_int {
+        let begun = Instant::now();
+        loop {
+            if let Some(status) = self.status() {
+                return status;
+            }
+            if begun.elapsed() >= bound {
+                panic!("{name} ran on {bound:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn ended(self, name: &str) -> ExitStatus {
+        ExitStatus::from_raw(self.within(BOUND, name))
+    }
+
+    fn sleeps(&self) -> bool {
+        fs::read_to_string(format!("/proc/{}/stat", self.id))
+            .is_ok_and(|stat| stat.contains(" (sleep) S "))
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        let sent = signalled(&self.pin, libc::SIGKILL, 0).is_ok();
+        if !sent || readable_within(&self.pin, ANSWER_MS) {
+            let mut status = 0;
+            // SAFETY: `status` remains writable until `waitpid` returns.
+            unsafe { libc::waitpid(self.id, &raw mut status, libc::WNOHANG) };
+        }
+    }
+}
+
+fn exit_of(child: libc::pid_t) -> Option<libc::c_int> {
+    exit_within(child, BOUND)
+}
+
+fn exit_within(child: libc::pid_t, bound: Duration) -> Option<libc::c_int> {
+    let status = Owned::forked(child).within(bound, "the forked child");
+    libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status))
+}
+
+fn forked(body: impl FnOnce() -> libc::c_int) -> libc::pid_t {
+    // SAFETY: If the parent is multithreaded at `fork`, `body` must use only async-signal-safe
+    // operations in the child. The child calls `_exit` if `body` returns.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        let status = body();
+        // SAFETY: `_exit` is async-signal-safe after `fork`.
+        unsafe { libc::_exit(status) };
+    }
+    assert!(child > 0, "the case forks: {}", io::Error::last_os_error());
+    child
+}
+
+fn thread_end_ends_its_sleeper() {
+    let (started, taken) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let forking = std::thread::spawn(move || {
+        let sleeper = sleeper().spawn().expect("the sleeper starts");
+        started
+            .send(Owned::started(sleeper))
+            .expect("the case takes the sleeper");
+        let _the_case_dropped_its_end = held.recv();
+    });
+    let sleeper = taken.recv_timeout(BOUND).expect("the sleeper started");
+    let begun = Instant::now();
+    while !sleeper.sleeps() {
+        assert!(
+            begun.elapsed() < BOUND,
+            "the sleeper did not sleep while the thread that forked it ran"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(release);
+    forking.join().expect("the forking thread ends");
+    let status = sleeper.ended("the sleeper of an ended thread");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+}
+
+#[test]
+fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
+    thread_end_ends_its_sleeper();
+}
+
+#[test]
+fn a_child_started_inside_exempt_outlives_the_thread_that_forked_it() {
+    let forking = std::thread::spawn(|| {
+        let spared = exempt(|| sleeper().spawn()).expect("the exempt sleeper starts");
+        let spared = Owned::started(spared);
+        let covered = sleeper().spawn().expect("the covered sleeper starts");
+        (spared, Owned::started(covered))
+    });
+    let (mut spared, covered) = forking.join().expect("the forking thread ends");
+    let status = covered.ended("the covered sleeper of an ended thread");
+    let begun = Instant::now();
+    let outlived = loop {
+        match spared.status() {
+            None if spared.sleeps() => break Ok(()),
+            None if begun.elapsed() < BOUND => std::thread::sleep(Duration::from_millis(5)),
+            None => break Err(format!("did not sleep in {BOUND:?}")),
+            Some(status) => {
+                let status = ExitStatus::from_raw(status);
+                break Err(format!("ended with that thread: {status}"));
+            }
+        }
+    };
+    drop(spared);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    if let Err(read) = outlived {
+        panic!("the exempt sleeper of an ended thread {read}");
+    }
+}
+
+fn death_signal() -> libc::c_int {
+    match parent_process_death_signal() {
+        Ok(Some(signal)) => signal.as_raw(),
+        Ok(None) => 0,
+        Err(_) => 255,
+    }
+}
+
+#[test]
+fn exempt_covers_the_calling_thread_alone_and_ends_with_its_call() {
+    let requested = || exit_of(forked(death_signal));
+    let (entered, inside) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let other = std::thread::spawn(move || {
+        exempt(|| {
+            entered.send(()).expect("the case waits for the thread");
+            let _the_case_dropped_its_end = held.recv();
+        });
+    });
+    inside
+        .recv_timeout(BOUND)
+        .expect("the other thread is inside exempt");
+    assert_eq!(
+        requested(),
+        Some(libc::SIGKILL),
+        "a fork beside an exempt thread"
+    );
+    assert_eq!(exempt(requested), Some(0), "a fork inside exempt");
+    let nested = exempt(|| {
+        exempt(|| ());
+        requested()
+    });
+    assert_eq!(nested, Some(0), "a fork behind an inner exempt");
+    assert_eq!(requested(), Some(libc::SIGKILL), "a fork behind exempt");
+    drop(release);
+    other.join().expect("the other thread ends");
+}
+
+fn nested() -> libc::c_int {
+    // SAFETY: `fork`, `waitpid` and `_exit` are async-signal-safe, and `status` outlives the
+    // `waitpid` that writes it.
+    unsafe {
+        let grandchild = libc::fork();
+        if grandchild < 0 {
+            return 2;
+        }
+        if grandchild == 0 {
+            libc::_exit(libc::c_int::from(death_signal() != 0));
+        }
+        let mut status = 0;
+        let reaped = libc::waitpid(grandchild, &raw mut status, 0) == grandchild;
+        let passed = reaped && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+        libc::c_int::from(!passed)
+    }
+}
+
+#[test]
+fn a_child_of_a_forked_child_starts_outside_the_fork_handler() {
+    assert_eq!(
+        exit_of(forked(nested)),
+        Some(0),
+        "the grandchild ended in the fork handler (1), or the inner fork failed (2)"
+    );
+    let unforked = forked(
+        || match filtered([libc::SYS_clone, libc::SYS_clone3], None, REFUSED) {
+            Ok(()) => nested(),
+            Err(_) => 3,
+        },
+    );
+    assert_eq!(
+        exit_of(unforked),
+        Some(2),
+        "a child whose inner fork the kernel refuses"
+    );
+}
+
+#[test]
+fn the_watcher_answers_group_support_for_a_successful_group_probe_alone() {
+    let refused = |code| Err(io::Error::from_raw_os_error(code));
+    assert_eq!(answer(&Ok(()), &Ok(())), Some(GROUPED));
+    for code in [libc::EINVAL, libc::EPERM, libc::ESRCH, libc::ENOSYS] {
+        assert_eq!(answer(&Ok(()), &refused(code)), Some(WATCHED), "{code}");
+    }
+    assert_eq!(answer(&refused(libc::EPERM), &Ok(())), None);
+}
+
+#[test]
+fn an_ended_leader_is_dropped_for_a_group_probe_that_finds_no_process_alone() {
+    let refused = |code| Err(io::Error::from_raw_os_error(code));
+    assert!(!stands(&refused(libc::ESRCH)), "an empty group is held");
+    assert!(stands(&Ok(())), "a group with a member is dropped");
+    for code in [libc::EPERM, libc::EACCES, libc::EINVAL, libc::ENOSYS] {
+        assert!(stands(&refused(code)), "{code} drops the leader");
+    }
+}
+
+#[test]
+fn a_process_descriptor_is_given_for_an_unreaped_child_of_the_process_alone() {
+    let parent = libc::pid_t::try_from(std::os::unix::process::parent_id()).expect("an id fits");
+    assert!(
+        own_child(parent).is_none(),
+        "the parent of this process is given as its child"
+    );
+    let sleeper = Owned::started(sleeper().spawn().expect("the sleeper starts"));
+    let id = sleeper.id;
+    signalled(&sleeper.pin, libc::SIGKILL, 0).expect("the descriptor takes the signal");
+    let status = sleeper.ended("the signalled sleeper");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert!(own_child(id).is_none(), "a reaped child's number is held");
+}
+
+fn readable_within(socket: &OwnedFd, wait: libc::c_int) -> bool {
+    let mut look = look(socket.as_raw_fd());
+    let (begun, wait) = (
+        Instant::now(),
+        Duration::from_millis(wait.unsigned_abs().into()),
+    );
+    loop {
+        let left = wait
+            .saturating_sub(begun.elapsed())
+            .as_nanos()
+            .div_ceil(1_000_000);
+        let left = libc::c_int::try_from(left).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` reads and writes the one entry `look`.
+        match unsafe { libc::poll(&raw mut look, 1, left) } {
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            found => return found == 1,
+        }
+    }
+}
+
+fn readable(socket: &OwnedFd) -> bool {
+    readable_within(socket, ANSWER_MS)
+}
+
+fn named(pin: &OwnedFd) -> String {
+    let shown = fs::read_to_string(format!("/proc/self/fdinfo/{}", pin.as_raw_fd()))
+        .expect("the descriptor's record reads");
+    let named = shown.lines().find_map(|line| line.strip_prefix("Pid:"));
+    named.map(str::trim).unwrap_or(&shown).to_owned()
+}
+
+fn handing(near: &OwnedFd, wait: libc::c_int) -> libc::pid_t {
+    forked(|| libc::c_int::from(!handed(near.as_raw_fd(), wait)))
+}
+
+fn handed_record(far: &OwnedFd) -> OwnedFd {
+    assert!(readable(far), "the record arrives");
+    match record(far) {
+        Record::Handed(pin) => pin,
+        _ => panic!("the record is whole"),
+    }
+}
+
+#[test]
+fn a_handoff_ends_once_the_receiver_holds_a_process_descriptor_of_the_sender() {
+    let [far, near] = pair().expect("the record socket is made");
+    let sender = handing(&near, ANSWER_MS);
+    assert!(readable(&far), "the record arrives");
+    let mut held = Vec::<Held>::new();
+    assert!(received(&far, &mut held), "the socket stays open");
+    let [child] = &held[..] else {
+        panic!("the receiver holds {} descriptors", held.len());
+    };
+    assert_eq!(named(&child.pin), sender.to_string());
+    assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+}
+
+#[test]
+fn a_handoff_sends_its_record_again_behind_a_signal_of_another_sender() {
+    let [far, near] = pair().expect("the record socket is made");
+    let sender = handing(&near, ANSWER_MS);
+    let pin = handed_record(&far);
+    signalled(&pin, ACK, 0).expect("the plain signal is sent");
+    let again = handed_record(&far);
+    assert_eq!(named(&again), sender.to_string());
+    acknowledge(&again).expect("the acknowledgment is queued");
+    assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+}
+
+/// The queued [`ACK`] uses `acknowledge`'s record format with `value` as its payload.
+fn queued_with(pin: &OwnedFd, value: u8) -> io::Result<()> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`.
+    let mut info = Info {
+        whole: unsafe { std::mem::zeroed() },
+    };
+    info.queued = Queued {
+        signal: ACK,
+        error: 0,
+        code: libc::SI_QUEUE,
+        sender: Sender {
+            process: 0,
+            user: 0,
+            value: libc::sigval {
+                sival_ptr: std::ptr::without_provenance_mut(usize::from(value)),
+            },
+        },
+    };
+    info.whole.si_signo = ACK;
+    info.whole.si_errno = 0;
+    info.whole.si_code = libc::SI_QUEUE;
+    queued(pin, ACK, &raw const info, 0)
+}
+
+#[test]
+fn a_handoff_sends_its_record_again_behind_a_queued_signal_of_another_value() {
+    let [far, near] = pair().expect("the record socket is made");
+    let sender = handing(&near, ANSWER_MS);
+    let pin = handed_record(&far);
+    queued_with(&pin, HANDED + 1).expect("the signal of another value is queued");
+    let again = handed_record(&far);
+    assert_eq!(named(&again), sender.to_string());
+    acknowledge(&again).expect("the acknowledgment is queued");
+    assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+}
+
+/// The role sends `STRIPPED` for an [`ACK`] record of `SI_USER` with sender 0 and user 0.
+const STRIPPED: u8 = b'u';
+/// The role sends `KEPT` for any other [`ACK`] record.
+const KEPT: u8 = b'k';
+
+/// Under a soft `RLIMIT_SIGPENDING` of 0, the role blocks [`ACK`], sends [`GO`], reports the
+/// form of the next [`ACK`] record as [`STRIPPED`] or [`KEPT`], and then calls `handed`. Status
+/// 2 means setup failed or the role failed to send `form`; status 3 means `sigtimedwait` timed
+/// out or failed.
+fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
+    // SAFETY: all-zero bytes are a valid `rlimit`, `sigset_t`, `siginfo_t` and `timespec`. Each
+    // call reads or writes locals that outlive it. `sigtimedwait` fills `info` before the
+    // accessors read it.
+    let form = unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_SIGPENDING, &raw mut limit) != 0 {
+            return 2;
+        }
+        limit.rlim_cur = 0;
+        let mut wake: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut wake);
+        libc::sigaddset(&raw mut wake, ACK);
+        if libc::setrlimit(libc::RLIMIT_SIGPENDING, &raw const limit) != 0
+            || libc::sigprocmask(libc::SIG_BLOCK, &raw const wake, std::ptr::null_mut()) != 0
+            || !said(near, GO)
+        {
+            return 2;
+        }
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let mut pause: libc::timespec = std::mem::zeroed();
+        pause.tv_sec = 10;
+        if libc::sigtimedwait(&raw const wake, &raw mut info, &raw const pause) != ACK {
+            return 3;
+        }
+        match info.si_code == libc::SI_USER && info.si_pid() == 0 && info.si_uid() == 0 {
+            true => STRIPPED,
+            false => KEPT,
+        }
+    };
+    if !said(near, form) {
+        return 2;
+    }
+    libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
+}
+
+#[test]
+fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
+    let [far, near] = pair().expect("the record socket is made");
+    let role = Owned::forked(forked(|| hands_over_at_the_pending_signal_limit(&near)));
+    assert_eq!(
+        answered(&far, ANSWER_MS),
+        Some(GO),
+        "the role blocks the signal under its limit"
+    );
+    acknowledge(&role.pin).expect("the first acknowledgment is queued");
+    assert_eq!(
+        answered(&far, ANSWER_MS),
+        Some(STRIPPED),
+        "the kernel strips a queued record at a pending-signal limit of 0"
+    );
+    let pin = handed_record(&far);
+    acknowledge(&pin).expect("the acknowledgment is queued");
+    let status = role.within(BOUND, "the role");
+    let exit = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+    assert_eq!(exit, Some(0), "the handoff ends");
+}
+
+#[test]
+fn an_empty_record_is_refused_with_its_descriptor_and_the_next_handoff_is_taken() {
+    let [far, near] = pair().expect("the record socket is made");
+    let [kept, carried] = pair().expect("the carried socket is made");
+    assert!(
+        sent(near.as_raw_fd(), &[], carried.as_raw_fd(), &mut 0),
+        "an empty record with a descriptor is sent"
+    );
+    drop(carried);
+    let sender = handing(&near, ANSWER_MS);
+    let mut held = Vec::<Held>::new();
+    while held.is_empty() {
+        assert!(readable(&far), "a record arrives");
+        assert!(
+            received(&far, &mut held),
+            "an empty record closed the socket"
+        );
+    }
+    let [child] = &held[..] else {
+        panic!("the receiver holds {} descriptors", held.len());
+    };
+    assert_eq!(named(&child.pin), sender.to_string());
+    assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+    assert!(
+        readable(&kept),
+        "the receiver kept the descriptor of the empty record"
+    );
+    assert!(
+        matches!(record(&kept), Record::Closed),
+        "the peer is closed"
+    );
+
+    // SAFETY: `send` reads no byte for a length of 0.
+    let empty = unsafe { libc::send(near.as_raw_fd(), [0_u8; 0].as_ptr().cast(), 0, 0) };
+    assert_eq!(empty, 0, "an empty record without a descriptor is sent");
+    assert!(readable(&far), "the empty record arrives");
+    assert!(
+        received(&far, &mut held),
+        "an empty record closed the socket"
+    );
+    assert_eq!(held.len(), 1, "an empty record is held");
+    drop(near);
+    assert!(readable(&far), "the end of the socket shows");
+    assert!(!received(&far, &mut held), "the ended socket stays open");
+}
+
+fn filled_socket() -> [OwnedFd; 2] {
+    let [far, near] = pair().expect("the record socket is made");
+    let byte = [HANDED];
+    // SAFETY: `send` requires a buffer readable for the requested byte count throughout the call.
+    while unsafe {
+        libc::send(
+            near.as_raw_fd(),
+            byte.as_ptr().cast(),
+            1,
+            libc::MSG_DONTWAIT,
+        )
+    } == 1
+    {}
+    [far, near]
+}
+
+fn each_handoff_fails() {
+    let [far, near] = pair().expect("the record socket is made");
+    drop(far);
+    assert_eq!(
+        exit_of(handing(&near, ANSWER_MS)),
+        Some(1),
+        "the socket is closed"
+    );
+
+    let [far, near] = filled_socket();
+    let begun = Instant::now();
+    assert_eq!(exit_of(handing(&near, 200)), Some(1), "the socket is full");
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200),
+        "the sender of a full socket gave up in {took:?}"
+    );
+    drop(far);
+
+    let [far, near] = filled_socket();
+    let sender = handing(&near, ANSWER_MS);
+    let mut held = Vec::<Held>::new();
+    while held.is_empty() {
+        assert!(readable(&far), "a record arrives");
+        assert!(received(&far, &mut held), "the socket stays open");
+    }
+    assert_eq!(named(&held[0].pin), sender.to_string());
+    assert_eq!(
+        exit_of(sender),
+        Some(0),
+        "the sender of a full socket hands over once the receiver reads"
+    );
+
+    let [far, near] = pair().expect("the record socket is made");
+    assert!(said(&near, HANDED), "a record without a descriptor is sent");
+    let mut held = Vec::<Held>::new();
+    assert!(received(&far, &mut held), "the socket stays open");
+    assert!(held.is_empty(), "a record without a descriptor is held");
+    let sender = handing(&near, 200);
+    let _held_unacknowledged = handed_record(&far);
+    assert_eq!(
+        exit_of(sender),
+        Some(1),
+        "the receiver sent no acknowledgment"
+    );
+}
+
+#[test]
+fn a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record() {
+    const NAME: &str =
+        "a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record";
+    if started_again(START).is_some() {
+        each_handoff_fails();
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+#[repr(C)]
+struct CapabilityHeader {
+    version: u32,
+    pid: libc::c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapabilityWord {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+const SYS_ADMIN_AND_SYS_RESOURCE: u32 = 1 << 21 | 1 << 24;
+
+fn unprivileged() -> io::Result<()> {
+    let (header, mut sets) = capabilities()?;
+    sets[0].effective &= !SYS_ADMIN_AND_SYS_RESOURCE;
+    // SAFETY: `header` and `sets` are readable for the version-3 header and its two words until
+    // `capset` returns.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_capset,
+            (&raw const header) as Word,
+            sets.as_ptr() as Word,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    match set {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn capabilities() -> io::Result<(CapabilityHeader, [CapabilityWord; 2])> {
+    let mut header = CapabilityHeader {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let mut sets = [CapabilityWord::default(); 2];
+    // SAFETY: `header` is a version-3 header of `capget` with a `pid` of 0 for the calling
+    // thread, and `sets` is writable for the two words that a version-3 call fills.
+    let got = unsafe {
+        libc::syscall(
+            libc::SYS_capget,
+            (&raw mut header) as Word,
+            sets.as_mut_ptr() as Word,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    match got {
+        0 => Ok((header, sets)),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn effective() -> [u32; 2] {
+    let (_, sets) = capabilities().expect("the thread's capability sets read");
+    sets.map(|word| word.effective)
+}
+
+const CROWDED: u8 = b'c';
+
+fn sending(near: RawFd, limit: libc::rlim_t, told: Option<RawFd>) -> libc::c_int {
+    if unprivileged().is_err() {
+        return 2;
+    }
+    if !capabilities().is_ok_and(|(_, sets)| sets[0].effective & SYS_ADMIN_AND_SYS_RESOURCE == 0) {
+        return 6;
+    }
+    // SAFETY: all-zero bytes form a valid `rlimit` value, which `getrlimit` writes and
+    // `setrlimit` reads.
+    let lowered = unsafe {
+        let mut bound: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut bound) == 0 && limit <= bound.rlim_max && {
+            bound.rlim_cur = limit;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const bound) == 0
+        }
+    };
+    if !lowered {
+        return 3;
+    }
+    if sent(near, &[HANDED], near, &mut 0) {
+        return 0;
+    }
+    if io::Error::last_os_error().raw_os_error() != Some(libc::ETOOMANYREFS) {
+        return 4;
+    }
+    let Some(told) = told else {
+        return 1;
+    };
+    let crowded = CROWDED;
+    // SAFETY: `send` reads the one byte of `crowded`.
+    if unsafe { libc::send(told, (&raw const crowded).cast(), 1, libc::MSG_NOSIGNAL) } != 1 {
+        return 5;
+    }
+    libc::c_int::from(!sent(near, &[HANDED], near, &mut 250))
+}
+
+fn taken(limit: libc::rlim_t) -> bool {
+    let [_far, near] = pair().expect("the probe's socket is made");
+    let probe = forked(|| sending(near.as_raw_fd(), limit, None));
+    match exit_of(probe) {
+        Some(0) => true,
+        Some(1) => false,
+        other => panic!("the probing sender ended with {other:?}"),
+    }
+}
+
+fn in_flight() -> libc::rlim_t {
+    let (mut low, mut high) = (0, 0);
+    while !taken(high) {
+        low = high + 1;
+        high = (high * 2).max(1);
+        assert!(
+            high <= 4096,
+            "over 4096 descriptors of this user are in flight"
+        );
+    }
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match taken(middle) {
+            true => high = middle,
+            false => low = middle + 1,
+        }
+    }
+    low
+}
+
+const CROWD: libc::rlim_t = 64;
+
+fn a_send_waits() {
+    let held = effective();
+    if std::env::var_os(CAPABLE).is_some() {
+        assert_eq!(
+            held[0] & SYS_ADMIN_AND_SYS_RESOURCE,
+            SYS_ADMIN_AND_SYS_RESOURCE,
+            "the role's thread holds CAP_SYS_ADMIN and CAP_SYS_RESOURCE"
+        );
+    }
+    let others = in_flight();
+    let [crowd, crowding] = pair().expect("the crowding socket is made");
+    let spare = crowding.as_raw_fd();
+    for _ in 0..CROWD {
+        assert!(
+            sent(spare, &[HANDED], spare, &mut 0),
+            "a descriptor goes in flight"
+        );
+    }
+    let [far, near] = pair().expect("the record socket is made");
+    let [told, tell] = pair().expect("the telling socket is made");
+    let sender = forked(|| {
+        // SAFETY: `close` is async-signal-safe after `fork`.
+        unsafe {
+            libc::close(crowd.as_raw_fd());
+            libc::close(spare);
+        }
+        sending(near.as_raw_fd(), others + CROWD / 2, Some(tell.as_raw_fd()))
+    });
+    let told = answered(&told, ANSWER_MS);
+    if told != Some(CROWDED) {
+        drop((crowd, crowding));
+        let ended = exit_of(sender);
+        panic!(
+            "the kernel refuses the sender's first send while the crowd is in flight: the sender \
+             told {told:?} beside {others} descriptors of the user and ended with {ended:?}"
+        );
+    }
+    drop((crowd, crowding));
+    assert_eq!(
+        exit_of(sender),
+        Some(0),
+        "the sender clears its capabilities (2, 6), sets its limit (3), sends (1, 4) and tells \
+         its refused send (5)"
+    );
+    assert!(readable(&far), "the record arrives");
+    assert_eq!(
+        effective(),
+        held,
+        "the case's thread keeps its capabilities"
+    );
+}
+
+fn written(path: &CStr, text: &[u8]) -> io::Result<()> {
+    let flags = rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, flags, rustix::fs::Mode::empty())?;
+    match rustix::io::write(&file, text)? {
+        wrote if wrote == text.len() => Ok(()),
+        _ => Err(io::ErrorKind::WriteZero.into()),
+    }
+}
+
+fn namespace_root(user: &[u8], group: &[u8]) -> io::Result<()> {
+    // SAFETY: `unshare` takes its sole argument, a flag word, by value.
+    let entered = unsafe {
+        libc::syscall(
+            libc::SYS_unshare,
+            Word::from(libc::CLONE_NEWUSER),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    if entered != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    written(c"/proc/self/setgroups", b"deny")?;
+    written(c"/proc/self/uid_map", user)?;
+    written(c"/proc/self/gid_map", group)
+}
+
+fn in_a_user_namespace(role: &mut Command) {
+    let user = format!("0 {} 1\n", rustix::process::getuid().as_raw());
+    let group = format!("0 {} 1\n", rustix::process::getgid().as_raw());
+    // SAFETY: `namespace_root` must use only async-signal-safe operations in the `pre_exec`
+    // callback after `fork`.
+    unsafe {
+        role.pre_exec(move || namespace_root(user.as_bytes(), group.as_bytes()));
+    }
+}
+
+#[test]
+fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
+    const NAME: &str = "a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit";
+    if started_again(START).is_some() {
+        a_send_waits();
+        return;
+    }
+    let capable = effective()[0] & SYS_ADMIN_AND_SYS_RESOURCE == SYS_ADMIN_AND_SYS_RESOURCE;
+    for (beside, privileged) in [(0, false), (CROWD / 2 + 8, false), (0, true)] {
+        let [gate, kept] = pair().expect("the gate is made");
+        let holder = forked(|| {
+            let low = libc::c_uint::try_from(gate.as_raw_fd()).unwrap_or(0);
+            let alone = (low <= 3 || super::close_range(3, low - 1, 0))
+                && super::close_range(low + 1, libc::c_uint::MAX, 0);
+            let Ok([_other, others]) = pair() else {
+                return 2;
+            };
+            let spare = others.as_raw_fd();
+            let crowded = (0..beside).all(|_| sent(spare, &[HANDED], spare, &mut 0));
+            told_and_released(&gate, alone && crowded, HOLD_MS)
+        });
+        assert_eq!(
+            answered(&kept, ANSWER_MS),
+            Some(HANDED),
+            "{beside} descriptors go in flight beside the role"
+        );
+        let mut role = launcher();
+        if privileged {
+            role.env(CAPABLE, "1");
+            if !capable {
+                in_a_user_namespace(&mut role);
+            }
+        }
+        rerun(role, module_path!(), NAME, START);
+        assert!(said(&kept, HANDED), "the holder is released");
+        assert_eq!(exit_of(holder), Some(0), "the holder ends");
+    }
+}
+
+fn launcher() -> Command {
+    Command::new(std::env::current_exe().expect("the test executable"))
+}
+
+fn role(name: &str, bench: &Path) -> (Command, Start) {
+    let mut role = launcher();
+    role.args(["--exact", "--test-threads=1"])
+        .arg(case_id(module_path!(), name))
+        .env(BENCH, bench);
+    let start = Start::of(&mut role, START);
+    (role, start)
+}
+
+fn again(name: &str, prepare: impl FnOnce(&mut Command)) {
+    let mut role = launcher();
+    prepare(&mut role);
+    rerun(role, module_path!(), name, START);
+}
+
+fn limit_to(soft: libc::rlim_t) -> io::Result<libc::rlimit> {
+    // SAFETY: all-zero bytes form a valid `rlimit` value, which `getrlimit` writes and
+    // `setrlimit` reads.
+    unsafe {
+        let mut found: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut found) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let limit = libc::rlimit {
+            rlim_cur: found.rlim_max.min(soft),
+            ..found
+        };
+        match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) {
+            0 => Ok(found),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+fn limited(soft: libc::rlim_t) -> libc::rlimit {
+    limit_to(soft).unwrap_or_else(|error| panic!("the limit is set: {error}"))
+}
+
+fn filled(with: impl std::os::fd::AsFd) -> Vec<OwnedFd> {
+    limited(64);
+    let mut copies = Vec::with_capacity(64);
+    let full = loop {
+        match fcntl_dupfd_cloexec(&with, FLOOR) {
+            Ok(copy) => copies.push(copy),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full, rustix::io::Errno::MFILE, "{full}");
+    copies
+}
+
+#[test]
+fn a_handoff_takes_the_descriptor_slot_of_a_child_that_ended_before_the_same_turn() {
+    const NAME: &str =
+        "a_handoff_takes_the_descriptor_slot_of_a_child_that_ended_before_the_same_turn";
+    if started_again(START).is_some() {
+        let [far, near] = pair().expect("the record socket is made");
+        let gone = forked(|| 0);
+        let pin = own_child(gone).expect("the first child is held");
+        assert!(readable(&pin), "the first child ends");
+        let mut seen = [look(pin.as_raw_fd())];
+        let mut held = vec![Held { pin, ended: false }];
+        let sender = handing(&near, 2_000);
+        assert!(readable(&far), "the record arrives");
+        polled(&mut seen, 0).expect("the first child's descriptor is polled");
+        let copies = filled(&far);
+        let open = turned(&far, &mut held, &seen, true, arranged().grouped);
+        drop(copies);
+        assert!(open, "the socket stays open");
+        let [child] = &held[..] else {
+            panic!("the receiver holds {} descriptors", held.len());
+        };
+        assert_eq!(named(&child.pin), sender.to_string());
+        assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+        assert_eq!(exit_of(gone), Some(0), "the first child ended");
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+#[test]
+fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
+    const NAME: &str = "the_watcher_starts_in_a_descriptor_table_with_two_free_slots";
+    if started_again(START).is_some() {
+        let own = libc::pid_t::try_from(std::process::id()).expect("an id fits");
+        let mut copies = filled(io::stdin());
+        copies.truncate(copies.len() - 2);
+        let started = super::watched(own);
+        drop(copies);
+        let ([report, spare], answer) = started.expect("a watcher answers");
+        assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
+        assert!(report >= FLOOR && spare >= FLOOR, "{report} {spare}");
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+const REFUSED: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+
+fn filtered(calls: [libc::c_long; 2], first: Option<u32>, action: u32) -> io::Result<()> {
+    let step = |code: u32, jt, jf, k| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let (load, equal, give) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        libc::BPF_RET | libc::BPF_K,
+    );
+    let operand = if cfg!(target_endian = "big") { 20 } else { 16 };
+    let mut steps = [
+        step(load, 0, 0, 0),
+        step(equal, 1, 0, calls[0] as u32),
+        step(equal, 0, 2, calls[1] as u32),
+        step(load, 0, 0, operand),
+        step(equal, 1, u8::from(first.is_none()), first.unwrap_or(0)),
+        step(give, 0, 0, libc::SECCOMP_RET_ALLOW),
+        step(give, 0, 0, action),
+    ];
+    let program = libc::sock_fprog {
+        len: steps.len() as libc::c_ushort,
+        filter: steps.as_mut_ptr(),
+    };
+    // SAFETY: The filter descriptor and its instruction array must remain readable until the
+    // kernel finishes copying the filter.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_prctl,
+            Word::from(libc::PR_SET_NO_NEW_PRIVS),
+            Word::from(true),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        ) == 0
+            && libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER as Word,
+                ZERO,
+                (&raw const program) as Word,
+                ZERO,
+                ZERO,
+                ZERO,
+            ) == 0
+    };
+    match set {
+        true => Ok(()),
+        false => Err(io::Error::last_os_error()),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failing {
+    Handoff,
+    HandoffAndSigkill,
+    Request,
+}
+
+fn touch(marker: &Path) -> Command {
+    let mut touch = Command::new("/usr/bin/touch");
+    touch.arg(marker);
+    // SAFETY: The `pre_exec` hook only constructs `Ok(())`, an async-signal-safe operation after
+    // `fork`.
+    unsafe {
+        touch.pre_exec(|| Ok(()));
+    }
+    touch
+}
+
+fn a_failed_start_ends_the_child(name: &str, failing: Failing) {
+    if started_again(START).is_some() {
+        let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
+        let line = if failing == Failing::Request {
+            filtered([libc::SYS_prctl; 2], None, REFUSED).expect("the role's filter is installed");
+            UNREQUESTED
+        } else {
+            let [far, near] = pair().expect("the record socket is made");
+            drop(far);
+            REPORT.store(near.into_raw_fd(), Ordering::SeqCst);
+            if failing == Failing::HandoffAndSigkill {
+                filtered([libc::SYS_kill; 2], None, REFUSED)
+                    .expect("the role's filter is installed");
+            }
+            UNHANDED
+        };
+        let mut touch = touch(&bench.join("started"));
+        let said = bench.join("said");
+        let heard = File::create_new(&said).expect("the file of the child's line is made");
+        // SAFETY: `heard` owns its open file descriptor when the unsafe block begins.
+        let (kept, status) = unsafe {
+            let kept = libc::dup(libc::STDERR_FILENO);
+            assert!(kept >= 0, "{}", io::Error::last_os_error());
+            assert_eq!(libc::dup2(heard.as_raw_fd(), libc::STDERR_FILENO), 2);
+            let status = touch.status();
+            assert_eq!(libc::dup2(kept, libc::STDERR_FILENO), 2);
+            (libc::close(kept), status.expect("the start returns"))
+        };
+        assert_eq!(kept, 0, "the role's standard error is put back");
+        match failing {
+            Failing::HandoffAndSigkill => {
+                assert_eq!(status.code(), Some(UNSIGNALLED), "{status}");
+            }
+            Failing::Handoff | Failing::Request => {
+                assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+            }
+        }
+        assert!(!bench.join("started").exists(), "the program ran");
+        let said = fs::read(&said).expect("the child's line reads");
+        assert_eq!(
+            String::from_utf8_lossy(&said),
+            String::from_utf8_lossy(line)
+        );
+        return;
+    }
+    let bench = Scratch::new("watcher-handoff");
+    again(name, |role| {
+        role.env(BENCH, &bench.0);
+    });
+}
+
+#[test]
+fn a_child_whose_handoff_fails_ends_before_its_program_starts() {
+    const NAME: &str = "a_child_whose_handoff_fails_ends_before_its_program_starts";
+    a_failed_start_ends_the_child(NAME, Failing::Handoff);
+}
+
+#[test]
+fn a_child_whose_handoff_fails_exits_where_its_own_sigkill_is_refused() {
+    const NAME: &str = "a_child_whose_handoff_fails_exits_where_its_own_sigkill_is_refused";
+    a_failed_start_ends_the_child(NAME, Failing::HandoffAndSigkill);
+}
+
+#[test]
+fn a_child_whose_request_for_sigkill_is_refused_ends_before_its_program_starts() {
+    const NAME: &str =
+        "a_child_whose_request_for_sigkill_is_refused_ends_before_its_program_starts";
+    a_failed_start_ends_the_child(NAME, Failing::Request);
+}
+
+#[test]
+fn a_process_whose_watcher_does_not_start_requests_sigkill_and_hands_nothing_over() {
+    const NAME: &str =
+        "a_process_whose_watcher_does_not_start_requests_sigkill_and_hands_nothing_over";
+    if started_again(START).is_some() {
+        let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
+        let unwatched = Arranged {
+            watched: false,
+            grouped: false,
+            ..ALL
+        };
+        assert_eq!(arranged(), unwatched);
+        let status = touch(&bench.join("started"))
+            .status()
+            .expect("the start returns");
+        assert!(status.success(), "{status}");
+        assert!(bench.join("started").exists(), "the program did not run");
+        thread_end_ends_its_sleeper();
+        return;
+    }
+    let bench = Scratch::new("watcher-unwatched");
+    again(NAME, |role| {
+        role.env(BENCH, &bench.0);
+        // SAFETY: `filtered` must use only async-signal-safe operations in the `pre_exec`
+        // callback after `fork`.
+        unsafe {
+            role.pre_exec(|| filtered([libc::SYS_setsid; 2], None, REFUSED));
+        }
+    });
+}
+
+fn ignoring_sigchld(role: &mut Command) {
+    // SAFETY: `signal` is async-signal-safe after `fork`.
+    unsafe {
+        role.pre_exec(|| match libc::signal(libc::SIGCHLD, libc::SIG_IGN) {
+            libc::SIG_ERR => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+fn sigchld_ignored() -> bool {
+    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction`
+    // copies the installed action into `found`.
+    unsafe {
+        let mut found: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut found) == 0
+            && found.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+fn refusal(caught: std::thread::Result<impl Sized>) -> String {
+    let Err(payload) = caught else {
+        panic!("the call returned");
+    };
+    match payload.downcast::<String>() {
+        Ok(text) => *text,
+        Err(_) => panic!("the panic carries no formatted message"),
+    }
+}
+
+#[test]
+fn the_group_kill_case_refuses_to_start_a_role_the_kernel_would_reap() {
+    const NAME: &str = "the_group_kill_case_refuses_to_start_a_role_the_kernel_would_reap";
+    if started_again(START).is_some() {
+        let said = refusal(std::panic::catch_unwind(|| {
+            ended_role_leaves_nothing(NAME, Ending::GroupKill, false);
+        }));
+        assert!(said.starts_with(UNHELD), "{said}");
+        return;
+    }
+    again(NAME, ignoring_sigchld);
+}
+
+#[test]
+fn a_wait_for_a_child_the_kernel_reaped_ends_at_once_and_sends_no_signal() {
+    const NAME: &str = "a_wait_for_a_child_the_kernel_reaped_ends_at_once_and_sends_no_signal";
+    if started_again(START).is_some() {
+        assert!(sigchld_ignored(), "the role handles SIGCHLD");
+        let child = forked(|| 0);
+        let begun = Instant::now();
+        let said = refusal(std::panic::catch_unwind(|| exit_of(child)));
+        assert!(said.contains(UNWAITED), "{said}");
+        assert!(begun.elapsed() < BOUND, "the wait ran to its bound");
+        return;
+    }
+    again(NAME, ignoring_sigchld);
+}
+
+fn a_wait_ends_at_its_bound(name: &str, refused: libc::c_long, ends: bool) {
+    if started_again(START).is_some() {
+        let [far, near] = pair().expect("the holding socket is made");
+        filtered([refused; 2], None, REFUSED).expect("the role's filter is installed");
+        let child = forked(|| {
+            let mut byte = 0_u8;
+            // SAFETY: `close` and `read` are async-signal-safe after `fork`. `byte` remains
+            // writable for the one-byte `read`.
+            unsafe {
+                libc::close(near.as_raw_fd());
+                libc::read(far.as_raw_fd(), (&raw mut byte).cast(), 1);
+            }
+            0
+        });
+        let bound = Duration::from_millis(300);
+        let begun = Instant::now();
+        let said = refusal(std::panic::catch_unwind(|| exit_within(child, bound)));
+        let took = begun.elapsed();
+        assert!(said.contains("ran on 300ms"), "{said}");
+        assert!(took >= bound, "the wait gave up in {took:?}");
+        assert!(took < BOUND, "the wait ran {took:?}");
+        if ends {
+            assert!(own_child(child).is_none(), "the child ran on past the wait");
+            let sleeper = Owned::started(sleeper().spawn().expect("the sleeper starts"));
+            let id = sleeper.id;
+            let waited = AssertUnwindSafe(|| sleeper.within(bound, "the sleeper"));
+            let said = refusal(std::panic::catch_unwind(waited));
+            assert!(said.contains("the sleeper ran on 300ms"), "{said}");
+            assert!(own_child(id).is_none(), "the sleeper ran on past the wait");
+        } else {
+            drop(near);
+            assert_eq!(exit_of(child), Some(0), "the child ends with its socket");
+        }
+        return;
+    }
+    again(name, |_| ());
+}
+
+#[test]
+fn a_wait_that_reaches_its_bound_ends_the_child_through_its_process_descriptor() {
+    const NAME: &str =
+        "a_wait_that_reaches_its_bound_ends_the_child_through_its_process_descriptor";
+    a_wait_ends_at_its_bound(NAME, libc::SYS_kill, true);
+}
+
+#[test]
+fn a_wait_ends_at_its_bound_where_the_child_takes_no_signal() {
+    const NAME: &str = "a_wait_ends_at_its_bound_where_the_child_takes_no_signal";
+    a_wait_ends_at_its_bound(NAME, libc::SYS_pidfd_send_signal, false);
+}
+
+#[test]
+fn a_process_started_with_sigchld_ignored_is_arranged_and_keeps_the_disposition() {
+    const NAME: &str =
+        "a_process_started_with_sigchld_ignored_is_arranged_and_keeps_the_disposition";
+    if started_again(START).is_some() {
+        let grouped = arranged().grouped;
+        assert_eq!(arranged(), Arranged { grouped, ..ALL });
+        assert!(sigchld_ignored(), "the role handles SIGCHLD");
+        return;
+    }
+    again(NAME, ignoring_sigchld);
+}
+
+const HOLD_MS: libc::c_int = 300_000;
+
+fn told_and_released(gate: &OwnedFd, ready: bool, wait: libc::c_int) -> libc::c_int {
+    let told = said(gate, if ready { HANDED } else { CROWDED });
+    libc::c_int::from(!(told && answered(gate, wait).is_some()))
+}
+
+#[test]
+fn the_watcher_of_a_process_that_leads_no_group_answers_the_kernel_s_group_support() {
+    const NAME: &str =
+        "the_watcher_of_a_process_that_leads_no_group_answers_the_kernel_s_group_support";
+    if started_again(START).is_some() {
+        let (group, own) = (rustix::process::getpgrp(), rustix::process::getpid());
+        assert_ne!(group, own, "the role leads its group");
+        let [gate, kept] = pair().expect("the gate is made");
+        let leader = forked(|| {
+            // SAFETY: `setpgid` is async-signal-safe after `fork`.
+            let led = unsafe { libc::setpgid(0, 0) } == 0;
+            told_and_released(&gate, led, ANSWER_MS)
+        });
+        assert_eq!(
+            answered(&kept, ANSWER_MS),
+            Some(HANDED),
+            "the child leads a group"
+        );
+        let pin = own_child(leader).expect("the leader is held");
+        let supported = signalled(&pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP).is_ok();
+        assert!(said(&kept, HANDED), "the leader is released");
+        assert_eq!(exit_of(leader), Some(0), "the leader ends");
+        assert_eq!(
+            arranged().grouped,
+            supported,
+            "the watcher's answer beside a group probe of this kernel"
+        );
+        return;
+    }
+    // SAFETY: `getppid`, `getpgid` and `setpgid` are async-signal-safe after `fork`.
+    again(NAME, |role| unsafe {
+        role.pre_exec(|| match libc::setpgid(0, libc::getpgid(libc::getppid())) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        });
+    });
+}
+
+static NOTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn noted(_signal: libc::c_int) {
+    NOTED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
+    const NAME: &str = "a_startup_wait_that_signals_interrupt_ends_at_its_bound";
+    if started_again(START).is_some() {
+        // SAFETY: All-zero bytes form a valid `sigaction`.
+        let (installed, waiting) = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = noted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            let installed = libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut());
+            (installed, libc::pthread_self())
+        };
+        assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+        let [far, _near] = pair().expect("the silent socket is made");
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let interrupting = std::thread::spawn({
+            let done = std::sync::Arc::clone(&done);
+            move || {
+                let begun = Instant::now();
+                while !done.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(3) {
+                    // SAFETY: `waiting` must identify a live thread when `pthread_kill` runs.
+                    unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        let begun = Instant::now();
+        let answer = answered(&far, 300);
+        let took = begun.elapsed();
+        done.store(true, Ordering::SeqCst);
+        interrupting.join().expect("the interrupting thread ends");
+        assert_eq!(answer, None, "a silent socket answered");
+        assert!(
+            NOTED.load(Ordering::SeqCst) > 0,
+            "no signal reached the waiting thread"
+        );
+        assert!(
+            took >= Duration::from_millis(300),
+            "the wait ended in {took:?}"
+        );
+        assert!(
+            took < Duration::from_secs(2),
+            "the wait of 300 ms ran {took:?}"
+        );
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+#[test]
+fn the_watcher_drops_an_ended_child_while_the_poll_of_its_whole_set_fails() {
+    const NAME: &str = "the_watcher_drops_an_ended_child_while_the_poll_of_its_whole_set_fails";
+    if started_again(START).is_some() {
+        let [far, near] = pair().expect("the record socket is made");
+        let queue = fcntl_dupfd_cloexec(&far, FLOOR).expect("the record socket is copied");
+        let gates: [[OwnedFd; 2]; 3] = std::array::from_fn(|_| pair().expect("a gate is made"));
+        let process = forked(|| told_and_released(&gates[0][0], true, ANSWER_MS));
+        let parent = own_child(process).expect("the stand-in of the test process is held");
+        let (done, left) = mpsc::channel();
+        let following = std::thread::spawn(move || {
+            let _the_case_ended_first = done.send(followed(&far, &parent, false));
+        });
+        let sender = |gate: &OwnedFd| {
+            let hands = || handed(near.as_raw_fd(), ANSWER_MS);
+            forked(|| told_and_released(gate, hands(), ANSWER_MS))
+        };
+        let (leaving, staying) = (sender(&gates[1][0]), sender(&gates[2][0]));
+        for gate in &gates {
+            assert_eq!(
+                answered(&gate[1], ANSWER_MS),
+                Some(HANDED),
+                "a child is ready"
+            );
+        }
+        let [process, leaving, staying] = [process, leaving, staying].map(Owned::forked);
+        let found = limited(2);
+        assert!(said(&near, CROWDED), "a record of another form is sent");
+        let begun = Instant::now();
+        while rustix::io::ioctl_fionread(&queue).expect("the socket's queue reads") != 0 {
+            assert!(
+                begun.elapsed() < BOUND,
+                "the watcher left the record unread"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(said(&gates[1][1], HANDED), "the leaving child is released");
+        let staying_id = staying.id;
+        let gone = leaving.within(BOUND, "the leaving child");
+        assert!(said(&gates[0][1], HANDED), "the stand-in is released");
+        let left = left.recv_timeout(BOUND);
+        limited(found.rlim_cur);
+        let left = left
+            .expect("the watcher returns at the end of the stand-in")
+            .expect("the end of the stand-in is known");
+        following.join().expect("the watcher's thread ends");
+        let names: Vec<String> = left.iter().map(|child| named(&child.pin)).collect();
+        assert_eq!(names, [staying_id.to_string()], "the children left held");
+        assert!(said(&gates[2][1], HANDED), "the staying child is released");
+        let ends = [
+            gone,
+            process.within(BOUND, "the stand-in"),
+            staying.within(BOUND, "the staying child"),
+        ];
+        for status in ends {
+            assert!(
+                libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+                "{status}"
+            );
+        }
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+fn blocked(signal: libc::c_int) -> bool {
+    // SAFETY: all-zero bytes are a valid `sigset_t`. With a null new set, `sigprocmask` copies
+    // the thread's mask into `now`.
+    unsafe {
+        let mut now: libc::sigset_t = std::mem::zeroed();
+        libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut now) == 0
+            && libc::sigismember(&raw const now, signal) == 1
+    }
+}
+
+fn handing_under_a_mask(near: &OwnedFd, wait: libc::c_int, unrestored: bool) -> libc::pid_t {
+    forked(|| {
+        // SAFETY: all-zero bytes are a valid `sigset_t`, and each signal-set call reads or
+        // writes the local set `other`.
+        let masked = unsafe {
+            let mut other: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut other);
+            libc::sigaddset(&raw mut other, libc::SIGUSR2);
+            libc::sigprocmask(libc::SIG_BLOCK, &raw const other, std::ptr::null_mut()) == 0
+        };
+        let restore = [libc::SYS_rt_sigprocmask; 2];
+        let how = Some(libc::SIG_SETMASK.unsigned_abs());
+        if !masked || (unrestored && filtered(restore, how, REFUSED).is_err()) {
+            return 8;
+        }
+        let passed = handed(near.as_raw_fd(), wait);
+        libc::c_int::from(passed)
+            | libc::c_int::from(blocked(libc::SIGUSR2)) << 1
+            | libc::c_int::from(blocked(ACK)) << 2
+    })
+}
+
+#[test]
+fn a_handoff_restores_the_signal_mask_it_found_and_fails_where_it_cannot() {
+    let [far, near] = pair().expect("the record socket is made");
+    let mut held = Vec::<Held>::new();
+    for (unrestored, ends) in [(false, 0b011), (true, 0b110)] {
+        let sender = handing_under_a_mask(&near, ANSWER_MS, unrestored);
+        assert!(readable(&far), "the record arrives");
+        assert!(received(&far, &mut held), "the socket stays open");
+        assert_eq!(
+            exit_of(sender),
+            Some(ends),
+            "handed (1), SIGUSR2 blocked (2) and the acknowledgment's signal blocked (4), with \
+             the restore refused: {unrestored}"
+        );
+    }
+    let sender = handing_under_a_mask(&near, 200, false);
+    let _held_unacknowledged = handed_record(&far);
+    assert_eq!(
+        exit_of(sender),
+        Some(0b110),
+        "an unacknowledged handoff leaves the acknowledgment's signal blocked"
+    );
+}
+
+fn carrying(socket: &OwnedFd, text: &[u8], carried: &[RawFd]) -> bool {
+    let mut text = libc::iovec {
+        iov_base: text.as_ptr().cast_mut().cast(),
+        iov_len: text.len(),
+    };
+    let mut room = [0_u64; 8];
+    assert!(
+        carried.len() <= 3,
+        "a record of the cases carries a few descriptors"
+    );
+    let width = libc::c_uint::try_from(size_of_val(carried)).expect("a few descriptors");
+    // SAFETY: All-zero bytes form a valid `msghdr`.
+    unsafe {
+        assert!(libc::CMSG_SPACE(width) as usize <= size_of_val(&room));
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut text;
+        message.msg_iovlen = 1;
+        if !carried.is_empty() {
+            message.msg_control = room.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(width) as _;
+            let header = libc::CMSG_FIRSTHDR(&raw const message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(width) as _;
+            let data = libc::CMSG_DATA(header).cast::<RawFd>();
+            std::ptr::copy_nonoverlapping(carried.as_ptr(), data, carried.len());
+        }
+        let whole = text.iov_len as isize;
+        libc::sendmsg(socket.as_raw_fd(), &raw const message, libc::MSG_NOSIGNAL) == whole
+    }
+}
+
+#[test]
+fn a_record_of_another_form_is_refused_and_what_it_carries_is_closed() {
+    const NAME: &str = "a_record_of_another_form_is_refused_and_what_it_carries_is_closed";
+    if started_again(START).is_some() {
+        let [far, near] = pair().expect("the record socket is made");
+        let [_kept, other] = pair().expect("the other socket is made");
+        let own = pidfd(std::process::id()).expect("the role's process descriptor opens");
+        let (own, other) = (own.as_raw_fd(), other.as_raw_fd());
+        let open = || {
+            fs::read_dir("/proc/self/fd")
+                .expect("the role's descriptors list")
+                .count()
+        };
+        let before = open();
+        let rows: [(&str, &[u8], &[RawFd]); 7] = [
+            ("another byte", b"x", &[own]),
+            ("two bytes", &[HANDED; 2], &[own]),
+            ("three bytes", &[HANDED; 3], &[own]),
+            ("no descriptor", &[HANDED], &[]),
+            ("two descriptors", &[HANDED], &[own, own]),
+            ("three descriptors", &[HANDED], &[own, own, own]),
+            ("a descriptor of no process", &[HANDED], &[other]),
+        ];
+        for (name, text, carried) in rows {
+            assert!(carrying(&near, text, carried), "{name} is sent");
+            assert!(readable(&far), "{name} arrives");
+            assert!(matches!(record(&far), Record::Refused), "{name} is taken");
+            assert_eq!(open(), before, "{name} left a descriptor open");
+        }
+        assert!(carrying(&near, &[HANDED], &[own]), "a whole record is sent");
+        let pin = handed_record(&far);
+        assert_eq!(named(&pin), std::process::id().to_string());
+        return;
+    }
+    again(NAME, |_| ());
+}
+
+fn narrow_calls(name: &str, text: &str) -> Vec<String> {
+    let tokens = rust_tokens::read(text).unwrap_or_else(|refused| {
+        let (line, reason) = (refused.line(), refused.reason());
+        panic!("{name}: line {line} does not lex: {reason}")
+    });
+    let entries = tokens.entries();
+    let word = |at: usize| {
+        let spelled = &text[entries[at].range()];
+        spelled.strip_prefix("r#").unwrap_or(spelled)
+    };
+    let grouped = |at: usize| {
+        entries.get(at).is_some_and(|entry| {
+            matches!(
+                entry.kind(),
+                Kind::Group {
+                    bracket: Bracket::Parenthesis,
+                    ..
+                }
+            )
+        })
+    };
+    let full = |operand: &Vec<usize>| match operand[..] {
+        [zero] => word(zero) == "ZERO",
+        [to, colons, from, group] if grouped(group) => {
+            [word(to), word(colons), word(from)] == ["Word", "::", "from"]
+        }
+        [.., cast, to] => [word(cast), word(to)] == ["as", "Word"],
+        _ => false,
+    };
+    let mut found = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let called = grouped(at + 1) && entries[at + 1].group() == entry.group();
+        if !(matches!(entry.kind(), Kind::Ident { .. }) && called) {
+            continue;
+        }
+        let (callee, line) = (word(at), entry.line());
+        if ["prctl", "fcntl", "ioctl", "try_clone"].contains(&callee) {
+            found.push(format!("{name}:{line}: {callee} is called"));
+        }
+        if callee != "syscall" {
+            continue;
+        }
+        let mut operands = vec![Vec::new()];
+        for (index, _) in tokens.direct_entries(Some(at + 1)).into_iter().flatten() {
+            match word(index) {
+                "," => operands.push(Vec::new()),
+                _ => operands.last_mut().expect("one operand stands").push(index),
+            }
+        }
+        if operands.last().is_some_and(Vec::is_empty) {
+            operands.pop();
+        }
+        if operands.len() != 7 {
+            let count = operands.len();
+            found.push(format!("{name}:{line}: syscall passes {count} operands"));
+        } else if !operands[1..].iter().all(full) {
+            found.push(format!("{name}:{line}: syscall passes a narrow operand"));
+        }
+    }
+    found
+}
+
+#[test]
+fn each_raw_call_of_the_watcher_and_of_its_cases_passes_six_full_words() {
+    let sources = [
+        ("watcher.rs", include_str!("watcher.rs")),
+        ("watcher_tests.rs", include_str!("watcher_tests.rs")),
+    ];
+    let found: Vec<String> = sources
+        .iter()
+        .flat_map(|(name, text)| narrow_calls(name, text))
+        .collect();
+    assert_eq!(found, Vec::<String>::new());
+    let rows = [
+        (
+            "libc::syscall(libc::SYS_capset, &raw const header, sets.as_ptr())",
+            "plant:1: syscall passes 3 operands",
+        ),
+        (
+            "libc::syscall(n, id, ZERO, ZERO, ZERO, ZERO, ZERO)",
+            "plant:1: syscall passes a narrow operand",
+        ),
+        (
+            "libc::syscall(n, Word::from(id) as i32, ZERO, ZERO, ZERO, ZERO, ZERO)",
+            "plant:1: syscall passes a narrow operand",
+        ),
+        (
+            "libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut death, none, none, none)",
+            "plant:1: prctl is called",
+        ),
+        (
+            "let mode = 1;\nlibc::prctl(libc::PR_SET_SECCOMP, mode, &raw const program)",
+            "plant:2: prctl is called",
+        ),
+        (
+            "let spare = report.try_clone();",
+            "plant:1: try_clone is called",
+        ),
+        (
+            "libc::fcntl(fd, libc::F_SETFD, kept)",
+            "plant:1: fcntl is called",
+        ),
+    ];
+    for (text, refusal) in rows {
+        assert_eq!(narrow_calls("plant", text), [refusal], "{text}");
+    }
+    let whole = "libc::syscall(n, Word::from(id), ZERO, (&raw const info) as Word, \
+                 flags as Word, sets.as_ptr() as Word, ZERO,)";
+    assert_eq!(narrow_calls("plant", whole), Vec::<String>::new());
+    let named = "let prctl = libc::prctl;\nlet names = [\"syscall(1)\", \"try_clone()\"];";
+    assert_eq!(narrow_calls("plant", named), Vec::<String>::new());
+}
+
+#[test]
+fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
+    let Arranged {
+        withheld,
+        handled,
+        watched,
+        ..
+    } = arranged();
+    assert!(
+        withheld,
+        "close_range with CLOSE_RANGE_CLOEXEC (Linux 5.11) failed, so a program this process \
+         starts inherits the descriptors above 2 that the process was started with"
+    );
+    assert!(
+        handled,
+        "pthread_atfork failed, so a forked child requests no SIGKILL and reaches no watcher"
+    );
+    assert!(
+        watched,
+        "no watcher answered at startup, so no process ends the children this process leaves"
+    );
+    let id =
+        std::any::type_name_of_val(&the_process_that_runs_the_chaos_cases_is_arranged_before_main);
+    let id = id.split_once("::").map_or(id, |(_, path)| path);
+    let row = crate::hook::Check::Judges.row();
+    let filters: Vec<&str> = row
+        .argv
+        .iter()
+        .copied()
+        .skip_while(|&word| word != "--")
+        .skip(1)
+        .collect();
+    assert!(
+        !filters.is_empty() && filters.iter().all(|filter| !filter.starts_with('-')),
+        "the words behind `--` of the chaos row are filters: {filters:?}"
+    );
+    assert!(
+        filters.iter().any(|filter| id.contains(filter)),
+        "no filter of the chaos row, {filters:?}, selects {id}"
+    );
+}

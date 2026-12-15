@@ -2,8 +2,10 @@ use std::fs;
 
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::links::Outcome;
+use kestrike_tools::text::Text;
 
-use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
+use super::anchors::{PLANTED, add_anchor};
+use super::support::{MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
     tree.change_row(name, |rows, at| {
@@ -25,7 +27,6 @@ fn registry_row(plant: impl FnOnce(&Tree) -> String) {
     let tree = Tree::new("closed-registry");
     let refusal = plant(&tree);
     assert_eq!(tree.check(), ended(&refusal));
-    tree.unstarted();
 }
 
 #[test]
@@ -117,51 +118,90 @@ fn fails_closed() {
         tree.write_registry(&data);
         format!("{REGISTRY}: model 0 kinds are not a list of distinct ['action']")
     });
-    child_row("unreadable", |tree| {
+    tree_row("unreadable", |tree| {
         fs::write(tree.path(MODEL), b"\xff\xfe").expect("the model is written");
         ended("tla/Lifecycle.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
     });
-    child_row("load-runner", |tree| {
-        tree.load("load-runner");
-        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
-    });
-    child_row("attribute", |tree| {
-        tree.exchange("definitions-attribute", &["definitions"]);
+    tree_row("no-header", |tree| {
+        fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the definition reader of tla/check.py refuses the model: module 'model_links_runner' has no \
-             attribute 'definitions'",
+            "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
-    child_row("cases-raise", |tree| {
-        tree.exchange("cases-raises", &["definitions", "identifiers", "cases"]);
-        ended("tla/check.py cannot list its cases: planted")
-    });
-    child_row("cases-exit", |tree| {
-        tree.exchange("cases-exit", &["definitions", "identifiers", "cases"]);
-        ended("tla/check.py cannot list its cases: 0")
-    });
-    child_row("definitions-exit", |tree| {
-        tree.exchange("definitions-exit", &["definitions"]);
-        ended("the definition reader of tla/check.py refuses the model: ")
-    });
-    child_row("no-next", |tree| {
+    tree_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
-        tree.model("no-next");
-        tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
-    child_row("load-judge", |tree| {
-        tree.load("load-judge");
-        ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
+    tree_row("unclosed", |tree| {
+        tree.file("file-unclosed");
+        add_anchor(tree, PLANTED, "fn x(", None);
+        ended(
+            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: \
+             crates/planted/item.rs:2 opens a block comment that never closes",
+        )
+    });
+    tree_row("undecoded", |tree| {
+        tree.file("file-undecoded");
+        add_anchor(tree, PLANTED, "fn x(", None);
+        let head =
+            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: ";
+        let tail = " is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0";
+        let path = Text::from_os(tree.path(PLANTED).as_os_str());
+        Outcome::Ended(Text::join(
+            "",
+            [&Text::from(head), &path, &Text::from(tail)],
+        ))
     });
     super::support::passing_control("closed-control");
 }
 
-fn child_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
+/// The line that ends the check holds the row's name, the cited path and the resolved path as the
+/// registry and the tree spell them, a line feed or a carriage return included. The tool's output
+/// alone keeps such a line on one line.
+#[test]
+fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_as_written() {
+    for split in ['\n', '\r'] {
+        let tree = Tree::new("decode-paths");
+        let cited = format!("docs/cited{split}line.rs");
+        let resolved = tree.path(&format!("docs/resolved{split}line.rs"));
+        let mut target = fs::File::create_new(&resolved).expect("the new Rust file opens");
+        std::io::Write::write_all(&mut target, b"\xff").expect("invalid UTF-8 is written");
+        drop(target);
+        std::os::unix::fs::symlink(&resolved, tree.path(&cited)).unwrap();
+        let label = add_anchor(&tree, &cited, "fn x(", None);
+        let line = Text::join(
+            "",
+            [
+                &Text::from(format!("{label}: {cited} cannot be read: ")),
+                &Text::from_os(resolved.as_os_str()),
+                &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+            ],
+        );
+        assert_eq!(tree.check(), Outcome::Ended(line));
+    }
+}
+
+#[test]
+fn an_unclosed_comment_in_a_named_anchor_reports_its_label_and_path_as_written() {
+    let tree = Tree::new("unclosed-path");
+    let cited = "docs/unclosed\ncomment.rs";
+    std::io::Write::write_all(&mut fs::File::create_new(tree.path(cited)).unwrap(), b"/*").unwrap();
+    add_anchor(&tree, cited, "fn x(", None);
+    tree.change_row("CAbandon", |rows, at| {
+        object(&mut rows[at]).insert("name", string("CAbandon\ncontinued"))
+    });
+    assert_eq!(
+        tree.check(),
+        ended(
+            "tla/Lifecycle.tla action CAbandon\ncontinued anchor 1: docs/unclosed\ncomment.rs cannot be read: docs/unclosed\ncomment.rs:1 opens a block comment that never closes"
+        )
+    );
+}
+
+fn tree_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
     let mut tree = Tree::new(label);
     let expected = plant(&mut tree);
     assert_eq!(tree.check(), expected, "{label}");
-    tree.asked();
 }
 
 #[test]
@@ -192,18 +232,17 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
             )
         });
     }
-    let mut tree = Tree::new("digest-control");
+    let tree = Tree::new("digest-control");
     let digest = format!("{}abcdef", "0123456789".repeat(5)) + "12345678";
     first_anchor(&tree, "CAbandon", |anchor| {
         anchor.insert("digest", string(&digest))
     });
-    tree.load("load-runner");
     assert_eq!(
         tree.check(),
-        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
-    );
-    assert!(
-        tree.started(),
+        lines(&[
+            "tla/Lifecycle.tla action CAbandon anchor 0: a digest needs a Rust item, and \
+             docs/anchors.txt is no Rust file"
+        ]),
         "a digest of 64 lowercase hex digits passes the registry"
     );
     registry_row(|tree| {

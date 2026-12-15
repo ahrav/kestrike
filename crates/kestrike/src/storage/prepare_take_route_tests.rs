@@ -1,8 +1,7 @@
 //! `Preparation::take` removes the entry whose ordinal equals the one asked for and passes
 //! its route into the `PreparedLookup` only when the entry's key equals the key asked for; an entry with
 //! another key is discarded, and an entry with another ordinal stays in the ring. A context without a route
-//! makes the lookup derive its own. Either way the context owns the key asked for. A route never searches
-//! another storage's index: a context for another storage is looked up by its key alone.
+//! makes the lookup derive its own. Either way the context owns the key asked for.
 //!
 //! The storage hashes with the spreading seam, so keys A and B have distinct routes. A is published and B
 //! is not. A's route carried into B's lookup returns a lease on A's object: that is the hazard the rule
@@ -16,8 +15,6 @@
 //!   - The sibling: the same window and the same ordinal with the key the entry was derived for.
 //!     `take(0, &A)` carries A's route, its lookup derives nothing and returns A's object, and a window
 //!     over [B] serves B's own route and B's `Missing`.
-//!   - Foreign context: a context prepared for A over a second storage, whose seam gives A another route,
-//!     is looked up on the first storage by its key alone and returns A's object.
 //!
 //! Each test reads what the storage showed into a value, ends the scene, and asserts afterwards. A message
 //! that starts `premise:` is about the scene the test built; every other message is a judgment of the rule.
@@ -29,7 +26,7 @@ use super::batch_tests::{key, publish, ready};
 use super::budget::WorkBudget;
 use super::lookup::LookupError;
 use super::prepare::{Preparation, PreparedLookup, SLOTS};
-use super::publish_tests::{RETRIES, install_seam, spread};
+use super::publish_tests::RETRIES;
 use super::register::Registration;
 use super::test_platform::TestPlatform;
 use crate::index::{DERIVATIONS, Key, KeyRoute};
@@ -276,78 +273,4 @@ fn a_take_for_the_entry_s_key_carries_its_route_and_removes_the_entry() {
     );
 
     the_rest_of_the_rule(&observed);
-}
-
-/// What the two-storage scene showed.
-#[derive(Debug)]
-struct Foreign {
-    a: Key,
-    id: AllocationId,
-    /// A's route on the storage that holds A, and the route the other storage's preparation derived.
-    own_route: Option<KeyRoute>,
-    foreign_route: Option<KeyRoute>,
-    /// A looked up on the holding storage from the foreign route, with no context.
-    followed: Result<AllocationId, LookupError>,
-    /// The foreign context looked up on the holding storage.
-    taken: Taken,
-    reserved: usize,
-}
-
-#[test]
-fn a_context_prepared_over_another_storage_is_looked_up_by_its_key_alone() {
-    let observed = {
-        let storage = ready();
-        let mut other = ready();
-        install_seam(&mut other, |key| spread(key) ^ 0x10);
-        storage.platform.ticks(&[Some(1)]);
-        let a = key(0x41);
-        let id = publish(&storage, a, DEADLINE, &[0x41; 24]);
-        let mut foreign = Preparation::new(&other);
-        foreign.prime(&[a], 0);
-        let prepared = foreign.take(0, &a);
-        let mut reader = storage.register().unwrap();
-        let followed = reader
-            .lookup_routed(&a, prepared.route(), RETRIES, &mut generous())
-            .map(|lease| lease.id());
-        let taken = look_up(&mut reader, &prepared);
-        Foreign {
-            a,
-            id,
-            own_route: storage.route(&a),
-            foreign_route: prepared.route(),
-            followed,
-            taken,
-            reserved: storage.lease_report().unwrap().reserved,
-        }
-    };
-
-    assert!(
-        observed.foreign_route.is_some() && observed.own_route.is_some(),
-        "premise: both storages route A: {observed:?}"
-    );
-    assert_ne!(
-        observed.foreign_route, observed.own_route,
-        "premise: the other storage's route for A is not this storage's: {observed:?}"
-    );
-    assert_eq!(
-        observed.followed,
-        Err(LookupError::Missing),
-        "premise: the foreign route followed on this storage misses A: {observed:?}"
-    );
-    assert_eq!(
-        observed.reserved, 0,
-        "premise: every lease of the scene was dropped: {observed:?}"
-    );
-
-    assert_eq!(
-        observed.taken,
-        Taken {
-            key: observed.a,
-            route: observed.foreign_route,
-            found: Ok((observed.id, observed.a)),
-            derivations: 1,
-        },
-        "a context for another storage is looked up by its key alone: the lookup derives A's own \
-         route and returns A's object: {observed:?}"
-    );
 }

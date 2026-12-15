@@ -10,7 +10,9 @@
 //! lists as long as the difference of the operands' exponents asks. A product's digit list is as long as
 //! its operands' together, and a floor quotient's as long as the aligned dividend's.
 
+use std::alloc::{Layout, handle_alloc_error};
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 use std::ops::{Add, Sub};
 
 #[cfg(target_os = "linux")]
@@ -426,11 +428,35 @@ const SHORT_NUMBER: usize = 64;
 /// to cancel an exponent that Rust's float parser cuts short, and that parser reads it. In a longer token
 /// the written exponent, the digits' position and the leading zeros fold into one exponent before the
 /// conversion, so a long run of digits and an exponent that cancel it read as the value they spell.
+/// A failed reservation for a long token's folded text invokes the allocation error handler with a
+/// layout for the requested byte count if `Layout::array::<u8>` succeeds, or `Layout::new::<u8>()`
+/// if it fails.
 pub(crate) fn nearest_double(token: &str) -> f64 {
+    try_nearest_double(token).unwrap_or_else(|unfolded| {
+        handle_alloc_error(Layout::array::<u8>(unfolded.bytes).unwrap_or(Layout::new::<u8>()))
+    })
+}
+
+/// A failed reservation of a long token's folded text. `bytes` is the count the reservation asked
+/// for: the folded text's length, capped at `usize::MAX`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Unfolded {
+    pub(crate) bytes: usize,
+}
+
+/// `try_nearest_double` converts as [`nearest_double`] does and returns a failed reservation for a
+/// long token's folded text to its caller.
+///
+/// # Errors
+///
+/// [`Unfolded`] where the one reservation of the folded text fails. The reservation asks for the
+/// folded text's length, capped at `usize::MAX`. The text contains an optional `-`, the first
+/// significant digit, `.`, the remaining digits, `0e` and the adjusted exponent with its sign.
+pub(crate) fn try_nearest_double(token: &str) -> Result<f64, Unfolded> {
     if token.len() <= SHORT_NUMBER {
-        return token
+        return Ok(token
             .parse()
-            .expect("a checked decimal number parses as an f64");
+            .expect("a checked decimal number parses as an f64"));
     }
     let (negative, rest) = match token.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -441,31 +467,58 @@ pub(crate) fn nearest_double(token: &str) -> f64 {
         None => (rest, None),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let joined = [whole, fraction].concat();
-    let significant = joined.trim_start_matches('0');
+    let digits = || whole.bytes().chain(fraction.bytes());
+    let zeros = digits().take_while(|&digit| digit == b'0').count();
+    let significant = whole.len() + fraction.len() - zeros;
     let (zero, infinity) = if negative {
         (-0.0, f64::NEG_INFINITY)
     } else {
         (0.0, f64::INFINITY)
     };
-    if significant.is_empty() {
-        return zero;
+    if significant == 0 {
+        return Ok(zero);
     }
-    let count = |text: &str| i128::try_from(text.len()).expect("a length fits an i128");
+    let count = |length: usize| i128::try_from(length).expect("a length fits an i128");
     // The exponent of the first significant digit: the written power, less the fraction's digits, plus
     // the significant digits after the first.
-    let adjusted = power.map_or(0, saturating_exponent) - count(fraction) + count(significant) - 1;
+    let adjusted =
+        power.map_or(0, saturating_exponent) - count(fraction.len()) + count(significant) - 1;
     if adjusted > 400 {
-        return infinity;
+        return Ok(infinity);
     }
     if adjusted < -400 {
-        return zero;
+        return Ok(zero);
     }
-    let (first, others) = significant.split_at(1);
-    let sign = if negative { "-" } else { "" };
-    format!("{sign}{first}.{others}0e{adjusted}")
-        .parse()
-        .expect("a folded decimal parses as an f64")
+    // The folded text contains an optional `-`, the first significant digit, `.`, the remaining
+    // digits, `0e` and the adjusted exponent, whose magnitude is at most 400, with its sign. A sum
+    // past `usize::MAX` asks for `usize::MAX` bytes, which every reservation refuses.
+    let exponent = match adjusted.unsigned_abs() {
+        ..10 => 1,
+        10..100 => 2,
+        _ => 3,
+    } + usize::from(adjusted < 0);
+    let length = [usize::from(negative), significant, ".0e".len(), exponent]
+        .into_iter()
+        .try_fold(0_usize, usize::checked_add)
+        .unwrap_or(usize::MAX);
+    let mut folded = String::new();
+    folded
+        .try_reserve_exact(length)
+        .map_err(|_| Unfolded { bytes: length })?;
+    if negative {
+        folded.push('-');
+    }
+    let mut rest = digits().skip(zeros).map(char::from);
+    folded.extend(rest.next());
+    folded.push('.');
+    folded.extend(rest);
+    write!(folded, "0e{adjusted}").expect("a string takes every write");
+    debug_assert_eq!(
+        folded.len(),
+        length,
+        "the folded text fills its reservation"
+    );
+    Ok(folded.parse().expect("a folded decimal parses as an f64"))
 }
 
 /// `spells_shortest` holds when the JSON number `token` has the decimal value of the shortest form of

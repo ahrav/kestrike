@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1752,
     "regression": {
       "path": "crates/kestrike/src/bind/identity_tests.rs",
       "tests": [

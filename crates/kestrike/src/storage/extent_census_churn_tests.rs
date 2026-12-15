@@ -5,8 +5,8 @@
 //! The churn here is scripted. It reserves, publishes, aborts, abandons, invalidates and returns records on a
 //! 64-unit volume with a two-unit clean reserve, and takes a census under one pool-gate hold after every step.
 //! Every record carries a header, so every extent it returns has waste. The test keeps its own record of the live
-//! allocations (slot, payload bytes, charged units, phase) and derives the expected terms from that record alone;
-//! the ledgers, the free runs and each live slot's locator come from the gate hold.
+//! allocations (key, slot, payload bytes, charged units, phase) and derives the expected terms from that record
+//! alone; the ledgers, the free runs and each live slot's locator come from the gate hold.
 //!
 //! `churn_tests::Census::judge` judges each census, so the scripted churn and the seeded churn share one set of
 //! rules: each extent's charged length, its place inside the volume, overlap, the slot counts per state, the
@@ -51,6 +51,8 @@ enum Phase {
 /// One allocation the scenario made and has not seen returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Live {
+    /// The number of the key the record was reserved under.
+    key: u8,
     slot: usize,
     incarnation: u32,
     payload: usize,
@@ -208,6 +210,7 @@ impl Churn {
         };
         let payload = metadata + body;
         self.live.push(Live {
+            key: n,
             slot: fill.id().slot_index(),
             incarnation: fill.id().incarnation(),
             payload,
@@ -289,12 +292,13 @@ impl Churn {
         self.recorded(slot).phase = Phase::Retired;
     }
 
-    fn slot_of(&self, payload: usize) -> usize {
-        self.live
-            .iter()
-            .find(|allocation| allocation.payload == payload)
-            .expect("premise: one live allocation has this payload")
-            .slot
+    /// The slot of the one live allocation reserved under key `n`.
+    fn slot_of(&self, n: u8) -> usize {
+        let mut keyed = self.live.iter().filter(|allocation| allocation.key == n);
+        match (keyed.next(), keyed.next()) {
+            (Some(allocation), None) => allocation.slot,
+            _ => panic!("premise: one live allocation has key {n}"),
+        }
     }
 }
 
@@ -356,7 +360,7 @@ fn every_census_of_a_scripted_churn_reconciles_the_raw_terms_the_reserve_and_the
     churn.check("6b: record 5's extent returned");
 
     // 7: the published two-unit record invalidated, then returned; it leaves a hole between records 1 and 3.
-    let slot = churn.slot_of(5008);
+    let slot = churn.slot_of(2);
     churn.retire(2, slot);
     churn.check("7a: record 2 invalidated, retired");
     churn.returned(slot);
@@ -377,11 +381,9 @@ fn every_census_of_a_scripted_churn_reconciles_the_raw_terms_the_reserve_and_the
     }
     let full = churn.least_free;
 
-    // 9: every record invalidated and returned, a census after each return.
-    let keys: Vec<(u8, usize)> = [(1, 24), (3, 20_000)]
-        .into_iter()
-        .map(|(n, payload)| (n, churn.slot_of(payload)))
-        .collect();
+    // 9: every record invalidated and returned: records 1 and 3 one at a time, the filling records in one
+    // batch, with a census after each service pass that returned extents.
+    let keys: Vec<(u8, usize)> = [1, 3].into_iter().map(|n| (n, churn.slot_of(n))).collect();
     for (n, slot) in keys {
         churn.retire(n, slot);
         churn.check(&format!("9a: record {n} invalidated"));
@@ -389,16 +391,14 @@ fn every_census_of_a_scripted_churn_reconciles_the_raw_terms_the_reserve_and_the
         churn.check(&format!("9b: record {n}'s extent returned"));
     }
     for n in 10..n {
-        let _ = invalidate(churn.storage, &key(n));
+        let slot = churn.slot_of(n);
+        churn.retire(n, slot);
     }
     let rest: Vec<usize> = churn
         .live
         .iter()
         .map(|allocation| allocation.slot)
         .collect();
-    for allocation in &mut churn.live {
-        allocation.phase = Phase::Retired;
-    }
     churn.check("9c: the filling records invalidated");
     for slot in rest {
         if churn.live.iter().any(|allocation| allocation.slot == slot) {

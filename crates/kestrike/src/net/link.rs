@@ -1113,6 +1113,19 @@ impl<'a> LinkEnd<'a> {
             posted: Vec::new(),
         }
     }
+
+    /// An end on the far side of this end's link, as a restarted peer's
+    /// endpoint at the far address: it takes what this end sends from here
+    /// on, and what it sends arrives at this end.
+    pub(crate) fn across(&self) -> LinkEnd<'a> {
+        LinkEnd {
+            net: Rc::clone(&self.net),
+            side: 1 - self.side,
+            closed: false,
+            ring: 0,
+            posted: Vec::new(),
+        }
+    }
 }
 
 impl LinkEnd<'_> {

@@ -418,10 +418,9 @@ fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
     }
 }
 
-/// The recorded inputs of `check_line` that the Python judge's self-test reads too: a kernel text, the
-/// line of each message that one live `check!` invocation carries, and for each other message the count
-/// of live invocations that carry it. The text's lines end in a line feed or in a carriage return and a
-/// line feed, and it holds a lone carriage return, a form feed and U+2028, none of which ends a line.
+/// A kernel text and, for each message in it, the line of its one live `check!` invocation or the count
+/// of live invocations that carry it. The kernel text's lines end in a line feed or in a carriage return
+/// and a line feed; a lone carriage return, a form feed and U+2028 stand inside its lines.
 const CHECK_LINES: &str = include_str!("../../../../scripts/judge-genmc-fixtures/check-lines.json");
 
 /// What the recorded inputs say of a message: the line of its one live invocation, the count of those
@@ -848,6 +847,9 @@ fn a_case_is_judged_by_the_lines_its_rules_read() {
 /// the rows after the 81 members hold the order and the type error that sequence gives. CPython's own
 /// list for the first is `[1, 3, 4, 6, ..., 30, 63, nan, 5, 7, ..., 31, 32, 33, ..., 63]`, and for the
 /// second it sorts the list with `[1]` first.
+///
+/// The type error's sentence names the later member of the pair first: `7` ahead of `'a'`, a pair the
+/// run at the start compares, and `[5, 1]` ahead of `[5, 'a']`, a pair the binary search compares.
 #[test]
 fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() {
     let declared = declaration();
@@ -1022,6 +1024,22 @@ fn declared_intrinsics_python_can_sort_are_a_mismatch_and_others_a_type_error() 
             "{intrinsics}"
         );
     }
+    for (intrinsics, sentence) in [
+        (
+            r#"["a", 7]"#,
+            "the declared intrinsics cannot be sorted: 7 and 'a' have no order",
+        ),
+        (
+            r#"[[1], [5, "a"], [NaN], [9], [10], [11], [12], [5, 1]]"#,
+            "the declared intrinsics cannot be sorted: [5, 1] and [5, 'a'] have no order",
+        ),
+    ] {
+        assert!(
+            matches!(judge(intrinsics), Err(Error::Type(said)) if said == sentence),
+            "{intrinsics}: {:?}",
+            judge(intrinsics)
+        );
+    }
 }
 
 /// Binds a Unix socket at `path`, an entry whose open for reading fails with `ENXIO`. On Linux the
@@ -1155,6 +1173,49 @@ fn a_graph_path_is_read_with_its_empty_and_dot_components_dropped() {
         }
         other => panic!("the open's error, or a graph without events, not {other:?}"),
     }
+}
+
+/// A `..` component of a graph path is the system's to read, behind the links ahead of it: behind a
+/// directory it names the graph beside that directory, behind a link to a directory it names the
+/// graph beside the link's target, and behind a name that is no directory it names no graph. The
+/// graph beside the directory and the link marks another event than the run reported, and the graph
+/// beside the link's target is the run's.
+#[test]
+fn a_graph_path_keeps_its_parent_components_for_the_lookup() {
+    let scratch = Scratch::new("check-graph-parent");
+    let line = line_of(DEPARTURE);
+    let at = Integer::from(line);
+    let text = violation(line);
+    fs::create_dir_all(scratch.0.join("other/deep")).expect("the directories are made");
+    fs::create_dir(scratch.0.join("sub")).expect("the directory is made");
+    std::os::unix::fs::symlink("other/deep", scratch.0.join("through")).expect("the link is made");
+    fs::write(
+        scratch.0.join("graph.dot"),
+        violation_graph(line).replace("(0, 4)", "(0, 5)"),
+    )
+    .expect("the graph writes");
+    fs::write(scratch.0.join("other/graph.dot"), violation_graph(line)).expect("the graph writes");
+    let checked = |spelling: &str| {
+        let path = scratch.0.join(spelling);
+        check_graph("c", &text, &path, ("0", "4"), ("join_kernel.rs", &at)).map_err(|error| {
+            match error {
+                Error::Refusal(refusal) => refusal.reason().to_owned(),
+                other => panic!("{spelling}: a refusal, not {other:?}"),
+            }
+        })
+    };
+    let another = format!(
+        "c's graph marks errors [('0', '5', 'join_kernel.rs', '{line}')], the run reported ('0', '4') at \
+         join_kernel.rs:{line}"
+    );
+    assert_eq!(checked("graph.dot"), Err(another.clone()));
+    assert_eq!(checked("sub/../graph.dot"), Err(another));
+    assert_eq!(checked("other/graph.dot"), Ok(()));
+    assert_eq!(checked("through/../graph.dot"), Ok(()));
+    assert_eq!(
+        checked("absent/../graph.dot"),
+        Err("c left no error graph".to_owned())
+    );
 }
 
 /// A scratch checkout whose kernel package holds `kernel` as `src/k.rs`, and the package's `src`.

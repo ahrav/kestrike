@@ -62,6 +62,7 @@ pub(crate) fn volume(state: VolumeState, host: Host) -> VolumeRecord {
             era: ERA,
             instance: None,
         }],
+        shard: None,
     }
 }
 

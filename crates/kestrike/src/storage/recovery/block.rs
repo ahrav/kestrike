@@ -9,13 +9,21 @@
 //! The crc field at bytes 64..68 and the crc's rule keep their offsets and meaning in every encoding version as well, so a reader of any version can tell a whole block of another version from a damaged one.
 //!
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
-//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
+//! The version and layout fields are read before the crc, so a block whose version bytes 8..10 were damaged reads `Unsupported` and one whose layout bytes 12..24 were damaged reads `ForeignLayout`, each of which refuses a cold attach, where damage elsewhere reads `Invalid`. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
-use super::super::record::Crc32c;
+use super::super::device::BlockWrite;
+use super::super::record::{Crc32c, RunningCrc};
+use super::sector::{WriteId, stamp, stamped};
+#[cfg(test)]
+use crate::failover::records::MAX_ROOT_UNIT;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
+/// The largest recorded unit, in bytes, that [`Fold::begin`] admits.
+pub(crate) const WIDER_READ: u32 = 262_144;
 /// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
 pub(crate) const VERSION: u16 = 0x8004;
+/// [`seal_sectored`] writes [`SECTORED`] to identify roots whose sectors carry the header's write identity.
+pub(crate) const SECTORED: u16 = 0x8005;
 pub(crate) const PAYLOAD: usize = 72;
 /// The end of a block's head: the header and the role's leading fields.
 pub(crate) const HEAD: usize = 144;
@@ -80,68 +88,87 @@ pub(crate) enum Undecodable {
 ///
 /// When `block.len()` differs from `layout.unit` or is shorter than the head and the trailer together.
 pub(crate) fn seal(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]) {
-    frame(layout, header, block);
+    frame(VERSION, layout, header, block);
     let trailer = block.len() - TRAILER;
     block[HEAD..trailer].fill(0);
     let sum = checksum(crc, block, trailer);
     block[CRC_AT..CRC_AT + 4].copy_from_slice(&sum.to_le_bytes());
 }
 
-/// Writes `header` and `layout` into `block`'s header bytes, zeroing the unused ones and the crc field.
-fn frame(layout: Layout, header: Header, block: &mut [u8]) {
-    assert_eq!(
-        block.len(),
-        layout.unit as usize,
-        "a metadata block is one unit"
-    );
-    block[..PAYLOAD].fill(0);
-    block[..VERSION_AT].copy_from_slice(&MAGIC);
-    block[VERSION_AT..ROLE_AT].copy_from_slice(&VERSION.to_le_bytes());
-    block[ROLE_AT] = header.role as u8;
-    block[UNIT_AT..UNITS_AT].copy_from_slice(&layout.unit.to_le_bytes());
-    block[UNITS_AT..FORMAT_AT].copy_from_slice(&layout.metadata_units.to_le_bytes());
-    block[FORMAT_AT..GENERATION_AT].copy_from_slice(&header.format.0);
-    block[GENERATION_AT..SEQUENCE_AT].copy_from_slice(&header.generation.to_le_bytes());
-    block[SEQUENCE_AT..INDEX_AT].copy_from_slice(&header.sequence.to_le_bytes());
-    block[INDEX_AT..CRC_AT].copy_from_slice(&header.index.to_le_bytes());
-}
-
-/// Decodes the header of `block`, read at block `index` under `layout`, checking its fields in the WHOLE-OR-ABSENT order and requiring `role`; returns its format ID, writer generation and role sequence.
-///
-/// # Errors
-///
-/// `Invalid` for a block of another length or a wrong magic; for another version `Foreign` when the role byte is `role` and the crc checks, else `Unsupported`; `ForeignLayout` for another recorded layout; then `Invalid` for a wrong crc, role, zero format ID, zero generation or self-index.
+/// Seals `block` as a root of the [`SECTORED`] encoding: frames `header` and `layout`, zeroes the bytes between the
+/// head and the trailer, stamps each sector with the header's write identity and seals the block with its crc32c.
 ///
 /// # Panics
 ///
-/// When a block of `layout.unit` bytes is shorter than [`HEAD`] and a check reads past its end: the magic, version and layout checks read its first 24 bytes in that order, and a block that passes them, or whose version differs, is read through the head.
-pub(crate) fn open(
+/// When `block.len()` differs from one checkpoint unit or from `layout.unit`.
+pub(crate) fn seal_sectored(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]) {
+    assert_eq!(
+        block.len(),
+        super::checkpoint::UNIT_LEN,
+        "a sealed block is one unit"
+    );
+    frame(SECTORED, layout, header, block);
+    let trailer = block.len() - TRAILER;
+    block[HEAD..trailer].fill(0);
+    stamp(block, identity(block));
+    let sum = checksum(crc, block, dirty(block));
+    block[CRC_AT..CRC_AT + 4].copy_from_slice(&sum.to_le_bytes());
+}
+
+fn identity(block: &[u8]) -> WriteId {
+    WriteId {
+        session: u64::from_le_bytes(field(block, GENERATION_AT)),
+        sequence: u64::from_le_bytes(field(block, SEQUENCE_AT)),
+    }
+}
+
+fn sectored(block: &[u8]) -> bool {
+    block.len() == super::checkpoint::UNIT_LEN
+        && block[..VERSION_AT] == MAGIC
+        && u16::from_le_bytes(field(block, VERSION_AT)) == SECTORED
+}
+
+/// Opens `block` as [`open`] does; a block of one checkpoint unit that carries the root magic and [`SECTORED`] takes
+/// the sealed checks.
+///
+/// # Errors
+///
+/// `Invalid` for a block shorter than [`HEAD`] plus [`TRAILER`] or of another length than `layout.unit`. For a sealed block:
+/// `ForeignLayout` for another recorded layout, then `Invalid` for a failed crc, for a sector whose write identity
+/// differs from the header's, and for a wrong role, zero format ID, zero generation or self-index. Every other block
+/// returns the refusal of [`open`].
+pub(crate) fn open_sectored(
     crc: Crc32c,
     layout: Layout,
     block: &[u8],
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
-    if block.len() != layout.unit as usize || block[..VERSION_AT] != MAGIC {
+    if block.len() < HEAD + TRAILER || block.len() != layout.unit as usize {
         return Err(Undecodable::Invalid);
     }
-    let version = u16::from_le_bytes(field(block, VERSION_AT));
-    if version != VERSION {
-        let sealed = block[ROLE_AT] == role as u8
-            && u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block));
-        return Err(match sealed {
-            true => Undecodable::Foreign { version },
-            false => Undecodable::Unsupported { version },
-        });
+    if !sectored(block) {
+        return open(crc, layout, block, role, index);
     }
     if u32::from_le_bytes(field(block, UNIT_AT)) != layout.unit
         || u64::from_le_bytes(field(block, UNITS_AT)) != layout.metadata_units
     {
         return Err(Undecodable::ForeignLayout);
     }
-    if u32::from_le_bytes(field(block, CRC_AT)) != checksum(crc, block, dirty(block)) {
+    #[cfg(test)]
+    let skips = planted(Plant::OpenSkipsCrc);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && !checks(crc, block) {
         return Err(Undecodable::Invalid);
     }
+    if !stamped(block, identity(block)) {
+        return Err(Undecodable::Invalid);
+    }
+    fields(block, role, index)
+}
+
+fn fields(block: &[u8], role: Role, index: u64) -> Result<(FormatId, u64, u64), Undecodable> {
     let format = FormatId(field(block, FORMAT_AT));
     let generation = u64::from_le_bytes(field(block, GENERATION_AT));
     if block[ROLE_AT] != role as u8
@@ -156,6 +183,275 @@ pub(crate) fn open(
         generation,
         u64::from_le_bytes(field(block, SEQUENCE_AT)),
     ))
+}
+
+/// Writes `header` and `layout` into `block`'s header bytes, zeroing the unused ones and the crc field.
+fn frame(version: u16, layout: Layout, header: Header, block: &mut [u8]) {
+    assert_eq!(
+        block.len(),
+        layout.unit as usize,
+        "a metadata block is one unit"
+    );
+    block[..PAYLOAD].fill(0);
+    block[..VERSION_AT].copy_from_slice(&MAGIC);
+    block[VERSION_AT..ROLE_AT].copy_from_slice(&version.to_le_bytes());
+    block[ROLE_AT] = header.role as u8;
+    block[UNIT_AT..UNITS_AT].copy_from_slice(&layout.unit.to_le_bytes());
+    block[UNITS_AT..FORMAT_AT].copy_from_slice(&layout.metadata_units.to_le_bytes());
+    block[FORMAT_AT..GENERATION_AT].copy_from_slice(&header.format.0);
+    block[GENERATION_AT..SEQUENCE_AT].copy_from_slice(&header.generation.to_le_bytes());
+    block[SEQUENCE_AT..INDEX_AT].copy_from_slice(&header.sequence.to_le_bytes());
+    block[INDEX_AT..CRC_AT].copy_from_slice(&header.index.to_le_bytes());
+}
+
+/// Decodes the header of `block`, read at block `index` under `layout`, checking its fields in the WHOLE-OR-ABSENT order and requiring `role`; returns its format ID, writer generation and role sequence.
+///
+/// # Errors
+///
+/// `open` returns `Invalid` if `block.len()` is below [`HEAD`] + [`TRAILER`] or differs from `layout.unit`, or the magic is wrong. For a version mismatch, `open` returns `Foreign` if the role byte matches `role` and the crc checks, and `Unsupported` otherwise. A recorded layout mismatch yields `ForeignLayout`. After those checks, a failed crc, a role mismatch, a zero format ID or generation, or a self-index different from `index` yields `Invalid`.
+pub(crate) fn open(
+    crc: Crc32c,
+    layout: Layout,
+    block: &[u8],
+    role: Role,
+    index: u64,
+) -> Result<(FormatId, u64, u64), Undecodable> {
+    if block.len() < HEAD + TRAILER
+        || block.len() != layout.unit as usize
+        || block[..VERSION_AT] != MAGIC
+    {
+        return Err(Undecodable::Invalid);
+    }
+    let version = u16::from_le_bytes(field(block, VERSION_AT));
+    if version != VERSION {
+        let sealed = block[ROLE_AT] == role as u8 && checks(crc, block);
+        return Err(match sealed {
+            true => Undecodable::Foreign { version },
+            false => Undecodable::Unsupported { version },
+        });
+    }
+    if u32::from_le_bytes(field(block, UNIT_AT)) != layout.unit
+        || u64::from_le_bytes(field(block, UNITS_AT)) != layout.metadata_units
+    {
+        return Err(Undecodable::ForeignLayout);
+    }
+    #[cfg(test)]
+    let skips = planted(Plant::OpenSkipsCrc);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && !checks(crc, block) {
+        return Err(Undecodable::Invalid);
+    }
+    fields(block, role, index)
+}
+
+/// `verified` returns the format ID, writer generation and role sequence from the other layout's root header. The caller
+/// reads slot `index` at that layout's offset and block length: the sealed layout when `write` is
+/// `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix passes. `verified`
+/// checks the header, the crc and, under `Sealed`, each sector's write identity; the caller applies the payload rule of
+/// [`root::decode`](super::root::decode) to a block it admits.
+///
+/// # Errors
+///
+/// For a version other than [`VERSION`] and [`SECTORED`] whose crc checks, `Foreign` when the role byte names the root
+/// and `Unsupported` otherwise. `Invalid` covers framing and root-field errors: a wrong magic, the other layout's
+/// version, a recorded unit other than `block.len()`, a failed crc, a sealed sector without the header's write
+/// identity, or a role, format ID, generation or self-index that `open` refuses.
+///
+/// A block shorter than [`HEAD`] + [`TRAILER`] is `Invalid`, since its trailer would overlap its head.
+pub(crate) fn verified(
+    crc: Crc32c,
+    block: &[u8],
+    write: BlockWrite,
+    index: u64,
+) -> Result<(FormatId, u64, u64), Undecodable> {
+    if excluded(block, block.len(), write) {
+        return Err(Undecodable::Invalid);
+    }
+    judged(crc, block, write, index)
+}
+
+/// `judged` reads the root header of `block`, the whole block at a root position, under any recorded unit and prefix,
+/// and on success returns the same fields as [`verified`]. `write` selects the version: [`VERSION`] for `Atomic`,
+/// [`SECTORED`] for `Sealed`.
+///
+/// # Errors
+///
+/// A block shorter than [`HEAD`] + [`TRAILER`] or with a wrong magic is `Invalid`. For any version other than the one
+/// `write` selects, `judged` stops parsing at the role byte and returns `Invalid` if the crc fails, `Foreign` if the crc
+/// checks and the role byte names the root, and `Unsupported` if the crc checks and the role byte names another role.
+/// These rules also classify the other layout's version, for which `verified` returns `Invalid`. For the selected
+/// version, a failed crc, under `Sealed` a length other than one checkpoint unit or a sector without the header's write
+/// identity, a role other than the root, a zero format ID or generation, and a self-index other than `index` are
+/// `Invalid`.
+pub(crate) fn judged(
+    crc: Crc32c,
+    block: &[u8],
+    write: BlockWrite,
+    index: u64,
+) -> Result<(FormatId, u64, u64), Undecodable> {
+    if block.len() < HEAD + TRAILER || block[..VERSION_AT] != MAGIC {
+        return Err(Undecodable::Invalid);
+    }
+    let (sealed, own) = match write {
+        BlockWrite::Sealed => (true, SECTORED),
+        BlockWrite::Atomic => (false, VERSION),
+    };
+    let version = u16::from_le_bytes(field(block, VERSION_AT));
+    if version != own {
+        return Err(
+            match (checks(crc, block), block[ROLE_AT] == Role::Root as u8) {
+                (false, _) => Undecodable::Invalid,
+                (true, true) => Undecodable::Foreign { version },
+                (true, false) => Undecodable::Unsupported { version },
+            },
+        );
+    }
+    let framed = checks(crc, block)
+        && (!sealed
+            || (block.len() == super::checkpoint::UNIT_LEN && stamped(block, identity(block))));
+    if !framed {
+        return Err(Undecodable::Invalid);
+    }
+    fields(block, Role::Root, index)
+}
+
+/// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
+/// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
+/// matching magic and unit length keep the position eligible for further checks.
+pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
+    if head.len() < UNITS_AT {
+        return false;
+    }
+    if head[..VERSION_AT] != MAGIC {
+        return true;
+    }
+    let other = match write {
+        BlockWrite::Sealed => VERSION,
+        BlockWrite::Atomic => SECTORED,
+    };
+    let recorded = u32::from_le_bytes(field(head, UNIT_AT));
+    !usize::try_from(recorded).is_ok_and(|unit| unit == len)
+        || u16::from_le_bytes(field(head, VERSION_AT)) == other
+}
+
+/// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.
+#[derive(Debug)]
+pub(crate) struct Fold {
+    running: RunningCrc,
+    stored: u32,
+    unit: u32,
+    piece: u32,
+    pieces: u32,
+    whole: Undecodable,
+}
+
+/// What [`Fold::piece`] returns: the fold with pieces still to read, or the root's verdict.
+#[derive(Debug)]
+pub(crate) enum Folded {
+    More(Fold),
+    Whole(Undecodable),
+}
+
+impl Fold {
+    /// `begin` returns a fold when `first` has exactly `layout.unit` bytes and at least [`HEAD`] + [`TRAILER`] bytes, starts with the root magic, and records a unit divisible by `layout.unit` in the range `layout.unit < recorded unit <= WIDER_READ`. A supplied `unit` must match the recorded unit. If any check fails, `begin` returns `None`.
+    pub(crate) fn begin(
+        crc: Crc32c,
+        layout: Layout,
+        first: &[u8],
+        role: Role,
+        unit: Option<u32>,
+    ) -> Option<Self> {
+        if first.len() != layout.unit as usize
+            || first.len() < HEAD + TRAILER
+            || first[..VERSION_AT] != MAGIC
+        {
+            return None;
+        }
+        #[cfg(test)]
+        let bound = match planted(Plant::FoldCapped) {
+            true => MAX_ROOT_UNIT as u32,
+            false => WIDER_READ,
+        };
+        #[cfg(not(test))]
+        let bound = WIDER_READ;
+        let recorded = u32::from_le_bytes(field(first, UNIT_AT));
+        let admitted = recorded > layout.unit
+            && recorded.is_multiple_of(layout.unit)
+            && recorded <= bound
+            && unit.is_none_or(|unit| unit == recorded);
+        if !admitted {
+            return None;
+        }
+        let version = u16::from_le_bytes(field(first, VERSION_AT));
+        let whole = match (version == VERSION, first[ROLE_AT] == role as u8) {
+            (true, _) => Undecodable::ForeignLayout,
+            (false, true) => Undecodable::Foreign { version },
+            (false, false) => Undecodable::Unsupported { version },
+        };
+        let mut running = crc.start();
+        running.update(&first[..CRC_AT]);
+        running.update(&[0; 4]);
+        running.update(&first[CRC_AT + 4..]);
+        Some(Self {
+            running,
+            stored: u32::from_le_bytes(field(first, CRC_AT)),
+            unit: recorded,
+            piece: layout.unit,
+            pieces: recorded / layout.unit - 1,
+            whole,
+        })
+    }
+
+    /// The unit the root records, in bytes.
+    pub(crate) fn unit(&self) -> u32 {
+        self.unit
+    }
+
+    /// Folds the root's next piece; the piece that ends the root yields `Whole` with the refusal of a whole root of its layout or version when the folded crc equals the stored one, and with `Invalid` otherwise.
+    ///
+    /// # Panics
+    ///
+    /// When `bytes` is other than one piece of the reader's unit.
+    pub(crate) fn piece(mut self, bytes: &[u8]) -> Folded {
+        assert_eq!(bytes.len(), self.piece as usize, "a piece is one unit");
+        self.running.update(bytes);
+        self.pieces -= 1;
+        if self.pieces > 0 {
+            return Folded::More(self);
+        }
+        Folded::Whole(match self.running.finish() == self.stored {
+            true => self.whole,
+            false => Undecodable::Invalid,
+        })
+    }
+}
+
+/// A planted defect of a metadata block's reader or of the area, for the negative controls of the torn-landing tests.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    OpenSkipsCrc,
+    DeltaSkipsChunk,
+    AtomicAdmitsSealed,
+    /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
+    FoldCapped,
+    SkipsIdentity,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+/// `block` holds a whole block of at least [`HEAD`] bytes; `checks` compares its stored crc32c with the crc32c computed over `block` with the four crc bytes read as zero.
+pub(crate) fn checks(crc: Crc32c, block: &[u8]) -> bool {
+    u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block))
 }
 
 /// The offset from which `block`'s bytes after [`HEAD`] may be nonzero: the start of the first [`CHUNK`]-byte chunk after the head that holds a nonzero byte, or the end of the last whole chunk.

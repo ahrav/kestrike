@@ -1,5 +1,9 @@
 //! The check value, hardware and table agreement over tails, unaligned starts and folding-step boundaries, incremental agreement at every split, the compile-time word-count folds against the variable-length fold at every chain count, with the first, last and frame-crc words masked, the byte-fold calls a masked fold spends near a span's end, the polynomial arithmetic behind the fold and shift constants, the zero-shift tables against zero bytes fed through the table, the three-chain copying fold under the table's step, the wide fold and its copy against the table for every count of blocks after its last group, and the copying update against the plain one at every group shape and every target offset in a line, for each mechanism the host has.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use super::super::layout::IO_UNIT;
 use super::super::seeded::SplitMix64;
 use super::Crc32c;

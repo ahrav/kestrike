@@ -1,0 +1,15 @@
+[package]
+name = "unit-test-attribute"
+version = "0.1.0"
+edition = "2024"
+description = "The `#[test]` attribute of a crate whose unit tests build as several test targets from one module tree."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+
+# The crate holds one attribute and no test of its own: the crates that use
+# the attribute list and run their tests through it.
+[lib]
+proc-macro = true
+test = false
+doctest = false

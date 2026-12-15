@@ -50,13 +50,14 @@ pub use evidence::{Lock, LockError, ProbeError, lock, probe, stands};
 pub use files::{Disk, Files, Links};
 pub use forms::{instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};
+#[cfg(test)]
 pub(crate) use launch::find;
 pub use launch::{AWS, Call, CallFailed, Ended, Failure, launch, output};
 pub use mark::{Step, Unwritten, publish, sync_directory};
 pub use number::Number;
 pub use operator::{Approval, Operator, read_operator};
 pub use preflight::{Gd2, Run, check_run, gd2_of};
-pub use record::{DELIVERED, Delivered, Interrupted, Record, SLICE, Signal, install};
+pub use record::{DELIVERED, Delivered, Interrupted, Record, SLICE, Signal, install, install_each};
 pub use replies::{
     Alarm, FailedCall, InstanceRecord, Status, caller_arn, launch_time, read_alarms, read_record,
     read_statuses,

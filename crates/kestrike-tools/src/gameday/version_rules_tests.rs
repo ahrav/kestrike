@@ -236,7 +236,7 @@ const STATES: &[State] = &[
         said: &[
             (
                 "takeover",
-                "('disproven', ['s1 ends the run window as None, not owned by h2 at generation 7 and volume vol-s1'], False)",
+                r#"('disproven', ["s1 ends the run window as {'owner': 'h1', 'standby': 'h2', 'generation': 7, 'volume': 'vol-s1', 'attempts': 1}, not owned by h2 at generation 7 and volume vol-s1"], False)"#,
             ),
             (
                 "one-owner-per-tenure",

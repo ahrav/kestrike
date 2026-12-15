@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-preempt-names-own-key",
+  "kind": "contract-change",
+  "changed": "witnessSupersededPreempt of quint/tenure.qnt reads a takeover process whose own preempt the device took: the process is in phase preempted or active, its recorded preempt names another host's key with the takeover's own evidence, and its own lineage row deposed another key. Before, the predicate read any recorded preempt of another host's key with evidence whose issuing host held no direct lineage row for that key, so an ended-key preempt satisfied it, and the takeover preempt of a host whose earlier takeover had deposed that key directly did not. The model's state, actions and invariants are as they were, so no state count moves. The module's header comments name the ended-key preempt among the issued forms that NoPreemptOfForeignKey judges and all eight properties of the reclaim schedule. quint/tenure_check.py gives tenure-reach-witnessFourthEntry and tenure-reach-witnessFourthAttach a trace window that begins past their prefix, adds the reclaim run endedPreemptIsNoTakeoverPreempt with its -reached companion, and requires the witness at the end of threeHopFreshHostRecovers. No item that verification/models/links.json cites changed.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-preempt-names-own-key",
+    "reason": "Its invariant states what witnessSupersededPreempt reaches, that an ended-key preempt with admitted evidence and no takeover leaves it false, and that a takeover by a host whose earlier takeover deposed the named key directly leaves it true; its tests list tenure-reach-witnessSupersededPreempt, tenure-run-threeHopFreshHostRecovers, tenure-run-endedPreemptIsNoTakeoverPreempt and tenure-run-endedPreemptIsNoTakeoverPreempt-reached."
+  }
+}

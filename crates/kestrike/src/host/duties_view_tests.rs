@@ -130,7 +130,7 @@ impl Listing {
         self.0.lock().unwrap().0 = listed;
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.0.lock().unwrap().1
     }
 }
@@ -760,7 +760,8 @@ fn periods_refuse_a_listing_held_for_the_settle_floor() {
 fn periods_refuse_a_view_that_outlasts_the_serving_window() {
     let report_us = limits().report_timeout();
     let windowed = |window| bounds_with(limits(), window, 0);
-    // A listing deadline of 1_000 above the two volume reads' 800: the listing is the job ahead of the view.
+    // A listing deadline of 1_000 above the 800 of the open's store call and the drop queued behind it, at 400
+    // each: the listing is the job ahead of the view.
     let behind_a_listing = report_us + 2_500 + 1_000 + 2 * 400;
     assert_eq!(
         Periods::new(&windowed(behind_a_listing), 2_500, 60_000, (400, 1_000)),
@@ -962,7 +963,7 @@ fn bind_c(store: &Shared, kind: EventKind) {
 
 /// Replaces the stored volume record with `edit` of it by a raw exact-version write, as a writer outside this host
 /// makes it, and requires that the decoder reads the result.
-fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
+pub(super) fn rewrite_volume(store: &Shared, edit: impl FnOnce(&mut VolumeRecord)) {
     let key = Key::Volume(volume_id());
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();
@@ -1413,7 +1414,9 @@ fn a_view_record_that_does_not_decode_ends_the_tenure() {
 }
 
 /// A view of an opened tenure whose store read holds no volume record, or no shard record, ends the tenure with
-/// `Rerun(Withdrawn)` on the first such view.
+/// `Rerun(Withdrawn)` on the first such view and stops the open. The lane client marks the shard record it read
+/// and keeps no mark for a volume record: the turn that ends the tenure over the missing volume record reports no
+/// withdrawal, and over the missing shard record it reports the authority withdrawn under `Cause::Regression`.
 #[test]
 fn an_absent_view_record_ends_the_tenure() {
     let mut outcomes = Vec::new();
@@ -1421,7 +1424,7 @@ fn an_absent_view_record_ends_the_tenure() {
         staged(|mut stage| {
             let (mut duties, store) = view_duties(&stage, None);
             let (absent, reads) = (Rc::clone(&store.absent), Rc::clone(&store.shard_reads));
-            let mut from = None;
+            let (mut from, mut withdrawal) = (None, None);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |owner, now| {
@@ -1433,17 +1436,23 @@ fn an_absent_view_record_ends_the_tenure() {
                         absent.set(Some(record));
                         from = Some(reads.borrow().len());
                     }
-                    duties.turn(owner, now)
+                    let exit = duties.turn(owner, now);
+                    if exit.is_some() {
+                        withdrawal = owner.authority_report().withdrawal;
+                    }
+                    exit
                 },
             );
             let from = from.expect("the record went absent");
-            outcomes.push((record, served.exit, reads.borrow().len() - from));
+            let views = reads.borrow().len() - from;
+            outcomes.push((record, served.exit, views, withdrawal, duties.open));
         });
     }
-    let withdrawn = Exit::Rerun(Rerun::Withdrawn);
+    let (withdrawn, stopped) = (Exit::Rerun(Rerun::Withdrawn), Open::Stopped);
+    let regression = Some(Cause::Regression);
     let expected = [
-        (Undecodable::Volume, withdrawn.clone(), 1),
-        (Undecodable::Shard, withdrawn, 1),
+        (Undecodable::Volume, withdrawn.clone(), 1, None, stopped),
+        (Undecodable::Shard, withdrawn, 1, regression, stopped),
     ];
     assert_eq!(outcomes, expected, "the first such view ended the tenure");
 }
@@ -1480,55 +1489,74 @@ fn a_record_absent_from_the_first_view_ends_the_tenure() {
 
 /// A first view whose shard record sits below the tenure's `(g, E)`, read by a lane client that holds no mark for
 /// the shard, adopted on the turn a force detach withdrew the authority, keeps the flip request: the tenure parks
-/// with `Exit::Retire` and `has_successor` stays false.
+/// with `Exit::Retire` and `has_successor` stays false. The exit the view's poll names goes ahead of the
+/// `Rerun(Withdrawn)` a missing record ends the tenure with: the same view with no volume record returns the same
+/// exit.
 #[test]
 fn a_regressed_first_view_after_a_force_detach_keeps_the_retirement() {
-    staged(|mut stage| {
-        let (mut duties, _) = view_duties(&stage, None);
-        let mut client = store_client(&stage.store);
-        let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        assert!(
-            read.value().attempts > 0,
-            "the staged tenure took over at least once"
-        );
-        let lower = ShardRecord {
-            attempts: read.value().attempts - 1,
-            ..*read.value()
-        };
-        let key = Key::Shard(shard());
-        let value = lower.encoded(&key).unwrap();
-        let expect = read.version();
-        let written = stage
-            .store
-            .clone()
-            .write(&key, &Write::Exact { expect, value });
-        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
-        let (mut detached, mut ended) = (false, None);
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                if !detached && duties.viewing.is_some() {
-                    owner.authority_event(Event::Withdraw(Cause::ForceDetach), now);
-                    detached = true;
-                }
-                let exit = duties.turn(owner, now);
-                if exit.is_some() {
-                    let flip = owner.authority_flip().is_some();
-                    ended = Some((owner.has_successor(), flip, exit.clone()));
-                }
-                exit
-            },
-        );
-        assert!(detached, "the force detach preceded the view's adoption");
-        let (successor, flip, turned) = ended.expect("the turn returned the exit");
-        assert_eq!((successor, flip), (false, true), "the flip request stands");
-        assert_eq!(
-            turned,
-            Some(served.exit.clone()),
-            "the turn names the tenure's exit"
-        );
-        assert!(matches!(served.exit, Exit::Retire(_)), "{:?}", served.exit);
-    });
+    for (case, absent) in [
+        ("the volume record read", None),
+        ("no volume record", Some(Undecodable::Volume)),
+    ] {
+        staged(|mut stage| {
+            let (mut duties, store) = view_duties(&stage, None);
+            store.absent.set(absent);
+            let mut client = store_client(&stage.store);
+            let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            assert!(
+                read.value().attempts > 0,
+                "the staged tenure took over at least once"
+            );
+            let lower = ShardRecord {
+                attempts: read.value().attempts - 1,
+                ..*read.value()
+            };
+            let key = Key::Shard(shard());
+            let value = lower.encoded(&key).unwrap();
+            let expect = read.version();
+            let written = stage
+                .store
+                .clone()
+                .write(&key, &Write::Exact { expect, value });
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+            let (mut detached, mut ended) = (false, None);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if !detached && duties.viewing.is_some() {
+                        owner.authority_event(Event::Withdraw(Cause::ForceDetach), now);
+                        detached = true;
+                    }
+                    let exit = duties.turn(owner, now);
+                    if exit.is_some() {
+                        let flip = owner.authority_flip().is_some();
+                        ended = Some((owner.has_successor(), flip, exit.clone()));
+                    }
+                    exit
+                },
+            );
+            assert!(
+                detached,
+                "{case}: the force detach preceded the view's adoption"
+            );
+            let (successor, flip, turned) = ended.expect("the turn returned the exit");
+            assert_eq!(
+                (successor, flip),
+                (false, true),
+                "{case}: the flip request stands"
+            );
+            assert_eq!(
+                turned,
+                Some(served.exit.clone()),
+                "{case}: the turn names the tenure's exit"
+            );
+            assert!(
+                matches!(served.exit, Exit::Retire(_)),
+                "{case}: {:?}",
+                served.exit
+            );
+        });
+    }
 }
 
 /// A view whose snapshot holds the own pair's holding Report, taken before a deadline sample recorded a clock fault,

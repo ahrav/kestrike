@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-scenarios-end-in-their-required-outcomes",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records fleet-scenarios-end-in-their-required-outcomes and fleet-cycles-keep-fleet-oracles-under-legal-faults: the clause of each that states what credit needs, and in the cycles record the census cap and the fence check, which now read pass.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-cycles-keep-fleet-oracles-under-legal-faults",
+    "reason": "Its invariant states the new contract of the long-run row fleet-cycles: the census cap and the fence check pass; credit needs every root's line once, naming the eight verdicts in their order and four of four situations, and the three closing lines, each once, whose totals count the root lines and the roots whose untouched-shards check passed, whose drawn kinds sum to 16 a root and whose census reads both required sites as gaps and names each once. The invariant of fleet-scenarios-end-in-their-required-outcomes states the same for the row fleet-scenarios: each member line judges the verdicts the row's table names for its scenario in their order and reaches every situation it requires, each hostile entry's line stands once a root under the profile, with exactly the credit and the count of situations the table names, and one count line and one situations line agree with the run lines. judge_fleet_scenarios and judge_fleet_cycles of scripts/select-tests.py enforce both."
+  }
+}

@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT)$
+sh
+-c
+cat >/dev/null; printf 'plain\n' >&2; printf '"WANT" \377\n'; exit 1

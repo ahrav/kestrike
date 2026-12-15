@@ -139,7 +139,7 @@ fn marked(scratch: &Scratch, name: &str, arranged: &Arranged) -> (Marked, usize)
         .and_then(Option::as_ref)
         .map(|ordinal| ordinal.to_string().parse().expect("an ordinal is digits"));
     let error = result.err().map(|error| match error {
-        Failure::System(error) => format!("system: {}", scratch.norm(&error.to_string())),
+        Failure::System(error) => format!("system: {error}"),
         Failure::Unreadable(_) => "unreadable".to_owned(),
         other => panic!("{other:?} is no failure of a mark"),
     });
@@ -302,7 +302,9 @@ fn each_mark_appends_its_event_then_records_and_writes_its_ordinal() {
 /// that fails returns its system error with the ordinal recorded.
 #[test]
 fn a_mark_that_fails_leaves_the_section_as_its_steps_left_it() {
-    let scratch = Scratch::new("marks-failing");
+    // The scratch directory's name holds a single quote, so each error's quoted path stands
+    // between double quotes.
+    let scratch = Scratch::new("mark's-failing");
     let blocked = |which, prior, window| Arranged {
         blocked: true,
         ..arranged(which, prior, window)
@@ -312,10 +314,10 @@ fn a_mark_that_fails_leaves_the_section_as_its_steps_left_it() {
         ..arranged(which, 0, window)
     };
     let rename = |name: &str, mark: &str| {
-        format!(
+        scratch.filled(&format!(
             "system: [Errno 21] Is a directory: '<d>/marks-{name}/art/fis-e1.{mark}.partial' -> \
              '<d>/marks-{name}/art/fis-e1.{mark}'"
-        )
+        ))
     };
     for (name, arrangement, want) in [
         (
@@ -532,76 +534,119 @@ fn an_event_of_another_shape_before_the_one_found_is_refused() {
     assert_eq!(got, ["2"]);
 }
 
-/// An append failure leaves `effect_window` and the mark unchanged.
+/// An append failure leaves `effect_window` and the mark as they were, both where neither stood and
+/// where an earlier start left the ordinal 9 in each. Control: the same start with its append
+/// passing records the ordinal 1 in both, over what stood.
 #[test]
 fn a_failed_append_leaves_the_section_and_the_mark_as_they_were() {
-    let scratch = Scratch::new("marks-append");
-    for arm in ["signal", "file", "open", "control"] {
-        let directory = scratch.path().join(format!("append-{arm}"));
-        fs::create_dir(&directory).expect("the directory is made");
-        let log = directory.join("obs");
-        if arm == "file" {
-            fs::write(&log, "x").expect("the file is written");
-        }
-        if arm == "open" {
-            fs::create_dir_all(log.join("deeper/e1.jsonl")).expect("the directory is made");
-        }
-        let observer = observer(log.join("deeper").as_os_str(), OsStr::new("e1"), text("p"));
-        let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
-        let store = crate::fis_support::delivered();
-        let mut record = Record::new(store);
-        record.arm();
-        let mut clock = if arm == "signal" {
-            Clock::at(100.0)
-        } else {
-            Clock::at(100.0).patient()
-        };
-        let held = (arm == "signal").then(|| {
-            fs::create_dir_all(log.join("deeper")).expect("the directory is made");
-            let holder = fs::File::create(log.join("deeper/e1.jsonl")).expect("the log is made");
-            holder.lock().expect("the lock is held");
-            clock.signal_at(100.02, Signal::Terminate, store);
-            holder
-        });
-        let mut section = section();
-        let marked = marks.start(
-            &Disk,
-            &observer,
-            &mut clock,
-            &mut record,
-            &mut section,
-            &text("EXP1"),
-        );
-        match arm {
-            "signal" => {
-                assert_eq!(
-                    marked,
-                    Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
-                );
-                assert_eq!(
-                    clock.readings(),
-                    2,
-                    "the entry's read passed, one try refused"
-                );
-                assert_eq!(clock.sleeps(), [POLL], "the wait's first sleep raises it");
-                assert_eq!(clock.now(), nanoseconds(100.02));
+    for seeded in [false, true] {
+        let scratch = Scratch::new("marks-append");
+        for arm in ["signal", "file", "open", "control"] {
+            let directory = scratch.path().join(format!("append-{arm}"));
+            fs::create_dir(&directory).expect("the directory is made");
+            let log = directory.join("obs");
+            if arm == "file" {
+                fs::write(&log, "x").expect("the file is written");
             }
-            "file" => assert!(matches!(marked, Err(Failure::System(_))), "{marked:?}"),
-            "open" => {
-                let Err(Failure::System(error)) = &marked else {
-                    panic!("{marked:?} is a system error");
-                };
+            if arm == "open" {
+                fs::create_dir_all(log.join("deeper/e1.jsonl")).expect("the directory is made");
+            }
+            let observer = observer(log.join("deeper").as_os_str(), OsStr::new("e1"), text("p"));
+            let marks = Marks::new(&directory.join("art"), OsStr::new("e1")).expect("resolves");
+            let store = crate::fis_support::delivered();
+            let mut record = Record::new(store);
+            record.arm();
+            let mut clock = if arm == "signal" {
+                Clock::at(100.0)
+            } else {
+                Clock::at(100.0).patient()
+            };
+            let held = (arm == "signal").then(|| {
+                fs::create_dir_all(log.join("deeper")).expect("the directory is made");
+                let holder =
+                    fs::File::create(log.join("deeper/e1.jsonl")).expect("the log is made");
+                holder.lock().expect("the lock is held");
+                clock.signal_at(100.02, Signal::Terminate, store);
+                holder
+            });
+            let mut section = section();
+            if seeded {
+                let mut window = Object::new();
+                window.insert("start_ordinal", integer(9));
+                section
+                    .insert("effect_window", Value::Object(window))
+                    .expect("effect_window is the caller's");
+                fs::create_dir(directory.join("art")).expect("the directory is made");
+                fs::write(marks.started(), "9").expect("the earlier mark is written");
+            }
+            let before = section.clone();
+            let marked = marks.start(
+                &Disk,
+                &observer,
+                &mut clock,
+                &mut record,
+                &mut section,
+                &text("EXP1"),
+            );
+            let name = format!("{arm}, seeded {seeded}");
+            match arm {
+                "signal" => {
+                    assert_eq!(
+                        marked,
+                        Err(Failure::Interrupted(Interrupted(Signal::Terminate))),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        clock.readings(),
+                        2,
+                        "{name}: the entry's read passed, one try refused"
+                    );
+                    assert_eq!(
+                        clock.sleeps(),
+                        [POLL],
+                        "{name}: the wait's first sleep raises it"
+                    );
+                    assert_eq!(clock.now(), nanoseconds(100.02), "{name}");
+                }
+                "file" => assert!(
+                    matches!(marked, Err(Failure::System(_))),
+                    "{name}: {marked:?}"
+                ),
+                "open" => {
+                    let Err(Failure::System(error)) = &marked else {
+                        panic!("{name}: {marked:?} is a system error");
+                    };
+                    assert_eq!(
+                        error.to_string(),
+                        scratch.filled(
+                            "[Errno 21] Is a directory: '<d>/append-open/obs/deeper/e1.jsonl'"
+                        ),
+                        "{name}: a failed open names the log"
+                    );
+                }
+                _ => assert_eq!(marked, Ok(Integer::from(1u64)), "{name}"),
+            }
+            let mark = fs::read_to_string(marks.started()).ok();
+            if arm == "control" {
                 assert_eq!(
-                    scratch.norm(&error.to_string()),
-                    "[Errno 21] Is a directory: '<d>/append-open/obs/deeper/e1.jsonl'",
-                    "a failed open names the log"
+                    section
+                        .get("effect_window")
+                        .map(json::line_sorted)
+                        .as_deref(),
+                    Some(r#"{"start_ordinal": 1}"#),
+                    "{name}"
+                );
+                assert_eq!(mark.as_deref(), Some("1"), "{name}");
+            } else {
+                assert_eq!(section, before, "{name}: the section is as it was");
+                assert_eq!(
+                    mark.as_deref(),
+                    seeded.then_some("9"),
+                    "{name}: the mark is as it was"
                 );
             }
-            _ => assert_eq!(marked, Ok(Integer::from(1u64))),
+            drop(held);
         }
-        assert_eq!(section.contains("effect_window"), arm == "control", "{arm}");
-        assert_eq!(marks.started().exists(), arm == "control", "{arm}");
-        drop(held);
     }
 }
 
@@ -639,8 +684,8 @@ fn the_marks_stand_under_the_resolved_directory_and_a_link_at_a_mark_is_refused(
         panic!("{marked:?} is a system error");
     };
     assert_eq!(
-        scratch.norm(&error.to_string()),
-        "[Errno 40] Too many levels of symbolic links: '<d>/real/fis-e1.started'"
+        error.to_string(),
+        scratch.filled("[Errno 40] Too many levels of symbolic links: '<d>/real/fis-e1.started'")
     );
     assert_eq!(
         section
@@ -762,8 +807,8 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     };
     assert_eq!(error.errno(), Some(libc::EWOULDBLOCK));
     assert_eq!(
-        scratch.norm(&error.to_string()),
-        "[Errno 11] the observer log <d>/held/obs/e1.jsonl stayed locked for 5.0 s"
+        error.to_string(),
+        scratch.filled("[Errno 11] the observer log <d>/held/obs/e1.jsonl stayed locked for 5.0 s")
     );
     assert!(
         clock.now() >= crate::fis_support::clock::nanoseconds(105.0),
@@ -833,8 +878,8 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     let refused = observer_failure(open, &log);
     assert_eq!(unseekable.to_string(), "[Errno 29] Illegal seek");
     assert_eq!(
-        scratch.norm(&refused.to_string()),
-        "[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'"
+        refused.to_string(),
+        scratch.filled("[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'")
     );
 }
 

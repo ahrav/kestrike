@@ -184,7 +184,8 @@ pub enum NotSole {
     Excess,
     /// The Report is no observation: its count does not match its entries, its count exceeds `N_reg` while the
     /// recorded pairs may account for the registrants, the caller read no volume record and a non-holding
-    /// registrant is neither the own pair nor known to be recorded, or its reservation type is a value NVMe reserves.
+    /// registrant is neither the own pair nor known to be recorded, its reservation type is a value NVMe reserves, or
+    /// the driver refused it for a reservation type the parser reads and never refuses (0 or 2).
     Unreadable,
     /// The Report shows no type-2 reservation.
     ReservationType,

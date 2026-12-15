@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{Evidence, load_evidence, read_evidence};
 use crate::gameday::constants::FILE_LIMIT;
-use crate::gameday::order::ends_observation;
+use crate::gameday::order::{ends_observation, must_be_sealed};
 use crate::gameday::package::FleetBounds;
 use crate::gameday::read::ReadError;
 use crate::gameday::test_support::{held, object, patched, tree, value};
@@ -396,20 +396,28 @@ fn the_seal_names_each_mark_that_stands_but_a_restoration_after_observation() {
         "\"time\": 420,",
         "\"time\": 390,",
     );
-    let refused: [(&[Op], &str); 2] = [
+    let stop_at_111 = Op::Replace("injection/stop.json", "\"time\": 110,", "\"time\": 111,");
+    let (stop, restoration) = (
+        Op::Unseal("injection/stop.json"),
+        Op::Unseal("injection/restoration.json"),
+    );
+    let unsealed_stop = "injection/stop.json stands unsealed, and only a restoration may: the seal \
+                         names each mark that stands when it is written";
+    let unsealed_restoration = "injection/restoration.json stands unsealed and dates 390, less than \
+                                the clock error after the run window's end 400, so the seal must \
+                                name it";
+    let refused: [(&[Op], bool, &str); 4] = [
+        (&[stop], true, unsealed_stop),
+        (&[ends, restoration], true, unsealed_restoration),
+        (&[ends, stop, restoration], true, unsealed_stop),
         (
-            &[Op::Unseal("injection/stop.json")],
-            "injection/stop.json stands unsealed, and only a restoration may: the seal names each \
-             mark that stands when it is written",
-        ),
-        (
-            &[ends, Op::Unseal("injection/restoration.json")],
-            "injection/restoration.json stands unsealed and dates 390, less than the clock error \
-             after the run window's end 400, so it may end observation",
+            &[ends, stop_at_111, restoration],
+            false,
+            unsealed_restoration,
         ),
     ];
-    for (ops, expected) in refused {
-        assert_eq!(refusal(ops, true), expected, "{ops:?}");
+    for (ops, sealed, expected) in refused {
+        assert_eq!(refusal(ops, sealed), expected, "{ops:?}");
     }
     let after = load(&[Op::Unseal("injection/restoration.json")], true);
     assert!(
@@ -552,11 +560,9 @@ fn an_entry_whose_type_cannot_be_read_is_refused() {
         fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).expect("the mode is set");
         let _mode = Mode(&at);
         if fs::symlink_metadata(at.join(first)).is_ok() {
-            std::io::Write::write_all(
-                &mut std::io::stderr(),
-                b"skipped: this process reads an entry of a directory without search permission\n",
-            )
-            .expect("the notice writes");
+            eprintln!(
+                "skipped: this process reads an entry of a directory without search permission"
+            );
             return;
         }
         match read_evidence(&scratch.0, FILE_LIMIT, &bounds()) {
@@ -708,6 +714,36 @@ fn ends_observation_is_false_before_the_run_and_at_its_end_plus_the_error() {
         crate::gameday::later(&value("0.4"), &value("0.3"), &error),
         None
     );
+}
+
+/// `must_be_sealed` holds for each time whose value less the clock error is below the run window's
+/// end of 400, times before the run window's start of 100 included, and `ends_observation` holds for
+/// the times among those that are at or after the start.
+#[test]
+fn a_restoration_must_be_sealed_below_the_run_windows_end_plus_the_clock_error() {
+    let package = held("package.json");
+    let start = crate::gameday::exact(&value("100")).expect("a number");
+    let rows: [(&str, &str, bool, bool); 10] = [
+        ("0", "-5", true, false),
+        ("0", "99", true, false),
+        ("0", "100", true, true),
+        ("0", "399.5", true, true),
+        ("0", "400", false, false),
+        ("1", "99.5", true, false),
+        ("1", "400", true, true),
+        ("1", "400.5", true, true),
+        ("1", "401", false, false),
+        ("1", "1e3", false, false),
+    ];
+    for (error, time, sealed, ends) in rows {
+        let p = object(&patched(&package, &[("clock_error_seconds", Some(error))])).clone();
+        let time = value(time);
+        let row = format!("a clock error of {error} and the time {time:?}");
+        assert_eq!(must_be_sealed(&p, &time), sealed, "{row}");
+        assert_eq!(ends_observation(&p, Some(&time)), ends, "{row}");
+        let started = crate::gameday::exact(&time).expect("a number") >= start;
+        assert_eq!(ends, started && sealed, "{row}");
+    }
 }
 
 #[test]

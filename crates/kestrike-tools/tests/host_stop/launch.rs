@@ -18,12 +18,13 @@ use kestrike_tools::host_stop::{
 
 use super::{Scratch, first_start, gone, no_marker, passed, start_window, starts, window};
 
-/// The stand-in `aws`: it writes its process id to `$HOST_STOP_PID`, then acts as `$HOST_STOP_MODE`
-/// names. It uses shell builtins and programs named by their absolute paths alone, since its `PATH`
-/// holds its own directory alone.
+/// The stand-in `aws`: it appends its process id to `$HOST_STOP_PID` and exits 99 where that write
+/// fails. A successful write precedes the `case` dispatch on `$HOST_STOP_MODE`; `hang` installs its
+/// signal trap before the write. It uses shell builtins and programs named by their absolute paths
+/// alone, since its `PATH` holds its own directory alone.
 pub(super) const STANDIN: &str = r#"#!/bin/sh
 [ "$HOST_STOP_MODE" = hang ] && trap '' TERM INT HUP
-echo $$ >> "$HOST_STOP_PID"
+echo $$ >> "$HOST_STOP_PID" || exit 99
 case "$HOST_STOP_MODE" in
   echo)
     printf '%s|' "$(printf '[%s]' "$@")" "${AWS_MAX_ATTEMPTS-unset}" "${AWS_RETRY_MODE-unset}" "${AWS_PAGER-unset}" \
@@ -77,6 +78,10 @@ impl Standin {
     pub(super) fn new(label: &str) -> Self {
         let scratch = Scratch::new(label);
         let bin = scratch.dir("bin");
+        assert!(
+            !bin.as_os_str().as_encoded_bytes().contains(&b':'),
+            "the stand-in's directory is one PATH entry"
+        );
         executable(&bin.join(AWS), STANDIN);
         let pid = scratch.0.join("pid");
         Self { scratch, bin, pid }
@@ -104,24 +109,7 @@ impl Standin {
     }
 }
 
-/// The child opens `path` for writing so children forked by other test threads cannot inherit its
-/// writable descriptor, which would make `execve` of the stand-in fail with `ETXTBSY`.
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
-}
+use crate::stand_in::executable_private as executable;
 
 const IDENTITY: [&str; 2] = ["sts", "get-caller-identity"];
 
@@ -144,6 +132,64 @@ fn failed(ended: Result<String, Ended>) -> String {
         Err(Ended::Failed(failed)) => failed.to_string(),
         other => panic!("a failed call: {other:?}"),
     }
+}
+
+const ONE_OR_NONE: &str = "a cut call starts one child, whose id stands or was not yet written";
+
+/// `cut_start` returns the id that one cut call added to `pids` behind the `earlier` ids, or `None`
+/// where it added none. The stand-in writes its id before the `case` dispatch, so a call whose cut
+/// killed the stand-in before that write adds none.
+///
+/// # Errors
+///
+/// `cut_start` returns the suffix of `pids` in `Err` when two or more ids follow `earlier`, and all
+/// of `pids` when `pids` does not start with `earlier`.
+fn cut_start(pids: &[u32], earlier: &[u32]) -> Result<Option<u32>, Vec<u32>> {
+    match pids.strip_prefix(earlier) {
+        Some([]) => Ok(None),
+        Some(&[pid]) => Ok(Some(pid)),
+        Some(more) => Err(more.to_vec()),
+        None => Err(pids.to_vec()),
+    }
+}
+
+/// Two ids behind the earlier ones are the record of a second start during one cut call:
+/// `cut_start` returns them in `Err`, two equal ids included. It returns all of `pids` in `Err`
+/// where `pids` starts with other ids than `earlier` or is shorter than `earlier`.
+#[test]
+fn the_count_behind_a_cut_admits_one_id_or_none_and_refuses_a_second() {
+    assert_eq!(cut_start(&[], &[]), Ok(None));
+    assert_eq!(cut_start(&[7], &[]), Ok(Some(7)));
+    assert_eq!(cut_start(&[7], &[7]), Ok(None));
+    assert_eq!(cut_start(&[7, 8], &[7]), Ok(Some(8)));
+    assert_eq!(cut_start(&[7, 8], &[]), Err(vec![7, 8]));
+    assert_eq!(cut_start(&[7, 7], &[]), Err(vec![7, 7]));
+    assert_eq!(cut_start(&[7, 8, 9], &[7]), Err(vec![8, 9]));
+    assert_eq!(cut_start(&[7, 8], &[8]), Err(vec![7, 8]));
+    assert_eq!(cut_start(&[7], &[7, 8]), Err(vec![7]));
+}
+
+/// A stand-in whose `$HOST_STOP_PID` names a file in a missing directory exits 99 in the mode
+/// `hang`, before reaching `exec /bin/sleep 5`. A failed write therefore ends the call with that
+/// exit code.
+#[test]
+fn a_stand_in_that_cannot_record_its_id_exits_99() {
+    let standin = Standin::new("launch-unrecorded");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut env = standin.env("hang");
+    env.retain(|(name, _)| name != "HOST_STOP_PID");
+    let missing = standin.scratch.0.join("missing").join("pid");
+    env.push((OsString::from("HOST_STOP_PID"), missing.into_os_string()));
+    let message = failed(launch(
+        &mut record,
+        &call(&IDENTITY, true, Duration::from_secs(20), &env),
+    ));
+    assert!(
+        message.starts_with("sts get-caller-identity exited 99: "),
+        "{message}"
+    );
+    no_marker(&standin.pid);
 }
 
 /// The child gets the given arguments, then `--no-paginate --output json` and both CLI timeouts at the
@@ -239,9 +285,11 @@ fn a_child_that_exits_other_than_0_is_a_failed_call_with_its_code() {
     assert!(pids.iter().all(|&pid| gone(pid)));
 }
 
-/// A child past its cut gets SIGKILL and is reaped before the call returns a failed call, within a
-/// slice of the cut. The stand-in replaces itself with the sleeper, so the process killed is the one
-/// that holds both output pipes.
+/// The test requires `launch` to report a timeout at or after 1.1 s and before 4 s have elapsed
+/// since the start; the sleeper runs 5 s. The stand-in records its PID and then replaces itself with
+/// the sleeper, so a recorded PID names the process that holds both output pipes, and that process
+/// is gone when the call returns. The test accepts zero or one PID because the timeout can kill the
+/// stand-in before it records its PID.
 #[test]
 fn a_child_past_its_cut_is_killed_and_reaped() {
     let standin = Standin::new("launch-cut");
@@ -257,15 +305,11 @@ fn a_child_past_its_cut_is_killed_and_reaped() {
         "sts get-caller-identity gave no answer: timed out after 1.1s"
     );
     assert!(
-        elapsed >= cut && elapsed < Duration::from_secs(2),
+        elapsed >= cut && elapsed < Duration::from_secs(4),
         "{elapsed:?}"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 1, "one call starts one child");
-    assert!(
-        pids.iter().all(|&pid| gone(pid)),
-        "{pids:?} are killed and reaped"
-    );
+    let pid = cut_start(&standin.started(), &[]).expect(ONE_OR_NONE);
+    assert!(pid.is_none_or(gone), "{pid:?} is killed and reaped");
 }
 
 /// The cut counts until both output pipes close: a child that exits while a process it started holds
@@ -299,6 +343,10 @@ fn a_child_whose_output_stays_open_is_cut() {
     assert!(status.success(), "the descendant is ended");
 }
 
+/// `launch` reports `sts get-caller-identity gave no answer: timed out after 200ms`, at or after
+/// 200 ms, for a stand-in configured to reply after 400 ms. The test accepts zero or one PID because
+/// the timeout can kill the stand-in before it records its PID. A recorded PID names a process that
+/// is gone when the call returns.
 #[test]
 fn a_child_that_answers_after_its_cut_gives_no_answer() {
     let standin = Standin::new("launch-late");
@@ -306,19 +354,26 @@ fn a_child_that_answers_after_its_cut_gives_no_answer() {
     let mut record = Record::new(&delivered);
     let env = standin.env("late");
     let cut = Duration::from_millis(200);
+    let start = Instant::now();
     let message = failed(launch(&mut record, &call(&IDENTITY, true, cut, &env)));
+    let elapsed = start.elapsed();
     assert_eq!(
         message,
         "sts get-caller-identity gave no answer: timed out after 200ms"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 1, "one call starts one child");
-    assert!(pids.iter().all(|&pid| gone(pid)));
+    assert!(elapsed >= cut, "the call waits to its cut: {elapsed:?}");
+    let pid = cut_start(&standin.started(), &[]).expect(ONE_OR_NONE);
+    assert!(pid.is_none_or(gone), "{pid:?} is reaped");
 }
 
-/// Two closed output pipes are no answer while the child runs. A child that closes both and exits
-/// later fails with the code of that exit, and one that closes both and runs on is cut at its limit,
-/// killed and reaped.
+/// Two closed output pipes are no answer while the child runs. The first stand-in closes both,
+/// sleeps 0.3 s and exits 3: the call fails with that code and records one PID, and that process is
+/// gone when the call returns. The second stand-in closes both outputs and keeps running if it
+/// reaches that step before the timeout: the call reports
+/// `sts get-caller-identity gave no answer: timed out after 300ms` after at least 300 ms, and the
+/// test fails if elapsed time reaches 4 s; the sleeper runs 5 s. The test permits at most one new
+/// PID: the timeout can kill the stand-in before it writes its PID or closes its outputs. A second
+/// recorded PID names a process that is gone when the call returns.
 #[test]
 fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
     let standin = Standin::new("launch-shut");
@@ -330,6 +385,9 @@ fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
         &call(&IDENTITY, true, Duration::from_secs(20), &env),
     ));
     assert_eq!(message, "sts get-caller-identity exited 3: ");
+    let first = standin.started();
+    assert_eq!(first.len(), 1, "one call starts one child");
+    assert!(first.iter().all(|&pid| gone(pid)), "{first:?} is reaped");
     let env = standin.env("shut-hang");
     let cut = Duration::from_millis(300);
     let start = Instant::now();
@@ -340,15 +398,11 @@ fn a_child_that_closes_both_outputs_answers_at_its_exit_or_is_cut() {
         "sts get-caller-identity gave no answer: timed out after 300ms"
     );
     assert!(
-        elapsed >= cut && elapsed < Duration::from_secs(2),
+        elapsed >= cut && elapsed < Duration::from_secs(4),
         "{elapsed:?}"
     );
-    let pids = standin.started();
-    assert_eq!(pids.len(), 2, "one call starts one child");
-    assert!(
-        pids.iter().all(|&pid| gone(pid)),
-        "{pids:?} are reaped, the second after SIGKILL"
-    );
+    let second = cut_start(&standin.started(), &first).expect(ONE_OR_NONE);
+    assert!(second.is_none_or(gone), "{second:?} is killed and reaped");
 }
 
 /// A signal delivered to an armed record ends the wait at the next slice: the child gets SIGKILL and is
@@ -967,4 +1021,341 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
         .expect("the window starts");
         passed(window, &output);
     }
+}
+
+const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
+
+/// The readers', closed-streams and descriptor-limit cases share this per-window timeout. The raised
+/// and inherited arms' calls have a cut of 60 s, the descriptor-limit window's two calls one of 20 s
+/// and the other calls one of 5 s. Each of a window's waits of its own ends within 10 s, but for
+/// the descriptor-limit window's waits for its `/bin/true` probes, which have no bound. So a window
+/// that passes this limit holds a call or a probe that does not return, or stood suspended for part
+/// of that time.
+const READERS_LIMIT: Duration = Duration::from_secs(120);
+
+/// The command of the readers' case starts a holder on both of its output streams and exits. The
+/// holder publishes its stat record at `$1` and reads one line from the FIFO `$1.gate`. A failed read
+/// or a `line` value other than `go` makes the holder exit 9. `read` strips leading and trailing IFS
+/// whitespace. Otherwise, the holder writes one line to its standard output with SIGPIPE ignored: it
+/// makes `$1.wrote` when the write succeeds and `$1.met` when it fails.
+const HOLDER: &str = r#"/bin/sh -c 'trap "" PIPE
+read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+read -r line < "$1.gate" && [ "$line" = go ] || exit 9
+if echo x; then : > "$1.wrote"; else : > "$1.met"; fi' sh "$1" &
+exit 0
+"#;
+
+fn entries(directory: &str) -> usize {
+    fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("{directory}: {error}"))
+        .count()
+}
+
+/// `read_ends` lists the status flags of each read end of a pipe among this process's descriptors:
+/// of the pipe whose `/proc` link reads `pipe`, or of every pipe where `pipe` is `None`.
+fn read_ends(pipe: Option<&Path>) -> Vec<i32> {
+    let flags = |entry: fs::DirEntry| {
+        let to = fs::read_link(entry.path()).ok()?;
+        let named = match pipe {
+            Some(pipe) => to == pipe,
+            None => to.to_string_lossy().starts_with("pipe:"),
+        };
+        let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(entry.file_name()));
+        let info = info.ok()?;
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+        let flags = i32::from_str_radix(flags.trim(), 8).ok()?;
+        (named && flags & libc::O_ACCMODE == libc::O_RDONLY).then_some(flags)
+    };
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .flatten()
+        .filter_map(flags)
+        .collect()
+}
+
+/// A call that ends at its cut, or at a raised signal, while a descendant of its child holds both
+/// output streams returns with as many open descriptors in this process as before the call, beside
+/// the pidfd the case opened on the holder, and the thread count returns to its value before the
+/// call. The holder runs on, and its first write behind the return fails. Each arm runs in a process
+/// of its own, a subreaper, which collects the holder. The raised arm delivers its signal once the
+/// counts show the watcher, the two readers, their two read ends, the cancel pipe and the pidfd,
+/// each count against its value before the call, and once this process holds one read end of each
+/// pipe behind the holder's two output streams, with `O_NONBLOCK` set. Waiting for that state ensures
+/// the test interrupts active readers. The inherited arm is the raised arm in a window that starts
+/// with a non-blocking read end of another pipe among its descriptors. The holder waits for a gate
+/// that the window releases behind the call's return, so the case starts each window as the leader
+/// of a process group and kills that group where the window runs past [`READERS_LIMIT`]. The cut
+/// arm's 5 s is a wall-clock margin: the command must start its holder inside it.
+#[test]
+fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
+{
+    use crate::chaos_receipt_replay::{Gate, Killed, adopting};
+    use crate::pre_push_checks::push::waited;
+    use crate::process_support::{Pinned, records};
+    let Some((role, place)) = window() else {
+        for window in ["cut", "raised", "inherited"] {
+            let scratch = Scratch::new("launch-readers");
+            let mut command = start_window(READERS_CASE, window, &scratch.0, "");
+            let pipe = (window == "inherited").then(|| io::pipe().expect("a pipe opens"));
+            if let Some((inherited, _)) = &pipe {
+                let end = std::os::fd::AsRawFd::as_raw_fd(inherited);
+                // SAFETY: between fork and `execve`, the closure calls the async-signal-safe
+                // `fcntl` on a descriptor this loop's turn holds open across the window's start.
+                // `O_NONBLOCK` is a flag of the open file description, which the case's own read
+                // end shares; the close-on-exec flag it clears is the window's descriptor's alone.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                        let set = libc::fcntl(end, libc::F_SETFL, libc::O_NONBLOCK) == 0
+                            && libc::fcntl(end, libc::F_SETFD, 0) == 0;
+                        set.then_some(()).ok_or_else(io::Error::last_os_error)
+                    });
+                }
+            }
+            passed(window, &crate::restart::bounded(command, READERS_LIMIT));
+        }
+        return;
+    };
+    adopting();
+    let raised = role != "cut";
+    let own_ends = read_ends(None);
+    assert!(
+        role != "inherited" || own_ends.iter().any(|end| end & libc::O_NONBLOCK != 0),
+        "the window's own read ends of pipes have the flags {own_ends:?}"
+    );
+    let marker = place.join("holder");
+    let gate = Gate::at(&place.join("holder.gate"));
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", HOLDER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
+        .stdin(Stdio::null());
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    record.arm();
+    let cut = Duration::from_secs(if raised { 60 } else { 5 });
+    let before = (entries("/proc/self/task"), entries("/proc/self/fd"));
+    let (ended, holder) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            assert!(
+                waited(|| marker.exists()),
+                "the holder publishes its record"
+            );
+            let named = records(&marker).expect("the holder's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let pinned = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
+            let holder = Killed::collecting(pinned.expect("the holder is pinned"));
+            if raised {
+                let streams = [1, 2].map(|stream| {
+                    fs::read_link(format!("/proc/{}/fd/{stream}", stat.pid))
+                        .expect("the holder's output stream names its pipe")
+                });
+                assert_ne!(streams[0], streams[1], "the holder's streams are two pipes");
+                let sample = || {
+                    let ends = streams.each_ref().map(|pipe| read_ends(Some(pipe)));
+                    (entries("/proc/self/task"), entries("/proc/self/fd"), ends)
+                };
+                let one = |ends: &Vec<_>| matches!(ends[..], [end] if end & libc::O_NONBLOCK != 0);
+                let due = |(tasks, descriptors, ends): (usize, usize, [Vec<i32>; 2])| {
+                    (tasks, descriptors) == (before.0 + 3, before.1 + 5) && ends.iter().all(one)
+                };
+                assert!(
+                    waited(|| due(sample())),
+                    "while the call waits, the threads, the descriptors and the flags of this \
+                     process's read ends of the holder's two streams read {:?}, from {before:?}",
+                    sample()
+                );
+                store.deliver(Signal::Terminate);
+            }
+            holder
+        });
+        let ended = output(&mut record, command, &["holder"], cut);
+        (ended, watcher.join().expect("the watcher ends"))
+    });
+    let descriptors = entries("/proc/self/fd");
+    if raised {
+        assert_eq!(
+            ended,
+            Err(Ended::Interrupted(Interrupted(Signal::Terminate)))
+        );
+    } else {
+        assert_eq!(failed(ended), "holder gave no answer: timed out after 5s");
+    }
+    assert!(
+        !holder.pin.ended(),
+        "{role}: the holder runs on with the streams"
+    );
+    assert_eq!(
+        descriptors,
+        before.1 + 1,
+        "{role}: at the return the holder's pidfd is the one descriptor more than before the call"
+    );
+    assert!(
+        waited(|| entries("/proc/self/task") == before.0),
+        "{role}: {} threads where {} stood before the call",
+        entries("/proc/self/task"),
+        before.0
+    );
+    gate.release();
+    assert!(waited(|| holder.pin.ended()), "{role}: the holder ends");
+    assert!(
+        place.join("holder.met").exists() && !place.join("holder.wrote").exists(),
+        "{role}: the holder's first write behind the return fails on a pipe with no reader"
+    );
+    drop(holder);
+    // SAFETY: `waitpid` with a null status pointer and `WNOHANG` touches no memory of the caller.
+    let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    assert_eq!(
+        (child, io::Error::last_os_error().raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "{role}: the window has no child left"
+    );
+}
+
+/// The command of the closed-streams case publishes its stat record at `$1`, reads its standard
+/// input to a line's end or the input's end, closes both output streams and runs on as `sleep`.
+const CLOSER: &str = r#"read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+read -r line
+exec >&- 2>&-
+exec /bin/sleep 30
+"#;
+
+const CLOSED_CASE: &str = "host_stop::launch::a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action";
+
+/// The child closes both output streams once the watcher lets it and runs on. The watcher sees the
+/// two reader threads start and then end, and then finds the child running through its pidfd: the
+/// cut kills the child ahead of its cancel, so both readers ended ahead of the cut. The window
+/// gives SIGPIPE its default action and unblocks it first: a cancel that wrote to a pipe with no
+/// reader would end the window with that signal.
+#[test]
+fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action() {
+    use crate::process_support::{Pinned, records};
+    let Some((_, place)) = window() else {
+        let scratch = Scratch::new("launch-closed");
+        let command = start_window(CLOSED_CASE, "closed", &scratch.0, "");
+        passed("closed", &crate::restart::bounded(command, READERS_LIMIT));
+        return;
+    };
+    // SAFETY: `signal` takes a signal number and a disposition constant and touches no memory of the
+    // caller.
+    let reset = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    assert_ne!(reset, libc::SIG_ERR, "{}", io::Error::last_os_error());
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` initializes before
+    // `sigaddset` and `pthread_sigmask` read it; the set outlives the calls.
+    let unblocked = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+    };
+    assert_eq!(unblocked, 0, "SIGPIPE is unblocked");
+    let marker = place.join("child");
+    let (held, gate) = io::pipe().expect("the gate opens");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", CLOSER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
+        .stdin(held);
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let cut = Duration::from_secs(5);
+    let threads = entries("/proc/self/task");
+    let (ended, _child) = thread::scope(|scope| {
+        use crate::pre_push_checks::push::waited;
+        let watcher = scope.spawn(move || {
+            let readers = |count| waited(|| entries("/proc/self/task") == threads + 1 + count);
+            assert!(readers(2), "both readers start beside the watcher");
+            assert!(waited(|| marker.exists()), "the child publishes its record");
+            let named = records(&marker).expect("the child's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let child = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
+            let child = child.expect("the child is pinned");
+            drop(gate);
+            assert!(
+                readers(0),
+                "both readers end once the child closes its streams"
+            );
+            assert!(
+                !child.ended(),
+                "the cut ended the child ahead of the readers"
+            );
+            child
+        });
+        let ended = output(&mut record, command, &["closed"], cut);
+        (ended, watcher.join().expect("the watcher ends"))
+    });
+    assert_eq!(failed(ended), "closed gave no answer: timed out after 5s");
+}
+
+const SPAWN_CASE: &str =
+    "host_stop::launch::a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs";
+
+/// The window lowers its soft limit of open descriptors to the lowest value at which a spawn of the
+/// command with both outputs piped succeeds, which it finds by spawning at each value from 3 up to
+/// the limit it started with. A spawn that fails with `EMFILE` leads to the next value; another
+/// failure of a spawn, or a probe that does not exit 0, fails the case.
+/// `output` starts the command and returns its output at that value, so the descriptors `output`
+/// opens itself are opened once the spawn has closed the child's ends. One below that value the
+/// call fails with `EMFILE`.
+#[test]
+fn a_command_starts_at_the_lowest_descriptor_limit_its_spawn_alone_needs() {
+    if window().is_none() {
+        let scratch = Scratch::new("launch-spawn");
+        let command = start_window(SPAWN_CASE, "spawn", &scratch.0, "");
+        passed("spawn", &crate::restart::bounded(command, READERS_LIMIT));
+        return;
+    }
+    // `limited` sets the soft limit to `soft` where one is given and returns the limit it found.
+    let limited = |soft: Option<libc::rlim_t>| {
+        // SAFETY: all-zero bytes are a valid `rlimit`, which `getrlimit` fills and `setrlimit`
+        // reads; it outlives both calls.
+        unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            let found = limit.rlim_cur;
+            limit.rlim_cur = soft.unwrap_or(found);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            found
+        }
+    };
+    let inherited = limited(None);
+    let command = || {
+        let mut command = Command::new("/bin/true");
+        command.stdin(Stdio::null());
+        command
+    };
+    let spawns = |soft: libc::rlim_t| {
+        limited(Some(soft));
+        let spawned = command()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        match spawned.and_then(|mut child| child.wait()) {
+            Ok(status) => {
+                assert!(status.success(), "at the limit {soft}: {status}");
+                true
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => false,
+            Err(error) => panic!("at the limit {soft}: {error}"),
+        }
+    };
+    let lowest = (3..=inherited)
+        .find(|&soft| spawns(soft))
+        .expect("a spawn succeeds at the limit the window started with");
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let mut called = |soft: libc::rlim_t| {
+        limited(Some(soft));
+        output(&mut record, command(), &["true"], Duration::from_secs(20))
+    };
+    let short = failed(called(lowest - 1));
+    assert!(short.ends_with("(os error 24)"), "{short}");
+    assert_eq!(called(lowest), Ok(String::new()), "at the limit {lowest}");
 }

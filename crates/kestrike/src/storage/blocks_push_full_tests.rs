@@ -1,18 +1,20 @@
 //! The `# Errors` text of `HeldPrefix::push` in `storage::blocks`: `Full` once the prefix holds the block's
 //! `count` locators; the block is unchanged.
 //!
-//! The scenario lays one root of a `BlockArena` on heap tables and allocates five blocks side by side: two of
-//! extent count 2 and one of count 6, whose locators fill their blocks to the last byte, and one each of counts 3
-//! and 7, whose blocks keep spare words behind the last locator. It fills every held prefix through
-//! `HeldPrefix::push`, then offers each full prefix one more locator. Each offer is observed into a value: the
-//! push's answer, `len()` on both sides of it, and a copy of the whole arena (list heads, words and bits) on both
-//! sides of it. The tests assert on those values after the arena's borrows have ended.
+//! The scenario lays one root of a `BlockArena` on the heap tables of `storage::blocks_tests` and allocates
+//! five blocks side by side: two of extent count 2 and one of count 6, whose locators fill their blocks to the
+//! last byte, and one each of counts 3 and 7, whose blocks keep spare words behind the last locator. It fills
+//! every held prefix through `HeldPrefix::push`, then offers each full prefix one more locator. Each offer is
+//! observed into a value: the push's answer, `len()` on both sides of it, and a copy of the whole arena (list
+//! heads, words and bits) on both sides of it. The tests assert on those values after the arena's borrows have
+//! ended.
 //!
 //! A sibling test runs the same steps on prefixes one locator short of full and shows that the push is taken
 //! there, so the refusal belongs to the full prefix and not to the block or the locator.
 
 use super::allocation::AllocationId;
-use super::blocks::{ArenaError, ArenaLists, BIT_WORDS, Block, BlockArena, ROOT_WORDS};
+use super::blocks::{ArenaError, Block, BlockArena};
+use super::blocks_tests::Tables;
 use super::budget::WorkBudget;
 use super::extent::ExtentLocator;
 use super::tables::SlotIndex;
@@ -36,30 +38,7 @@ fn capacity(count: u32) -> u32 {
     ((bytes - 16) / 8) as u32
 }
 
-/// The arena's tables on the heap: its list heads, its words and its bits.
-#[derive(Clone, PartialEq, Eq)]
-struct Tables {
-    lists: ArenaLists,
-    words: Vec<u64>,
-    bits: Vec<u64>,
-}
-
 impl Tables {
-    /// One root, listed whole.
-    fn new() -> Self {
-        let mut tables = Self {
-            lists: ArenaLists::EMPTY,
-            words: vec![0; ROOT_WORDS],
-            bits: vec![0; BIT_WORDS],
-        };
-        tables.arena().init();
-        tables
-    }
-
-    fn arena(&mut self) -> BlockArena<'_> {
-        BlockArena::attach(&mut self.lists, &mut self.words, &mut self.bits)
-    }
-
     /// What differs between `self` and `after`, in words a reader can find: empty when the two are equal.
     fn changes(&self, after: &Self) -> Vec<String> {
         let mut changes = Vec::new();
@@ -120,7 +99,7 @@ type Pushed = (Result<u32, ArenaError>, u32);
 /// One root with a block for every count of [`COUNTS`], each prefix filled to `count - short` locators. Returns
 /// the tables, the blocks, and every push's answer beside the answer the prefix's length calls for.
 fn filled(short: u32) -> (Tables, Vec<Held>, Vec<Pushed>) {
-    let mut tables = Tables::new();
+    let mut tables = Tables::new(1);
     let mut blocks = Vec::new();
     for (slot, count) in COUNTS.into_iter().enumerate() {
         let owner = AllocationId::new(SlotIndex(slot), slot as u32 + 1);

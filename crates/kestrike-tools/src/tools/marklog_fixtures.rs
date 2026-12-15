@@ -22,7 +22,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Watermark-log model traces for the replay against the file log: the directed recipes and seeded runs of `step`.",
     name: "marklog",
     style: Style::Format,
-    limit: Duration::from_secs(120),
+    limit: Some(Duration::from_secs(120)),
 };
 
 pub const STEPS: usize = 14;
@@ -83,7 +83,7 @@ fn calls(data: &mut Object, trace: &Trace) -> Result<(), String> {
                 at + 1
             ));
         };
-        let value = call(state, trace.recipe().map(|recipe| recipe[at]))?;
+        let value = call(state, trace.recipe().map(|recipe| recipe[at].as_str()))?;
         state.insert("call", value);
     }
     Ok(())

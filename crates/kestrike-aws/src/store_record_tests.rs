@@ -27,13 +27,6 @@
 //!   `ok` read records the item's `ver` and `wid`, neither for an absent
 //!   item. An `ok` write records as `reported` the version `Table` takes
 //!   from the reply: the old `ver + 1`, or 1 for an empty reply.
-//! - A line is `fail` for a 4xx read with a well-formed `__type`, and for a
-//!   4xx write whose well-formed `__type` `dynamo::classify` maps to not
-//!   committed. `Table` reads a coded 5xx as a transport fault, so a `fail`
-//!   write is exactly a write the client reports as refused. Every other
-//!   reply is `unknown`. The `code` of a line that is not `ok` holds the
-//!   service's bare code, `lost <at> <kind>` for a lost send, or
-//!   `HTTP <status>` for a reply without a usable code.
 //! - A line reaches its file when its send returns, or when the journal
 //!   drops, as `unknown` with the code `PENDING` and `complete` stamped at
 //!   the drop. A process killed between the two loses the pending line. A
@@ -69,7 +62,7 @@ use crate::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kestrike::failover::records::{CoveragePage, Host, Namespace, ShardRecord, VolumeId};
+use kestrike::failover::records::{CoveragePage, Host, Namespace, Reach, ShardRecord, VolumeId};
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange as _, Fault, classify, text};
 use kestrike::storage::store::{
@@ -775,6 +768,9 @@ fn record(shard: Shard, namespace: Namespace) -> ShardRecord {
         namespace,
         ancestry: Default::default(),
         standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 
@@ -785,12 +781,15 @@ fn create(bench: &Bench, scenario: &str, shard: Shard) {
 }
 
 /// The errors the workload provokes and the history records: a condition
-/// refusal from a race on one version, and an unknown write or an
-/// unavailable read from a lost, slow or refused exchange.
+/// refusal from a race on one version, an unknown write or an unavailable
+/// read from a lost, slow or refused exchange, and a write whose call
+/// ended before its first request byte (`Refusal::Unsent`).
 fn allowed(error: &StoreError) -> bool {
     matches!(
         error,
-        StoreError::Refused(Refusal::Condition) | StoreError::Unknown | StoreError::Unavailable
+        StoreError::Refused(Refusal::Condition | Refusal::Unsent)
+            | StoreError::Unknown
+            | StoreError::Unavailable
     )
 }
 
@@ -1592,7 +1591,8 @@ fn the_driver_reports_each_error_outside_the_allowed_set_and_ends_that_client() 
             ("goes-on", 1) => Err(StoreError::Unknown),
             ("goes-on", 2) => Err(StoreError::Unavailable),
             ("goes-on", 3) => Err(StoreError::Refused(Refusal::Condition)),
-            ("goes-on", 4) => Err(StoreError::Refused(Refusal::Rejected)),
+            ("goes-on", 4) => Err(StoreError::Refused(Refusal::Unsent)),
+            ("goes-on", 5) => Err(StoreError::Refused(Refusal::Rejected)),
             _ => Ok(()),
         }
     });
@@ -1604,7 +1604,7 @@ fn the_driver_reports_each_error_outside_the_allowed_set_and_ends_that_client() 
     );
     assert_eq!(
         last.into_inner().unwrap(),
-        BTreeMap::from([("goes-on".to_owned(), 4), ("stops".to_owned(), 2)]),
+        BTreeMap::from([("goes-on".to_owned(), 5), ("stops".to_owned(), 2)]),
         "an allowed error leaves its client running and a finding ends it"
     );
     let ended = Plan {

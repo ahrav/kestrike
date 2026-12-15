@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-parked-period-commands-fail-their-own-rule",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over, with one control and one test added to its lists.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-handoff-target-reads-its-role-and-an-ended-target-parks-until-the-designated-host-takes-over",
+    "reason": "Its invariant states the new contract of the fleet's rules on a parked process's reservation commands. A park's log entry lists the commands of its restart and those of its view periods apart. PARKED_DEVICE reads the restart's list and still fails only a park whose restart refused Local(Ended), where it read one list that held both. The new host rule PARKED_PERIOD (a parked process issued a reservation command in a view period) fails a command inside a view period of a park at any parking exit, a retired serving tenure's included, which no rule judged before. Under plant ParkedCommand (119) the ended-target run still fails PARKED_DEVICE, on the restart's command, and the foreign-attachment run on root 1 fails PARKED_PERIOD, on the Report its retired tenure's park issues. LIMITS states that no rule reads the restart's commands of a park at another exit. Every other rule of the invariant stands as it was."
+  }
+}

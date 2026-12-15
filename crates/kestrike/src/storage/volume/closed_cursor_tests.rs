@@ -114,6 +114,7 @@ fn calls_with_room_on_a_closed_volume_leave_the_cursor_when_a_command_ahead_met_
         "a call with room and nothing to do leaves the cursor; in the waiting set after the close: {}",
         idle.waiting.1
     );
+    assert!(!idle.waiting.1, "after a close the waiting set is empty");
 }
 
 /// No fault at all: the kept grant's command ahead found the response pool empty before the close.
@@ -127,4 +128,5 @@ fn calls_with_room_on_a_closed_volume_leave_the_cursor_when_a_command_ahead_met_
         "a call with room and nothing to do leaves the cursor; in the waiting set after the close: {}",
         idle.waiting.1
     );
+    assert!(!idle.waiting.1, "after a close the waiting set is empty");
 }

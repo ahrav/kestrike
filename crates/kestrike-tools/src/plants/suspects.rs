@@ -16,9 +16,10 @@ use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{Opened, is_link, open_regular};
 use crate::text::{Text, text};
 
+const PANIC: &str = "panic";
 /// The classes of a suspect that can catch a plant;
 /// crates/campaign-supervisor/src/campaign/seeds.rs writes the same two words.
-pub(crate) const CATCH_CLASSES: [&str; 2] = ["violation", "panic"];
+pub(crate) const CATCH_CLASSES: [&str; 2] = ["violation", PANIC];
 /// The class of a suspect whose replay ran otherwise than its run;
 /// crates/campaign-supervisor/src/campaign/seeds.rs writes the same words.
 pub(crate) const REPLAY_DIFFERS: &str = "replay differs";
@@ -57,6 +58,10 @@ impl Suspect {
     /// The suspect's identity: its profile, run and seed.
     pub(crate) fn identity(&self) -> Identity {
         (self.profile.clone(), self.run.clone(), self.seed.clone())
+    }
+
+    pub(crate) fn panics_in_test_source(&self) -> bool {
+        test_source_panic(self.class.as_bytes(), self.key.as_bytes())
     }
 
     /// `members` are the suspect's profile, run, seed and key, in that order.
@@ -192,3 +197,30 @@ pub(crate) fn finding_of(findings: &[Object], suspect: &Suspect) -> Option<Found
         }
     })
 }
+
+/// `test_source_panic` infers test origin from path names in the panic key.
+///
+/// An inline test module inherits its source file's path classification, and a directory above the checkout
+/// counts as part of the path. If truncation removes the only matching test marker and leaves no matching
+/// component, `test_source_panic` returns `false`.
+fn test_source_panic(class: &[u8], key: &[u8]) -> bool {
+    if class != PANIC.as_bytes() {
+        return false;
+    }
+    let Some(location) = key.strip_prefix(b"panic: ".as_slice()) else {
+        return false;
+    };
+    let path = location
+        .split(|byte| *byte == b':')
+        .next()
+        .unwrap_or_default();
+    let mut components = path.rsplit(|byte| *byte == b'/');
+    let last = components.next().unwrap_or_default();
+    last == b"tests.rs"
+        || last.ends_with(b"_tests.rs")
+        || components.any(|directory| directory == b"tests" || directory.ends_with(b"_tests"))
+}
+
+#[cfg(test)]
+#[path = "suspects_tests.rs"]
+mod tests;

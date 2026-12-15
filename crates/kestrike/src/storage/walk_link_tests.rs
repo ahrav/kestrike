@@ -123,8 +123,8 @@ struct Seen {
     next_remove: Option<RemoveError>,
 }
 
-/// Key `n` of the one chain: `one_chain` routes by the first byte's high half and tags by a sum that differs
-/// for every `n`.
+/// Key `n` of the one chain: `one_chain` gives every `n` one base bucket and one tag, both from the first
+/// byte's high half, which is zero here, and a fingerprint that holds a byte sum differing for every `n`.
 fn chained(n: u8) -> Key {
     let mut key = [0u8; 32];
     key[0] = 1;

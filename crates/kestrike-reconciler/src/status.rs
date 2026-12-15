@@ -153,7 +153,7 @@ impl Context {
         tick_us: u64,
         wall_us: u64,
     ) -> Self {
-        let view = tick.survey.observation.zone.as_ref().ok();
+        let view = tick.survey.observation().zone.as_ref().ok();
         Self {
             zone,
             alarm: tick.part.store.alarm,

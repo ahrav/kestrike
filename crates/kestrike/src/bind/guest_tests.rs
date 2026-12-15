@@ -1,7 +1,7 @@
 //! The binder over the real sysfs kernel inside a disposable QEMU guest,
 //! whose emulated NVMe controller sits behind the guest's IOMMU.
 //!
-//! `scripts/guest-binder.py` starts the guest and supplies the case's
+//! `scripts/tool.sh guest-binder` starts the guest and supplies the case's
 //! `KESTRIKE_GUEST_*` inputs; run the case by exact ID among the ignored
 //! cases:
 //!
@@ -29,12 +29,14 @@ use std::time::Duration;
 use super::binder::{
     BindError, BindRequest, Binder, VfioPosture, mappings_path, prepare_state_dir,
 };
+use super::fixture::status_quiet;
 use super::host::{Host, SysfsKernel, device_number};
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::DeviceRequest;
 use super::wc::WcManifest;
 
 fn input(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see scripts/guest-binder.py"))
+    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see scripts/tool.sh guest-binder"))
 }
 
 fn report(line: &str) {
@@ -61,7 +63,7 @@ fn repartition(namespace: &str, table: &[u8; 512], present: bool) {
     drop(disk);
     // A guest that runs udev settles its probes of the new partitions, which
     // open them, before the case's use checks; a guest without it has none.
-    let _ = std::process::Command::new("udevadm").arg("settle").status();
+    let _ = status_quiet(std::process::Command::new("udevadm").arg("settle"));
     let entry = Path::new("/sys/class/block").join(format!("{namespace}p1"));
     for _ in 0..50 {
         if entry.exists() == present {
@@ -115,7 +117,7 @@ fn pci_identity(text: &str) -> (u16, u16) {
 }
 
 #[test]
-#[ignore = "needs the disposable QEMU guest scripts/guest-binder.py starts, with its KESTRIKE_GUEST_* inputs"]
+#[ignore = "needs the disposable QEMU guest scripts/tool.sh guest-binder starts, with its KESTRIKE_GUEST_* inputs"]
 fn the_binder_binds_and_releases_the_guest_s_controller() {
     let volume = input("KESTRIKE_GUEST_VOLUME");
     let controller = ControllerIdentity {
@@ -132,7 +134,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     let wc = WcManifest::read(Path::new(&input("KESTRIKE_GUEST_WC_MANIFEST"))).unwrap();
 
     let request = BindRequest {
-        volume: Some(&volume),
+        device: Some(DeviceRequest::ebs(&volume)),
         eni: None,
         posture: VfioPosture {
             allow_no_iommu: false,
@@ -148,13 +150,13 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     assert!(
         matches!(
             default.bind(&request),
-            Err(BindError::Identity(IdentityError::NotEbs))
+            Err(BindError::Identity(IdentityError::KindModel { .. }))
         ),
         "the EBS identity refuses the guest's controller"
     );
     report("default refused");
     let host = Host::system().expecting(controller);
-    let resolved = host.resolve(&volume).unwrap();
+    let resolved = host.resolve(&DeviceRequest::ebs(&volume)).unwrap();
     let bdf = resolved.bdf.clone();
     assert_eq!(host.driver(&bdf).as_deref(), Some("nvme"));
     let group = std::fs::read_link(host.pci(&bdf).join("iommu_group")).unwrap();

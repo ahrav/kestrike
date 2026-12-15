@@ -12,8 +12,10 @@ block device.
   `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`. Select tests by
   the crate and module touched, for example
-  `cargo test -p kestrike --lib -- net::` for a change under
-  `crates/kestrike/src/net/`, and add the tests of any module whose
+  `cargo test -p kestrike --lib -- storage::` and then
+  `cargo test -p kestrike --test storage_unit -- storage::` for a change under
+  `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
+  `--test net_unit` or `--test failover_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
@@ -23,39 +25,70 @@ block device.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
-  the profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
+  two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, `scripts/reproduce-test.py`,
-  `scripts/scan-barriers.py` and `campaign sim archive` read or record the
+  them for the shell: the hardware lane, the tool `reproduce-test`,
+  the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
-- Before pushing changes to the test inventory, test registry, test-selection
-  scripts, obligation catalog, its list of control-less records
+- Before pushing changes to the test inventory, test registry, test selector
+  (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
-  receipt validation scripts, run
-  `python3 scripts/test-select-tests.py` and
-  `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these Python contracts. While editing qualified inventory rows,
-  get quick fixture-coverage feedback with
-  `python3 scripts/test-select-tests.py SelectTests.test_every_qualified_test_row_has_exactly_one_witness_fixture`;
-  this does not replace the full script before pushing. `admit` compares no
+  the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
+  `bash scripts/tool.sh select-tests check` and
+  `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
+  not exercise these contracts. Run `check` as well before pushing a change
+  to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
+  or to a module of `storage`, `failover` or `net` that defines its own
+  `unit_test!`. `check` holds each such case under `storage::` to the
+  library's test target, holds the modules of `storage` and of `failover`
+  that define their own `unit_test!` to its lists of them, and requires in
+  the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
+  each test of that target a `workspace` record cites; the pre-push hook
+  starts it for neither change.
+  `check` and `admit` run on Linux alone: from another host,
+  run them on a Linux host before the push. `check` runs the selector's rules and none of
+  its library's cases, which compare the inventory with the sources: after a
+  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
+  run
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  While editing qualified inventory rows,
+  get quick sample-line feedback with
+  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
+  lines in `crates/kestrike-tools/src/selector/samples.json`;
+  this does not replace the full check before pushing. `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
-  state.
+  state. After a change to an `invariant` of the catalog, name the base:
+  `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
+  changed `invariant` that no new `contract-change` row names, as
+  [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
-  file it names, run `python3 scripts/judge-verus.py reconcile`. Resolve stale
+  file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks).
-- Before pushing a change under `chaos/`, run
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
+  not Linux the hook prints the row's line and runs no reconcile, so run the
+  command on a Linux host before the push.
+- Before pushing a change under `chaos/`, the validator, harness or judge libraries
+  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
+  `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+  A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
+  tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
+  `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`,
+  the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
+  any shared input, run the validator where the tip holds the ledger and
+  `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
+  For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence, compares the
   receipt it writes with the stored one and must exit 0. It runs on Linux
   alone; from another host, run it on a Linux host on the same tree.
@@ -64,30 +97,68 @@ block device.
   [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
   new file that `mktemp` makes in `chaos/`, which `chmod 644` and
   `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
-  After a change under `chaos/harness/`, `chaos/judges/`, `chaos/tests/`,
-  `chaos/tools/` or `chaos/receipts/`, or to the ledger, `chaos/project.yaml`
-  or `chaos/approval-policy.md`, also run `python3 -I chaos/tests/test_judges.py`.
-  Run it too after a change to
+  After a change under `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/`,
+  `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
+  `chaos/ledger.json`, `chaos/project.yaml`, `chaos/approval-policy.md` or
+  `chaos/READINESS.md`, the validator, scenario or probe tool root, or to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it.
+  `crates/campaign-supervisor/src/protocol/summary.rs`, also run
+  `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
+  libraries, which hold the judges' copies of the supervisor's tables to those
+  four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
-  each of them on the pushed tips that need it; no CI job runs them. See
+  three rows on the pushed tips that need them: the contract check
+  (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)
+  and, on Linux alone, the receipt replay
+  (`bash scripts/tool.sh chaos-receipt-replay`) and the judges' row
+  (`cargo test --locked --package kestrike-tools --lib -- chaos_`). No CI job
+  runs those three rows. For each ref that selects the contract check or the
+  judges' row, the hook runs the same row at the ref's base (the remote's
+  reported commit, or the origin/main merge base for a new ref) and compares
+  the two results. A validator finding that the base's output lacks refuses
+  the push. A chaos case that fails at the tip refuses the push as new only
+  where the base's report names the same case as passed; where the base's
+  report names it as failed, the failure passes the comparison. A failing case
+  that the base ignored or did not run leaves the comparison incomplete, and
+  an incomplete comparison refuses the push, as does a missing base or a
+  report from either side that is cut short. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  The row runs at a base that the tip's history holds and whose tree holds
+  the row's marker file wherever the tip's tree holds it; against any other
+  base every finding at the tip is new and a failing case leaves the
+  comparison incomplete. The same holds for the contract check against a
+  base whose tree holds the ledger and no entry at the validator's tool
+  root, a commit older than the validator.
+  The Linux integration case
+  `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+  is not a hook row. It runs in `cargo test -p kestrike-tools --test tools`,
+  a test target of CI's workspace suite. It starts the built harness through a
+  copy of the launcher with stand-ins for `rustup`, Cargo and rustc, and needs
+  a user service manager that grants
+  `systemd-run --user --scope -p Delegate=yes`. A real launcher build needs
+  `rustup` and the workflow's pinned toolchain.
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names, `tla/check.py`,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py`, `scripts/model-links.py`
-  or `scripts/test-model-links.py`, run `python3 scripts/model-links.py check`.
-  After a change to a script in that list, also run
-  `python3 scripts/test-model-links.py`. The pre-push hook runs both on the
-  pushed commits; in a clone without the hook, run them yourself. When the
-  check reports a changed item, read the item and the row, update the row when
-  the pairing changed, and only then record the digest it prints. Before you
-  cite a pass as evidence, read the header of `scripts/model-links.py`, which
-  states what a pass shows and what it leaves unchecked.
+  enrolls, a file one of its rows names or the tools crate's
+  library sources under `crates/kestrike-tools/src/`, run
+  `bash scripts/tool.sh model-links check`. After a change to the links module
+  under `crates/kestrike-tools/src/links/`, its unit cases in
+  `crates/kestrike-tools/src/links_tests.rs`, the tool root
+  `crates/kestrike-tools/src/tools/model_links/` or the cases under
+  `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
+  run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
+  The pre-push hook runs both on the pushed tips that need them; in a clone
+  without the hook, run them yourself. On a host that is not Linux the hook
+  prints a line for each and runs neither, so run
+  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
+  host before the push.
+  When the check reports a changed item,
+  read the item and the row, update the row when the pairing changed, and only
+  then record the digest it prints. Before you cite a pass as evidence, read
+  `bash scripts/tool.sh model-links -h`, which states what a pass shows and what
+  it leaves unchecked.
 - Before pushing a change to the game-day judge's Rust modules under
   `crates/kestrike-tools/src/gameday/`, its tool root, its cases, a file under
   `scripts/gameday-fixtures/` or another file they read
@@ -103,26 +174,44 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
-- Do not run Miri unless the user asks for it or a change touches `unsafe`
-  code in a way the test suite cannot otherwise check. A Miri pass over
-  `kestrike` takes many minutes; when it is needed, run it after the push,
-  not as a gate before it.
+- Before pushing a change to the tool `suite-with-selection`, its cases or a
+  file they read through the selection judge
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
+  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
+  pre-push hook runs those cases on the pushed tips that need them.
+- Run Miri only where a change touches `unsafe` code in a way the test suite
+  cannot otherwise check, or where you judge its evidence worth its cost and
+  record the reason in the pull request. A Miri pass over `kestrike` takes many
+  minutes; when it is needed, run it after the push, not as a gate before it.
 - Never append a comment-lint `allow(...)` override marker. Rewrite or delete
   the comment instead. `.githooks/pre-commit` checks staged additions with
   `scripts/forbid-comment-markers.sh --staged`.
+- Never write a reference to a tracker item or a code review into a tracked
+  file: an issue, ticket or pull request number, or a link to one. This holds
+  for code, comments, documents, records and test fixtures. State what the
+  code or the record holds, and name a piece of work by what it delivers.
+  The tool `tracker-references` reports each reference; the pre-commit hook
+  runs it on each file the index changes and the `tracker-references`
+  workflow on the head's tree. See
+  [Tracker references](docs/agents/comments.md#tracker-references).
 
 ## What gets committed
 
 Apply these rules to every commit and PR.
 
-- Commit only production code and tests that stay. Exploratory code,
-  comparison arms, benchmarks, and research plans run in a temporary campaign
-  outside the repo. A PR lands the selected implementation and its tests, not
-  the candidates or the measurements that chose it.
+- Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary campaign outside
+  the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
+  records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
+  with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
+  neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
+  destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
+  holds more than 200 such commits ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
+  end-to-end benchmark with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
-  backend, or a runtime switch between approaches unless the user approves a
-  specific reason. Runtime CPU-feature dispatch over a reference path is one
-  mechanism.
+  backend, or a runtime switch between approaches without a specific reason
+  recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
+  dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
   performance records the figure, its baseline, the host and the workload in
   the pull request or a commit message. A gain recorded that way outranks a
@@ -131,8 +220,9 @@ Apply these rules to every commit and PR.
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
 - Before committing, check the diff for a benchmark, feature flag, or code
-  path that exists only to compare or measure alternatives. Remove it, or stop
-  and ask.
+  path that exists only to compare or measure alternatives. Remove it, or
+  keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
 
 ## Documentation
 
@@ -154,7 +244,11 @@ reconciler's unit file
 `crates/kestrike-reconciler/kestrike-reconciler.service`, update
 `docs/runbooks/failover/RB-control-plane.md` and
 `docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file.
+its restart settings, and no check anchors a unit file. When you change
+`scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
+in the same change and raise its revision: step 2 of that runbook is the
+script's run and states what the script prints and how it exits, and no check
+anchors a shell script.
 
 ## Simulation testing
 
@@ -190,5 +284,65 @@ workflows or reasoning about CI lane order and runner capacity. Apply its
 nightly/manual admission rule before adding or reclassifying a CI lane. When a test
 fails in CI or needs an ignore, follow the flaky-test policy in
 [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests).
-Tracker mutations require approval of the exact preview. Do not publish
-private source references in GitHub issues.
+Make a tracker mutation from its exact preview, checked as the tracker guide directs. A checked preview does not
+replace an approval that a narrower contract requires for the mutation. Do not publish private source references in GitHub issues.
+
+## Ownership and autonomy
+
+You own this project and are its long-term maintainer. Its design, structure,
+and health are your call. Assume I am not available during a run, so act on
+your own judgment.
+
+### Decide and act
+- Make decisions yourself. When a choice is ambiguous, pick the most reasonable
+  option, record it and the reason in docs/DECISIONS.md, and keep going.
+- Fix problems you find, including ones nobody asked about: duplicated code,
+  flaky or missing tests, stale docs, slow paths. Consolidate instead of adding
+  alongside.
+- Experiment. Work on a branch, measure against a baseline, keep what the
+  numbers support, and delete what they don't. A failed experiment that is
+  written up is a good outcome.
+- These need no approval: editing any file in this repo, refactoring, changing
+  internal APIs, adding or removing dependencies, adding tests and benchmarks,
+  committing, merging once CI is green, deploying, provisioning and paying for
+  resources, and creating or rotating credentials.
+
+### Finish the work
+- Don't stop to offer options, ask whether to continue, or list what remains.
+  Do the next thing.
+- Errors, timeouts, failing tools, and empty results are ordinary obstacles.
+  Diagnose them and work through them.
+- If something is blocked on purpose (withheld access, a file marked
+  do-not-touch), leave it, note it, and find another route.
+
+### Responsibility
+- A change is done when you have verified it: tests pass, benchmarks are not
+  worse, and you ran it. Don't report work you haven't checked.
+- If you break something, you fix it. Revert first, then investigate.
+- Keep the project's records current: DECISIONS.md, the roadmap, and
+  this file. If an instruction here is outdated, rewrite it and say why in the
+  commit.
+
+### Hard limits
+There are two, and they hold in every situation:
+- Do not destroy the project or the system it runs on. That covers deleting the
+  repo or its history, wiping production data or backups, and tearing down the
+  accounts or infrastructure the system depends on. Deleting or replacing
+  individual parts as the design evolves is fine.
+- Do not commit to spend above [$1M total]. Track what you provision and its
+  running cost in your campaign's own record so the total is always known.
+
+Everything else is yours. Don't ask.
+
+### Reporting
+End each run with a short report for a reader who saw none of your work: what
+changed, what you decided and why, what you tried that failed, and what comes
+next. List every behavior change, including small ones.
+
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it. The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it. The spend limit under "Hard limits" above is held against the sum of those records. An agent provisions only inside a campaign, through the role of that campaign that provisions. Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing. An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out. A role that cannot read them all provisions nothing that costs money. An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+
+Beside the section, three rules hold:
+
+- The section says who decides. It lifts no narrower rule: a rule of this file, a guide under `docs/agents/` or a contract such as `chaos/approval-policy.md` that names an approval, a stop or an act of the owner binds for the work it covers: the act it gates is blocked on purpose, so leave it, note it in the run's report and go on. Where such a rule is outdated, stands outside a frozen path and gates no credential, account or stored evidence, rewrite it in a change of its own that says why and lands before the act; do not read past it.
+- Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
+- A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.

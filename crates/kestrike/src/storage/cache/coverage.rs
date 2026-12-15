@@ -1613,6 +1613,14 @@ impl fmt::Debug for Fencing {
 }
 
 impl Fencing {
+    pub fn page_bytes(record: &ShardRecord) -> Result<usize, FencingRefusal> {
+        let page_bytes = usize::try_from(record.page_cap.get()).expect("a u32 fits a 64-bit usize");
+        if page_bytes < page_len(0) {
+            return Err(FencingRefusal::PageCap);
+        }
+        Ok(page_bytes)
+    }
+
     /// The fencing of `record`'s `B` pages by the tenure of `session`, keeping at most `intervals` intervals of one
     /// key on a page and `record`'s `C_page` bytes per page.
     ///
@@ -1624,16 +1632,13 @@ impl Fencing {
         session: &Session,
         intervals: usize,
     ) -> Result<Self, FencingRefusal> {
-        let page_bytes = usize::try_from(record.page_cap.get()).expect("a u32 fits a 64-bit usize");
         if session.shard() != record.shard {
             return Err(FencingRefusal::Shard);
         }
         if session.generation() != record.generation {
             return Err(FencingRefusal::Generation);
         }
-        if page_bytes < page_len(0) {
-            return Err(FencingRefusal::PageCap);
-        }
+        let page_bytes = Self::page_bytes(record)?;
         let limits = Limits {
             intervals,
             page_bytes,
@@ -1874,9 +1879,10 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// The latched withdrawal, with no request; [`Withdraw::NoPage`] when `page` is at or past `B`;
-    /// [`Fencing::checked`]'s errors, with no write issued; [`Withdraw::Store`] when the write's error is neither a
-    /// failed condition nor an unknown outcome.
+    /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
+    /// [`Withdraw::NoPage`] when `page` is at or past `B`, and [`Fencing::checked`]'s errors before issuing a write.
+    /// A failed condition, an unknown outcome and [`Refusal::Unsent`] leave the page unresolved; [`Fencing`]
+    /// latches and returns every other write error as [`Withdraw::Store`].
     pub fn fence<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -1895,8 +1901,8 @@ impl Fencing {
     /// [`Client::read_all`] in page order and then the writes of the pages whose reads passed their checks as one
     /// [`Client::replace_all`]. Each page's write conditions on its own read, so the per-page order of
     /// FENCE-BEFORE-USE and CARRY-FORWARD holds for every page. [`Progress::Done`] once every page is fenced, and
-    /// [`Progress::Unresolved`] when a page's read returned no value or its write failed its condition or had an
-    /// unknown outcome; those pages stay unfenced for the next call.
+    /// [`Progress::Unresolved`] when a page's read returned no value or its write failed its condition, had an
+    /// unknown outcome or returned [`Refusal::Unsent`]; those pages stay unfenced for the next call.
     ///
     /// # Errors
     ///
@@ -1952,7 +1958,9 @@ impl Fencing {
         for ((page, _), written) in basis.iter().zip(written) {
             match written {
                 Ok(written) => self.adopt(*page, written),
-                Err(StoreError::Unknown | StoreError::Refused(Refusal::Condition)) => {}
+                Err(
+                    StoreError::Unknown | StoreError::Refused(Refusal::Condition | Refusal::Unsent),
+                ) => {}
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }
         }
@@ -2148,7 +2156,7 @@ impl Fencing {
 
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the
     /// committed value on an acknowledged success, requests a re-read after a failed condition, and keeps the basis
-    /// after an unknown outcome, which proves neither a commit nor its absence.
+    /// after an unknown outcome, which leaves the write's commit status unresolved, and after [`Refusal::Unsent`].
     fn settle(
         &mut self,
         page: u16,
@@ -2171,7 +2179,9 @@ impl Fencing {
             Err(StoreError::Refused(Refusal::Condition)) => Ok(Cover::Next(
                 self.issue(page, Op::Reread { saturate: false }),
             )),
-            Err(StoreError::Unknown) => Ok(Cover::Unresolved),
+            Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {
+                Ok(Cover::Unresolved)
+            }
             Err(error) => Err(Withdraw::Store(error)),
         }
     }

@@ -11,11 +11,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kestrike_tools::environ::{Environ, set};
@@ -53,10 +52,7 @@ pub fn members(id: &str, file: &str) -> Vec<(String, String)> {
     [
         ("id", format!("\"{id}\"")),
         ("row", "7".to_owned()),
-        (
-            "fix",
-            "{\"pull_request\": 12, \"commit\": \"0123abc\"}".to_owned(),
-        ),
+        ("fix", "{\"commit\": \"0123abc\"}".to_owned()),
         ("files", format!("[\"{file}\"]")),
         ("restores", "\"the defect the fix removed\"".to_owned()),
         ("proof", "\"tests::the_proof\"".to_owned()),
@@ -87,7 +83,7 @@ pub fn replaced(name: &str, value: &str) -> String {
     record(&members)
 }
 
-fn host_path() -> OsString {
+pub fn host_path() -> OsString {
     std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"))
 }
 
@@ -162,25 +158,7 @@ pub fn git_in(dir: &Path, env: &[(OsString, OsString)], args: &[&str]) -> String
     String::from_utf8(output.stdout).expect("Git's output is UTF-8")
 }
 
-/// `executable` writes `text` at `path` with mode 0755 through a child process, the one process that holds
-/// the file open for writing. `execve` refuses a file some process holds open for writing (`ETXTBSY`), and a
-/// child another test thread forks holds every descriptor of the test process until its own `execve`.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `write` writes `contents` to `path`, making its parent first.
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) {
@@ -232,8 +210,7 @@ fn tree(root: &Path, skip: &Path, found: &mut Vec<PathBuf>) {
 impl Repository {
     /// `new` builds the fixture with both plants committed.
     pub fn new() -> Self {
-        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        fs::create_dir_all(base).unwrap_or_else(|error| panic!("{}: {error}", base.display()));
+        let base = crate::scratch_support::scratch_root();
         let base = base.canonicalize().expect("the scratch base resolves");
         let shared = shared_directories(&base).expect("the scratch base's ancestors stat");
         assert!(
@@ -435,4 +412,13 @@ pub fn is_root() -> bool {
 /// `shown` turns a path's bytes into text for an expected reason.
 pub fn shown(path: &Path) -> String {
     String::from_utf8(path.as_os_str().as_bytes().to_vec()).expect("a fixture path is UTF-8")
+}
+
+/// `no_score_directory` returns the expected reason when the checks reject `place`, a link or an entry
+/// that is no directory, as the score's directory.
+pub fn no_score_directory(place: &Path, kind: &str) -> String {
+    format!(
+        "{} is {kind}; the score's directory must be a directory of the checkout",
+        shown(place)
+    )
 }

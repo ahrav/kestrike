@@ -698,7 +698,14 @@ pub(crate) fn narrow(
 /// A storage like [`storage`] over 768 units and four slots whose largest
 /// object has three extents, the shape [`publish_sequence`] plants into.
 pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
-    let units = 768;
+    sequence_storage_reading(3, 0)
+}
+
+/// [`sequence_storage`] over 256 units for each of the `extents` extents its
+/// largest object has, on a volume that reads `read_ahead` commands ahead
+/// and whose read share holds every command one read may hold.
+pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storage<TestPlatform> {
+    let units = 256 * extents;
     let slots = 4;
     let (fill_records, shards) = ([PUTS as usize], [slots]);
     let index = IndexConfig {
@@ -710,13 +717,14 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
     volume.alloc_search_words = super::extent::work_bound(units as u64, 4, 64);
     volume.block_roots = 1;
     volume.read_ops = 4;
-    volume.read_commands = 4u32.min(u32::from(DEPTH) - 3);
+    volume.read_ahead = read_ahead;
+    volume.read_commands = (4u32.min(u32::from(DEPTH) - 3)).max(u32::from(read_ahead) + 1);
     volume.record = super::record::RecordConfig {
         chunk_len: CHUNK_LEN,
     };
     let mut config = StorageConfig {
         engine_budget: 1 << 26,
-        body_cap: 2 * super::geometry::EXTENT_PAYLOAD as usize + SEQUENCE_LAST,
+        body_cap: (extents - 1) * super::geometry::EXTENT_PAYLOAD as usize + SEQUENCE_LAST,
         metadata_cap: Some(40),
         lease_limit: 8,
         object_rights: 8,
@@ -734,6 +742,21 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
     );
     storage.platform.ticks(&[Some(1)]);
     storage
+}
+
+/// A device of `capacity` bytes over `storage` whose command table holds
+/// `depth` commands and whose read commands each span `span` bytes.
+pub(crate) fn device_shaped<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    depth: u16,
+    span: u32,
+    capacity: u64,
+) -> Device<'s, 'a> {
+    let (volume, control) =
+        super::volume_fixture::attach_sized(storage, buffers, depth, span, capacity)
+            .expect("an attached volume");
+    Device { volume, control }
 }
 
 /// A storage like [`storage`] whose keys share one hash chain, so a forged fingerprint makes a lookup find another key's object.
@@ -1066,6 +1089,10 @@ pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u3
     let mut access = pool.lock().expect("the pool gate");
     let free = access.tables().extents().free_set();
     access.release();
+    holds_run(&free, (start, len))
+}
+
+fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     let end = start + u64::from(len);
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
@@ -1077,4 +1104,109 @@ pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (
     let locator = access.tables().held_locator(id.slot_index());
     access.release();
     (locator.start_unit(), locator.len_units())
+}
+
+/// The portable pair `(deadline_ns, lifetime_ms)` that slot `slot` stores, read under one pool hold.
+pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u32) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let pair = access.tables().expiry(slot);
+    access.release();
+    (pair.deadline_ns, pair.lifetime_ms)
+}
+
+/// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and
+/// [`Recovery::retained`](super::portable::recovery::Recovery::retained) answer for `pair` under `storage`'s clock
+/// contract, a checkpoint root of that contract, `reading` and the monotonic sample `before`.
+pub(crate) fn pair_verdicts(
+    storage: &Storage<TestPlatform>,
+    (reading, before): (&super::portable::Reading, Option<u64>),
+    pair: (u64, u32),
+) -> [Result<u32, super::portable::recovery::Withheld>; 2] {
+    let local = storage.clock;
+    let recovery =
+        super::portable::recovery::Recovery::new(&local.encode(), &local, reading, before);
+    [recovery.deadline(pair), recovery.retained(pair)]
+}
+
+/// The tables [`Storage::holdings_into`] copies, with the judge's verdict against the index's bindings. The fields are
+/// private, so the verdict describes the tables a holder reads.
+#[derive(Debug)]
+pub(crate) struct Holders {
+    judged: Result<(), super::conservation::Fault>,
+    extents: Vec<super::conservation::Extent>,
+    /// The allocator's free runs as `(start, len)`.
+    free_runs: Vec<(u64, u64)>,
+    payload_units: u64,
+}
+
+impl Holders {
+    /// `Holders::of` panics if `bindings_into` fails or `judge` returns `Fault::Unreadable` or `Fault::Malformed`;
+    /// `judged` retains every other fault.
+    pub(crate) fn of(storage: &Storage<TestPlatform>) -> Self {
+        let mut bindings = Vec::new();
+        storage
+            .bindings_into(&mut bindings)
+            .expect("a live storage");
+        let mut holdings = super::conservation::Holdings::default();
+        storage.holdings_into(&mut holdings);
+        let judged = holdings.judge(&bindings);
+        match judged {
+            Err(super::conservation::Fault::Unreadable(reason)) => {
+                panic!("the tables were not copied: {reason}")
+            }
+            Err(super::conservation::Fault::Malformed { slot }) => {
+                panic!("slot {slot}'s word is malformed")
+            }
+            _ => {}
+        }
+        Self {
+            judged,
+            extents: holdings.extents,
+            free_runs: holdings.free_runs,
+            payload_units: holdings.payload_units,
+        }
+    }
+
+    pub(crate) fn extent_count(&self) -> usize {
+        self.extents.len()
+    }
+
+    pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
+        let end = start + u64::from(len);
+        (self.extents.iter())
+            .filter(|extent| extent.start < end && start < extent.start + extent.len)
+            .map(|extent| extent.slot)
+            .collect()
+    }
+
+    pub(crate) fn free(&self, run: (u64, u32)) -> bool {
+        holds_run(&self.free_runs, run)
+    }
+
+    pub(crate) fn conserved(&self) -> bool {
+        let held: u64 = self.extents.iter().map(|extent| extent.len).sum();
+        let free: u64 = self.free_runs.iter().map(|&(_, run)| run).sum();
+        self.judged.is_ok() && held + free == self.payload_units
+    }
+}
+
+/// A copy whose slot word carries a reserved bit stops the snapshot before any reader acts on its tables.
+#[test]
+#[should_panic(expected = "slot 0's word is malformed")]
+fn holders_refuse_a_copy_with_a_malformed_slot_word() {
+    let storage = storage(8);
+    let pool = storage.live_pool().expect("a live storage");
+    pool.records()[0].ident.fetch_or(
+        1 << super::word::RESERVED.trailing_zeros(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let _ = Holders::of(&storage);
+}
+
+#[test]
+#[should_panic(expected = "the tables were not copied: the pool gate was held or poisoned")]
+fn holders_refuse_a_copy_taken_under_a_held_pool_gate() {
+    let storage = storage(8);
+    with_pool_held(&storage, || Holders::of(&storage));
 }

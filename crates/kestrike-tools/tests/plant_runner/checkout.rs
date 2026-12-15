@@ -1,12 +1,22 @@
-//! The cases of the checkout a run judges: it stays as it was but for the score, the score's file is
-//! written through a staging file beside it, each worktree goes, and a signal stops the running child,
+//! The run preserves the checkout's Git state except for the score, which the
+//! run writes through a staging file beside it in `target/plants`, a directory the run makes with
+//! `target` when both directories are missing. The run removes its worktrees. A signal stops the running child,
 //! removes the worktrees and exits 128 plus the signal with no score.
 
 use std::time::Duration;
 
-use super::fixture::{APART, Fixture, PLANTS, extras, mode_bits, shown, text_of, wait_for};
+use super::fixture::{
+    APART, Fixture, PLANTS, Runner, extras, mode_bits, names_in, shown, text_of, wait_for, waited,
+};
+use super::standins::TRACES;
+use crate::pre_push_checks::file_size::started;
+use crate::scratch_support::{
+    FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
+};
 
-/// A run of every plant but those that need a signal leaves the checkout as it was but for the score.
+/// A run of every plant but those that need a signal leaves the checkout's Git state as it was but for
+/// the score. The run creates `target/plants` and its parent. Only `target/plants/score.json` remains
+/// in `target/plants`.
 #[test]
 fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let mut fx = Fixture::new();
@@ -22,6 +32,7 @@ fn the_starting_checkout_stays_unchanged_but_for_the_score() {
     let done = fx.run(&names, &[]);
     assert_eq!(done.code, 1, "{}", done.stderr);
     fx.verdict("p-lock", "missed", "each expected profile reached 300 runs");
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
     std::fs::remove_file(&fx.score).expect("the score is removed");
     assert_eq!(fx.state(), before);
 }
@@ -38,15 +49,17 @@ fn a_run_of_the_whole_store_selects_no_plant_in_its_settings() {
     assert_eq!(shown(settings.get("plants")), "null");
 }
 
-/// A file or a link at a staging name beside the score stays as it was, and the score takes mode 0666
-/// less the umask.
+/// A file `score.json.tmp` and a link `.score.json.link` beside the score stay as they were, and the
+/// score has mode `0o640` under umask `0o027`.
 #[test]
 fn a_staging_file_or_link_beside_the_score_stays_as_it_was() {
     let mut fx = Fixture::new();
-    let (sentinel, target) = (fx.store.join("score.json.tmp"), fx.scratch.join("target"));
+    let beside = fx.score_dir().to_path_buf();
+    std::fs::create_dir_all(&beside).expect("made");
+    let (sentinel, target) = (beside.join("score.json.tmp"), fx.scratch.join("target"));
     std::fs::write(&sentinel, "a sentinel\n").expect("written");
     std::fs::write(&target, "a target\n").expect("written");
-    let link = fx.store.join(".score.json.link");
+    let link = beside.join(".score.json.link");
     std::os::unix::fs::symlink(&target, &link).expect("linked");
     let (code, err) = fx
         .spawn(
@@ -78,6 +91,10 @@ fn a_staging_file_or_link_beside_the_score_stays_as_it_was() {
             .is_symlink()
     );
     assert_eq!(mode_bits(&fx.score), 0o640);
+    assert_eq!(
+        names_in(&beside),
+        [".score.json.link", "score.json", "score.json.tmp"]
+    );
 }
 
 /// A score that is a link is replaced, and its target stays.
@@ -86,6 +103,7 @@ fn a_score_that_is_a_link_is_replaced_and_its_target_stays() {
     let mut fx = Fixture::new();
     let target = fx.scratch.join("elsewhere.json");
     std::fs::write(&target, "another file\n").expect("written");
+    std::fs::create_dir_all(fx.score_dir()).expect("made");
     std::os::unix::fs::symlink(&target, &fx.score).expect("linked");
     let done = fx.run(&["p-noprofile"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
@@ -104,11 +122,10 @@ fn a_score_that_is_a_link_is_replaced_and_its_target_stays() {
     assert_eq!(text_of(written.get("commit").expect("a commit")), fx.head);
 }
 
-/// A tracked file of the store staged under the score's name passes the checks, and the run writes its
-/// score over that path: the tool exits with the run's own code, and the file's bytes are gone from the
-/// working tree with no word of it.
+/// A tracked file of the store staged under the name `score.json` makes the store differ from `HEAD`:
+/// the refusal names the rename as `git status` prints it, and the renamed file keeps its bytes.
 #[test]
-fn a_store_file_renamed_to_the_score_is_written_over_by_the_run() {
+fn a_store_file_staged_as_a_rename_to_score_json_is_rejected() {
     let mut fx = Fixture::new();
     std::fs::write(fx.store.join("notes.txt"), "notes\n").expect("written");
     fx.commit("a note in the store");
@@ -118,10 +135,15 @@ fn a_store_file_renamed_to_the_score_is_written_over_by_the_run() {
         "verification/plants/score.json",
     ]);
     let done = fx.run(&["p-miss"], &[]);
-    assert_eq!(done.code, 0, "{}", done.stderr);
-    let (written, _) = fx.results();
-    assert_eq!(text_of(written.get("commit").expect("a commit")), fx.head);
-    assert!(!done.stderr.contains("notes"), "{}", done.stderr);
+    fx.rejected(
+        &done,
+        "the plant store differs from HEAD at verification/plants/notes.txt -> \
+         verification/plants/score.json; commit the plants first",
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.store.join("score.json")).expect("reads"),
+        "notes\n"
+    );
 }
 
 /// A run leaves an index whose plant entry is stale as it was.
@@ -255,22 +277,37 @@ fn a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree
     assert_eq!(fx.state(), before);
 }
 
-/// `signal_run` starts the tool on `name`, sends `first` once the stand-in is ready and `second` while
-/// the stand-in handles the first, releases the stand-in, and returns the tool's exit and error output.
-/// The stand-in must have been sent SIGTERM, and the checkout stays as it was with no score.
+/// `signal_run` starts the tool on `name` behind `prefix` and calls `at_ready` with `&runner` once the
+/// stand-in is ready. It sends `first` and returns the tool's exit code and standard error. When
+/// `second` is `None`, `signal_run` writes `release` before sending `first`, so the stand-in can exit as
+/// soon as it marks SIGTERM. When `second` is `Some`, `signal_run` sends `second` once the stand-in
+/// marks SIGTERM, waits 200 ms, checks that the tool is still running, and writes `release`. If the
+/// stand-in marks no SIGTERM within 30 s, `signal_run` writes `abort` to release the stand-in and
+/// panics after the tool exits. On success, `terminated` records SIGTERM, the checkout keeps its
+/// initial state, and the score file is absent.
 fn signal_run(
     fx: &mut Fixture,
     name: &str,
-    first: i32,
-    second: Option<i32>,
+    (first, second): (i32, Option<i32>),
     group: bool,
+    prefix: &[&str],
+    at_ready: impl FnOnce(&Runner),
 ) -> (i32, String) {
     fx.stock(&[name]);
     let before = fx.state();
-    let mut runner = fx.spawn(&[name], &[], group);
+    let release = fx.scratch.join("release");
+    if second.is_none() {
+        std::fs::write(&release, "").expect("released");
+    }
+    let mut runner = fx.spawn(&[name], prefix, group);
     wait_for(&fx.scratch.join("ready"), &mut runner.child);
+    at_ready(&runner);
     runner.signal(first, group);
-    wait_for(&fx.scratch.join("handling"), &mut runner.child);
+    if let Err(missing) = waited(&fx.scratch.join("handling"), &mut runner.child) {
+        std::fs::write(fx.scratch.join("abort"), "").expect("the stand-in is let go");
+        let ended = runner.finish();
+        panic!("{missing}; the tool then ended with {ended:?}");
+    }
     if let Some(second) = second {
         runner.signal(second, group);
         std::thread::sleep(Duration::from_millis(200));
@@ -278,19 +315,23 @@ fn signal_run(
             matches!(runner.child.try_wait(), Ok(None)),
             "the tool exited before the stand-in finished"
         );
+        std::fs::write(&release, "").expect("released");
     }
-    std::fs::write(fx.scratch.join("release"), "").expect("released");
     let ended = runner.finish();
     let terminated =
         std::fs::read_to_string(fx.scratch.join("terminated")).expect("the stand-in ended");
     assert_eq!(terminated, libc::SIGTERM.to_string());
     assert!(!fx.score.exists());
+    assert!(
+        fx.repo.join("target").symlink_metadata().is_err(),
+        "a run that a signal ends makes no target"
+    );
     assert_eq!(fx.state(), before);
     ended
 }
 
 fn reset_markers(fx: &Fixture) {
-    for marker in ["ready", "handling", "release", "terminated"] {
+    for marker in ["ready", "handling", "release", "terminated", "abort"] {
         let _ = std::fs::remove_file(fx.scratch.join(marker));
     }
     let _ = std::fs::remove_dir_all(&fx.work);
@@ -306,7 +347,7 @@ fn a_signal_stops_the_sweep_and_removes_the_worktrees() {
         (libc::SIGTERM, libc::SIGINT),
     ] {
         reset_markers(&fx);
-        let (code, err) = signal_run(&mut fx, "p-hang", first, Some(second), false);
+        let (code, err) = signal_run(&mut fx, "p-hang", (first, Some(second)), false, &[], |_| {});
         assert_eq!(code, 128 + first, "{err}");
     }
 }
@@ -318,9 +359,10 @@ fn a_signal_during_the_build_removes_its_target_and_worktree() {
     let (code, err) = signal_run(
         &mut fx,
         "p-hangbuild",
-        libc::SIGTERM,
-        Some(libc::SIGHUP),
+        (libc::SIGTERM, Some(libc::SIGHUP)),
         false,
+        &[],
+        |_| {},
     );
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert!(!fx.work.join("plants/p-hangbuild/target").exists());
@@ -332,7 +374,7 @@ fn a_signal_during_the_build_removes_its_target_and_worktree() {
 fn a_signal_during_confirm_or_a_seed_check_ends_the_run() {
     for name in ["p-hangconfirm", "p-hangseed"] {
         let mut fx = Fixture::new();
-        let (code, err) = signal_run(&mut fx, name, libc::SIGTERM, None, false);
+        let (code, err) = signal_run(&mut fx, name, (libc::SIGTERM, None), false, &[], |_| {});
         assert_eq!(code, 128 + libc::SIGTERM, "{name}: {err}");
     }
 }
@@ -342,10 +384,30 @@ fn a_signal_during_confirm_or_a_seed_check_ends_the_run() {
 #[test]
 fn a_signal_to_the_group_during_a_proof_rerun_reaches_the_proof_only_through_the_runner() {
     let mut fx = Fixture::new();
-    let (code, err) = signal_run(&mut fx, "p-hangproof", libc::SIGHUP, None, true);
+    let (code, err) = signal_run(
+        &mut fx,
+        "p-hangproof",
+        (libc::SIGHUP, None),
+        true,
+        &[],
+        |_| {},
+    );
     assert_eq!(code, 128 + libc::SIGHUP, "{err}");
     assert!(!fx.work.join("proof/target").exists());
     assert!(!fx.work.join("proof/tree").exists());
+    let out = std::fs::read_to_string(fx.work.join("proof/plant-p-hangproof.out"))
+        .expect("the rerun's log reads");
+    assert_eq!(out.trim_end(), "interruption: interrupted by signal 15");
+    let sessions: Vec<(String, String)> = fx
+        .proof_log()
+        .iter()
+        .map(|line| (text_of(&line[0]), text_of(&line[5])))
+        .collect();
+    assert_eq!(
+        sessions,
+        [("base", "true"), ("hangproof", "true")]
+            .map(|(mode, led)| (mode.to_owned(), led.to_owned()))
+    );
 }
 
 /// A tool started with SIGTERM blocked still takes it once its handlers stand: the handlers' install
@@ -381,6 +443,75 @@ fn a_sigterm_inherited_as_blocked_is_taken_once_the_handlers_stand() {
     assert_eq!(fx.state(), before);
 }
 
+fn ignored_by(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("the status reads");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals");
+    u64::from_str_radix(mask.trim(), 16).expect("a SigIgn mask is hexadecimal")
+}
+
+fn bit(signal: i32) -> u64 {
+    1 << (signal - 1)
+}
+
+/// A runner that inherits SIGTERM as ignored keeps that ignore and still stops a proof rerun: the
+/// rerun's tool starts with SIGTERM at its default action, so the SIGTERM the runner sends it on a
+/// SIGHUP reaches the tool, which stops the held test with SIGTERM.
+#[test]
+fn a_proof_rerun_takes_the_runner_s_sigterm_where_the_runner_inherited_it_as_ignored() {
+    let mut fx = Fixture::new();
+    let mut kept = None;
+    let (code, err) = signal_run(
+        &mut fx,
+        "p-hangproof",
+        (libc::SIGHUP, None),
+        false,
+        &["sh", "-c", "trap '' TERM; exec \"$@\"", "sh"],
+        |runner| kept = Some(ignored_by(runner.child.id()) & bit(libc::SIGTERM)),
+    );
+    assert_eq!(code, 128 + libc::SIGHUP, "{err}");
+    assert_eq!(
+        kept,
+        Some(bit(libc::SIGTERM)),
+        "the runner keeps its inherited ignore of SIGTERM"
+    );
+}
+
+/// Where the runner inherits SIGINT, SIGTERM and SIGHUP as ignored, each Cargo of a proof rerun starts
+/// with only SIGHUP ignored among the three. Each `campaign` command runs in the runner's session and
+/// keeps all three signals ignored.
+#[test]
+fn the_proof_rerun_alone_starts_with_sigint_and_sigterm_at_their_defaults() {
+    let mut fx = Fixture::new();
+    fx.stock(&["p-miss"]);
+    let (code, err) = fx
+        .spawn_with(
+            &["p-miss"],
+            &["sh", "-c", "trap '' INT TERM HUP; exec \"$@\"", "sh"],
+            false,
+            |command| {
+                command.env(TRACES, "1");
+            },
+        )
+        .finish();
+    assert_eq!(code, 0, "{err}");
+    let three = bit(libc::SIGINT) | bit(libc::SIGTERM) | bit(libc::SIGHUP);
+    let masks = |who: &str| -> Vec<u64> {
+        fx.lines("signal-masks")
+            .iter()
+            .filter_map(|line| line.strip_prefix(who)?.strip_prefix(' '))
+            .map(|mask| {
+                u64::from_str_radix(mask, 16).expect("a SigIgn mask is hexadecimal") & three
+            })
+            .collect()
+    };
+    assert_eq!(masks("cargo"), [bit(libc::SIGHUP); 2]);
+    let campaign = masks("campaign");
+    assert!(!campaign.is_empty(), "the plant reaches a campaign command");
+    assert!(campaign.iter().all(|mask| *mask == three), "{campaign:?}");
+}
 /// A SIGHUP the tool inherits as ignored stays ignored; a later SIGTERM ends the run.
 #[test]
 fn a_sighup_inherited_as_ignored_stays_ignored() {
@@ -408,8 +539,9 @@ fn a_sighup_inherited_as_ignored_stays_ignored() {
     assert_eq!(fx.state(), before);
 }
 
-/// Every child the run starts reads no replacement object: each call of `campaign`, of the head's
-/// helper and of the question to it is given `GIT_NO_REPLACE_OBJECTS=1`, which the caller did not set.
+/// The stand-ins of `campaign` and of each proof rerun's `cargo metadata` log the
+/// `GIT_NO_REPLACE_OBJECTS` each call sees, and the case's environment leaves it unset, so a line `1`
+/// a call is the run's own setting.
 #[test]
 fn every_child_is_given_no_replacement_objects() {
     let mut fx = Fixture::new();
@@ -417,8 +549,7 @@ fn every_child_is_given_no_replacement_objects() {
     assert_eq!(done.code, 0, "{}", done.stderr);
     let calls = [
         ("campaign", fx.calls(&[]).len()),
-        ("python3", fx.proof_log().len()),
-        ("question", 3),
+        ("cargo", fx.proof_log().len()),
     ];
     for (role, count) in calls {
         let seen = std::fs::read_to_string(fx.scratch.join(format!("{role}-no-replace")))
@@ -639,16 +770,83 @@ fn a_score_past_the_file_size_limit_exits_4_and_keeps_the_earlier_score() {
         std::fs::read_to_string(&fx.score).expect("reads"),
         "earlier\n"
     );
-    let staged = std::fs::read_dir(&fx.store)
-        .expect("lists")
-        .filter(|entry| {
-            entry.as_ref().is_ok_and(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".score.json.")
+    assert_eq!(names_in(fx.score_dir()), ["score.json"]);
+}
+
+/// `git_first` writes `text` to `fx.bin/git` and returns two variables for the run: `PATH` with
+/// `fx.bin` ahead of the fixture's entries, and `REAL_GIT` with the executable Git those entries name.
+fn git_first(fx: &Fixture, text: &str) -> [(&'static str, String); 2] {
+    let path = fx
+        .env
+        .iter()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.clone())
+        .expect("the fixture's environment holds PATH");
+    let real = executable_on("git", &path);
+    std::fs::create_dir_all(&fx.bin).expect("the directory is made");
+    super::repository::executable(&fx.bin.join("git"), text);
+    [
+        (
+            "PATH",
+            format!("{}:{}", fx.bin.display(), path.to_string_lossy()),
+        ),
+        ("REAL_GIT", real.to_string_lossy().into_owned()),
+    ]
+}
+
+/// When the first `git` on `PATH` is a script without an interpreter line, the kernel returns `ENOEXEC`:
+/// the run exits 4 at its first Git call, before the script executes, and writes no score. The same
+/// script with `#!/bin/sh` writes the marker, and the run judges the plant.
+#[test]
+fn a_git_without_an_interpreter_line_fails_its_start_and_no_shell_runs_it() {
+    for interpreter in [false, true] {
+        let mut fx = Fixture::new();
+        let [path, real] = git_first(&fx, &delegating(interpreter, MARK, "REAL_GIT"));
+        let done = fx.run(&["p-catch"], &[(path.0, &path.1), (real.0, &real.1)]);
+        let ran = fx
+            .bin
+            .join("ran")
+            .try_exists()
+            .expect("the marker's entry reads");
+        assert_eq!(ran, interpreter, "{}", done.stderr);
+        if interpreter {
+            assert_eq!(done.code, 0, "{}", done.stderr);
+        } else {
+            assert_eq!(done.code, 4, "{}", done.stderr);
+            assert!(
+                done.stderr
+                    .contains("git cannot be started: Exec format error (os error 8)"),
+                "{}",
+                done.stderr
+            );
+            assert!(!fx.score.exists());
+        }
+    }
+}
+
+/// Each Git child starts with SIGXFSZ outside its ignored set, whether the tool itself starts with
+/// the signal at its default or ignored. The Git wrapper started under a shell that ignores SIGXFSZ
+/// records the signal in its set.
+#[test]
+fn every_git_child_starts_with_sigxfsz_at_its_default() {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut fx = Fixture::new();
+        let [path, real] = git_first(&fx, &delegating(true, &mask_record("git"), "REAL_GIT"));
+        let (code, err) = fx
+            .spawn_with(&["p-catch"], &[], false, |command| {
+                command.env(path.0, &path.1).env(real.0, &real.1);
+                started(command, disposition, None);
             })
-        })
-        .count();
-    assert_eq!(staged, 0);
+            .finish();
+        assert_eq!(code, 0, "{disposition:?}: {err}");
+        let found = ignored_masks(&fx.bin, "git");
+        assert!(found.len() >= 4, "{disposition:?}: {found:x?}");
+        for mask in &found {
+            assert_eq!(mask & FILE_SIZE, 0, "{disposition:?}: {found:x?}");
+        }
+        assert_eq!(
+            ignoring_file_size(&fx.bin.join("git"), real.0, std::path::Path::new(&real.1)),
+            [FILE_SIZE]
+        );
+    }
 }

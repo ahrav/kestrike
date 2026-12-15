@@ -113,7 +113,7 @@ fn judge(storage: &Storage<TestPlatform>, free: u64, escrow: u64) {
     assert!(at.free_slots > 1, "premise: a slot is free for each claim");
     let claimable = free.saturating_sub(R + escrow);
     assert!(
-        claimable < 63,
+        claimable < 62,
         "premise: one extent holds claimable + 1 units"
     );
     assert!(
@@ -200,7 +200,9 @@ fn a_promise_lowers_claimable_by_its_escrow() {
 }
 
 /// A promise that takes every claimable unit: the report shows zero, and
-/// any direct claim is refused `CleanReserve`.
+/// any direct claim is refused `CleanReserve`. Once the builder is dropped
+/// its refund ends the escrow, and the report shows the promised units
+/// claimable.
 #[test]
 fn a_promise_of_every_claimable_unit_reads_zero() {
     // 19 residents leave 72 free units, the nearest state above R + 64 = 67
@@ -220,6 +222,14 @@ fn a_promise_of_every_claimable_unit_reads_zero() {
     let at = report(&storage);
     assert_eq!(at.free_units, R + PROMISED, "premise: free units are R + U");
     judge(&storage, R + PROMISED, PROMISED);
-    drop(rest);
+    // The dropped builder refunds its promise without the pool gate. The
+    // five-unit claim is still held, so the free units stay at R + U.
     drop(builder);
+    let after = report(&storage);
+    assert_eq!(
+        (after.free_units, after.escrow_units, after.claimable_units),
+        (R + PROMISED, 0, PROMISED),
+        "the dropped builder's refund empties the escrow and its units read claimable"
+    );
+    drop(rest);
 }

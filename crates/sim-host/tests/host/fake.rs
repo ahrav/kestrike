@@ -629,6 +629,20 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             }
             let output = args.last().expect("an output file");
             fs::write(output, body).expect("the download is written");
+            // `aws.hold.key` names a key whose next download, once written,
+            // renames the control to `aws.held` and returns when the case
+            // has removed that file, or after 10 seconds. So the case acts
+            // between the write of a download and its return. Later
+            // downloads do not hold.
+            let held = case.join("aws.held");
+            if fs::read_to_string(case.join("aws.hold.key")).is_ok_and(|named| named.trim() == key)
+                && fs::rename(case.join("aws.hold.key"), &held).is_ok()
+            {
+                let until = Instant::now() + Duration::from_secs(10);
+                while held.exists() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            }
             println!("{{}}");
             0
         }

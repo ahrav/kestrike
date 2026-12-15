@@ -74,8 +74,8 @@ pub(crate) fn volume_record() -> VolumeRecord {
 
 pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
     let store = Shared::new();
+    crate::storage::store_tests::seed_shard(&store, shard);
     let mut seed = client(&store);
-    seed.create_shard(shard).unwrap();
     seed.create(Key::Volume(volume.volume), volume).unwrap();
     let spare = VolumeRecord {
         volume: spare_id(),
@@ -1551,6 +1551,24 @@ fn cases() -> Vec<Case> {
             )
         },
         Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a Confirm write that returns Unsent",
+                Check::Confirm(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                8,
+            )
+        },
+        Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a bump that returns Unsent",
+                Check::Bump(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                1,
+            )
+        },
+        Case {
             fence: Some(u64::MAX),
             ..case(
                 "a newer fence",
@@ -1941,6 +1959,129 @@ fn fresh_crash_after_acquire_restarts_at_epoch_four() {
     assert_eq!(shard_now(&store), shard_record(2));
 }
 
+/// An Acquire that ends with no device status refuses the fresh attempt with the own target as its flip, and a step
+/// with no completion by its deadline ends the same way, so the refusal does not say whether the card took the
+/// command. With the reservation as the refusal left it nobody holds, and the restart refuses `Unheld` at its
+/// Report #1 with no flip and no self preempt (NO-HOLDER-HOLD). With the own pair the holder, as the card leaves it
+/// when it takes the Acquire after the deadline, the restart's Report #1 admits the own pair, and its self preempt
+/// and Report #2 follow.
+#[test]
+fn an_acquire_that_ends_with_no_status_holds_at_restart_unless_the_card_took_it() {
+    for taken in [false, true] {
+        let store = store(shard_record(0), volume_record());
+        let log = Log::default();
+        let mut card = Card {
+            fail: Some("acquire"),
+            ..Card::new(&log)
+        };
+        let mut local = records(&log);
+        assert_eq!(
+            run(&store, &mut plane(), &mut local, &mut card).map(drop),
+            Err(Refused {
+                check: Check::Acquire(Failed(None)),
+                flip: Some(own_target()),
+            }),
+            "taken {taken}: the refusal carries no device status"
+        );
+        assert_eq!(*log.borrow(), FULL[..5], "taken {taken}");
+        assert_eq!(shard_now(&store), shard_record(1), "taken {taken}");
+        if taken {
+            for entry in &mut card.entries {
+                entry.holder = entry.pair == own();
+            }
+            card.rtype = 2;
+        }
+        card.fail = None;
+        log.borrow_mut().clear();
+        let restarted = restart_run(&store, &local, &mut card);
+        if taken {
+            let restarted = restarted.expect("the own pair holds");
+            assert_eq!(
+                *log.borrow(),
+                ["start", "ready", "host", "report", "preempt", "report"]
+            );
+            assert_eq!(restarted.session().epoch().get(), 4);
+            assert_eq!(shard_now(&store), shard_record(2));
+        } else {
+            let refused = restarted.expect_err("nobody holds");
+            assert_eq!(
+                (refused.check, refused.flip, refused.recovery),
+                (restart::Check::Unheld, None, Some(own_target()))
+            );
+            assert_eq!(
+                *log.borrow(),
+                ["start", "ready", "host", "report"],
+                "no self preempt"
+            );
+            assert_eq!(shard_now(&store), shard_record(1), "no bump");
+        }
+    }
+}
+
+/// Runs the fresh path with a pair of another host taking the reservation behind the `loss` step and the `fail` step,
+/// when given, ending with no status, and requires the refusal `check` with the own target as its flip. The restart
+/// that follows must refuse `NotHolding(ForeignHolder)` with the same flip after its Report #1, with no self preempt
+/// and no bump.
+fn asked_again_behind_another_holder(loss: &'static str, fail: Option<&'static str>, check: Check) {
+    let store = store(shard_record(0), volume_record());
+    let log = Log::default();
+    let mut card = Card {
+        loss: Some(loss),
+        fail,
+        ..Card::new(&log)
+    };
+    let mut local = records(&log);
+    assert_eq!(
+        run(&store, &mut plane(), &mut local, &mut card).map(drop),
+        Err(Refused {
+            check,
+            flip: Some(own_target()),
+        }),
+        "{loss}"
+    );
+    card.loss = None;
+    card.fail = None;
+    log.borrow_mut().clear();
+    let refused = restart_run(&store, &local, &mut card).expect_err("another pair holds");
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            restart::Check::NotHolding(NotSole::ForeignHolder),
+            Some(own_target()),
+            None
+        ),
+        "{loss}"
+    );
+    assert_eq!(
+        *log.borrow(),
+        ["start", "ready", "host", "report"],
+        "{loss}: no self preempt"
+    );
+    assert_eq!(shard_now(&store), shard_record(1), "{loss}: no bump");
+}
+
+/// An Acquire that ends in a Reservation Conflict leaves another pair the holder: a pair of another host took the
+/// reservation behind the fresh path's host ID or its Register. The fresh path refuses `Acquire` with that status and
+/// the own target as its flip. The restart's Report #1 then shows the unrecorded holder, so the restart refuses
+/// `NotHolding(ForeignHolder)` with the same flip and no self preempt: it repeats the request while the holder
+/// stands.
+#[test]
+fn an_acquire_that_met_another_holder_is_asked_again_by_the_restart() {
+    let conflict = Check::Acquire(Failed(Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1))));
+    for step in ["host", "register"] {
+        asked_again_behind_another_holder(step, None, conflict.clone());
+    }
+}
+
+/// A Register that ends with no status, behind a host ID step after which a pair of another host took the
+/// reservation, refuses the fresh attempt as `Register` with the own target as its flip: the refusal does not say that
+/// another pair holds. The restart's Report #1 shows that holder and repeats the request, as after an Acquire that
+/// met it.
+#[test]
+fn a_register_refused_behind_another_holder_is_asked_again_by_the_restart() {
+    asked_again_behind_another_holder("host", Some("register"), Check::Register(Failed(None)));
+}
+
 #[test]
 fn fresh_reservation_loss_before_the_boundary_refuses_and_retires() {
     let conflict = Check::Acquire(Failed(Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1))));
@@ -2209,6 +2350,33 @@ fn a_bump_that_loses_its_version_condition_to_a_same_tenure_write_requests_nothi
         ))
     );
     assert_eq!(refused.flip, None, "a failed condition committed nothing");
+    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(*log.borrow(), vec!["record"]);
+    assert!(!local.refused);
+    assert_eq!(refusals.flip_requests, 0);
+    assert_eq!(shard_now(&store), shard_record(0));
+    log.borrow_mut().clear();
+    run(&store, &mut plane(), &mut local, &mut card).expect("the rerun activates");
+    assert_eq!(shard_now(&store), shard_record(1));
+}
+
+#[test]
+fn a_bump_that_returns_unsent_requests_nothing_and_the_rerun_activates() {
+    let store = store(shard_record(0), volume_record());
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent] {
+        store.schedule(arm);
+    }
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    let mut refusals = Refusals::default();
+    let refused = run_with(&store, &mut plane(), &mut local, &mut card, &mut refusals)
+        .expect_err("the bump returned Unsent");
+    assert_eq!(
+        refused.check,
+        Check::Bump(StoreError::Refused(Refusal::Unsent))
+    );
+    assert_eq!(refused.flip, None);
     assert_eq!(refused.retirement(volume_id()), None);
     assert_eq!(*log.borrow(), vec!["record"]);
     assert!(!local.refused);
@@ -2768,4 +2936,99 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
         (Some(holder().instance), Some(standby.instance)),
         "the attach binds the owner's and the standby's own instances"
     );
+}
+
+/// After the drop clears generation 3's checkpoint, the flip writes an unnamed generation 4 record at `E = 0`.
+/// `replace` and `replace_all` refuse a replacement that names the dropped checkpoint before issuing a store
+/// request, and the record stays unnamed. The fresh acquisition of that record confirms it, fences every page under
+/// its session and activates, and the tenure of the confirmed record opens cold.
+#[test]
+fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_acquisition_activates()
+ {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, SuccessorRule, Suffix};
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: (3 << 32) | 2,
+        capture: 1,
+        units: 4,
+    };
+    let created = ShardRecord {
+        owner: Host::new(SPARE).unwrap(),
+        spare: Some((volume_id(), host())),
+        ..shard_of()
+    };
+    let store = Shared::new();
+    let mut seed = client(&store);
+    seed.create_shard(created).unwrap();
+    seed.create(Key::Volume(volume_id()), unactivated_record())
+        .unwrap();
+    let suffix = Suffix {
+        session: named.session,
+        start: 5,
+        certified: 6,
+        end: 7,
+    };
+    crate::failover::takeover::tests::rewrite(&store, |_| ShardRecord {
+        attempts: 1,
+        checkpoint: Some(named),
+        cut: 5,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..created
+    });
+    let key = Key::Shard(shard());
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(key).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let committed = bumped.committed().clone();
+    let session = crate::storage::Session::activate(bumped).unwrap();
+    let dropped = owner.drop_checkpoint(&committed, &session, named).unwrap();
+    owner.flip(&dropped).unwrap();
+    let unnamed = ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(4).unwrap(),
+        spare: None,
+        ..shard_record(0)
+    };
+    assert_eq!(shard_now(&store), unnamed);
+    let naming = ShardRecord {
+        checkpoint: Some(named),
+        ..unnamed
+    };
+    let flipped = owner.read::<ShardRecord>(key).unwrap();
+    let mut second = client(&store);
+    let reread = second.read::<ShardRecord>(key).unwrap();
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
+    let requests = store.0.borrow().requests(&key);
+    for (writer, read) in [(&mut owner, &flipped), (&mut second, &reread)] {
+        assert_eq!(writer.replace(read, naming).map(drop), refused);
+        let all = writer.replace_all([(read, naming)]);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all.into_iter().next().unwrap().map(drop), refused);
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(shard_now(&store), unnamed);
+    let log = Log::default();
+    let mut local = records(&log);
+    let activated = run(&store, &mut plane(), &mut local, &mut Card::new(&log)).unwrap();
+    assert_eq!(*log.borrow(), FULL);
+    assert_eq!(activated.session().get(), (4 << 32) | 2);
+    assert!(!local.refused, "the activation released its retention");
+    let confirmed = ShardRecord {
+        attempts: 1,
+        ..unnamed
+    };
+    assert_eq!(shard_now(&store), confirmed);
+    for page in 0..unnamed.pages.get() {
+        let read = client(&store)
+            .read::<CoveragePage>(Key::Page(shard(), page))
+            .unwrap();
+        assert_eq!(read.value().fence, activated.session().get());
+    }
+    let coverage = activated.fencing().coverage().unwrap();
+    let layout = unactivated_record().layout;
+    let warm = crate::storage::WarmSource::new(&confirmed, layout, activated.session(), coverage);
+    assert!(warm.is_none(), "the tenure of an unnamed record opens cold");
 }

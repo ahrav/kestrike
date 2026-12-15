@@ -88,7 +88,8 @@ pub(crate) enum Scenario {
     /// blocker `quorum-unreachable` (QUORUM-PREMISE in `failover::zone_loop::plan`); once H4 returns, H5's agent
     /// gathers its quorum and H5 takes s2 over. The witnesses bind to H4's outage: a `quorum-unreachable` run of s2's
     /// status rows that starts while H4 is down, and H5's first recovery of s2, the takeover's, whose session became
-    /// active after H4's return.
+    /// active after H4's return. The blocker witness also bounds the shards: s2 is the one shard whose blocker
+    /// entered `quorum-unreachable`, since each other lost shard's standby keeps probers in two partitions.
     QuorumLoss,
     /// H3 crashes once H0's tenures acknowledge and returns two rounds later, and its restart's bump of s3 times out
     /// with no commit: the restart ends `Exit::Held` with the bump's unknown store outcome, which H3's reports carry
@@ -250,10 +251,13 @@ pub(crate) enum Scenario {
     Cycles,
     /// s3's volume holds the metadata prefix of an earlier build's layout under a whole `0x8003` root, and its record
     /// names the boot checkpoint when `warm` and no checkpoint otherwise. The boot restart of s3 refuses the volume's
-    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once the loop's status names
-    /// the request, the operator serves it through RB-retirement exit B ([`Action::Retire`]): a spare on the named
-    /// standby's host, the flip to it and the refused volume's retirement, after which the standby's fresh activation
-    /// formats the spare and serves s3 from a cold start.
+    /// format at its root probes (`ForeignFormat`) and parks as `Retire` with no write; once that process raised its
+    /// request (the cell's count of flip requests), the operator serves it through RB-retirement exit B
+    /// ([`Action::Retire`]): a spare on the named standby's host, the flip to it and the refused volume's retirement,
+    /// after which the standby's fresh activation formats the spare and serves s3 from a cold start. The operator
+    /// reads the host's request and not the zone loop's status: the fleet publishes no entry for a bring-up that
+    /// parked with `Retire`, so the loop names no blocker for s3, and no run of this scenario exercises the loop's
+    /// reading of a `foreign-format` entry, which `failover::zone_loop`'s survey test holds.
     EarlierFormat {
         warm: bool,
     },
@@ -261,6 +265,21 @@ pub(crate) enum Scenario {
     /// its deposed tenures withdrawn; once it has run for [`RESUMED_ROUNDS`] rounds, every host of zone 1 stops for
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
+    /// The warm earlier-format volume of [`Scenario::EarlierFormat`] under a shard seeded with no standby. s3's boot
+    /// restart parks with its retirement request, which reaches no status row of the zone loop, so the loop reserves
+    /// a standby for s3 and plans its attach record on the refused volume. At loop 0's first `RecordAttach` step of
+    /// s3 the operator serves the request through RB-retirement exit B, with the spare on the host that step
+    /// records, and the flip's shard write is delayed: the store parks it, its reply is unknown, and it applies
+    /// behind the step's shard read and page-0 read and ahead of the step's volume write
+    /// ([`Fleet::flip_across`](super::Fleet::flip_across)). The step's write commits the host's attach entry on the
+    /// displaced volume, and the step returns no witness for it: its row waits `OwnerNotReady`
+    /// (the obligation record `admitted-set-enrollment-is-not-ownership`: after its volume write commits, a
+    /// standby's attach record reads the shard record again and returns no witness unless that record still names
+    /// the volume active). The operator then retires the refused volume, and the spare's host starts s3 cold.
+    StandbyAcrossFlip,
+    ColdFallback {
+        damaged: bool,
+    },
 }
 
 /// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
@@ -281,6 +300,11 @@ pub(crate) enum WaveCase {
     /// s0's volume stalls once the boot tenure of s0 has ended its planned exit, so H0's restart of s0 holds at its
     /// first Report and H0 reports the admitted shard held.
     Refused,
+    /// The first request of zone 1's deploy phase, the restart of s0, its canary shard, carries a deadline of one
+    /// microsecond, so the planned exit of s0's boot tenure resumes in place on its deadline. The gate holds for the
+    /// resumed exit and admits its one retry, on H0 and s0's unchanged tenure, once the retry backoff has passed; the
+    /// retry's request carries the phase's deadline.
+    Retried,
 }
 
 impl WaveCase {
@@ -289,6 +313,7 @@ impl WaveCase {
             Self::Apart => 1,
             Self::Unenrolled => 2,
             Self::Refused => 3,
+            Self::Retried => 4,
         }
     }
 
@@ -296,7 +321,7 @@ impl WaveCase {
     pub(crate) fn hosts(self) -> u8 {
         match self {
             Self::Apart => 3,
-            Self::Unenrolled | Self::Refused => 1,
+            Self::Unenrolled | Self::Refused | Self::Retried => 1,
         }
     }
 }
@@ -447,6 +472,8 @@ impl Scenario {
             Self::Cycles => 80,
             Self::ZonePaused => 81,
             Self::EarlierFormat { .. } => 50,
+            Self::StandbyAcrossFlip => 51,
+            Self::ColdFallback { .. } => 52,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -459,6 +486,7 @@ impl Scenario {
             Self::Takeover(cell) => cell.code(),
             Self::Successive(cell) => cell.code(),
             Self::EarlierFormat { warm } => u8::from(warm),
+            Self::ColdFallback { damaged } => u8::from(damaged),
             _ => 0,
         };
         [code, cell]
@@ -492,6 +520,7 @@ impl Scenario {
                 | Self::ServingUnknown
                 | Self::Restart(_)
                 | Self::Takeover(_)
+                | Self::ColdFallback { .. }
         )
     }
 
@@ -533,10 +562,14 @@ impl Scenario {
 
     /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az` and
     /// `large` layouts, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index
-    /// the layout it indexes, `tiny` for an enrollment crash cell and a replacement crash cell, `az` for a zone script,
-    /// `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles and `small` for every
-    /// other host or reconciler script. A crash-table scenario, of enrollment or of replacement, needs one reconciler:
-    /// `Fleet::aim` arms a cell only for reconciler 0.
+    /// the layout it indexes, `tiny` for an enrollment crash cell that is not fresh and a replacement crash cell, `az`
+    /// for a zone script, `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles
+    /// and `small` for every other host or reconciler script, a fresh enrollment crash cell among them. A crash-table
+    /// scenario, of enrollment or of replacement, needs one reconciler: `Fleet::aim` arms a cell only for
+    /// reconciler 0. The drawn cycles need one or two reconcilers, since a drawn reconciler fault names one of its
+    /// zone's reconcilers. A wave and a planned handoff need one reconciler: their loops run under
+    /// `Controller::Serves`, and the fleet's controller opens and rebuilds the deploy phase of one loop a zone
+    /// (`Fleet::control_open`).
     /// A hosted scenario needs at most `DETECT_HOSTS` hosts a zone, the placement bound `watch_bounds` gives each
     /// host's detector.
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
@@ -550,6 +583,8 @@ impl Scenario {
             Self::Crash(_) | Self::Replace(_) => Some(1..=1),
             // A drawn reconciler fault names one of its zone's reconcilers ([`super::cycles::Kind`]).
             Self::Cycles => Some(1..=2),
+            // Every loop of a wave or a planned handoff is served, and the controller opens one a zone.
+            _ if self.plans() => Some(1..=1),
             _ => None,
         };
         if reconcilers.is_some_and(|count| !count.contains(&shape.reconcilers)) {
@@ -588,13 +623,17 @@ impl Scenario {
             false => 0,
         };
         // The faulted boot tenure of a store-result scenario reruns on its host once its duties end at their exit.
-        let rerun = u32::from(self.duty_faulted());
+        let rerun = u32::from(self.duty_faulted()) + self.fallback_slots();
         // A returning host restarts each shard it held on a slot of its own, beside the tenure its crash dropped.
         let returned = if self.returns() { shape.shards } else { 0 };
         (shape.shards.saturating_mul(2))
             .saturating_add(repair)
             .saturating_add(rerun)
             .saturating_add(returned)
+    }
+
+    pub(crate) fn fallback_slots(self) -> u32 {
+        2 * u32::from(matches!(self, Self::ColdFallback { .. }))
     }
 
     /// Whether the scenario's crashed owner returns to restart its shards, which takes one more slot per shard.
@@ -648,11 +687,18 @@ impl Scenario {
     /// How the scenario seeds cell `at`.
     pub(crate) fn seed(self, at: usize) -> super::Seed {
         let unenrolled = self == Self::WaveCase(WaveCase::Unenrolled) && at == super::waves::APART;
-        let standby =
-            !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5) && !unenrolled;
+        let unnamed = self == Self::StandbyAcrossFlip && at == FAULTED;
+        let standby = !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5)
+            && !unenrolled
+            && !unnamed;
         let third = matches!(self, Self::AttachSurvivor | Self::AttachClosed) && at == ATTACH_CELL;
         let earlier = match self {
             Self::EarlierFormat { warm } if at == FAULTED => Some((warm, false)),
+            Self::StandbyAcrossFlip if at == FAULTED => Some((true, false)),
+            _ => None,
+        };
+        let suffix = match self {
+            Self::ColdFallback { damaged } if at == FAULTED => Some(damaged),
             _ => None,
         };
         super::Seed {
@@ -660,11 +706,16 @@ impl Scenario {
             third: third.then_some(1),
             keyed: self.repairs(),
             earlier,
+            suffix,
         }
     }
 
     /// Whether the scenario's loss leaves a need the loop reserves a census slot for, which F4's reservation witness
-    /// reads. In the other scenarios the boot census already lists every named standby.
+    /// reads. The third-host cell is one: the loop names s2's third standby after boot, on a slot it reserves once H5
+    /// took s2 over. The drawn cycles are another: after a round that loses a host or moves a shard to its standby,
+    /// the loop names a standby on a slot it reserves, and a run whose rounds leave it none to name, as host restarts
+    /// alone do, reads the witness unrun. In a scenario outside the list the witness is not required: where the loop
+    /// names no standby after boot, the boot census already lists every named standby.
     pub(crate) fn reserves(self) -> bool {
         matches!(
             self,
@@ -680,10 +731,13 @@ impl Scenario {
                 | Self::AttachClosed
                 | Self::Racing
                 | Self::Crash(_)
+                | Self::Cycles
                 | Self::PlaneOutage
                 | Self::StoreOutage
                 | Self::StoreLatency
                 | Self::EnrollOutage
+                | Self::StandbyAcrossFlip
+                | Self::Successive(super::successive::Cell::ThirdHost)
         )
     }
 
@@ -708,6 +762,14 @@ impl Scenario {
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
+            Self::ColdFallback { damaged } => {
+                let unswept = damaged && verdict == "retained set";
+                !unswept
+                    && !matches!(
+                        verdict,
+                        "settle or blocker" | "untouched shards" | "volume kept"
+                    )
+            }
             Self::Successive(cell) if !cell.repairs() => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
@@ -722,9 +784,14 @@ impl Scenario {
                 verdict,
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
-            Self::ImpairedBrief | Self::StandbySilent => verdict != "untouched shards",
-            Self::Cycles => !matches!(verdict, "fence before admission" | "untouched shards"),
-            Self::Wave { .. } | Self::WaveCase(_) => {
+            Self::ImpairedBrief | Self::StandbySilent | Self::Foreign | Self::ForeignAttach => {
+                verdict != "untouched shards"
+            }
+            Self::Cycles => verdict != "untouched shards",
+            Self::Wave { .. }
+            | Self::WaveCase(_)
+            | Self::EarlierFormat { .. }
+            | Self::StandbyAcrossFlip => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
             Self::PlannedHandoff | Self::PlannedHandoffEnded | Self::HandoffFault(_) => {
@@ -771,15 +838,31 @@ impl Scenario {
             | Self::Wave { .. }
             | Self::PlannedHandoff
             | Self::PlannedHandoffEnded => Vec::new(),
+            // The operator's act follows loop 0's survey and no trigger of the script: `Fleet::flip_across`.
+            Self::StandbyAcrossFlip => Vec::new(),
             Self::HandoffFault(super::handoff_faults::HandoffFault::TargetDies) if !planted => {
                 vec![crash(
                     vec![5],
                     Trigger::When(super::handoff_faults::target_named),
                 )]
             }
+            Self::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) if !planted => {
+                vec![
+                    Episode {
+                        trigger: Trigger::When(super::handoff_faults::withdrawal_read),
+                        scope: vec![reconciler],
+                        action: Action::Outage,
+                        heal: Some(super::handoff_faults::UNREAD_ROUNDS),
+                    },
+                    crash(
+                        vec![0],
+                        Trigger::When(super::handoff_faults::restarted_serves),
+                    ),
+                ]
+            }
             Self::HandoffFault(_) => Vec::new(),
             Self::WaveCase(WaveCase::Apart) => Vec::new(),
-            Self::WaveCase(WaveCase::Unenrolled) => Vec::new(),
+            Self::WaveCase(WaveCase::Unenrolled | WaveCase::Retried) => Vec::new(),
             Self::WaveCase(WaveCase::Refused) => vec![Episode {
                 trigger: Trigger::When(|fleet| fleet.planned_exit(SHARED)),
                 scope: Vec::new(),
@@ -829,6 +912,7 @@ impl Scenario {
                 vec![owners(fault)]
             }
             Self::Restart(cell) => restart_script(cell),
+            Self::ColdFallback { .. } => Vec::new(),
             Self::Takeover(cell) => takeover_script(cell),
             Self::Successive(cell) => super::successive::script(cell),
             // `Fleet::seeded` draws the script from the run's root.
@@ -1238,6 +1322,9 @@ pub(crate) struct HostActor {
     pub(crate) member: usize,
     pub(crate) host: Host,
     pub(crate) up: Up,
+    /// The round of the host's latest crash, or of the hosts' start for a host that never crashed. While the host is
+    /// down, [`Fleet::end_due`] counts the loss bound from it.
+    pub(super) stopped: u64,
     pub(crate) boot: u8,
     pub(crate) agent: Option<Agent>,
     /// The shard records of the host's zone as the host last read them.
@@ -1247,7 +1334,7 @@ pub(crate) struct HostActor {
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
-    /// Each process status the latest turn passed to the agent: its shard, volume, process id and phase.
+    /// Each process status the latest turn passed to the agent: its shard, volume, run and phase.
     published: Vec<(crate::net::ownership::Shard, VolumeId, Run, OwnerPhase)>,
     /// The shards whose entry the host's last accepted report carried in phase `Held`.
     pub(super) held: Vec<u32>,
@@ -1263,7 +1350,7 @@ impl HostActor {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct HostLog {
     /// The nominations the agents' detectors published, read from each detector's publication count.
     pub(crate) nominations: u32,
@@ -1293,14 +1380,19 @@ pub(crate) struct HostLog {
     /// the tenure's shard, the round since the hosts started in which the sweep sent its first GET and the round in
     /// which its last GET had its outcome. The host loop runs no other process while a sweep drains its GETs.
     pub(crate) sweeps: Vec<(u32, u64, u64)>,
-    /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation, and the
-    /// due fresh activations that waited for one, each counted once in every pass of the host loop it waits.
+    /// The reruns that found no free tenure slot on their host and ran no incarnation, and the due fresh activations
+    /// that waited for one. The rerun of an ended tenure ([`Fleet::rerun`]) and of an ended restart, takeover,
+    /// standby view period or park ([`Fleet::rerun_refused`]) is counted once and leaves its queue. A held process's
+    /// rerun ([`Fleet::rerun_refused`]) stays queued and is counted once in each round it finds no slot, and a due
+    /// fresh activation once in every pass of the host loop it waits. [`UNSLOTTED`] fails on any.
     pub(crate) unslotted: u32,
     /// The reruns that ran no incarnation: a serving tenure's rerun whose host crashed while it was queued, one whose
     /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
     /// tenure, or whose host was down, and the
     /// rerun of an ended restart, takeover, standby wait or park whose host had stopped, already served the cell or
-    /// had the cell's restart queued as its return. A paused host's rerun stays queued until the host resumes.
+    /// had the cell's restart queued as its return, whose host crashed while it was queued, or whose process started
+    /// another incarnation first. A paused host's rerun stays queued until the host resumes. A replacement's first
+    /// activation drops each rerun queued for its cell and counts it.
     pub(crate) rerun_dropped: u32,
     /// The reruns still queued when the run ended: each a paused host's, whose processes run nothing until it
     /// resumes.
@@ -1344,10 +1436,12 @@ pub(crate) struct HostLog {
     pub(crate) withdrawals: Vec<(u32, u64)>,
     /// Deposed tenures still serving when the run ended.
     pub(crate) unwithdrawn: u32,
-    /// Standby periods whose role read named the host standby and that published no status at that read's target
-    /// (STANDBY-PUBLISHES in `host::stand_by`).
+    /// View periods of [`Fleet::standby_waits`] and witness-bearing periods of [`Fleet::take_over`] that ended
+    /// `Exit::Stopped`, whose role read named the host standby and that published no status at that read's target
+    /// (STANDBY-PUBLISHES in `host::stand_by`). [`Fleet::publish_read`] counts them, and no other period.
     pub(crate) unpublished_waits: u32,
-    /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]).
+    /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]), counted as each is put
+    /// before the loop, ahead of the tick that reads it.
     pub(crate) forged: u32,
     /// GETs of an object an acknowledged INVALIDATE covered that a later tenure served its bytes.
     pub(crate) stale_hits: u32,
@@ -1362,7 +1456,8 @@ pub(crate) struct HostLog {
     /// report did not, the boot's first accepted report included.
     pub(crate) held: Vec<(u64, u64, u32)>,
     /// The recovery each entry of [`HostLog::held`] carried in that report, at the same index: its kind, outcome,
-    /// refusing check and next step, as the report reader accepted them.
+    /// refusing check, next step and the class of the store error that check carries, as the report reader accepted
+    /// them.
     pub(crate) held_recovery: Vec<HeldRecovery>,
     pub(crate) handoffs: Vec<super::handoff::Handed>,
     pub(crate) parks: Vec<super::handoff::Park>,
@@ -1375,14 +1470,126 @@ pub(crate) struct HostLog {
     /// incarnation: the round since the hosts started, the shard and the host. A wait of a process whose next
     /// incarnation was already queued is not listed.
     pub(crate) role_changes: Vec<(u64, u32, u64)>,
+    /// Each view period of the waits that found two waiting processes on one shard, the running standby the record
+    /// names and a process whose host the record names owner while another member holds the cell: the tick steps
+    /// the standby's wait alone and ends the other's with no role read. Each entry holds the round since the hosts
+    /// started, the shard, the host the record names owner and the standby's host. The `Debug` form leaves the list
+    /// out, so no report line and no digest reads it. The list is meant to stay out: the host run's digest test holds
+    /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
+    /// by, covers the list.
+    pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
 }
 
-/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step.
+/// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
+/// field printed here is part of every run's digest, and the host run's digest test edits each printed field in
+/// turn: a field this impl stops printing fails its case there.
+impl core::fmt::Debug for HostLog {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            nominations,
+            published,
+            addressed,
+            addressed_witnesses,
+            vetoes,
+            contested,
+            repair_demands,
+            host_losses,
+            lapsed,
+            lapsed_acted,
+            overlapped,
+            sweeps,
+            unslotted,
+            rerun_dropped,
+            rerun_pending,
+            rerun_displaced,
+            refused_reruns,
+            gray_readings,
+            gray,
+            takeovers,
+            reports,
+            refused,
+            stale_replies,
+            unmatched_probes,
+            arrivals,
+            boot,
+            fired,
+            exempt,
+            loads_beside_service,
+            served_beside_load,
+            twin_started,
+            withdrawals,
+            unwithdrawn,
+            unpublished_waits,
+            forged,
+            stale_hits,
+            stores,
+            headrooms,
+            held,
+            held_recovery,
+            handoffs,
+            parks,
+            parked_published,
+            role_changes,
+            dropped_targets: _,
+        } = self;
+        f.debug_struct("HostLog")
+            .field("nominations", nominations)
+            .field("published", published)
+            .field("addressed", addressed)
+            .field("addressed_witnesses", addressed_witnesses)
+            .field("vetoes", vetoes)
+            .field("contested", contested)
+            .field("repair_demands", repair_demands)
+            .field("host_losses", host_losses)
+            .field("lapsed", lapsed)
+            .field("lapsed_acted", lapsed_acted)
+            .field("overlapped", overlapped)
+            .field("sweeps", sweeps)
+            .field("unslotted", unslotted)
+            .field("rerun_dropped", rerun_dropped)
+            .field("rerun_pending", rerun_pending)
+            .field("rerun_displaced", rerun_displaced)
+            .field("refused_reruns", refused_reruns)
+            .field("gray_readings", gray_readings)
+            .field("gray", gray)
+            .field("takeovers", takeovers)
+            .field("reports", reports)
+            .field("refused", refused)
+            .field("stale_replies", stale_replies)
+            .field("unmatched_probes", unmatched_probes)
+            .field("arrivals", arrivals)
+            .field("boot", boot)
+            .field("fired", fired)
+            .field("exempt", exempt)
+            .field("loads_beside_service", loads_beside_service)
+            .field("served_beside_load", served_beside_load)
+            .field("twin_started", twin_started)
+            .field("withdrawals", withdrawals)
+            .field("unwithdrawn", unwithdrawn)
+            .field("unpublished_waits", unpublished_waits)
+            .field("forged", forged)
+            .field("stale_hits", stale_hits)
+            .field("stores", stores)
+            .field("headrooms", headrooms)
+            .field("held", held)
+            .field("held_recovery", held_recovery)
+            .field("handoffs", handoffs)
+            .field("parks", parks)
+            .field("parked_published", parked_published)
+            .field("role_changes", role_changes)
+            .finish()
+    }
+}
+
+/// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step, and the class of
+/// the store error the refusing check carries. A restart's bump refuses with the same kind, outcome, check and next
+/// step for every store error, so the class alone tells an unknown reply from any other refusal of the write.
 pub(crate) type HeldRecovery = (
     Option<report::RecoveryKind>,
     Option<report::RecoveryOutcome>,
     Option<report::RecoveryCheck>,
     Option<report::RecoveryNext>,
+    Option<report::StoreClass>,
 );
 
 /// One entry of [`HostLog::stores`]: the round since the hosts started, the host, the shard, and the entry's store
@@ -1459,7 +1666,8 @@ pub(crate) const TORN_KEPT: &str =
     "a torn-down owner kept its custody past the teardown's patience";
 pub(crate) const UNSLOTTED: &str = "a rerun found no free tenure slot on its host";
 pub(crate) const RERUN_DISPLACED: &str = "a queued rerun was replaced before its turn";
-/// The standby-publication rule: each view period whose role read names the host standby publishes that read's
+/// The standby-publication rule: each view period of [`Fleet::standby_waits`] or witness-bearing period of
+/// [`Fleet::take_over`] that ends `Exit::Stopped` and whose role read names the host standby publishes that read's
 /// status.
 pub(crate) const WAIT_UNPUBLISHED: &str = "a standby period whose role read named its host standby published no status at that read's target";
 pub(crate) const TAKEOVER_HOSTS: &str = "witness takeover-hosts missing";
@@ -1467,6 +1675,8 @@ pub(crate) const TWO_LOADS: &str = "witness two-loads-on-one-host missing";
 pub(crate) const BESIDE_SERVICE: &str = "witness load-while-serving-own-shard missing";
 pub(crate) const HOST_LOSSES: &str = "witness host-losses missing";
 pub(crate) const HELD_UNKNOWN: &str = "witness held-at-unknown-bump missing";
+/// The forged-report witness: an altered report reached its zone loop ([`HostLog::forged`]) and a sealed status of
+/// the run counts a report refused for its tag (`alarms::refused_tags`).
 pub(crate) const FORGED: &str = "witness forged-report missing";
 pub(crate) const RECONCILER_READ: &str = "witness reconciler-aimed-read missing";
 pub(crate) const LOOP_WITHDRAWN: &str = "witness loop-withdrawn-and-restarted missing";
@@ -1513,6 +1723,10 @@ pub(crate) const REDESIGNATED: &str = "witness redesignated-attached-host missin
 pub(crate) const ATTACH_CLOSED: &str = "witness attach-reclaimed missing";
 pub(crate) const RETIREMENT: &str = "witness retirement-requested missing";
 pub(crate) const SPARE_SERVED: &str = "witness spare-fresh-start missing";
+pub(crate) const FLIP_ACROSS: &str = "witness flip-across-standby-write missing";
+pub(crate) const RECORD_REFUSED: &str = "witness standby-record-refused missing";
+pub(crate) const DISPLACED_WITNESS: &str =
+    "a standby's attach record returned its witness on a volume a flip displaced";
 pub(crate) const CONDITION: &str = "witness census-write-refused-condition missing";
 pub(crate) const STALE_DESIGNATION: &str = "witness stale-designation-refused missing";
 pub(crate) const CRASH_CELL: &str = "witness crash-cell missing";
@@ -1568,19 +1782,23 @@ pub(crate) const FRESH_DESIGNATED: &str = "witness fresh-host-designated missing
 pub(crate) const DESIGNATED_RECOVERED: &str = "witness designated-host-recovered missing";
 pub(crate) const PARKED_DEVICE: &str =
     "a restart that refused its ended attach issued a reservation command";
+pub(crate) const PARKED_PERIOD: &str =
+    "a parked process issued a reservation command in a view period";
 pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 
 /// The outcomes every zone scenario requires of its [`ZoneLog`](super::zones::ZoneLog): each commit the down zone
 /// takes during the outage ends one non-role entry of a volume record or is the loop's release of an ended entry it
 /// detached before the outage (counted apart as `down_releases`), and its provider calls and its create, attach and
 /// detach requests stay at their counts; every other zone keeps its records, censuses and tenures; each
-/// returning owner's tenure is one attempt above the shard record its restart read and served its whole retained
-/// set; and each restart of a host whose record named another owner is refused.
-fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
+/// returning owner's tenure is one attempt above the shard record its restart read, by a bump the shard's history
+/// holds ([`bump_of`]), and served its whole retained set ([`owes_a_retained_set`]); and each restart of a host
+/// whose record named another owner is refused. The host
+/// checks of [`expected`] stand ahead of these outcomes, the checkpoint rule among them, so a control that judges
+/// a zone outcome on a record those checks refuse calls this function.
+pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     use super::Verdict;
     let zones = &report.zones;
-    let requests: u32 = zones.down_requests.iter().sum();
-    if zones.down_writes + zones.down_calls + requests as usize > 0 {
+    if zones.down_writes > 0 || zones.down_calls > 0 || zones.down_requests != [0; 3] {
         let at = format!(
             "{} writes, {} provider calls, {:?} requests",
             zones.down_writes, zones.down_calls, zones.down_requests
@@ -1595,17 +1813,32 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         return Some(Verdict::Fail(OTHER_ZONE, at));
     }
     for &(shard, host, tenure, from) in &zones.restarts {
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
+        let rows = report.shards.iter();
+        let named = |row: &super::ShardReport| row.placement.shard.get() == shard;
+        let Some(row) = rows.into_iter().position(named) else {
+            let at = format!("shard {shard} host {host}");
+            return Some(Verdict::Fail(NO_BUMP, at));
+        };
+        let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
-        if at.is_none() || tenure.a != (u64::from(from) + 1) * 2 {
+        let bump = bump_of(report, shard, tenure);
+        let (Some(at), Some(bump)) = (at, bump) else {
+            return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
+        };
+        if tenure.a != (u64::from(from) + 1) * 2 {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         }
-        let swept = at.and_then(|at| recoveries[at].sweep);
-        if swept.is_none_or(|(eligible, served)| eligible == 0 || served != eligible) {
+        let swept = recoveries[at].sweep;
+        let owed = owes_a_retained_set(report, shard, bump);
+        if swept.is_none_or(|(eligible, served)| served != eligible || (eligible == 0 && owed)) {
             return Some(Verdict::Fail(
                 COLD_RETURN,
                 format!("shard {shard} swept {swept:?}"),
             ));
+        }
+        if history_at(report, row).is_none() {
+            let at = format!("shard {shard} holds no single history");
+            return Some(Verdict::Fail(COLD_RETURN, at));
         }
     }
     let served = zones.deposed.iter();
@@ -1619,6 +1852,94 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         ));
     }
     None
+}
+
+/// The version of shard `shard`'s record that the bump of `tenure`, a returning owner's, committed: the first
+/// version of the tenure's generation at the tenure's attempt. None where the shard's history holds no such
+/// version, a shard the report holds no history row of included: the zone rule reads such a restart as one with
+/// no bump, whatever its sweep counted.
+fn bump_of(report: &super::Report, shard: u32, tenure: Tenure) -> Option<&ShardRecord> {
+    let bumped = |version: &&ShardRecord| {
+        version.generation.get() == tenure.g && u64::from(version.attempts) * 2 == tenure.a
+    };
+    versions_of(report, shard).iter().find(bumped)
+}
+
+/// Whether a returning owner of `shard` owes a nonempty retained set: `bump`, the version of the shard record
+/// its restart's bump committed ([`bump_of`]), names a checkpoint that holds an entry, so the restart built a warm
+/// source from it (`WarmSource::new`) and the tenure loaded that entry warm. A named checkpoint of no entry, as
+/// the one a replacement's first tenure publishes before it caches an object, owes an empty set: the tenure loads
+/// warm and an empty sweep is its whole retained set. A record that names no checkpoint, as on a replacement
+/// volume no tenure has published a checkpoint on, gives the restart no warm source: its tenure attaches cold and
+/// retains nothing, and an empty sweep is its whole retained set. The entry count is the one the shard's history
+/// recorded with the checkpoint's capture, where that capture landed ahead of the Publish that names it
+/// ([`captured_by`]). A tenure whose named checkpoint the history recorded no such capture of owes a nonempty set.
+fn owes_a_retained_set(report: &super::Report, shard: u32, bump: &ShardRecord) -> bool {
+    let entries = |named| captured_by(report, shard, named);
+    (bump.checkpoint).is_some_and(|named| entries(named).is_none_or(|entries| entries > 0))
+}
+
+/// The row of shard `shard`: the row at the shard's number among the report's shard rows, which a listed report
+/// (`oracles::listed`) holds one a shard from shard 1 on. None for a shard number the report holds no row at: one
+/// above the rows of a report cut to fewer shards, and shard 0. The witnesses of [`outcome`] are built ahead of the
+/// dependency-fault judgment, so one that reads a shard's row reads it here and stays unreached without it.
+pub(crate) fn row_of(report: &super::Report, shard: u32) -> Option<&super::ShardReport> {
+    report.shards.get((shard as usize).checked_sub(1)?)
+}
+
+/// The committed versions of shard `shard`'s record, from the history row that names the shard and not from the
+/// row's place among the rows; none for a shard the report holds no history row of, which each reader then judges
+/// as a record that holds no version.
+fn versions_of(report: &super::Report, shard: u32) -> &[ShardRecord] {
+    let rows = report.evidence.histories.iter();
+    let row = rows.into_iter().find(|(of, _)| of.get() == shard);
+    row.map_or(&[][..], |(_, versions)| &versions[..])
+}
+
+/// The capture rows of shard `shard`: the row at the shard's number among `Evidence::captures`. The rows carry no
+/// shard number; the report builds one a cell in the cells' order, as it builds `Report::shards`, and the place of
+/// the shard's history row among the history rows decides nothing here. None for a shard number the report holds
+/// no capture row at.
+fn captures_of(
+    report: &super::Report,
+    shard: u32,
+) -> &[(records::NamedCheckpoint, usize, Option<u64>)] {
+    let at = (shard as usize).checked_sub(1);
+    let row = at.and_then(|at| report.evidence.captures.get(at));
+    row.map_or(&[][..], |row| &row[..])
+}
+
+/// The entry count of the capture of `named` that shard `shard`'s history recorded, where the capture stands ahead
+/// of the Publish that names it: the capture's row equals `named` whole, by slot, session, capture and units, and
+/// the store version its last unit landed at (`Evidence::captures`) lies below the store version of the record's
+/// first version that names `named`, which is the write that published it. The two are read from two sources: the
+/// landing from the World's samples of the media beside the record's version at each serving turn, the Publish
+/// from the versions the store double kept. A tenure writes and reads back every unit of a capture before it
+/// submits the Publish, so a run whose record names a checkpoint in the turn its last unit landed, or before it,
+/// reads no capture of it here. None too for a checkpoint of no capture row, for a row that holds no landing, for
+/// a checkpoint that no version with a store version names, and for a shard the report holds no history row of.
+fn captured_by(
+    report: &super::Report,
+    shard: u32,
+    named: records::NamedCheckpoint,
+) -> Option<usize> {
+    let captures = captures_of(report, shard);
+    let &(_, entries, landed) = captures.iter().find(|(of, ..)| *of == named)?;
+    let mut stored = paired(report, shard)?;
+    let (_, published) = stored.find(|(version, _)| version.checkpoint == Some(named))?;
+    (landed? < published).then_some(entries)
+}
+
+/// `paired` yields each version of shard `shard`'s record with its store version. One history row and one version
+/// row name the shard, and the version row holds one store version for each version of the history, counting up by
+/// one from the store's first version; any other report yields `None`.
+fn paired(report: &super::Report, shard: u32) -> Option<impl Iterator<Item = (&ShardRecord, u64)>> {
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| of.get() == shard);
+    let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
+        return None;
+    };
+    let stored = stored_versions(report, *id, versions.len())?;
+    Some(versions.iter().zip(stored.iter().copied()))
 }
 
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
@@ -1658,6 +1979,7 @@ pub(crate) const COLOR_ADVANCED: &str = "witness color-advanced missing";
 pub(crate) const PARTNER_IN_FLIGHT: &str = "witness partner-in-flight missing";
 pub(crate) const WAVE_HELD_UNPROTECTED: &str = "witness wave-held-by-an-unprotected-shard missing";
 pub(crate) const WAVE_HALTED_REFUSED: &str = "witness wave-halted-by-a-refused-restart missing";
+pub(crate) const WAVE_RETRIED: &str = "witness wave-canary-retried missing";
 pub(crate) const WAVE_DONE: &str = "witness wave-done-in-every-zone missing";
 pub(crate) const HANDOFF_ADMITTED: &str = "witness planned-handoff-stopped-on-its-transfer missing";
 pub(crate) const HANDOFF_TARGET_SERVED: &str = "witness planned-handoff-target-served missing";
@@ -1671,6 +1993,8 @@ pub(crate) const REQUEST_REFUSED: &str = "witness handoff-request-refused missin
 pub(crate) const RESTART_AFTER_WITHDRAWAL: &str = "witness restart-after-withdrawal missing";
 pub(crate) const OUTGOING_CRASHED: &str = "witness outgoing-process-crashed missing";
 pub(crate) const TARGET_DIED: &str = "witness handoff-target-died missing";
+pub(crate) const OUTGOING_LOST: &str = "witness outgoing-host-lost-after-its-restart missing";
+pub(crate) const TAKEOVER_UNREAD: &str = "witness target-takeover-unread-by-the-loop missing";
 pub(crate) const HIT_DURING_OUTAGE: &str = "witness hit-during-store-outage missing";
 pub(crate) const LATENCY_ACK: &str = "witness latency-deferred-ack missing";
 pub(crate) const UNKNOWN_COMMIT: &str = "witness unknown-page-commit missing";
@@ -1717,6 +2041,9 @@ pub(crate) const RETAKEN_AFTER_NOMINATION: &str =
     "witness retaken-after-repeated-nomination missing";
 pub(crate) const DEPOSED_FENCED: &str = "witness deposed-fenced missing";
 pub(crate) const RERUN_AFTER_REFUSED_RECORDS: &str = "witness rerun-after-refused-records missing";
+pub(crate) const CHECKPOINT_DROPPED: &str = "witness checkpoint-dropped missing";
+pub(crate) const COLD_REOPENED: &str = "witness cold-reopened missing";
+pub(crate) const SUFFIX_RESTORED: &str = "witness suffix-restored missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -1727,8 +2054,17 @@ pub(crate) const RERUN_AFTER_REFUSED_RECORDS: &str = "witness rerun-after-refuse
 /// tenure when the foreign registrant's Report or the foreign attachment's listing triggers its retirement, and `Stopped` of the outgoing tenure whose
 /// planned handoff committed and whose `serve::ended` named `Stopped`. In a scenario whose duties take planned
 /// requests, `Rerun(Planned)` is scripted for the tenure that took a request the sink handed for it, and `Stopped`
-/// for the tenure an admitted transfer stopped. Any other exit of a shard's last tenure fails, whatever the
-/// tenure's authority reads.
+/// for the tenure an admitted transfer stopped. In every scenario `Rerun(Planned)` is scripted for a tenure whose
+/// duties read their roll due when it closed ([`super::ExitRecords::roll_due`]), whose publications the shard's
+/// record showed in every checkpoint slot of the layout in the turn that named the exit ([`filled_its_slots`]) and
+/// whose record named a standby under the tenure's own attempt, beside the checkpoint it named in that turn
+/// ([`named_a_standby`]): the bound roll of duties built with a capture policy and a roll cap, by the cause and the
+/// start condition the record holds beside the duties' own reading. An exit that no duties turn named is no
+/// roll's. A legal bound roll the record does not show is not scripted and fails the
+/// rule: a stage refused for placement, a suffix at its handoff bound, and a capture start with no free slot
+/// where a slot is quarantined and no committed version names it, as after a stage abandoned past a unit write
+/// or a Publish whose store error a later Confirm settled as not committed. Any other exit of a shard's last
+/// tenure fails, whatever the tenure's authority reads.
 pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> {
     let regressed = matches!(
         report.config.scenario,
@@ -1762,6 +2098,12 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                         handed.taken && (handed.shard, handed.tenure) == (*at, *tenure)
                     });
                 let planned = report.config.scenario.plans() && (requested || transferred);
+                let rolled = *exit == crate::host::Exit::Rerun(crate::host::Rerun::Planned)
+                    && records.roll_due
+                    && records.version.is_some_and(|met| {
+                        filled_its_slots(report, *at, *tenure, met)
+                            && named_a_standby(report, *at, *tenure, met)
+                    });
                 let handed = *exit == crate::host::Exit::Stopped
                     && (report.hosts.handoffs.iter()).any(|handed| {
                         handed.shard == *at
@@ -1769,7 +2111,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.committed
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
-                let scripted = regression || foreign || planned || handed;
+                let scripted = regression || foreign || planned || handed || rolled;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
                 let own = (tenure.g, tenure.a);
@@ -1784,6 +2126,52 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
             })?;
     let at = format!("shard {at} tenure {tenure:?} exit {exit:?}");
     Some(super::Verdict::Fail(DUTY_EXIT, at))
+}
+
+/// Whether the record of shard `at` showed, in the turn that named `tenure`'s exit, that the tenure's publications
+/// filled the layout's checkpoint slots: the versions the store had committed by `met`, the record's store version
+/// in that turn, name checkpoints of the tenure's session, each one whose capture the shard's history recorded
+/// whole, landed ahead of the Publish that names it ([`captured_by`]), in every slot of the layout. A tenure
+/// writes each slot at most once, so its next capture start finds no free slot and its roll is due. A version
+/// committed after that turn shows nothing of the exit's cause, and a named checkpoint of no such capture fills
+/// no slot.
+fn filled_its_slots(report: &super::Report, at: u32, tenure: Tenure, met: u64) -> bool {
+    let session = super::degraded::fence_of(tenure);
+    let written: BTreeSet<u32> = versions_by(report, at, met)
+        .filter_map(|version| version.checkpoint)
+        .filter(|named| named.session == session)
+        .filter(|named| captured_by(report, at, *named).is_some())
+        .map(|named| named.slot)
+        .filter(|&slot| slot < crate::storage::warm_sim::layout().slots)
+        .collect();
+    written.len() >= crate::storage::warm_sim::layout().slots as usize
+}
+
+/// Whether the record of shard `at` named a standby under `tenure`'s own attempt, beside the checkpoint the roll
+/// started from, in a version the store had committed by `met`, the record's store version in the turn that named
+/// the tenure's exit. The duties start a bound roll only from one view of the record that names a standby and the
+/// checkpoint their own read names (`Duties::roll_starts`). A tenure whose slots are filled publishes no further
+/// checkpoint, so that checkpoint is the one the record named in the exit's turn, and a standby counts only in a
+/// version that names it. A standby named under another tenure, beside an earlier checkpoint or behind the
+/// exit's turn shows nothing of the roll's start.
+fn named_a_standby(report: &super::Report, at: u32, tenure: Tenure, met: u64) -> bool {
+    let own = |version: &ShardRecord| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (tenure.g, tenure.a)
+    };
+    let started = versions_by(report, at, met).last();
+    let started = started.map(|version| version.checkpoint);
+    versions_by(report, at, met).any(|version| {
+        own(version) && version.standby.is_some() && Some(version.checkpoint) == started
+    })
+}
+
+/// The versions of shard `at`'s record that the store had committed by the store version `met`, each paired with
+/// its store version through the row of `Evidence::shard_versions` that names the shard ([`paired`]).
+fn versions_by(report: &super::Report, at: u32, met: u64) -> impl Iterator<Item = &ShardRecord> {
+    let versions = paired(report, at).into_iter().flatten();
+    versions
+        .filter(move |&(_, version)| version <= met)
+        .map(|(version, _)| version)
 }
 
 /// The first rerun exit of a standby's view period with no witness that the run's scenario does not script, as a failed
@@ -1824,16 +2212,16 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
             )
         });
     let handed: Vec<_> = handoffs.chain(transfers).collect();
-    for shard in &report.shards {
+    for (at, shard) in report.shards.iter().enumerate() {
         let of = shard.placement.shard.get();
-        let history = (report.evidence.histories.iter()).find(|(named, _)| named.get() == of);
+        let history = history_at(report, at);
         let transferred = |from: u64, to: u64, committed: Option<u32>| {
             let moved = |pair: &[ShardRecord]| {
                 pair[0].owner.get() == from
                     && pair[1].owner.get() == to
                     && committed.is_none_or(|attempts| pair[1].attempts == attempts)
             };
-            from != to && history.is_some_and(|(_, versions)| versions.windows(2).any(moved))
+            from != to && history.is_some_and(|versions| versions.windows(2).any(moved))
         };
         let scripted = |wait: &super::owners::WaitExit| match wait.exit {
             Exit::Rerun(Rerun::Records) => false,
@@ -1859,8 +2247,135 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
     None
 }
 
+/// The first shard whose record dropped or replaced its named checkpoint, as a failed verdict ([`CHECKPOINT`]).
+///
+/// A tenure under a capture policy names each checkpoint it publishes, so a version of a shard whose duties hold
+/// one may name a checkpoint the shard's history recorded a capture of, whole by its slot, session, capture and
+/// units, where that capture landed ahead of the Publish that names it ([`captured_by`]), of a session that a
+/// tenure of the shard activated, at or before the tenure the version itself names. In the history's first run,
+/// the first pair of versions that `drop_of` recognizes clears the checkpoint, and the shard's recorded drops
+/// number one with that pair and zero otherwise. Starting with the clearing version, each version of that run has
+/// an empty checkpoint field or a published checkpoint later than the cleared one in (session, capture) order. A
+/// shard listed in `DutyLog::plain` names the seeded checkpoint until an admitted drop clears it, and names that
+/// checkpoint alone. Each
+/// version that names another checkpoint than the version before it names a later one, by session and then by
+/// capture: none returns to an earlier checkpoint, the seed's included, and none changes a checkpoint's slot or
+/// units under one session and capture. Such a version names a checkpoint of the session of the tenure the
+/// version itself names: a tenure publishes under its own session, and a version another tenure commits keeps the
+/// checkpoint it read.
+///
+/// The clauses judge each generation's run of versions by itself, from the run's first version: the flip to a
+/// replacement starts a run whose first version names no checkpoint, which is that run's seed, so the flip drops
+/// the lost volume's checkpoint and no version behind it drops one. A flip writes a record of a higher generation
+/// that names no checkpoint (`failover::flip::flipped`), so a run that follows a lower generation and whose first
+/// version names a checkpoint fails, whatever the versions behind it name. A run that follows a higher generation
+/// is no flip's, and its first version is its seed whatever it names.
+///
+/// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
+/// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
+/// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
+pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdict> {
+    for (shard, versions) in report.evidence.histories.iter() {
+        let row = report.shards.get(shard.get() as usize - 1);
+        let activated = row.map_or(&[][..], |row| &row.activated[..]);
+        let validated = stored_versions(report, *shard, versions.len());
+        let capturing = !report.duties.plain.contains(&shard.get());
+        let own = |record: &ShardRecord| {
+            (record.generation.get() << 32) | (u64::from(record.attempts) * 2)
+        };
+        let published = |record: &ShardRecord| {
+            capturing
+                && record.checkpoint.is_some_and(|named| {
+                    named.session <= own(record)
+                        && (activated.iter())
+                            .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
+                        && captured_by(report, shard.get(), named).is_some()
+                })
+        };
+        let runs: Vec<&[ShardRecord]> = versions
+            .chunk_by(|a, b| a.generation == b.generation)
+            .collect();
+        let drops = &report.evidence.drops;
+        let stored_at = |version: usize| validated.and_then(|stored| stored.get(version).copied());
+        let dropped = runs.first().and_then(|run| {
+            (1..run.len()).find(|&version| {
+                let (named, cleared) = (&run[version - 1], &run[version]);
+                drop_of((row, drops), named, cleared, stored_at(version)).is_some()
+            })
+        });
+        let changed = runs.iter().enumerate().any(|(at, run)| {
+            let seed = &run[0];
+            let flipped = at > 0 && runs[at - 1][0].generation < seed.generation;
+            let kept = flipped && seed.checkpoint.is_some();
+            let order = |record: &ShardRecord| {
+                (record.checkpoint).map(|named| (named.session, named.capture))
+            };
+            let cleared = dropped.map(|dropped| &runs[0][dropped - 1]);
+            let returned = at > 0 && seed.generation == runs[0][0].generation;
+            let dropped = dropped.filter(|_| at == 0);
+            let earlier = (run.windows(2).enumerate()).any(|(before, pair)| {
+                Some(before + 1) != dropped
+                    && pair[1].checkpoint != pair[0].checkpoint
+                    && order(&pair[1]) <= order(&pair[0])
+            });
+            let unpublished = (run.iter().enumerate()).any(|(version, record)| {
+                let behind = match dropped {
+                    Some(dropped) => version >= dropped,
+                    None => returned,
+                };
+                match cleared.filter(|_| behind) {
+                    Some(_) if record.checkpoint.is_none() => false,
+                    Some(cleared) => !published(record) || order(record) <= order(cleared),
+                    None => record.checkpoint != seed.checkpoint && !published(record),
+                }
+            });
+            let foreign = (run.windows(2)).any(|pair| {
+                pair[1].checkpoint != pair[0].checkpoint
+                    && (pair[1].checkpoint).is_some_and(|named| named.session != own(&pair[1]))
+            });
+            kept || unpublished || earlier || foreign
+        });
+        let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
+        if changed || receipts != usize::from(dropped.is_some()) {
+            let at = format!("shard {}", shard.get());
+            return Some(super::Verdict::Fail(CHECKPOINT, at));
+        }
+    }
+    None
+}
+
+/// The two witnesses of a retirement the operator served for [`FAULTED`]'s shard with the spare on `host`: the
+/// request was served and the refused volume retired, and one tenure started the spare cold on `host`. The shard's
+/// first recovery is on that host, under a tenure the activation log names there: the earlier volume serves no
+/// tenure, so the first recovery is that of the first tenure that served the spare, the tenure the cold start counts
+/// (`Fleet::risen`). The activation log alone names a bring-up that started, before its load.
+fn spare_served(report: &super::Report, host: Option<Host>) -> Vec<(bool, &'static str)> {
+    let volumes = &report.volumes;
+    let shard = FAULTED as u32 + 1;
+    let served = (volumes.served_retirements.iter())
+        .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
+    let cold = volumes.cold.contains(&shard);
+    let recovered = report.shards.get(FAULTED).is_some_and(|row| {
+        (row.recoveries.first())
+            .is_some_and(|r| Some(r.host) == host && row.activated.contains(&(r.tenure, r.host)))
+    });
+    vec![
+        (served, RETIREMENT),
+        (served && cold && recovered, SPARE_SERVED),
+    ]
+}
+
 fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::Verdict> {
     use super::Verdict;
+    use crate::failover::zone_loop::actuate::Verdict as StepVerdict;
+    // The rules and the witnesses below read a cell's row by its place in the report's shard rows. A report whose
+    // rows are not its shape's shards is judged ahead of them, by the failure the dependency-fault judgment gives
+    // it, and reaches none of them.
+    if !super::oracles::listed(report)
+        && let Some(failed) = super::oracles::degraded(report)
+    {
+        return Err(failed);
+    }
     let log = &report.hosts;
     let taken: Vec<(u32, u64)> = (log.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())
@@ -1884,18 +2399,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             return Err(Verdict::Fail(UNNAMED_SUCCESSOR, at));
         }
     }
-    if let Some((shard, attached)) = (report.evidence.attached.iter())
-        .find(|(_, attached)| *attached > crate::failover::records::MAX_ATTACHED)
-    {
-        let at = format!("shard {} holds {attached}", shard.get());
-        return Err(Verdict::Fail(OVER_ATTACHED, at));
-    }
     let evidence = &report.evidence;
     let cap = crate::failover::records::MAX_ATTACHED;
+    // The histories are judged first: a run's report reads each shard's peak from them, so a failure of the cap
+    // names the volume and store version of the first version over it. The shard's peak fails a report whose
+    // `attached` alone is over the cap.
     if let Some((volume, version, live)) =
         super::oracles::over_attached(&evidence.volume_histories, cap)
     {
         let at = format!("volume {} version {version} holds {live}", volume.as_str());
+        return Err(Verdict::Fail(OVER_ATTACHED, at));
+    }
+    if let Some((shard, attached)) =
+        (evidence.attached.iter()).find(|(_, attached)| *attached > cap)
+    {
+        let at = format!("shard {} holds {attached}", shard.get());
         return Err(Verdict::Fail(OVER_ATTACHED, at));
     }
     let reads = evidence.pair_reads.iter();
@@ -1941,27 +2459,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if log.stale_hits > 0 {
         return Err(Verdict::Fail(STALE_HIT, format!("{} GETs", log.stale_hits)));
     }
-    for (shard, versions) in &report.evidence.histories {
-        // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
-        // name a checkpoint of a session that a tenure of the shard activated, at or before the tenure the version
-        // itself names; no version drops the checkpoint.
-        let activated = &report.shards[shard.get() as usize - 1].activated;
-        let published = |record: &ShardRecord| {
-            let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
-            let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
-            report.config.scenario.plans()
-                && record.checkpoint.is_some_and(|named| {
-                    named.session <= own
-                        && (activated.iter()).any(|(tenure, _)| session(tenure) == named.session)
-                })
-        };
-        let changed = versions.first().is_some_and(|seed| {
-            let mut seeded = versions.iter().filter(|r| r.generation == seed.generation);
-            seeded.any(|record| record.checkpoint != seed.checkpoint && !published(record))
-        });
-        if changed {
-            return Err(Verdict::Fail(CHECKPOINT, format!("shard {}", shard.get())));
-        }
+    if let Some(failed) = checkpoint_outcome(report) {
+        return Err(failed);
+    }
+    if let Some(orphan) = (report.evidence.drops.iter())
+        .find(|drop| !(report.evidence.histories.iter()).any(|(shard, _)| *shard == drop.shard))
+    {
+        let at = format!("shard {}", orphan.shard.get());
+        return Err(Verdict::Fail(CHECKPOINT, at));
     }
     if log.refused > 0 {
         return Err(Verdict::Fail(
@@ -1972,6 +2477,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let ended = crate::host::Exit::Refused(crate::host::Refusal::Restart(
         crate::failover::restart::Check::Local(crate::failover::restart::Local::Ended),
     ));
+    // A restart that refused at its ended attach refused ahead of its device step; a restart that parked at
+    // another exit may have refused after that step, so its own commands are not judged here.
     if let Some(park) =
         (log.parks.iter()).find(|park| park.exit == ended && !park.commands.is_empty())
     {
@@ -1980,6 +2487,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             park.shard, park.host, park.commands
         );
         return Err(Verdict::Fail(PARKED_DEVICE, at));
+    }
+    // A parked process holds no device, whichever exit parked it.
+    if let Some(park) = (log.parks.iter()).find(|park| !park.in_periods.is_empty()) {
+        let at = format!(
+            "shard {} host {}: {:?}",
+            park.shard, park.host, park.in_periods
+        );
+        return Err(Verdict::Fail(PARKED_PERIOD, at));
     }
     if let Some((round, host, shard)) = log.parked_published.first() {
         let at = format!("shard {shard} host {host} round {round}");
@@ -2001,6 +2516,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let ended = (report.duties.exits.iter())
             .any(|(at, tenure, ..)| *at == shard && *tenure == faulted.tenure);
         let unknown = matches!(scenario, Scenario::StoreUnknown(_));
+        // An unknown-reply cell faults a write of the duty shard, so its report holds that shard's row. A report
+        // cut below the row fails here, ahead of the witness that credits the fault.
+        if unknown && report.shards.get(DUTY_CELL).is_none() {
+            let at = format!("missing duty shard {shard}");
+            return Err(Verdict::Fail(super::oracles::SHARD_ROWS, at));
+        }
         if unknown && (ended || faulted.recoveries != 1) {
             let at = format!(
                 "shard {shard} exits {:?} recoveries {}",
@@ -2036,19 +2557,41 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     }
     let census_versions = report.evidence.censuses.len();
     let roles = |record: &ShardRecord| (record.owner, record.standby);
-    let changed = (report.evidence.histories.iter())
-        .filter(|(_, versions)| {
-            (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
+    let rowed = |shard: &crate::net::ownership::Shard| {
+        (report.shards.iter()).any(|row| row.placement.shard == *shard)
+    };
+    // The rules that read each row's history count an evidence history of a shard that no row names as a shard
+    // with no single history.
+    let unrowed = (report.evidence.histories.iter()).find(|(shard, _)| !rowed(shard));
+    let changed = (0..report.shards.len())
+        .filter(|&at| {
+            history_at(report, at).is_none_or(|versions| {
+                (versions.windows(2)).any(|pair| roles(&pair[0]) != roles(&pair[1]))
+            })
         })
-        .count();
+        .count()
+        + usize::from(unrowed.is_some());
     if config.scenario == Scenario::StandbySilent
         && (!recon.designations.is_empty() || census_versions > 1 || changed > 0)
     {
         let at = format!(
-            "{} designations, {census_versions} census versions, {changed} shard records with a changed owner or standby",
+            "{} designations, {census_versions} census versions, {changed} shards with a changed owner or standby or with no single history",
             recon.designations.len()
         );
         return Err(Verdict::Fail(SILENT_MOVED, at));
+    }
+    // The step whose volume write committed across the flip returns no witness, so its row does not advance.
+    if scenario == Scenario::StandbyAcrossFlip
+        && let Some(across) = recon.across
+        && across.verdict == Some(StepVerdict::Advance)
+    {
+        let at = format!(
+            "shard {} host {} round {}",
+            across.shard,
+            across.host.get(),
+            across.round
+        );
+        return Err(Verdict::Fail(DISPLACED_WITNESS, at));
     }
     let standby_only = match scenario {
         Scenario::StandbyLoss | Scenario::StandbySilent => true,
@@ -2083,17 +2626,29 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let census = report.evidence.census_entries;
     let volumes = &report.volumes;
     let moved = |shard: u32| {
-        let (_, versions) = &report.evidence.histories[shard as usize - 1];
+        let versions = history_at(report, shard as usize - 1)?;
         let changes = versions.windows(2).filter(|pair| {
             pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner
         });
-        changes.count()
+        Some(changes.count())
     };
     let in_stall = |stall: &(u32, usize, Option<usize>)| moved_in_stall(report, *stall);
-    let moved_twice = (volumes.stall_versions.iter()).find(|stall| in_stall(stall) > 1);
+    let filed = |shard: u32| {
+        (shard as usize)
+            .checked_sub(1)
+            .and_then(|at| history_at(report, at))
+    };
+    let moves = |shard: u32, moved: Option<usize>| match moved {
+        Some(moved) => format!("shard {shard} moved {moved} times"),
+        None if filed(shard).is_some() => {
+            format!("shard {shard} holds a stall window outside its history")
+        }
+        None => format!("shard {shard} holds no single history"),
+    };
+    let moved_twice =
+        (volumes.stall_versions.iter()).find(|stall| in_stall(stall).is_none_or(|moves| moves > 1));
     if let Some(stall) = moved_twice {
-        let at = format!("shard {} moved {} times", stall.0, in_stall(stall));
-        return Err(Verdict::Fail(MOVED_TWICE, at));
+        return Err(Verdict::Fail(MOVED_TWICE, moves(stall.0, in_stall(stall))));
     }
     // A waiting phase holds no device: a standby wait that ended `Exit::Fault` held one.
     if let Some(shard) = (report.shards.iter()).position(|shard| {
@@ -2137,27 +2692,27 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("{} periods", log.lapsed_acted),
         ));
     }
-    // The run-wide checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
-    if scenario.repairs() && recon.premise_failed {
-        return Err(Verdict::Unrun(PROBER_PREMISE));
-    }
     // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
     // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
-    // A log with no stalled volume reads the scenario's stall witness missing instead.
+    // A log with no stalled volume reads the scenario's stall witness missing instead. A missing prober quorum blocks
+    // a takeover and moves no shard, so the rule holds whatever the probers saw.
     let stall_only = matches!(
         report.config.scenario,
         Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief
     ) && !volumes.stalled.is_empty();
-    let shards = 1..=report.evidence.histories.len() as u32;
+    let shards = 1..=report.shards.len() as u32;
     let host_lost = &report.evidence.losses.hosts;
     let healthy = |shard: &u32| {
         !volumes.stalled.contains(shard)
             && !volumes.lost.contains(shard)
             && !host_lost.contains(shard)
     };
-    if stall_only && let Some(shard) = shards.filter(healthy).find(|&shard| moved(shard) > 0) {
-        let at = format!("shard {shard} moved {} times", moved(shard));
-        return Err(Verdict::Fail(HEALTHY_MOVED, at));
+    let unmoved = |&shard: &u32| moved(shard) != Some(0);
+    if stall_only && let Some(shard) = shards.filter(healthy).find(unmoved) {
+        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
+    }
+    if stall_only && let Some((shard, _)) = unrowed {
+        return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
@@ -2183,9 +2738,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     // A crash cell whose flip landed strands the volume the flip displaced, the lost shard's first active volume.
     // A completed replacement retires the volume it displaces.
     let displaced = match scenario {
-        Scenario::Replace(cell) if cell.strands() => (volumes.lost.first())
-            .and_then(|&shard| report.evidence.histories[shard as usize - 1].1.first())
-            .map(|seeded| seeded.active),
+        Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
+            Some(&shard) => {
+                let Some(versions) = filed(shard) else {
+                    let at = format!("shard {shard} holds no single history");
+                    return Err(Verdict::Fail(DISPLACED_STRANDED, at));
+                };
+                versions.first().map(|seeded| seeded.active)
+            }
+            None => None,
+        },
         _ => None,
     };
     let stranded = (volumes.stranded.iter()).find(|&&volume| Some(volume) != displaced);
@@ -2195,12 +2757,22 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("volume {}", volume.as_str()),
         ));
     }
-    let stalled_moves = volumes.stall_versions.first().map(in_stall);
+    let windows = volumes.stall_versions.iter().map(|&(shard, ..)| shard);
+    let windowed = windows.eq(volumes.stalled.iter().copied());
+    let stalled_moves = volumes.stall_versions.first().and_then(in_stall);
     // In the stall scenario one stalled volume's shard changes hands; the `MOVED_TWICE` check above bounds every
     // stalled shard at one move inside its stall.
-    let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == 1);
-    let warm = |shard: u32| {
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
+    let stalled_taken = (volumes.stall_versions.iter()).any(|stall| in_stall(stall) == Some(1));
+    let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
+    for &shard in &volumes.stalled {
+        let Some(row) = shard_row(report, shard) else {
+            let at = format!("shard {shard} names no shard row");
+            return Err(Verdict::Fail(VOLUME_STALLED, at));
+        };
+        stalled_rows.push(row);
+    }
+    let warm = |row: usize| {
+        let recoveries = &report.shards[row].recoveries;
         let swept = |r: &Recovered| {
             r.after_crash && r.sweep.is_some_and(|(of, served)| of > 0 && of == served)
         };
@@ -2208,10 +2780,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     };
     // The successor's restart after the stall: the shard's last recovery is by a host other than its first owner
     // and its sweep received every object.
-    let succeeded = |shard: u32| {
-        let (_, versions) = &report.evidence.histories[shard as usize - 1];
-        let last = report.shards[shard as usize - 1].recoveries.last();
-        (versions.first().zip(last)).is_some_and(|(first, last)| {
+    let succeeded = |row: usize| {
+        let versions = history_at(report, row);
+        let last = report.shards[row].recoveries.last();
+        let first = versions.and_then(|versions| versions.first());
+        (first.zip(last)).is_some_and(|(first, last)| {
             last.host != first.owner
                 && last
                     .sweep
@@ -2236,13 +2809,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         (zones.acknowledged as usize == down, AZ_ACKNOWLEDGED),
         (fence_checked(report) == down, FENCE_CHECKED),
     ];
-    let suspected: BTreeSet<u32> = (recon.blockers.iter())
-        .filter(|(_, _, blocker, _)| *blocker == Blocker::SelfSuspect)
-        .map(|(_, shard, ..)| *shard)
-        .collect();
+    // The shards whose blocker entered `named` in the run.
+    let entered = |named: Blocker| -> BTreeSet<u32> {
+        (recon.blockers.iter())
+            .filter(|(_, _, blocker, _)| *blocker == named)
+            .map(|(_, shard, ..)| *shard)
+            .collect()
+    };
+    let suspected = entered(Blocker::SelfSuspect);
     let witnesses: Vec<(bool, &'static str)> = match scenario {
         Scenario::Restarts => Vec::new(),
-        Scenario::Forged => vec![(log.forged >= 1, FORGED)],
+        Scenario::Forged => {
+            let refused = super::alarms::refused_tags(&report.alarm_log) >= 1;
+            vec![(log.forged >= 1 && refused, FORGED)]
+        }
         Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
             // The aimed read was served, the one withdrawn incarnation's tick named the alarm of that read's kind, and
             // the actor's next incarnation opened a loop whose tick completed.
@@ -2278,10 +2858,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::StandbyLoss => vec![(after_loss(Repair::Need(Need::Standby)) >= 1, REPLACED)],
         Scenario::DoubleLoss => vec![(fresh_hosts >= 2, FRESH_HOSTS)],
         Scenario::QuorumLoss => {
+            // With H0 and H4 lost, s2's standby alone keeps its possible probers in one partition, so s2 is the
+            // one shard whose blocker enters `quorum-unreachable`.
             let s2 = QUORUM_CELL as u32 + 1;
-            let named = (recon.blockers.iter()).any(|&(_, shard, blocker, _)| {
-                shard == s2 && blocker == Blocker::QuorumUnreachable
-            });
+            let named = entered(Blocker::QuorumUnreachable) == BTreeSet::from([s2]);
             // H0's crash and H4's fire together; H4's outage spans the rounds from its crash to its return, on the
             // clock of the status rows' runs and of the episodes' firing rounds.
             let down = match log.fired[..] {
@@ -2294,16 +2874,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let blocked = (recon.runs.iter()).any(|&(shard, blocker, from, _)| {
                 shard == s2 && blocker == Blocker::QuorumUnreachable && outage(from)
             });
-            let (_, versions) = &report.evidence.histories[QUORUM_CELL];
-            let standby = versions.first().and_then(|first| first.standby);
+            let first = history_at(report, QUORUM_CELL).and_then(|versions| versions.first());
+            let standby = first.and_then(|first| first.standby);
             let moved = standby.is_some_and(|host| taken.contains(&(s2, host.get())));
             // The standby holds no tenure of s2 before its takeover, and recoveries are logged in run order, so its
-            // first recovery of s2 is the takeover's. That recovery counts its rounds from the crash of s2's owner
-            // H0, which fired with H4's: its session became active once H4 returned.
-            let mut recoveries = report.shards[QUORUM_CELL].recoveries.iter();
+            // first recovery of s2 is the takeover's. That recovery counts its rounds from the crash round of s2's
+            // owner H0, which fired with H4's, to the round after the turn in which its session read active
+            // (`Rise::active_at`). H4 returns at the first step `QUORUM_DOWN_ROUNDS` rounds or more after the crash,
+            // ahead of that round's turn. A session that read active in H4's last outage turn therefore counts
+            // `QUORUM_DOWN_ROUNDS`, and one that read active once H4 returned counts more.
+            // A report that holds no row at s2's place holds no recovery of s2, and the takeover is unreached.
+            let mut recoveries =
+                (report.shards.get(QUORUM_CELL).into_iter()).flat_map(|row| row.recoveries.iter());
             let first = recoveries.find(|recovery| Some(recovery.host) == standby);
             let after = first.is_some_and(|recovery| {
-                recovery.after_crash && down.is_some() && recovery.rounds >= QUORUM_DOWN_ROUNDS
+                recovery.after_crash && down.is_some() && recovery.rounds > QUORUM_DOWN_ROUNDS
             });
             vec![
                 (named && blocked, QUORUM_UNREACHABLE),
@@ -2340,11 +2925,14 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::AttachClosed => {
             let shard = ATTACH_CELL as u32 + 1;
-            let volume = report.shards[ATTACH_CELL].placement.volume;
-            let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
-            let (_, records) = &report.evidence.histories[ATTACH_CELL];
-            let third =
-                (records.first()).and_then(|first| super::oracles::third_attach(versions, first));
+            // A report that holds no row at the cell's place names no volume of the shard: the witness reads no
+            // version and stays unreached.
+            let volume = (report.shards.get(ATTACH_CELL)).map(|row| row.placement.volume);
+            let versions = volume.map_or(&[][..], |volume| {
+                super::oracles::versions_of(&report.evidence.volume_histories, volume)
+            });
+            let first = history_at(report, ATTACH_CELL).and_then(|records| records.first());
+            let third = first.and_then(|first| super::oracles::third_attach(versions, first));
             // The third attach's host is reclaimed whole: the loop's `End` step and an in-place `Ended` commit, the
             // owner's drop of the ended entry's pair, the loop's `Detach` and `ReleaseAttach` steps after the `End` in
             // that order, and the commit that marks the entry `Gone`. The commits are those of the seeded entry: the
@@ -2381,14 +2969,26 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             vec![(blocked(Blocker::RetirementRequested) >= 1, RETIREMENT)]
         }
         Scenario::EarlierFormat { .. } => {
-            // The operator served s3's request, and the named standby's fresh activation of the spare activated.
-            let shard = FAULTED as u32 + 1;
-            let standby = report.shards[FAULTED].standby;
-            let served = (volumes.served_retirements.iter())
-                .any(|&(of, requests, retired)| of == shard && requests >= 1 && retired);
-            let activated =
-                (report.shards[FAULTED].activated.iter()).any(|&(_, host)| host == standby);
-            vec![(served, RETIREMENT), (served && activated, SPARE_SERVED)]
+            // The operator served s3's request, and one tenure started the spare cold, on the named standby's host.
+            // A report that holds no row at s3's place names no standby and no activation of it, and the spare's
+            // service is unreached.
+            let standby = report.shards.get(FAULTED).map(|row| row.standby);
+            spare_served(report, standby)
+        }
+        Scenario::StandbyAcrossFlip => {
+            // The operator served s3's request with the spare on the host the loop's step recorded, the flip
+            // applied inside that step with the step's volume write committed behind it, and the step's row waits
+            // for an owner that is not ready: the verdict the loop gives the step's refusal.
+            let across = recon.across;
+            let mut witnesses = spare_served(report, across.map(|across| across.host));
+            let refused =
+                StepVerdict::Wait(crate::failover::zone_loop::actuate::Reason::OwnerNotReady);
+            witnesses.push((across.is_some_and(|across| across.crossed), FLIP_ACROSS));
+            witnesses.push((
+                across.is_some_and(|across| across.verdict == Some(refused)),
+                RECORD_REFUSED,
+            ));
+            witnesses
         }
         Scenario::Racing => vec![
             (recon.condition >= 1, CONDITION),
@@ -2397,22 +2997,19 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::Crash(_) => vec![(!recon.crashed.is_empty(), CRASH_CELL)],
         Scenario::Impaired => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
-                volumes.stalled.iter().all(|&shard| succeeded(shard)),
+                stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
         ],
         Scenario::ImpairedBrief => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
-            (
-                volumes.stalled.iter().all(|&shard| warm(shard)),
-                WARM_AFTER_STALL,
-            ),
+            (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
         ],
         Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),
         Scenario::PlannedHandoff | Scenario::PlannedHandoffEnded => {
@@ -2420,11 +3017,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::HandoffFault(fault) => super::waves::fault_witnesses(report, fault),
         Scenario::SharedStall => vec![
-            (volumes.stalled.len() == 1, VOLUME_STALLED),
+            (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
             (
-                volumes.stalled.iter().all(|&shard| succeeded(shard)),
+                stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
             (
@@ -2433,7 +3030,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::Stall => vec![
-            (!volumes.stalled.is_empty(), VOLUME_STALLED),
+            (windowed && !volumes.stalled.is_empty(), VOLUME_STALLED),
             (stalled_taken, STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
         ],
@@ -2473,6 +3070,16 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::ZonePaused => {
             let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
+            // The script pauses member 0, so the leftover entries are that host's, one on each shard the layout
+            // seeds it as owner of. The set comes from the run's shape and from no row of the report, so a report
+            // whose rows name another owner does not move it.
+            let shape = &report.config.shape;
+            let host = shape.host_of(0).map(Host::get);
+            let paused: BTreeSet<(u32, u64)> = (0..shape.shards as usize)
+                .filter_map(|at| shape.seeded(at))
+                .filter(|placement| placement.owner == 0)
+                .filter_map(|placement| Some((placement.shard.get(), host?)))
+                .collect();
             // Each committed end has one planned `End` tick of its shard and host, and the hold held on every tick.
             let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
                 .map(|&(shard, host, ..)| (shard, host))
@@ -2483,7 +3090,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let held = !planned.is_empty()
                 && planned == committed
                 && zones.end_ticks.iter().all(|tick| tick.3);
-            let exact = !ends.is_empty() && ends == leftover && zones.down_ends.len() == ends.len();
+            let exact = !ends.is_empty()
+                && ends == leftover
+                && zones.down_ends.len() == ends.len()
+                && leftover == paused
+                && zones.leftover.len() == leftover.len();
             let every = |count: usize| count > 0 && count == zones.leftover.len();
             let mut witnesses = vec![
                 (zones.returned, AZ_DOWN),
@@ -2537,23 +3148,30 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             });
             let mut witnesses = vec![(taken.len() >= 3, TAKEOVERS), (fault, DUTY_FAULT)];
             // The withdrawn tenure's owner shut down at its teardown, and the same host's next incarnation recovered
-            // the shard at the next attempt and swept it whole.
-            let reran = faulted.is_some_and(|f| {
-                let next = super::Tenure {
-                    a: f.tenure.a + 2,
-                    ..f.tenure
-                };
-                let recoveries = &report.shards[DUTY_CELL].recoveries;
-                let host = recoveries.first().map(|first| first.host);
-                report.duties.torn.contains(&(shard, f.tenure, true))
-                    && recoveries.iter().any(|recovery| {
-                        recovery.tenure == next
-                            && Some(recovery.host) == host
-                            && recovery
-                                .sweep
-                                .is_some_and(|(of, served)| of > 0 && of == served)
-                    })
-            });
+            // the shard at the next attempt and swept it whole. The host is the one of the withdrawn tenure's own
+            // recovery, so a report with no recovery of that tenure reads the witness missing, as does one that
+            // holds no row at the cell's place.
+            let reran = faulted
+                .zip(report.shards.get(DUTY_CELL))
+                .is_some_and(|(f, row)| {
+                    let next = super::Tenure {
+                        a: f.tenure.a + 2,
+                        ..f.tenure
+                    };
+                    let recoveries = &row.recoveries;
+                    let withdrawn = recoveries
+                        .iter()
+                        .find(|recovery| recovery.tenure == f.tenure);
+                    let host = withdrawn.map(|recovery| recovery.host);
+                    report.duties.torn.contains(&(shard, f.tenure, true))
+                        && recoveries.iter().any(|recovery| {
+                            recovery.tenure == next
+                                && Some(recovery.host) == host
+                                && recovery
+                                    .sweep
+                                    .is_some_and(|(of, served)| of > 0 && of == served)
+                        })
+                });
             match scenario {
                 Scenario::PageRegressed => {
                     witnesses.push((regressed, REGRESSION_WITHDRAWN));
@@ -2602,8 +3220,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         ],
         Scenario::FalseSuspicion => vec![(log.vetoes >= 1 && log.contested >= 1, VETO)],
         Scenario::UnknownBump => {
-            // H3's report carries s3's entry in phase `Held` with the restart its bump's unknown reply refused, and
-            // s3's named standby, H0, takes it over.
+            // H3's report carries s3's entry in phase `Held` with the restart its bump refused: a hold, with the
+            // store class of an unknown reply. Every store error refuses the bump as a hold, so the class is what
+            // names the unknown reply. s3's named standby, H0, takes it over.
             let held =
                 (log.held.iter().zip(&log.held_recovery)).any(|(&(_, host, shard), recovery)| {
                     (host, shard) == (UNKNOWN_HOST, 4)
@@ -2613,7 +3232,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                                 Some(report::RecoveryKind::Restart),
                                 Some(report::RecoveryOutcome::Refused),
                                 Some(report::RecoveryCheck::Bump),
-                                _
+                                Some(report::RecoveryNext::Hold),
+                                Some(report::StoreClass::Unknown)
                             )
                         )
                 });
@@ -2632,11 +3252,40 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             super::oracles::serving_witnesses(report)
         }
         Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
+        Scenario::ColdFallback { damaged } => fallback_witnesses(report, damaged),
         Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
         Scenario::Cycles => super::cycles::witnesses(report),
     };
-    if let Some(failed) = super::oracles::degraded(report) {
+    // The dependency-fault judgment and the prober premise stand behind the witnesses: a listed report's witnesses
+    // are built ahead of the judgment's count ceiling, and reading a witness returns nothing, so the judgment's
+    // verdict and the premise's stand ahead of a missing witness.
+    //
+    // The prober premise. A fresh host designated without a prober quorum cannot take its shard over: the shard ends
+    // unserved and the scenario's witnesses stay unreached. The blocked takeover makes no volume and no receipt,
+    // admits no restart, strands no volume, commits nothing in a stopped zone and changes no serving tenure's tables.
+    // So each outcome above holds whatever the probers saw, as does each failure the dependency-fault judgments
+    // return other than the unrecovered shard, and each fails the run ahead of the premise. The premise's `Unrun`
+    // replaces the unrecovered shard, a dependency-fault judgment that reads `Unrun` and a missing witness. Those
+    // judgments return their first verdict, with or without a failed premise: one that reads `Unrun` stands ahead of
+    // the judgments behind it, and so does an unrecovered shard ahead of a later shard, which the premise's arm reads.
+    let degraded = super::oracles::degraded(report);
+    let unrecovered = super::oracles::UNRECOVERED;
+    let outranks =
+        |failed: &&Verdict| matches!(failed, Verdict::Fail(rule, _) if *rule != unrecovered);
+    if let Some(failed) = degraded.as_ref().filter(outranks) {
+        return Err(failed.clone());
+    }
+    if scenario.repairs() && recon.premise_failed {
+        // Behind an unrecovered shard a later one may end under a blocker whose fault lapsed, which no missing quorum
+        // causes: it fails the run here.
+        let masks = |failed: &Verdict| failed.rule() == Some(unrecovered);
+        let lapsed = degraded
+            .filter(masks)
+            .and_then(|_| super::oracles::unexcused(report));
+        return Err(lapsed.unwrap_or(Verdict::Unrun(PROBER_PREMISE)));
+    }
+    if let Some(failed) = degraded {
         return Err(failed);
     }
     // A settled run earns credit once its fixpoint count covered the window, over which LOOP-FIXPOINT judged its
@@ -2668,7 +3317,179 @@ pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
     outcome(report).unwrap_or_default()
 }
 
-fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
+/// [`Scenario::ColdFallback`] uses committed shard-record versions and recoveries for `FAULTED` as evidence. The
+/// drop spans two consecutive versions with the same tenure: the first names a checkpoint and a suffix with
+/// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
+/// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
+pub(super) fn fallback_witnesses(
+    report: &super::Report,
+    damaged: bool,
+) -> Vec<(bool, &'static str)> {
+    let unreached = match damaged {
+        true => vec![(false, CHECKPOINT_DROPPED), (false, COLD_REOPENED)],
+        false => vec![(false, SUFFIX_RESTORED)],
+    };
+    let Some(id) = (report.shards.get(FAULTED)).map(|shard| shard.placement.shard) else {
+        return unreached;
+    };
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
+    let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
+        return unreached;
+    };
+    if versions.iter().any(|record| record.shard != id) {
+        return unreached;
+    }
+    let mut rows = (report.evidence.retention.iter()).filter(|row| row.shard == id);
+    let (Some(retention), None) = (rows.next(), rows.next()) else {
+        return unreached;
+    };
+    let tenure = |record: &ShardRecord| (record.generation.get(), u64::from(record.attempts) * 2);
+    let certified = |record: &ShardRecord| {
+        let suffixes = record.ancestry.as_slice().iter();
+        record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
+    };
+    let shard = &report.shards[FAULTED];
+    let Some(stored) = stored_versions(report, id, versions.len()) else {
+        return unreached;
+    };
+    let drops = &report.evidence.drops;
+    let seeded = versions.first().map(|seed| seed.generation);
+    let admitted = |at: usize| {
+        let pair = &versions[at..at + 2];
+        let version = stored.get(at + 1).copied();
+        let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
+        drop_of((Some(shard), drops), &pair[0], &pair[1], version)
+            .filter(|_| of_seed)
+            .map(|drop| (at, drop))
+    };
+    let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
+    let drop = first
+        .filter(|(at, drop)| {
+            certified(&versions[*at]) && drop.cause == crate::oracle::LoadCause::Saved
+        })
+        .map(|(at, _)| at);
+    let last = shard
+        .recoveries
+        .last()
+        .filter(|last| last.host == shard.owner);
+    if damaged {
+        let judged = retention.judged;
+        // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
+        // where (g, a) is the post-drop tenure.
+        let reopened = drop.zip(last).is_some_and(|(at, last)| {
+            let cleared = &versions[at + 1];
+            let (g, a) = tenure(cleared);
+            let bumped = (versions[at + 2..].iter()).any(|record| {
+                tenure(record) == (g, a + 2)
+                    && record.checkpoint.is_none()
+                    && record.owner == last.host
+                    && (record.owner, record.active) == (cleared.owner, cleared.active)
+            });
+            (last.tenure.g, last.tenure.a) == (g, a + 2)
+                && bumped
+                && last.sweep == Some((0, 0))
+                && judged == super::oracles::Judged::Passed
+        });
+        return vec![
+            (drop.is_some(), CHECKPOINT_DROPPED),
+            (reopened, COLD_REOPENED),
+        ];
+    }
+    let restored = last.is_some_and(|last| {
+        let bump = versions.iter().find(|record| {
+            tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
+        });
+        let served =
+            (last.sweep).is_some_and(|(eligible, served)| eligible > 0 && served == eligible);
+        served && bump.is_some_and(certified)
+    });
+    let cleared = (versions.windows(2))
+        .any(|pair| pair[0].checkpoint.is_some() && pair[1].checkpoint.is_none());
+    vec![(!cleared && restored, SUFFIX_RESTORED)]
+}
+
+/// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
+/// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
+/// checkpoint ordering.
+///
+/// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
+fn drop_of<'d>(
+    (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
+    named: &ShardRecord,
+    cleared: &ShardRecord,
+    version: Option<u64>,
+) -> Option<&'d super::Dropped> {
+    let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
+    let earlier = named.checkpoint.is_some_and(|captured| {
+        let (generation, epoch) = (captured.session >> 32, captured.session as u32);
+        crate::storage::Session::is_activated(captured.session)
+            && generation == cleared.generation.get()
+            && u64::from(epoch) < u64::from(cleared.attempts) * 2
+    });
+    if !earlier || *cleared != emptied(named) {
+        return None;
+    }
+    let refused = row.is_some_and(|row| {
+        row.activated.contains(&(tenure, cleared.owner))
+            && row
+                .recoveries
+                .iter()
+                .all(|recovered| recovered.tenure != tenure)
+    });
+    let mut recorded =
+        (drops.iter()).filter(|drop| drop.shard == cleared.shard && Some(drop.version) == version);
+    let (Some(drop), None) = (recorded.next(), recorded.next()) else {
+        return None;
+    };
+    let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
+    (refused && matched && drop.cause.counts()).then_some(drop)
+}
+
+pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
+    ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..*named
+    }
+}
+
+/// `shard_row` maps one-based shard IDs to zero-based indices in `report.shards`.
+fn shard_row(report: &super::Report, shard: u32) -> Option<usize> {
+    let row = usize::try_from(shard).ok()?.checked_sub(1)?;
+    (row < report.shards.len()).then_some(row)
+}
+
+/// `history_at` returns `Some(versions)` when row `at` exists, exactly one evidence history matches the row's shard
+/// ID, and that history holds at least one record, each with that ID.
+pub(super) fn history_at(report: &super::Report, at: usize) -> Option<&[ShardRecord]> {
+    let id = report.shards.get(at)?.placement.shard;
+    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
+    let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
+        return None;
+    };
+    let filed = !versions.is_empty() && versions.iter().all(|record| record.shard == id);
+    filed.then_some(versions)
+}
+
+fn stored_versions(
+    report: &super::Report,
+    shard: crate::net::ownership::Shard,
+    records: usize,
+) -> Option<&[u64]> {
+    let mut rows = (report.evidence.shard_versions.iter()).filter(|(of, _)| *of == shard);
+    let (Some((_, stored)), None) = (rows.next(), rows.next()) else {
+        return None;
+    };
+    let consecutive = stored
+        .windows(2)
+        .all(|pair| pair[0].checked_add(1) == Some(pair[1]));
+    let first = crate::storage::store::Version::FIRST.get();
+    let storable = stored.first().is_none_or(|&version| version == first);
+    (stored.len() == records && consecutive && storable).then_some(&stored[..])
+}
+
+pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
     let log = &report.hosts;
     let ended = report.config.scenario == Scenario::HandoffEnded;
     let Some(handed) = (log.handoffs.iter()).find(|handed| {
@@ -2677,12 +3498,17 @@ fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
         return vec![(false, HANDED_OFF)];
     };
     let shard = handed.shard;
-    let last = report.shards[shard as usize - 1].recoveries.last();
-    // The recovery is a later tenure than the outgoing one.
+    // A report that holds no row of the handed shard holds no recovery of it, and the witnesses that read one are
+    // unreached.
+    let last = row_of(report, shard).and_then(|row| row.recoveries.last());
+    // The recovery is a later tenure than the one the transfer's record names, the outgoing generation at the
+    // attempt the transfer committed: the target serves from a bump of its own, and a designated host from its
+    // takeover's. A row that names no committed attempt names no such tenure.
+    let written = (handed.attempts).map(|attempts| (handed.tenure.g, u64::from(attempts) * 2));
     let full = |host: u64| {
         last.is_some_and(|last| {
             last.host.get() == host
-                && (last.tenure.g, last.tenure.a) > (handed.tenure.g, handed.tenure.a)
+                && written.is_some_and(|written| (last.tenure.g, last.tenure.a) > written)
                 && last
                     .sweep
                     .is_some_and(|(of, served)| of > 0 && of == served)
@@ -2858,7 +3684,10 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    fn boot_host(&mut self, member: usize) {
+    /// Boots `member`'s host with a new agent. That agent kept no nomination, so the witnesses the host's earlier
+    /// agent addressed its standby processes ([`Fleet::witnessed`]) are dropped: [`Fleet::unsent`] reads the running
+    /// agent's alone.
+    pub(super) fn boot_host(&mut self, member: usize) {
         let keys = self.agent_keys(member);
         let build = self.agent_build();
         let host = &mut self.hosts[member];
@@ -2885,6 +3714,7 @@ impl<'c> Fleet<'c> {
         }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
+        self.witnessed.retain(|&(of, _), _| of != member);
         self.restart_boot(member);
         self.list_instance(member, InstanceState::Running);
         self.read_records(member);
@@ -2897,6 +3727,7 @@ impl<'c> Fleet<'c> {
                 member,
                 host: of.host,
                 up: Up::Down,
+                stopped: self.round,
                 boot: 0,
                 agent: None,
                 records: Vec::new(),
@@ -2997,6 +3828,7 @@ impl<'c> Fleet<'c> {
         };
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
+        let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
         let round = self.round;
         let probe_keys = &self.probe_keys;
         let host = &mut self.hosts[member];
@@ -3030,9 +3862,17 @@ impl<'c> Fleet<'c> {
             records: &host.records,
             placement: &placement,
         });
+        // The report codec carries a known gauge only at or below its limit, so the writer refuses a due report
+        // of the planted sample.
         let sample = HostSample {
             headroom,
-            recovery_io: Gauge::Unavailable,
+            recovery_io: match over_limit {
+                true => Gauge::Known {
+                    used: 2,
+                    limit: NonZeroU64::MIN,
+                },
+                false => Gauge::Unavailable,
+            },
         };
         let inputs = AgentInputs {
             statuses: &statuses,
@@ -3125,6 +3965,7 @@ impl<'c> Fleet<'c> {
         }
         self.log.refused += u32::from(out.seal_refused.is_some());
         self.alarms.unsealable += u32::from(out.seal_refused.is_some());
+        self.planted |= over_limit && out.seal_refused.is_some();
         self.log.repair_demands += u32::from(out.repair.is_some());
         if nominated > 0 {
             let nominated = u32::try_from(nominated).unwrap_or(u32::MAX);
@@ -3181,7 +4022,7 @@ impl<'c> Fleet<'c> {
                         let r = entry.recovery;
                         self.log
                             .held_recovery
-                            .push((r.kind, r.outcome, r.check, r.next));
+                            .push((r.kind, r.outcome, r.check, r.next, r.store));
                     }
                     for entry in &accepted.entries {
                         let store = SealedStore {
@@ -3326,8 +4167,9 @@ impl<'c> Fleet<'c> {
 
     /// The volumes attached to `member`'s instance that it serves through no bound tenure. In a reconciler scenario
     /// they are the zone double's attachment listings that name the instance, outside the volumes the host serves; a
-    /// volume the zone double does not list is not attached. A host scenario attaches no volume after seeding, so its
-    /// count is the seeded attaches of the cells the host does not serve.
+    /// volume the zone double does not list is not attached, and the read stops on a missing double of the member's
+    /// zone. A host scenario attaches no volume after seeding, so its count is the seeded attaches of the cells the
+    /// host does not serve.
     pub(super) fn attached_unbound(&self, member: usize, live: &Live<'_>) -> Option<u64> {
         let of = self.topology.members[member];
         let served: Vec<crate::failover::records::VolumeId> = (0..self.cells.len())
@@ -3340,7 +4182,7 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| cell.attached().contains(&member));
             return Some(unbound.count() as u64);
         }
-        let double = self.zones.iter().find(|double| double.zone == of.zone)?;
+        let double = &self.zones[self.double_at(of.zone)];
         let unbound = (double.volumes.iter())
             .filter(|listed| !served.contains(&listed.volume))
             .filter(|listed| {
@@ -3410,11 +4252,12 @@ impl<'c> Fleet<'c> {
     /// - a standby wait, for each shard the host waits on as standby and does not hold, on a volume no other process
     ///   of the host publishes ([`Cell::waiting`](super::Cell) names the waiting process and its target): the status
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
-    ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
+    ///   host), its report entry included, with this process's run, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
-    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period or a witness-bearing period that
-    ///   ended `Exit::Stopped` and whose role read named the host standby published that read's status, which
-    ///   [`Fleet::publish_read`] checks (`HostLog::unpublished_waits`);
+    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
+    ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
+    ///   standby published that read's status, which [`Fleet::publish_read`] checks for those two callers
+    ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
@@ -3802,6 +4645,13 @@ impl<'c> Fleet<'c> {
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
         let rising: Vec<usize> = self.rises.iter().map(|rise| rise.at).collect();
+        // A tenure the crash drops before its client session opened entered no activation in its shard's history
+        // and can reach no sweep, so it owes none (`Cell::dropped_rising`). One whose session opened holds an
+        // activation the history judges, and stays a tenure that activated and did not sweep.
+        let unopened: Vec<usize> = (self.rises.iter())
+            .filter(|rise| !rise.opened)
+            .map(|rise| rise.at)
+            .collect();
         for (at, (cell, serving)) in self.cells.iter_mut().zip(live.iter_mut()).enumerate() {
             if cell.holder != member {
                 continue;
@@ -3809,22 +4659,29 @@ impl<'c> Fleet<'c> {
             if up == Up::Down
                 && let Some(serving) = serving.take()
             {
-                // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
-                let counted = !rising.contains(&at) && !super::awaits_teardown(&serving);
-                cell.close(&serving, counted);
+                cell.close(&serving, !rising.contains(&at));
+                if unopened.contains(&at) {
+                    cell.dropped_rising.push(serving.tenure);
+                }
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
         }
-        // A crash ends a held fresh activation's process with its replacement never attached. The activation stays
-        // due and retries once the host runs again, so the host's return queues no restart of that cell.
+        // A crash ends a fresh activation's process with its replacement never attached: a held activation's,
+        // whether the hold is the first activation's or a retry's that ran the restart sequence, and the process
+        // of one whose incarnation ended with a rerun exit or a failed role read and left its marker
+        // (`Cell::fresh_unread`) with no hold. The activation stays due and retries once the host runs again, so
+        // the host's return queues no restart of that cell. A held activation is marked here. One that holds
+        // nothing keeps the marker and the boundary its own end set: a second mark would move the boundary
+        // past the versions committed since (`Fleet::mark_fresh`). A marker that stands for no retry
+        // (`Fleet::fresh_stands`) leaves its cell to the return's restart: its replacement is no longer the
+        // record's active volume, or the record named another owner since the marker's boundary.
         let mut fresh = Vec::new();
         if up == Up::Down {
             let round = self.round;
             for (at, cell) in self.cells.iter_mut().enumerate() {
-                let held = |(of, held): &(usize, super::volumes::Held)| {
-                    *of == member && held.kind == crate::failover::report::RecoveryKind::Fresh
-                };
+                let held =
+                    |(of, held): &(usize, super::volumes::Held)| *of == member && held.activation;
                 if cell.held.iter().any(held) {
                     fresh.push(at);
                 }
@@ -3833,9 +4690,12 @@ impl<'c> Fleet<'c> {
                 let volume = self.cells[at].placement.volume;
                 self.mark_fresh(at, (round, volume, member));
             }
-            let stopped: Vec<usize> = (lost.iter().copied())
-                .filter(|at| !fresh.contains(at))
-                .collect();
+            // Each activation of the crashed member that stays due carries its marker by now.
+            let due = |at: usize| {
+                (self.cells[at].fresh_unread).is_some_and(|(.., of)| of == member)
+                    && self.fresh_stands(at, &self.record_now(at))
+            };
+            let stopped: Vec<usize> = lost.iter().copied().filter(|&at| !due(at)).collect();
             super::zones::stopped(
                 &mut self.returns,
                 &mut self.held_at_stop,
@@ -3853,33 +4713,41 @@ impl<'c> Fleet<'c> {
             }
         }
         if up == Up::Down {
+            // The crash ends the host's holds: its held entries, its device holds and its held returns.
+            let down = self.topology.members[member].host;
             for cell in &mut self.cells {
                 cell.held.retain(|(of, _)| *of != member);
+                cell.device_holds.remove(&member);
                 cell.attempts.retain(|(of, _)| *of != member);
+                cell.recovery.get_mut().retain(|(of, _)| *of != down);
             }
+            self.held_returns.retain(|&(_, of)| of != member);
             while let Some(index) = self.parks.iter().position(|parked| parked.member == member) {
                 self.leave_park(index, None);
             }
-            // The crash ends every process of the host, so the next incarnation queued for an ended tenure of one
-            // runs nowhere: the return restarts each shard the host held at its stop (`held_at_stop`).
-            let queued = self.reruns.len();
-            self.reruns.retain(|_, (of, ..)| *of != member);
-            let dropped = u32::try_from(queued - self.reruns.len()).unwrap_or(u32::MAX);
-            self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
+            // The crash ends every process of the host, so the next incarnation queued for an ended tenure of one,
+            // or for one that refused, runs nowhere: the return restarts each shard the host held at its stop
+            // (`held_at_stop`).
+            self.drop_queued(|_, of| of == member);
         }
         // A stopped or paused host's standby processes publish nothing until a later wait reads their role again.
-        for cell in &mut self.cells {
-            if cell.waiting.is_some_and(|(of, ..)| of == member) {
-                cell.waiting = None;
-            }
+        for at in 0..self.cells.len() {
+            self.end_wait(at, member);
         }
+        let round = self.round;
         let host = &mut self.hosts[member];
         host.up = up;
         if up == Up::Down {
+            host.stopped = round;
             host.agent = None;
             host.inbox.clear();
             host.probes.clear();
             self.nominated.retain(|(of, ..)| *of != member);
+            // The crash ends the period that holds a witness with its process: the witness is dropped unread, and
+            // the hold with it, which stalls the run's first witness alone.
+            if (self.held_witness).is_some_and(|((of, ..), _)| of == member) {
+                (self.held_witness, self.witness_hold) = (None, None);
+            }
             self.list_instance(member, InstanceState::Stopped);
         }
         self.log.host_losses += 1;
@@ -3897,9 +4765,14 @@ impl<'c> Fleet<'c> {
         let before: Vec<_> = (0..self.cells.len())
             .filter(|&at| {
                 let holder = self.cells[at].holder;
-                // A tenure whose serving duties ended at an exit serves through no loss.
-                let serving =
-                    (live[at].as_ref()).is_some_and(|serving| serving.duty_exit.is_none());
+                // A tenure whose serving duties ended at an exit serves through no loss, and neither does one whose
+                // authority left `Serving`: a planned transfer's withdrawal closes the owner, which then answers no
+                // GET, at least one turn before the duties name the tenure's exit.
+                let serving = (live[at].as_ref()).is_some_and(|serving| {
+                    serving.duty_exit.is_none()
+                        && serving.owner.authority_state()
+                            == crate::failover::serving::State::Serving
+                });
                 // A cell that holds a background INVALIDATE of the drawn cycles writes its own coverage page during
                 // the loss, and the loss does not watch it.
                 let holding = self.holding(live, at);
@@ -4027,13 +4900,27 @@ impl<'c> Fleet<'c> {
         slots: &mut Slots<'w>,
     ) -> Result<(), Stopped> {
         loop {
+            self.settle_attempts();
             self.free_unparked(slots);
             self.open_handoff_window(live)?;
             self.step_rises(live)?;
+            // If a bring-up reread commits a delayed drop, the pass settles the drop before dispatch.
+            self.settle_attempts();
             self.boundary(live)?;
             self.episodes(live, slots)?;
+            // A park that ended in a turn of the steps above, or at a crash of its host, frees its slot before the
+            // rest of this pass reads or takes one.
+            self.free_unparked(slots);
             if let Some(refusal) = self.draw_refusal.take() {
                 return Err(Stopped::Choice(refusal));
+            }
+            // A first activation that is due ends what the displaced volume's processes left queued for its
+            // cell, ahead of the queue's turn: none of them runs on the cell before the replacement installs.
+            let displaced: Vec<usize> = (self.fresh_dues())
+                .filter(|&at| self.record_now(at).active != self.cells[at].placement.volume)
+                .collect();
+            for at in displaced {
+                self.end_displaced(at);
             }
             if self.rerun_first
                 && let Some(due) = self.refused_due()
@@ -4041,24 +4928,30 @@ impl<'c> Fleet<'c> {
                 self.rerun_refused(live, slots, due)?;
                 continue;
             }
+            // A paused host's processes run nothing, so the period that holds a witness ends once its host runs.
             if let Some((held, since)) = self.held_witness
                 && let Some((rounds, _)) = self.witness_hold
                 && self.round >= since + rounds
+                && self.hosts[held.0].up != Up::Paused
             {
-                // The held witness's period runs with the hold still set, which tells it from every other period.
-                self.held_witness = None;
+                // The held witness's period runs with the witness still held and the hold still set: the two tell it
+                // from every other period, and its process runs no period of its wait until it ends, the rounds it
+                // waits for a GET's outcome among them.
                 let (member, volume, witness, at) = held;
                 let taken = self.take_over(live, slots, member, (volume, witness, at));
-                self.witness_hold = None;
+                (self.held_witness, self.witness_hold) = (None, None);
                 taken?;
                 continue;
             }
             // The held witness has left the inbox: its period read it and has yet to read its clock. The witnesses
-            // the agent delivers meanwhile queue as new entries, and the stalled process reads none of them until
-            // the held one's period ends.
-            let holding = self.held_witness.is_some();
-            if !holding && let Some(entry) = self.nominated.pop_front() {
-                if self.witness_hold.is_some() {
+            // the agent delivers to that process meanwhile queue as new entries, and the stalled process reads none
+            // of them until the held one's period ends. An inbox is one process's own, so every other process reads
+            // its witnesses as they arrive.
+            let stalled = (self.held_witness).map(|((member, volume, ..), _)| (member, volume));
+            let next = (self.nominated.iter())
+                .position(|&(member, volume, ..)| Some((member, volume)) != stalled);
+            if let Some(entry) = next.and_then(|next| self.nominated.remove(next)) {
+                if self.witness_hold.is_some() && self.held_witness.is_none() {
                     self.held_witness = Some((entry, self.round));
                     continue;
                 }
@@ -4112,6 +5005,10 @@ impl<'c> Fleet<'c> {
             let settled = !self.repairs() || self.recon.settled;
             let rerun = self.rerun_due().is_some();
             let waits = self.retaking(live);
+            // A held witness keeps the loop open until its period ran. One that a paused host's period holds waits
+            // for the host's resume, as a paused host's queued rerun does, and keeps no loop open.
+            let holding = (self.held_witness)
+                .is_some_and(|((member, ..), _)| self.hosts[member].up != Up::Paused);
             if self.faults.settled()
                 && since >= quiet
                 && !due
@@ -4119,6 +5016,7 @@ impl<'c> Fleet<'c> {
                 && !rerun
                 && self.waves_settled()
                 && self.rises.is_empty()
+                && !holding
                 && !waits
                 && !self.refused_first()
                 && !self.fresh_first()
@@ -4128,10 +5026,15 @@ impl<'c> Fleet<'c> {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
                 // below, and a rerun queued meanwhile takes its turn at the top of the loop.
                 self.drain(live)?;
+                // If a read of the drain's turns commits a delayed drop, its settlement queues the dropping
+                // process's next incarnation, which keeps the run open. A parked drop write leaves its attempt
+                // pending.
+                self.settle_attempts();
                 // The drain's turns sampled the settle phase again, so a shard that left its settled state or a
                 // reclaim that came due in them keeps the run open.
                 let settled = !self.repairs() || self.recon.settled;
-                if settled && self.rerun_due().is_none() && !self.ending(live) {
+                let open = self.rerun_due().is_some() || self.refused_first();
+                if settled && !open && !self.ending(live) {
                     break;
                 }
             }
@@ -4150,9 +5053,13 @@ impl<'c> Fleet<'c> {
                 return Err(Stopped::Choice(refusal));
             }
         }
-        if let Some(refusal) = self.draw_refusal.take() {
-            return Err(Stopped::Choice(refusal));
-        }
+        // Every turn on the way to the loop's end takes its refusal: the loop's own turn above, and each turn of a
+        // drain inside `turns_while`. A refusal still pending here would end a refused run as one that ran.
+        assert!(
+            self.draw_refusal.is_none(),
+            "a refused decision is pending at the host loop's end: {:?}",
+            self.draw_refusal
+        );
         self.close_losses(live, true);
         self.last_boundary(live);
         Ok(())
@@ -4209,9 +5116,11 @@ impl<'c> Fleet<'c> {
     /// unsettled round clears it again. `ReconLog::settled` records
     /// whether the phase has stayed settled through the fixpoint count's ticks or has passed
     /// [`REPAIR_SETTLE_ROUNDS`] with a shard unsettled or no reclaim due. The fixpoint count starts at a settled round
-    /// on which every loop's plan is empty and no reclaim is due ([`Fleet::unwinding`]). A run whose shards are all
-    /// settled ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon
-    /// if the reclaim never completes.
+    /// on which every loop's plan is empty, no reclaim is due ([`Fleet::unwinding`]) and no end of a down host's
+    /// live attach is due ([`Fleet::end_due`]), which holds the start for at most
+    /// [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) behind the host's crash. A run whose shards are all settled
+    /// ends only with no reclaim due: while one is due it goes on past the bound, to the host loop's horizon if the
+    /// reclaim never completes.
     /// A shard that both serves with a standby and carries a blocker other than `VolumeImpaired` counts as
     /// unsettled.
     pub(super) fn settle_phase(&mut self, live: &Live<'_>) {
@@ -4256,25 +5165,69 @@ impl<'c> Fleet<'c> {
         // reclaim is due: that run goes on until the reclaim completes or the host loop's horizon names the stall.
         let late = turns > REPAIR_SETTLE_ROUNDS && !(done && unwinding);
         self.recon.settled = ended || late;
-        let quiet = self.quiet() && !unwinding;
+        let quiet = self.quiet() && !unwinding && !self.end_due();
         self.recon.sample(done, quiet);
     }
 
-    /// Whether a cell's volume record holds a host outside its shard record's owner and standby roles whose latest
-    /// entry reads `Ended`: the reclaim of that attach is due, the owner's drop of its pair and the loop's `Detach`
-    /// and `ReleaseAttach`, which end the entry `Gone`.
+    /// Whether the record of a shard's active volume holds, at `E > 0`, a host outside the shard record's owner and
+    /// standby roles whose latest entry reads `Ended`: the reclaim of that attach is due, the owner's drop of its
+    /// pair and the loop's `Detach` and `ReleaseAttach`, which end the entry `Gone`. The volume is the one the shard
+    /// record names active, whose record the loop plans its reclaims from, and the loop plans none at `E = 0`
+    /// (`plan::reclaimable`). Between a replacement's flip and its first activation the record reads `E = 0` and
+    /// the cell still runs the displaced volume: no reclaim is due there by the entries of either volume's record.
+    /// A flip follows the write of its replacement's attach record, so the active volume's record is stored.
     pub(super) fn unwinding(&self) -> bool {
         use crate::failover::records::EventKind;
+        self.leftover(|_, event| event.kind == EventKind::Ended)
+    }
+
+    /// Whether the record of a shard's active volume holds, at `E > 0`, a live attach of a down host outside the
+    /// shard record's owner and standby roles: the loop's `End` of that attach is due. The zone loop plans the end
+    /// of a lost host's attach from the tick on which its evidence reads the host lost (`Zone::ends` in
+    /// `failover::zone_loop::plan`), some report periods after the loss, and its plans before that tick hold no
+    /// step for the attach; the `Ended` entry its write leaves makes the reclaim due ([`Fleet::unwinding`]). The
+    /// takeovers of the lost host's shards can serve with their new standbys inside that wait, so a count that
+    /// started on the empty plan would hold the loop's end, detach and release of each such attach. A host that
+    /// runs or is paused owes no end by this reading.
+    ///
+    /// The end is due for [`LOSS_ROUNDS`](super::reconcile::LOSS_ROUNDS) rounds behind the host's crash and for none
+    /// after. Inside them a loop that ran before the crash reads the host lost. Past them, with the host not read
+    /// lost, the count starts over the live attach and holds every write and call the loop makes from there on.
+    ///
+    /// The bound does not hold for a loop incarnation that started behind the crash. It counts the host's silence
+    /// from its own baseline, so it can read the host lost, and plan the end, later than the bound. For that
+    /// incarnation the settle phase waits [`AGE_ROUNDS`](super::reconcile::AGE_ROUNDS) behind its start
+    /// ([`Fleet::settle_starts`]), and no count starts ahead of the settle phase.
+    pub(super) fn end_due(&self) -> bool {
+        use crate::failover::records::EventKind;
+        let down = |host: Host| {
+            self.member_of(host).is_some_and(|member| {
+                let host = &self.hosts[member];
+                host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
+            })
+        };
+        self.leftover(|host, event| event.kind == EventKind::Attach && down(host))
+    }
+
+    /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner
+    /// and standby roles whose latest entry `reads` true.
+    fn leftover(
+        &self,
+        reads: impl Fn(Host, &crate::failover::records::AttachmentEvent) -> bool,
+    ) -> bool {
         (0..self.cells.len()).any(|at| {
             let record = self.record_now(at);
-            let volume = self.volume_record(self.cells[at].placement.volume);
-            let volume = volume.expect("a cell's stored volume record");
+            if record.attempts == 0 {
+                return false;
+            }
+            let volume = self.volume_record(record.active);
+            let volume = volume.expect("the stored record of a shard's active volume");
             let roles = |host: Host| host == record.owner || record.standby == Some(host);
             let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
                     .latest(host)
-                    .is_some_and(|(_, event)| event.kind == EventKind::Ended)
+                    .is_some_and(|(_, event)| reads(host, event))
             })
         })
     }
@@ -4291,44 +5244,66 @@ impl<'c> Fleet<'c> {
         after_loss: bool,
     ) {
         if matches!(exit, crate::host::Exit::Rerun(_)) {
-            self.refused.insert((at, member), (self.round, after_loss));
             // The refusal is a first one until the rerun of a refused incarnation marks it (`Fleet::rerun_refused`).
-            self.recurred.remove(&(at, member));
-            match self.cells[at].rerun_from {
-                Some(ended) => self.rerun_starts.insert((at, member), ended),
-                None => self.rerun_starts.remove(&(at, member)),
-            };
+            self.refuse_first((at, member), (self.round, after_loss));
+            if let Some(ended) = self.cells[at].rerun_from {
+                self.rerun_starts.insert((at, member), ended);
+            }
         }
     }
 
+    /// Drops each queued next incarnation whose cell and member `ended` selects and counts it among the dropped
+    /// reruns: the rerun of an ended tenure ([`Fleet::reruns`]), and the next incarnation of a process that refused
+    /// ([`Fleet::refused`]) with its return marker, its start round and its mark of a refusal that recurred. The
+    /// process it was queued for ended, or a new incarnation of that process starts.
+    pub(super) fn drop_queued(&mut self, ended: impl Fn(usize, usize) -> bool) {
+        let queued = self.reruns.len() + self.refused.len();
+        self.reruns.retain(|&at, (member, ..)| !ended(at, *member));
+        self.refused.retain(|&(at, member), _| !ended(at, member));
+        let left = self.reruns.len() + self.refused.len();
+        let dropped = u32::try_from(queued - left).unwrap_or(u32::MAX);
+        self.log.rerun_dropped = self.log.rerun_dropped.saturating_add(dropped);
+        self.returning.retain(|&(at, member)| !ended(at, member));
+        self.rerun_starts
+            .retain(|&(at, member), _| !ended(at, member));
+        self.recurred.retain(|&(at, member)| !ended(at, member));
+    }
+
     /// The device of cell `at`'s volume completes commands again, and each process that holds the shard
-    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work; the next
-    /// incarnation of a hold of kind `Fresh` is the activation's retry ([`Fleet::fresh_due`]) while the record names
-    /// the installed replacement active and the member's host owner, and a restart otherwise. The process and
-    /// device holds belong to the incarnation that returned `Exit::Held` and stand until the next one starts
-    /// ([`Fleet::rerun_refused`]).
+    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work, as a first
+    /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
+    /// incarnation of an activation's hold (`Held::activation`), whichever kind it reports, is the activation's
+    /// retry ([`Fleet::fresh_due`]) while the record names the installed replacement active and the member's host
+    /// owner, as every version committed since the hold's boundary did ([`Fleet::fresh_unbroken`]), and a restart
+    /// otherwise. The process and device holds belong to the incarnation that returned
+    /// `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a
+    /// retry).
     pub(super) fn rerun_held(&mut self, at: usize) {
         self.cells[at].device = super::volumes::Device::Up;
         let ended = self.round.saturating_sub(1);
-        let held: Vec<(usize, crate::failover::report::RecoveryKind)> =
-            (self.cells[at].held.iter())
-                .map(|(member, held)| (*member, held.kind))
-                .collect();
+        let held: Vec<(usize, bool)> = (self.cells[at].held.iter())
+            .map(|(member, held)| (*member, held.activation))
+            .collect();
         let record = self.record_now(at);
-        for (member, kind) in held {
+        for (member, activation) in held {
             // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
-            // record names that replacement active and the member's host owner. A hold of kind `Fresh` stands only
-            // over the replacement its activation installed: a replacement's first activation sets the placement's
-            // volume and clears the cell's holds.
+            // record names that replacement active and the member's host owner and no version since the hold's
+            // boundary named another owner: a marker behind such a version stands for no retry
+            // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
+            // replacement its activation installed: a replacement's first activation sets the placement's volume
+            // and clears the cell's holds.
             let volume = self.cells[at].placement.volume;
-            let fresh = kind == crate::failover::report::RecoveryKind::Fresh
+            let fresh = activation
                 && record.active == volume
-                && self.member_of(record.owner) == Some(member);
+                && self.member_of(record.owner) == Some(member)
+                && self.fresh_unbroken(at, member);
             if fresh {
                 self.mark_fresh(at, (ended, volume, member));
                 continue;
             }
-            self.refused.insert((at, member), (ended, true));
+            // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
+            // left behind.
+            self.refuse_first((at, member), (ended, true));
             // A returned host's held restart completes its return at this rerun.
             if self.held_returns.remove(&(at, member)) {
                 self.returning.insert((at, member));
@@ -4346,9 +5321,11 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Ends the `Standby` status `member`'s process published for cell `at`: its takeover acquired the shard's tenure,
-    /// its incarnation read another role, or the process ended at an exit or at a failed role read, and its next
-    /// incarnation, if any, publishes what it reads.
+    /// Ends the `Standby` status `member`'s process published for cell `at`, and with it the status its wait
+    /// published (`Cell::published`): its takeover acquired the shard's tenure, its incarnation read another role,
+    /// the process ended at an exit or at a failed role read, its host stopped or paused, or a view period of the
+    /// waits ran no period for it or ended other than `Exit::Stopped`. Its next incarnation or view period, if any,
+    /// publishes what it reads.
     pub(super) fn end_wait(&mut self, at: usize, member: usize) {
         if (self.cells[at].waiting).is_some_and(|(of, ..)| of == member) {
             self.cells[at].waiting = None;
@@ -4412,10 +5389,17 @@ impl<'c> Fleet<'c> {
     /// record still names its target, the standby still waits, and no witness followed in that many windows.
     /// `Fleet::turn` alone advances the round, after the agents' turns, so each round that passes is one window in
     /// which the agents turned. A standby that was never addressed a witness for the record's present target names
-    /// no cell, whatever witnesses for other targets it was addressed.
+    /// no cell, whatever witnesses for other targets it was addressed, and neither does one whose host booted since
+    /// the last such witness: the witnesses are its running agent's (`Fleet::boot_host`). A paused standby publishes
+    /// no status, so no agent addresses it a witness: its wait names no cell while its host is paused, and its
+    /// window counts from the round the host last resumed.
     pub(super) fn unsent(&self) -> Option<usize> {
         self.retakes.iter().find_map(|(&at, &member)| {
-            let since = *self.retaken.get(&at)?;
+            if self.hosts[member].up == Up::Paused {
+                return None;
+            }
+            let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
+            let since = (*self.retaken.get(&at)?).max(resumed.map_or(0, |&(_, round)| round));
             let shard = self.cells[at].placement.shard.get();
             let present = crate::failover::retire::Target::of(&self.record_now(at));
             let seen = self.witnessed.get(&(member, shard))?;
@@ -4426,9 +5410,12 @@ impl<'c> Fleet<'c> {
 
     /// Whether a standby waits on a takeover still to run: some cell of [`Fleet::retakes`] has no tenure, or only
     /// the tenure an open loss took from it, which an isolated owner keeps unreachable; its record still names the
-    /// waiting member standby of an owner other than its host, and that member runs.
-    fn retaking(&mut self, live: &Live<'_>) -> bool {
-        let pending: Vec<usize> = (self.retakes.iter())
+    /// waiting member standby of an owner other than its host, and that member runs. A wait whose host is paused
+    /// stays recorded and holds no run open, as a paused host's rerun does (`Fleet::rerun_due`): the host loop
+    /// waits on it again once the host resumes. A wait whose host stopped ended with its process, and one the cell
+    /// or the record no longer bears out is over.
+    pub(super) fn retaking(&mut self, live: &Live<'_>) -> bool {
+        let waiting: Vec<usize> = (self.retakes.iter())
             .filter(|&(&at, &member)| {
                 let record = self.record_now(at);
                 let host = self.topology.members[member].host;
@@ -4439,12 +5426,13 @@ impl<'c> Fleet<'c> {
                 (tenure.is_none() || lost)
                     && record.standby == Some(host)
                     && record.owner != host
-                    && self.hosts[member].up == Up::Running
+                    && self.hosts[member].up != Up::Down
             })
             .map(|(&at, _)| at)
             .collect();
-        self.retakes.retain(|at, _| pending.contains(at));
-        !self.retakes.is_empty()
+        self.retakes.retain(|at, _| waiting.contains(at));
+        let mut members = self.retakes.values();
+        members.any(|&member| self.hosts[member].up == Up::Running)
     }
 
     /// Whether a process refused for the first time still waits for its next incarnation's turn: an entry of
@@ -4493,6 +5481,32 @@ impl<'c> Fleet<'c> {
         Some((key.0, key.1, after_loss))
     }
 
+    /// Takes turns until every GET in flight to cell `at` has its outcome, and none while no GET is in flight to it.
+    /// A live tenure that a takeover or another member's incarnation is about to depose serves those GETs
+    /// meanwhile, so each settles under the tenure it was sent to: the fleet settles a GET against the tenure in
+    /// its cell's slot, which a deposition moves.
+    ///
+    /// # Errors
+    ///
+    /// `Stopped::Stalled`, naming the cell's shard and the GET's outcome, when a GET is still in flight after the
+    /// fleet's wait, and `Stopped::Choice` when a turn's decision was refused, as `Fleet::turns_while` returns them.
+    pub(super) fn drain_cell(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+        self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
+            fleet.flights.iter().any(|flight| flight.at == at)
+        })
+    }
+
+    /// `member`'s takeover of the shard `witness` names, on `volume`: one period of the production standby wait
+    /// (`owners::stand_by`) that reads the witness its host received at `received`, and, when that period ends
+    /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
+    /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
+    /// the shard on `volume` ([`Fleet::addressed`]).
+    ///
+    /// A tenure the period or that incarnation acquires fences the tenure it deposes, makes `member` the cell's
+    /// holder and rises from the source it carries: warm where the shard record the takeover read names a
+    /// checkpoint, and cold where the record names none, as over a replacement before its first tenure
+    /// publishes, where the bring-up rewrites the roots and the tenure retains nothing. Every other ending leaves
+    /// the shard as the arms below state.
     pub(super) fn take_over<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -4538,16 +5552,16 @@ impl<'c> Fleet<'c> {
             return Ok(());
         }
         // The planted defect of the lapsed-witness case: the held witness's period reads it at its send time.
-        let sent_clock =
-            self.witness_hold.is_some_and(|(_, sent)| sent) && self.held_witness.is_none();
+        let held =
+            (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == (member, volume));
+        let sent_clock = self.witness_hold.is_some_and(|(_, sent)| sent) && held;
         let read_at = if sent_clock { received } else { consumed };
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
         // `serve::teardown` holds an ended tenure: the takeover waits for them.
-        if self.flights.iter().any(|flight| flight.at == at) {
-            self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
-                fleet.flights.iter().any(|flight| flight.at == at)
-            })?;
-        }
+        self.drain_cell(live, at)?;
+        // The stale-view cell's predecessor takes its turn before the attempt's command window opens, as it does
+        // before the incarnation's: a Report its owner submits in that turn is no command of this period.
+        self.stale_report_answered(live, at);
         let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the standby's local record");
         let table = std::rc::Rc::clone(&cell.world.reservation);
@@ -4557,7 +5571,8 @@ impl<'c> Fleet<'c> {
         let early = self.config.planted_at(Plant::EarlyDevice, at);
         self.planted |= early;
         self.successive_arm(at, member);
-        self.stale_report_answered(live, at);
+        // A park that ended in a turn of the wait above frees its slot before this period takes one.
+        self.free_unparked(slots);
         let ground = slots.take(member);
         let start = self.restart_start((at, member), true);
         // The period's client reaches the store as the host's owner process for the cell does. It keeps the records
@@ -4646,14 +5661,14 @@ impl<'c> Fleet<'c> {
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);
-                self.successive_stopped(at, member, pair);
+                self.successive_stopped(at, member, pair, from);
                 let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
                 let mut client = self.owner_client(member, at);
                 let cell = (&self.cells[at], of, pair);
-                let incarnation =
-                    super::owners::incarnate(cell, self.round, ground.0, &mut client, sources);
+                let (incarnation, role, _) =
+                    super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources);
                 let restarted = self.restart_close(at, start);
                 let restarted = restarted.map(|closed| closed.of(&incarnation));
                 let restarted = match &incarnation {
@@ -4685,23 +5700,23 @@ impl<'c> Fleet<'c> {
                         slots.put_back(member, ground.0);
                         drop(client);
                         self.end_wait(at, member);
-                        let held = self.cells[at].device != super::volumes::Device::Up
-                            && self.record_now(at).owner == of.host;
                         self.queue_rerun(at, member, &exit, true);
                         if let crate::host::Exit::Held { .. } = exit {
-                            self.held(at, member, super::volumes::Held::of_restart(refusal));
-                            if !held {
-                                self.hold_as_owner(live, at, member);
-                            }
+                            let role = role.expect("the role an ended incarnation read");
+                            self.held_as_marked(
+                                at,
+                                member,
+                                super::volumes::Held::of_role(role, refusal),
+                            );
                         }
                         let cell = &mut self.cells[at];
                         cell.flip_requests +=
                             usize::from(matches!(exit, crate::host::Exit::Retire(_)));
                         cell.blockers.push(super::owners::blocker(&exit, refusal));
-                        if held {
-                            (cell.holder, cell.blocked) = (member, true);
-                            self.reread_hosts(at);
-                        }
+                        // The takeover's write may have committed with no reply. Under a record that names the
+                        // member's host owner the process keeps the shard that write gave it however its next
+                        // incarnation ended, on a healthy volume as on a stalled or lost one.
+                        self.hold_as_owner(live, at, member);
                         return Ok(());
                     }
                     // The next incarnation read the predecessor's record and waits as standby: the agent's next
@@ -4713,11 +5728,14 @@ impl<'c> Fleet<'c> {
                         return Ok(());
                     }
                     // A failed role read is the shard's blocker, which the settle check reads, and ends the
-                    // incarnation with `Rerun::Records`.
+                    // incarnation with `Rerun::Records`. The takeover's write may have committed with no reply:
+                    // under a record that names the member's host owner the process keeps the shard, as after an
+                    // exit.
                     super::owners::Incarnation::Unread(error) => {
                         slots.put_back(member, ground.0);
                         self.end_wait(at, member);
                         self.cells[at].blockers.push(format!("{error:?}"));
+                        self.hold_as_owner(live, at, member);
                         let records = crate::host::Exit::Rerun(crate::host::Rerun::Records);
                         self.queue_rerun(at, member, &records, true);
                         return Ok(());
@@ -4741,11 +5759,17 @@ impl<'c> Fleet<'c> {
                             .takeovers
                             .push(attempt(Some(super::owners::blocker(&exit, refusal))));
                     }
-                    // A takeover that ends `Exit::Held` holds the shard as a held restart does.
+                    // A takeover that ends `Exit::Held` holds the shard as a held restart does, and its exit is
+                    // the shard's blocker.
                     if let crate::host::Exit::Held { .. } = exit {
-                        self.held(at, member, super::volumes::Held::of_takeover(refusal));
-                        self.hold_as_owner(live, at, member);
+                        self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
+                        self.held_as_marked(at, member, super::volumes::Held::of_takeover(refusal));
                     }
+                    // Under a record that names the member's host owner the process keeps the shard however
+                    // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
+                    // any takeover, and a crash of its host before the queued incarnation's turn then counts
+                    // the shard among the ones the host held.
+                    self.hold_as_owner(live, at, member);
                 } else {
                     // The wait goes on, and its status comes from the role read this period made.
                     self.publish_read(at, member, &returned);
@@ -4760,8 +5784,8 @@ impl<'c> Fleet<'c> {
                 return Ok(());
             }
         };
-        // The takeover's preempt, or the lineage restart's after a refused takeover, fenced the deposed tenure: its
-        // `Fenced` step precedes every turn the fleet runs from here.
+        // The takeover's preempt, or the preempt of the restart after a refused takeover, fenced the deposed tenure:
+        // its `Fenced` step precedes every turn the fleet runs from here.
         self.fence_committed(at, member);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
@@ -4783,7 +5807,7 @@ impl<'c> Fleet<'c> {
             lost_at,
             lineage,
         };
-        self.queue_rise(live, at, (risen, super::Source::Named), then)
+        self.queue_rise(live, at, risen, then)
     }
 
     /// Whether `member` holds a live tenure, its bring-up ended, of a shard its placement names it owner of: the
@@ -4852,17 +5876,18 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge. `after_loss` arms the plants of
-    /// a recovery after a crash or a host loss; `dropped` records whether that fault dropped a live tenure.
+    /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge, and once the hosts started, the
+    /// sweep's row (`HostLog::sweeps`). `after_loss` arms the plants of a recovery after a crash or a host loss;
+    /// `lost_tenure` records whether that fault dropped a live tenure.
     pub(super) fn recovered(
         &mut self,
         live: &mut Live<'_>,
         at: usize,
         tenure: Tenure,
         rounds: u64,
-        (after_loss, dropped): (bool, bool),
+        (after_loss, lost_tenure): (bool, bool),
     ) -> Result<(), Stopped> {
-        let retained = match self.cells[at].cold {
+        let retained = match self.cells[at].cold || self.cells[at].dropped {
             true => 0,
             false => self.config.shape.objects,
         };
@@ -4890,49 +5915,51 @@ impl<'c> Fleet<'c> {
             None
         } else {
             let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
-            // A planned scenario's duties publish their checkpoint after the tenure's fill, so a recovery from that
-            // checkpoint retains the filled object too.
-            let filled = self.config.scenario.plans() && self.cells[at].acknowledged && {
-                let history = self.cells[at].history(&self.store);
-                let seed = history.first().map(|record| record.checkpoint);
-                history.last().map(|record| record.checkpoint) != seed
-            };
+            // A recovery from a checkpoint that captured the workload's filled object retains that object too: the
+            // cut its activation names holds the object's `Captured` row.
             let fill = self.config.shape.objects + 1;
+            let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
+            let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
+            let mut unanswered = false;
             let from = self.round - self.host_start;
             for n in objects {
                 let cell = &self.cells[at];
-                let counted =
-                    (n <= retained || (filled && n == fill)) && !cell.invalidated.contains(&n);
+                let captured = cell.dropped && cell.activated_capture(tenure, n);
+                let counted = (n <= retained || (filled && n == fill) || captured)
+                    && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
-                let before = self.swept;
+                let (before, missing) = (self.swept, self.swept_missing);
                 self.send(live, at, n, Purpose::Sweep);
                 self.drain(live)?;
+                unanswered |= cold && self.swept == before && self.swept_missing == missing;
                 if !counted {
                     let invalidated = self.cells[at].invalidated.contains(&n);
                     self.log.stale_hits += u32::from(invalidated && self.swept > before);
-                    self.swept = before;
+                    if !cold {
+                        self.swept = before;
+                    }
                 } else if self.swept == before {
                     self.cells[at].unserved.push((tenure, n));
                 }
             }
-            if self.host_start > 0 {
+            // The hosts started once the fleet holds them, in whatever round that was: a fleet started before its
+            // first round counts its rounds from zero.
+            if !self.hosts.is_empty() {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }
-            Some((eligible, self.swept))
+            (!unanswered).then_some((eligible, self.swept))
         };
         self.planted |= share.owners != self.divisor(member);
-        // Under the limiter-bypass plant every charge of this recovery fitted its share window.
-        self.planted |= self.config.planted(Plant::IgnoredShare);
         let host = self.topology.members[member].host;
         let load = peak_bytes.max(read_bytes);
         (self.cells[at].charges).push(super::Charge { host, share, load });
         self.cells[at].recoveries.push(Recovered {
             tenure,
             host,
-            after_crash: dropped,
+            after_crash: lost_tenure,
             rounds,
             sweep,
             share,
@@ -4948,16 +5975,22 @@ impl<'c> Fleet<'c> {
 /// committed once the stall began (`from`, the versions the record held then) and ends at the last version committed
 /// before the stall closed (`until`, the versions the record held then), or at the history's end for a stall still
 /// open. Changes of hands before or after the stall are the takeover rules' to judge.
+///
+/// `moved_in_stall` returns `None` when `shard` is zero, when `history_at` returns `None`, when `until` exceeds the
+/// history's length, and when `from` exceeds the window's end.
 pub(crate) fn moved_in_stall(
     report: &super::Report,
     (shard, from, until): (u32, usize, Option<usize>),
-) -> usize {
-    let (_, versions) = &report.evidence.histories[shard as usize - 1];
-    let until = until.unwrap_or(versions.len()).min(versions.len());
+) -> Option<usize> {
+    let versions = history_at(report, (shard as usize).checked_sub(1)?)?;
+    let until = until.unwrap_or(versions.len());
+    if from > until || until > versions.len() {
+        return None;
+    }
     let pairs = versions[..until].windows(2).skip(from.saturating_sub(1));
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
-    changes.count()
+    Some(changes.count())
 }
 
 /// The run the fleet starts on `member` for cell `at`: the process id `member * 100 + at` with the incarnation

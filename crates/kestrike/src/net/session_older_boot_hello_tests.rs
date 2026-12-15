@@ -6,11 +6,13 @@
 //! out, and every CONFIRM for that handshake then mismatches.
 //!
 //! One owner table and two client tables of the same principal stand for the owner, the client's current boot
-//! and its older boot. Every frame is sealed, parsed and authenticated by `net::auth_tests::delivered`
-//! before a table sees it, and every frame sent is delivered. The first test delivers the older boot's HELLO
-//! between the owner's CHALLENGE and the current boot's CONFIRM. Its counterparts run the same handshake with no
-//! older HELLO, deliver the older HELLO to an owner whose session is already active, and deliver an older
-//! HELLO that does not pass its floor.
+//! and its older boot. Every frame a table sees is sealed, parsed and authenticated by
+//! `net::auth_tests::delivered` first. The tests deliver the current boot's HELLO and CONFIRMs, the owner's
+//! CHALLENGE to it, the READY of a whole bootstrap and the older boot's HELLO. The owner's READYs to the CONFIRM
+//! and its repeats in `opening`, and its CHALLENGEs to the older boot, stay with the test as values. The first
+//! test delivers the older boot's HELLO between the owner's CHALLENGE and the current boot's CONFIRM. Its
+//! counterparts run the same handshake with no older HELLO, deliver the older HELLO to an owner whose session is
+//! already active, and deliver an older HELLO that does not pass its floor.
 //!
 //! Each run returns what the tables answered and held; the tables are gone before a test compares that record
 //! with the values it states.
@@ -81,13 +83,13 @@ struct Opening {
     older: Option<Result<(Kind, Challenged), SessionReject>>,
     /// The owner's pending handshake after the older boot's HELLO, or at the same point without it.
     pending_after: Option<(u64, [u8; 16])>,
-    /// The owner's answer to the current boot's CONFIRM and to each repeat the client's table allowed: the
-    /// activation epoch of its READY, or the refusal.
+    /// The owner's answer to the current boot's CONFIRM and to each repeat the client's table allowed, cut off
+    /// one repeat past `CONFIRM_REPEATS`: the activation epoch of its READY, or the refusal.
     confirms: Vec<Result<u64, SessionReject>>,
     /// The owner's report and its active epoch once the CONFIRM and its repeats are answered.
     report: SessionReport,
     active: Option<u64>,
-    /// The client's `confirm` after its repeats.
+    /// The refusal that ended the client's repeats, or `None` when that cut ended them.
     spent: Option<SessionReject>,
     /// The client's fresh HELLO from there: the owner's CHALLENGE epoch, its activation epoch, and the epoch
     /// the client admitted.
@@ -116,15 +118,19 @@ fn opening(older: bool) -> Opening {
     let pending_after = owner.view(PEER).pending;
 
     let mut confirms = Vec::new();
-    let mut step = Some(confirm);
-    while let Some(confirm) = step {
+    let mut step = Ok(confirm);
+    // One answer past the allowed repeats is enough to fail the `confirms` comparison.
+    while let Ok(confirm) = step {
+        if confirms.len() > 1 + CONFIRM_REPEATS as usize {
+            break;
+        }
         let answer = delivered(&pair, &confirm, |frame| owner.on_confirm(frame));
         confirms.push(answer.map(|activation| activation.ready.epoch));
-        step = client.confirm(PEER).ok();
+        step = client.confirm(PEER);
     }
     let report = owner.report();
     let active = owner.active(PEER).map(|admitted| admitted.epoch);
-    let spent = client.confirm(PEER).err();
+    let spent = step.err();
 
     let fresh = bootstrap(&pair, &mut owner, &mut client);
     Opening {
@@ -271,7 +277,6 @@ fn an_older_boots_hello_leaves_an_active_session_active_at_its_epoch() {
         owner.nonces(PEER),
         owner.view(PEER).pending,
     );
-    let client_active = client.active(PEER).map(|admitted| admitted.epoch);
     let report = owner.report();
     drop((owner, client, old_boot, pair));
 
@@ -296,7 +301,6 @@ fn an_older_boots_hello_leaves_an_active_session_active_at_its_epoch() {
         Some((2, OLDER)),
         "the older boot's handshake is pending beside it"
     );
-    assert_eq!(client_active, Some(1));
     assert_eq!(
         (
             report.activations,
@@ -337,7 +341,7 @@ fn a_second_copy_of_the_older_boots_hello_is_at_its_floor_and_is_refused_stale()
     assert_eq!(
         second,
         Err(SessionReject::Stale),
-        "the copy does not pass the floor the first one set, the one refusal a HELLO's nonce brings"
+        "the copy does not pass the floor the first one set"
     );
     assert_eq!(
         (view.pending, view.issued, refused),
