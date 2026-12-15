@@ -111,10 +111,18 @@ The lane sets `RUSTFLAGS="--cfg loom"` and
 phase that writes those files itself (`Sink::File`), straight into them, since
 a program such as Node.js writes a pipe without blocking and drops the output
 still queued when it exits. A `Sink::File` phase ends once its process group
-has no member left after the group's SIGKILL, so no member writes the files
-after the phase. It writes the group id into `<name>.pgid` and the phase's end
-into `<name>.status`, one line of `exit N`, `signal N` (a signal the judge did
-not send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
+has no member left after the group's SIGKILL, or only zombies, which write
+nothing; the probe reaps the phase's own program first, and it waits a grace
+at most. So no member of the group writes the files after the phase. A
+descendant that moved to another process group holds the files open and can
+write into them after the phase: the judge decides on the bytes it reads at
+the phase's end, a replay reads the files as they stand then, and the receipt
+holds no digest of them. That is a stated limit of `Sink::File`. The phase
+writes the group id into `<name>.pgid` and its end into `<name>.status`, one
+line of `exit N`, `signal N` (a signal the judge did not send), `sent 124`,
+`sent 130`, `sent 143`, `unstarted`, or `failed` where the copied streams, the
+group's probe or the files' sync failed after the program's end, which the
+live run and a replay both judge a tool failure. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
 `SPDK_PKG_CONFIG_PATH` from the judge and the phase's own variables; every
 other variable is cleared. Its child has a parent-death SIGKILL.
