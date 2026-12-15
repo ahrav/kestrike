@@ -36,6 +36,7 @@ mod summaries;
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
+pub(crate) use input::read_within;
 pub use input::{READ_BYTES, read, read_stream};
 pub use inventory::{
     Committed, FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, Lanes, TEST_KINDS, check_inventory,

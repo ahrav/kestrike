@@ -32,7 +32,9 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{Committed, Lanes, declare, qualified_lanes, read, read_committed};
+use crate::selector::{
+    Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_committed, read_within,
+};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -94,8 +96,8 @@ fn unbounded(file: &Path) -> Result<String, String> {
     read_text(file).map_err(|fault| fault.reason().to_string())
 }
 
-fn bounded(file: &Path) -> Result<String, String> {
-    let text = read(file).map_err(|error| error.to_string())?;
+fn bounded(file: &Path, bound: u64) -> Result<String, String> {
+    let text = read_within(file, bound).map_err(|error| error.to_string())?;
     let decoded = text.to_str().map(str::to_owned);
     decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
 }
@@ -136,12 +138,14 @@ impl<'a> Checkout<'a> {
     /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
     /// `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
-        Self::read_through(top, read_committed)
+        Self::read_through(top, READ_BYTES, read_committed)
     }
 
     /// `read_through` is [`Checkout::read`] with `selector` in the place of [`read_committed`].
+    /// The strict read of the inventory refuses a file of more than `bound` bytes.
     fn read_through(
         top: &'a Path,
+        bound: u64,
         selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
     ) -> Result<Self, Fault> {
         // The faults of this read stand ahead of the catalog's crash and the selector's errors.
@@ -150,7 +154,7 @@ impl<'a> Checkout<'a> {
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        read_strict(top, INVENTORY, bounded)?;
+        read_strict(top, INVENTORY, |file| bounded(file, bound))?;
         let catalog = read_strict(top, CATALOG, unbounded)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),

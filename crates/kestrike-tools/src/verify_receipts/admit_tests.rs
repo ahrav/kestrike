@@ -2,14 +2,22 @@
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
 
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::Checkout;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::{load_inventory, read_committed};
+use crate::selector::{READ_BYTES, load_inventory, read_committed};
+use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
@@ -136,7 +144,7 @@ fn the_inventory_the_selector_checked_alone_names_the_lanes() {
     let checked = top.join(INVENTORY);
     for (lane, target) in [("campaigns", None), ("fuzz-smoke", Some("kestrike"))] {
         let scratch = planted(&inventory_with(lane, target), &catalog);
-        let read = Checkout::read_through(&scratch.0, |_, registry, catalog| {
+        let read = Checkout::read_through(&scratch.0, READ_BYTES, |_, registry, catalog| {
             read_committed(&checked, registry, catalog)
         });
         let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
@@ -155,7 +163,7 @@ fn the_inventory_the_selector_checked_alone_names_the_lanes() {
 /// reading the catalog of `other`.
 fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
     let other = other.0.join(CATALOG);
-    let read = Checkout::read_through(&strict.0, |inventory, registry, _| {
+    let read = Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, _| {
         read_committed(inventory, registry, &other)
     });
     read.expect("the scratch top reads")
@@ -209,6 +217,91 @@ fn an_inventory_that_repeats_a_member_is_an_unreadable_checkout() {
             read.display()
         )
     );
+}
+
+/// `FIFO_WAIT` bounds the writer's loop and the case's wait for the read's outcome.
+const FIFO_WAIT: Duration = Duration::from_secs(60);
+
+fn crash_of(read: Result<Checkout<'_>, Fault>) -> String {
+    read.map_or_else(|crash| crash.to_string(), |_| "no crash".to_owned())
+}
+
+fn fed(fifo: PathBuf, text: &'static str, done: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let ends = Instant::now() + FIFO_WAIT;
+        let mut offer = Some(text);
+        let mut writing = OpenOptions::new();
+        writing.write(true).custom_flags(libc::O_NONBLOCK);
+        while !done.load(Ordering::Relaxed) && Instant::now() < ends {
+            if let Ok(mut end) = writing.open(&fifo)
+                && let Some(text) = offer.take()
+            {
+                end.write_all(text.as_bytes())
+                    .expect("the first reader holds the FIFO");
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+#[test]
+fn an_inventory_the_selector_s_reader_refuses_ends_the_strict_read_with_the_reader_s_sentence() {
+    let twice = r#"{"qualified": {}, "qualified": {}}"#;
+    let catalog = text(CATALOG);
+    let parsed = |top: &Path| {
+        let read = top.join(INVENTORY);
+        format!(
+            "Crash: unreadable {}: repeats the member 'qualified'",
+            read.display()
+        )
+    };
+    let refused = |top: &Path, words: &str| {
+        let read = top.join(INVENTORY);
+        format!(
+            "Crash: unreadable {0}: unreadable input {0}: {words}",
+            read.display()
+        )
+    };
+
+    let regular = planted(twice, &catalog);
+    let length = u64::try_from(twice.len()).expect("the text's length is a bound");
+    let under = length - 1;
+
+    let linked = planted(twice, &catalog);
+    let link = linked.0.join(INVENTORY);
+    fs::rename(&link, link.with_file_name("held-inventory.json")).expect("the inventory moves");
+    symlink("held-inventory.json", &link).expect("the link is made");
+    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+
+    let piped = planted(twice, &catalog);
+    let fifo = piped.0.join(INVENTORY);
+    fs::remove_file(&fifo).expect("the inventory is removed");
+    let mode = Mode::from_raw_mode(0o600);
+    mknodat(CWD, fifo.as_path(), FileType::Fifo, mode, 0).expect("the FIFO is made");
+    let done = Arc::new(AtomicBool::new(false));
+    let writer = fed(fifo, twice, Arc::clone(&done));
+    let (sender, outcome) = mpsc::channel();
+    let top = piped.0.clone();
+    thread::spawn(move || sender.send(crash_of(Checkout::read(&top))));
+    let from_fifo = outcome.recv_timeout(FIFO_WAIT);
+    done.store(true, Ordering::Relaxed);
+    writer.join().expect("the writer ends");
+
+    let crashes = [
+        crash_of(Checkout::read(&regular.0)),
+        crash_of(Checkout::read_through(&regular.0, length, read_committed)),
+        crash_of(Checkout::read_through(&regular.0, under, read_committed)),
+        crash_of(Checkout::read(&linked.0)),
+        from_fifo.expect("the read of the FIFO's top ends within the wait"),
+    ];
+    let held = [
+        parsed(&regular.0),
+        parsed(&regular.0),
+        refused(&regular.0, &format!("over {under} bytes")),
+        refused(&linked.0, &looped.to_string()),
+        refused(&piped.0, "not a regular file"),
+    ];
+    assert_eq!(crashes, held);
 }
 
 fn catalog_of(records: &str) -> String {
