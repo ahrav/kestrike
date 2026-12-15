@@ -1033,6 +1033,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     let member = Member {
         shard: record.shard,
         owner: record.owner,
+        complete: false,
     };
     let owed = Members {
         release: 1,

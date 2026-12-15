@@ -333,12 +333,10 @@ fn a_refused_tick_answers_a_copy_of_a_move_s_commands_and_ends_no_move() {
     assert_eq!(gate.host_moves().count(), 0);
 }
 
-/// Shard 5 is a member of color A's wave and holds its restart on host 1 when host 2, of the same color, takes it
-/// over. A refused tick is the only tick that lists the shard under host 2, and the view omits the shard behind
-/// it. The refused tick followed the member to host 2, so the restart on host 1 completes it no more: the wave
-/// holds, and the owed members name the shard under host 2.
-#[test]
-fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() {
+/// Color A's wave of release 1 over the crowded zone, with shard 5 on a volume of its own, run until the gate
+/// admits the restart `last`: the gate, the world, that restart and the crowd's shards. The wave admits host 1's
+/// restart of shard 5 behind the canary, and host 2's restart of shard 2 behind that.
+pub(super) fn color_a_admitting(last: (u64, u32)) -> (Gate, World, Vec<Action>, Vec<Shard>) {
     let mut world = World::new();
     apart(&mut world, 5);
     let extra = crowd(&mut world);
@@ -346,7 +344,10 @@ fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() 
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     let mut pending = first.admitted;
     let mut order = Vec::new();
-    while order.last() != Some(&(2, 2)) {
+    for _ in 0..8 {
+        if order.last() == Some(&last) {
+            break;
+        }
         world.later(20);
         for action in pending.drain(..) {
             world.complete(&action);
@@ -354,13 +355,38 @@ fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() 
         let outcome = tick(&mut gate, &mut world, Vec::new());
         order.extend(admitted_pairs(&outcome));
         pending.extend(outcome.admitted);
-        assert!(order.len() <= 2, "{order:?}");
     }
-    assert_eq!(order, [(1, 5), (2, 2)]);
-    let mut taken = world.records[&shard(5)];
-    taken.owner = host(2);
+    let expected = [(1, 5), (2, 2)];
+    let reached = expected.iter().position(|pair| *pair == last);
+    assert_eq!(Some(&order[..]), reached.map(|at| &expected[..=at]));
+    (gate, world, pending, extra)
+}
+
+/// Writes shard `at`'s record one attempt on under `owner`, with `owner`'s entry at that tenure.
+pub(super) fn taken_by(world: &mut World, at: u32, owner: u64) {
+    let mut taken = world.records[&shard(at)];
+    taken.owner = host(owner);
     taken.attempts += 1;
     world.put(taken);
+}
+
+/// The host recorded for shard `at` in the first color of the gate's record of members.
+pub(super) fn owing(gate: &Gate, at: u32) -> Option<(Host, bool)> {
+    let handed = gate.members()?;
+    let mut members = handed.colors.first()?.1.iter();
+    let member = members.find(|member| member.shard == shard(at))?;
+    Some((member.owner, member.complete))
+}
+
+/// Shard 5 is a member of color A's wave and holds its restart on host 1 when host 2, of the same color, takes it
+/// over. A refused tick is the only tick that lists the shard under host 2, and the view omits the shard behind
+/// it. The refused tick followed the member to host 2, so the restart on host 1 completes it no more: the wave
+/// holds, and the gate's record names the shard under host 2, short of complete.
+#[test]
+fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() {
+    let (mut gate, mut world, pending, extra) = color_a_admitting((2, 2));
+    assert_eq!(owing(&gate, 5), Some((host(1), true)));
+    taken_by(&mut world, 5, 2);
     world.omitted.clone_from(&extra);
     let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_eq!(over, [HELD]);
@@ -369,10 +395,30 @@ fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() 
     assert_eq!(admitted, []);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&HELD));
-    let handed = gate.members().unwrap();
-    let member = handed.colors[0]
-        .1
-        .iter()
-        .find(|member| member.shard == shard(5));
-    assert_eq!(member.map(|member| member.owner), Some(host(2)));
+    assert_eq!(owing(&gate, 5), Some((host(2), false)));
+}
+
+/// The canary's restart completes, and its host's report shows a takeover recovery at the new tenure on one tick
+/// alone. The record names the same owner before and behind, so no later tick reads the takeover. The gate halts
+/// on that tick, whether it refuses the tick at its bound or not, and admits nothing behind it.
+#[test]
+fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
+    for refused in [true, false] {
+        let (mut gate, mut world, extra) = crowded();
+        let canary = gate.unreleased().next().copied().unwrap();
+        world.later(20);
+        world.complete(&canary);
+        world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+        if refused {
+            world.omitted.clone_from(&extra);
+        }
+        let shown = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&shown), TAKEOVER, "refused {refused}");
+        world.entry(1).recovery.kind = None;
+        world.omitted.clear();
+        let (reads, order) = run(&mut gate, &mut world, Vec::new(), 3);
+        assert_eq!(reads, [TAKEOVER; 3], "refused {refused}");
+        assert_eq!(order, [], "refused {refused}");
+        assert_eq!(gate.halt(), Some(Reason::Takeover));
+    }
 }

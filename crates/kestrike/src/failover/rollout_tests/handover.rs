@@ -2,14 +2,14 @@
 //! color's owed members with the host that owes each restart, and a canary short of full evidence.
 
 use super::complete::{
-    DONE, HELD, MOVED, TAKEOVER, apart, gone, owed, read, removal, run, take_over,
+    DONE, HELD, MOVED, TAKEOVER, apart, gone, membership, owed, read, removal, run, take_over,
 };
 use super::rules::{handoff, logged};
 use super::*;
 use crate::failover::rollout::{Canary, MAX_KEPT};
 
 /// A gate opened anew from `earlier`'s action log, recorded owners and owed members.
-fn successor(earlier: &Gate, world: &World) -> Gate {
+pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
     let log = earlier.unreleased().copied();
     gate.rebuild(log, [], earlier.kept(), earlier.members(), world.now_us)
@@ -62,11 +62,12 @@ fn held_by_a_member_restarted_in_an_earlier_color() -> (Gate, World) {
 #[test]
 fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
     let (mut gate, mut world) = held_by_a_member_restarted_in_an_earlier_color();
-    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+    let members = membership(B, &[(1, 3, false), (3, 3, true), (4, 4, true)]);
+    assert_eq!(gate.members(), Some(members.clone()));
     world.retired.push(host(3));
     let (retired, _) = run(&mut gate, &mut world, Vec::new(), 3);
     assert_eq!(retired, [HELD; 3]);
-    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+    assert_eq!(gate.members(), Some(members));
 }
 
 /// A first gate holds color B on shard 1, which host 3 owes, and the directory retires host 3, so no later gate
@@ -88,7 +89,8 @@ fn a_second_reopen_keeps_the_owed_members_of_a_later_color() {
     let handed = second.members().unwrap();
     let colors: Vec<Color> = handed.colors.iter().map(|(color, _)| *color).collect();
     assert_eq!(colors, [B, A]);
-    assert_eq!(handed.colors[0], owed(B, &[(1, 3)]).colors[0]);
+    let later = membership(B, &[(1, 3, false), (3, 3, true), (4, 4, true)]);
+    assert_eq!(handed.colors[0], later.colors[0]);
     let mut third = Gate::new(bounds());
     let log: Vec<Action> = second.unreleased().copied().collect();
     third
@@ -196,9 +198,14 @@ fn a_successor_compares_a_shard_its_predecessor_listed_and_it_first_omits() {
 
 /// The solo zone with release 1's canary, host 1's restart of shard 1, verified short of full evidence: the gate,
 /// the world and the canary.
-fn canary_on_basic() -> (Gate, World, Action) {
+pub(super) fn canary_on_basic() -> (Gate, World, Action) {
     let mut world = solo();
     world.records.remove(&shard(5));
+    canary_on_basic_in(world)
+}
+
+/// [`canary_on_basic`] over `world`, whose host 1 owns shard 1 alone.
+pub(super) fn canary_on_basic_in(mut world: World) -> (Gate, World, Action) {
     let mut gate = gate();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
@@ -290,7 +297,8 @@ fn a_successor_takes_a_canary_short_of_full_evidence() {
 
 /// A successor reads a canary it took as its predecessor does. A canary verified short of full evidence whose
 /// shard stands on its host reaches full evidence on the successor, which then reads the color done. A canary
-/// that an `Abandon` ended holds the successor's color as it holds the first gate's.
+/// that an `Abandon` ended stays abandoned on the successor. After `world.complete(&first.admitted[0])`, both
+/// gates hold the color on the canary.
 #[test]
 fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
     let (earlier, mut world, _) = canary_on_basic();
@@ -325,14 +333,20 @@ fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
     assert_eq!(earlier.members().unwrap().canary, Some(ended));
     let mut after = successor(&earlier, &world);
     assert_eq!(after.unreleased().count(), 0);
+    assert_eq!(after.members().unwrap().canary, Some(ended));
+    world.complete(&first.admitted[0]);
     for held in [&mut earlier, &mut after] {
         let mut world = world.clone();
         world.later(20);
         let again = tick(held, &mut world, vec![start(A, release(1, NEW))]);
         assert_eq!(again.decisions, [Decision::Accepted]);
         assert_eq!(again.admitted, []);
-        assert_ne!(again.state, State::Done);
-        assert_eq!(read(&again), read(&abandoned));
+        let waiting = (State::Verifying, Some(Reason::Canary));
+        assert_eq!(read(&again), waiting);
+        let (reads, order) = run(held, &mut world, Vec::new(), 3);
+        assert_eq!(reads, [waiting; 3]);
+        assert_eq!(order, []);
+        assert_eq!(held.members().unwrap().canary, Some(ended));
     }
 }
 
@@ -438,7 +452,8 @@ fn a_listed_member_handed_out_of_its_color_ahead_of_its_restart_holds_the_wave()
     assert_eq!(order, [(3, 3), (4, 4)]);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&MOVED));
-    assert_eq!(gate.members(), Some(owed(B, &[(1, 3)])));
+    let members = membership(B, &[(1, 3, false), (3, 3, true), (4, 4, true)]);
+    assert_eq!(gate.members(), Some(members));
 }
 
 /// A gate that has rebuilt keeps the owed members of its first rebuild through a later one, whatever that names.

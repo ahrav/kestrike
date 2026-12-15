@@ -106,9 +106,18 @@ pub(super) fn kept_shards(gate: &Gate) -> Vec<u32> {
 
 /// The owed members of release 1 for one color, each `(shard, owner)`, with no canary.
 pub(super) fn owed(color: Color, members: &[(u32, u64)]) -> Members {
-    let member = |&(at, owner): &(u32, u64)| Member {
+    let owed: Vec<_> = (members.iter())
+        .map(|&(at, owner)| (at, owner, false))
+        .collect();
+    membership(color, &owed)
+}
+
+/// The members of release 1 for one color, each `(shard, owner, complete)`, with no canary.
+pub(super) fn membership(color: Color, members: &[(u32, u64, bool)]) -> Members {
+    let member = |&(at, owner, complete): &(u32, u64, bool)| Member {
         shard: shard(at),
         owner: host(owner),
+        complete,
     };
     Members {
         release: 1,
@@ -204,6 +213,31 @@ fn a_removal_waits_for_the_rebuild_that_may_restore_its_record() {
     let command = removal(&world, 5);
     let early = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(early.decisions, [Decision::Refused(Reason::Rebuilding)]);
+}
+
+/// The gate checks inventory and host freshness even when the baseline omits the target shard. When a report
+/// names shard 6's volume, the gate refuses its removal with `Reason::Inventory`. When host 3 is stale, the gate
+/// refuses removal of shard 9 with `Reason::Stale`.
+#[test]
+fn a_removal_of_a_shard_with_no_baseline_reads_its_proofs_ahead_of_accepted() {
+    let mut world = solo();
+    world.put(sixth(1, 3));
+    world.omitted.push(shard(6));
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    assert!(gate.kept().all(|kept| kept.shard != shard(6)));
+    let mut sent = |world: &mut World, at: u32| {
+        world.later(20);
+        let command = removal(world, at);
+        tick(&mut gate, world, vec![command]).decisions
+    };
+    let named = sent(&mut world, 6);
+    assert_eq!(named, [Decision::Refused(Reason::Inventory)]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    let stale = sent(&mut world, 9);
+    assert_eq!(stale, [Decision::Refused(Reason::Stale)]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    assert_eq!(sent(&mut world, 9), [Decision::Accepted]);
 }
 
 #[test]
@@ -1093,7 +1127,8 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
     let (listed, _) = run(&mut earlier, &mut world, Vec::new(), 2);
     assert_eq!(listed.last(), Some(&MOVED));
     let handed = earlier.members();
-    assert_eq!(handed, Some(owed(A, &[(2, 2)])));
+    let members = [(1, 1, true), (2, 2, false), (5, 1, true)];
+    assert_eq!(handed, Some(membership(A, &members)));
     for (members, read) in [(handed.clone(), MOVED), (None, DONE)] {
         let mut gate = Gate::new(bounds());
         let recovered = members.is_some();
@@ -1127,7 +1162,7 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
 fn a_reopened_gate_holds_a_recovered_member_under_a_retired_owner_until_its_removal() {
     let (earlier, mut world, _) = held_by_shard_5();
     let handed = earlier.members();
-    assert_eq!(handed, Some(owed(A, &[(5, 1)])));
+    assert_eq!(handed, Some(membership(A, &[(1, 1, true), (5, 1, false)])));
     world.records.remove(&shard(1));
     world.retired.push(host(1));
     gone(&mut world, 5);
