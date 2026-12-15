@@ -210,9 +210,13 @@ struct Ran {
 
 /// `unshaped` rejects entries at paths Cargo searches for configuration when building in
 /// `tree`: `.cargo/config.toml` and `.cargo/config` in each directory above `tree`, and
-/// `config.toml` and `config` in `home`, the effective Cargo home.
+/// `config.toml` and `config` in `home`, the effective Cargo home, and a Cargo home that
+/// `scratch::private` refuses.
 fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
     let home = tree.join(home);
+    if std::fs::symlink_metadata(&home).is_ok() {
+        scratch::private(&home)?;
+    }
     let above = tree
         .ancestors()
         .skip(1)

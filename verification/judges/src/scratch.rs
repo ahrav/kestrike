@@ -26,10 +26,24 @@ pub fn scratch(root: &Path) -> Judged<Scratch> {
     scratch_in(root, &base)
 }
 
+/// Refuses a directory that another user than root owns or that a group or other users may
+/// write, where another user could add a file.
+pub(crate) fn private(dir: &Path) -> Judged<()> {
+    // SAFETY: `geteuid` takes no operands and cannot fail.
+    let own = unsafe { libc::geteuid() };
+    let meta = fs::metadata(dir).map_err(|error| refuse(format!("{}: {error}", dir.display())))?;
+    if (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0 {
+        return Err(refuse(format!(
+            "{} is writable by another user",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Makes the scratch directory under `base`. It refuses a base in the root, and a base with an
-/// ancestor that another user than root owns or that a group or other users may write, since
-/// another user could then add a Cargo configuration above the copy after the judge's check of
-/// it.
+/// ancestor, or a `.cargo` directory of an ancestor, that [`private`] refuses, since another
+/// user could then add a Cargo configuration above the copy after the judge's check of it.
 pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
     let base = base
         .canonicalize()
@@ -40,20 +54,11 @@ pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
             base.display()
         )));
     }
-    // SAFETY: `geteuid` takes no operands and cannot fail.
-    let own = unsafe { libc::geteuid() };
     for dir in base.ancestors() {
-        let meta = fs::metadata(dir).map_err(|error| {
-            refuse(format!(
-                "the scratch base's ancestor {}: {error}",
-                dir.display()
-            ))
-        })?;
-        if (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0 {
-            return Err(refuse(format!(
-                "the scratch base's ancestor {} is writable by another user",
-                dir.display()
-            )));
+        private(dir)?;
+        let cargo = dir.join(".cargo");
+        if fs::symlink_metadata(&cargo).is_ok() {
+            private(&cargo)?;
         }
     }
     let nanos = SystemTime::now()

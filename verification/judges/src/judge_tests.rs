@@ -1123,6 +1123,17 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
         fs::create_dir(open.join("below")).expect("a directory below");
         refused(&open.join("below"));
     }
+    let cargo = base.join(".cargo");
+    fs::create_dir(&cargo).expect("a Cargo directory");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o777)).expect("its mode");
+    refused(&base);
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a Cargo home");
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o775)).expect("its mode");
+    let detail = unshaped(&root, &home)
+        .expect_err("a Cargo home a group may write")
+        .detail;
+    assert!(detail.contains("is writable by another user"), "{detail}");
     let detail = scratch::scratch_in(&root, &root.join("inner"))
         .err()
         .expect("a base that does not exist")
