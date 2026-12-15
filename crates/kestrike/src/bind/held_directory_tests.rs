@@ -31,6 +31,8 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
             kind(held.unlink(name)),
             kind(held.rename(OsStr::new("record"), name)),
             kind(held.rename(name, OsStr::new("record"))),
+            kind(held.rename_noreplace(OsStr::new("record"), name)),
+            kind(held.rename_noreplace(name, OsStr::new("absent"))),
         ));
     }
     let kept = (
@@ -39,8 +41,47 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
     );
     fs::remove_dir_all(dir).unwrap();
     let refused = Err(ErrorKind::InvalidInput);
-    assert_eq!(seen, [(refused, refused, refused, refused, refused); 6]);
+    assert_eq!(
+        seen,
+        [(
+            refused, refused, refused, refused, refused, refused, refused
+        ); 6]
+    );
     assert_eq!(kept, (b"kept".to_vec(), b"kept".to_vec()));
+}
+
+#[test]
+fn a_no_replace_rename_keeps_both_entries_where_its_target_is_taken() {
+    let dir = scratch("no-replace");
+    fs::write(dir.join("from"), b"the renamed entry").unwrap();
+    fs::write(dir.join("taken"), b"the taken name's entry").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let rename = |from: &str, to: &str| {
+        let renamed = held.rename_noreplace(OsStr::new(from), OsStr::new(to));
+        renamed.map_err(|error| error.kind())
+    };
+
+    let onto_taken = rename("from", "taken");
+    let read = |name: &str| fs::read(dir.join(name)).map_err(|error| error.kind());
+    let both = (read("from"), read("taken"));
+    let onto_free = rename("from", "free");
+    let moved = (read("from"), read("free"));
+    let from_absent = rename("from", "elsewhere");
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(onto_taken, Err(ErrorKind::AlreadyExists));
+    assert_eq!(
+        both,
+        (
+            Ok(b"the renamed entry".to_vec()),
+            Ok(b"the taken name's entry".to_vec())
+        )
+    );
+    assert_eq!(onto_free, Ok(()));
+    assert_eq!(
+        moved,
+        (Err(ErrorKind::NotFound), Ok(b"the renamed entry".to_vec()))
+    );
+    assert_eq!(from_absent, Err(ErrorKind::NotFound));
 }
 
 #[test]

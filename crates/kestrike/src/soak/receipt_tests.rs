@@ -8,24 +8,25 @@
 use std::fs;
 use std::io::{BufRead, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::super::store::tests::{remove, state};
 use super::*;
-
-/// A child cloned while a case holds an owner lock keeps the lock's open file description until it executes, and a
-/// competing nonblocking acquisition returns `WouldBlock` while that description holds the lock. [`open`] holds a
-/// `SPAWNS` read guard for the lifetime of its owner lock, and [`in_child`] holds the write guard in the parent from
-/// the child's spawn to its end. The child's body calls [`open`] under the child's own read guard. A receipt case
-/// starts its child through [`in_child`]; the guard orders this module's spawns and opens alone.
-static SPAWNS: RwLock<()> = RwLock::new(());
+use crate::bind::fixture::Live;
 
 /// Opens the receipt under the owner lock of `state`, as the soak does.
+///
+/// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
+/// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
+/// acquisition returns `WouldBlock` until the child closes it. `open` enters [`Live`] before acquiring the owner
+/// lock and releases the lock before leaving [`Live`].
 fn open(path: &Path, state: &Path) -> Result<File, String> {
-    let _spawns = SPAWNS.read().unwrap_or_else(PoisonError::into_inner);
-    let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
-    open_receipt(path, &lock)
+    let live = Live::enter();
+    let opened = OwnerLock::acquire(state)
+        .map_err(|error| format!("owner lock: {error}"))
+        .and_then(|lock| open_receipt(path, &lock));
+    drop(live);
+    opened
 }
 
 /// Runs `body` as test `id` in a fresh child. After [`ExactChild::spawn`](crate::exact_child::ExactChild::spawn)
@@ -44,10 +45,8 @@ fn in_child(id: &str, body: impl FnOnce()) {
         body();
         return;
     }
-    let spawns = SPAWNS.write().unwrap_or_else(PoisonError::into_inner);
     let child = ExactChild::spawn(id, &[]).unwrap_or_else(|error| panic!("spawn {id}: {error}"));
     let (outcome, stderr) = child.finish_observed(Instant::now() + Duration::from_secs(10));
-    drop(spawns);
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
     for line in stderr.iter().filter(|line| line.starts_with("not run")) {
         let _written = writeln!(std::io::stderr(), "{line}");
@@ -130,6 +129,163 @@ fn a_refused_receipt_keeps_a_file_that_replaced_the_one_it_created() {
     assert!(refused.contains("soak-store/looped"), "{refused}");
     assert!(refused.contains("links another file"), "{refused}");
     assert_eq!(kept, b"another writer's file");
+}
+
+/// Another writer's file renamed over the receipt's name between the cleanup's comparison and its unlink keeps the
+/// name: cleanup unlinks the created file at the aside name.
+#[test]
+fn a_refused_receipt_keeps_a_file_that_replaced_it_behind_the_comparison() {
+    let state = state("receipt-replaced-behind");
+    looped_store_entry(&state);
+    let (receipt, written) = (state.join("fresh"), state.join("written"));
+    let replaced = receipt.clone();
+    BEHIND_COMPARE.set(Some(Box::new(move || {
+        fs::write(&written, b"another writer's file").unwrap();
+        fs::rename(&written, &replaced).unwrap();
+    })));
+
+    let refused = open(&receipt, &state).unwrap_err();
+
+    let hook = BEHIND_COMPARE.take();
+    let kept = fs::read(&receipt).map_err(|error| error.kind());
+    let entries = records(&state);
+    remove(&state);
+    assert!(
+        hook.is_none(),
+        "the cleanup compared the created file: {refused}"
+    );
+    assert!(refused.contains("soak-store/looped"), "{refused}");
+    assert_eq!(kept, Ok(b"another writer's file".to_vec()));
+    assert_eq!(entries, 2, "the store directory and the writer's file stay");
+}
+
+/// Another writer's entry of each kind at the receipt's name goes aside, differs from the created file and returns
+/// to the receipt name with its original kind; `records(&state)` counts the store directory and the restored entry.
+#[test]
+fn a_refused_receipt_puts_another_writers_entry_of_each_kind_back_at_its_name() {
+    use std::os::unix::fs::FileTypeExt;
+    type Plant = (&'static str, fn(&Path), fn(&fs::FileType) -> bool);
+    let plants: [Plant; 5] = [
+        (
+            "a file",
+            |at| fs::write(at, b"a file").unwrap(),
+            fs::FileType::is_file,
+        ),
+        ("a FIFO", make_fifo, FileTypeExt::is_fifo),
+        ("a socket", make_socket, FileTypeExt::is_socket),
+        (
+            "a symbolic link",
+            |at| std::os::unix::fs::symlink("elsewhere", at).unwrap(),
+            fs::FileType::is_symlink,
+        ),
+        (
+            "a directory",
+            |at| fs::create_dir(at).unwrap(),
+            fs::FileType::is_dir,
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (kind, plant, is) in plants {
+        let state = state("receipt-kinds");
+        looped_store_entry(&state);
+        let receipt = state.join("fresh");
+        let replaced = receipt.clone();
+        BEFORE_REMOVAL.set(Some(Box::new(move || {
+            fs::remove_file(&replaced).unwrap();
+            plant(&replaced);
+        })));
+        let refused = open(&receipt, &state).unwrap_err();
+        let hook = BEFORE_REMOVAL.take();
+        let stands = fs::symlink_metadata(&receipt).map(|named| named.file_type());
+        let entries = records(&state);
+        if stands.as_ref().is_ok_and(fs::FileType::is_dir) {
+            fs::remove_dir(&receipt).unwrap();
+        }
+        remove(&state);
+        assert!(
+            hook.is_none(),
+            "{kind}: the refusal followed a create: {refused}"
+        );
+        let stays = refused.contains("links another file, which stays");
+        seen.push((kind, stays, stands.is_ok_and(|named| is(&named)), entries));
+    }
+    let kept = |(kind, ..): &(&'static str, bool, bool, usize)| (*kind, true, true, 2);
+    assert_eq!(seen, seen.iter().map(kept).collect::<Vec<_>>());
+}
+
+/// If the receipt name is absent, cleanup leaves the directory unchanged. If the aside name is occupied, cleanup
+/// preserves both entries, and the refusal names both. If an entry takes the receipt name while cleanup holds
+/// another writer's file aside, that entry keeps the name, and the refusal names the aside name, where the file
+/// stays.
+#[test]
+fn a_refused_receipt_s_cleanup_leaves_each_entry_it_did_not_create_where_the_refusal_names_it() {
+    let aside =
+        |receipt: &Path| receipt.with_file_name(format!("fresh.{}.aside", std::process::id()));
+    let read = |path: &Path| fs::read(path).map_err(|error| error.kind());
+
+    let gone = state("receipt-absent");
+    looped_store_entry(&gone);
+    let receipt = gone.join("fresh");
+    let removed = receipt.clone();
+    BEFORE_REMOVAL.set(Some(Box::new(move || fs::remove_file(&removed).unwrap())));
+    let absent = open(&receipt, &gone).unwrap_err();
+    let absent_left = (lookup(&receipt), lookup(&aside(&receipt)));
+    remove(&gone);
+
+    let taken = state("receipt-aside-taken");
+    looped_store_entry(&taken);
+    let receipt = taken.join("fresh");
+    fs::write(aside(&receipt), b"an earlier process's entry").unwrap();
+    let held = open(&receipt, &taken).unwrap_err();
+    let held_left = (read(&receipt), read(&aside(&receipt)));
+    let names = [receipt.clone(), aside(&receipt)].map(|path| path.display().to_string());
+    remove(&taken);
+
+    let retaken = state("receipt-name-retaken");
+    looped_store_entry(&retaken);
+    let receipt = retaken.join("fresh");
+    let (replaced, took) = (receipt.clone(), receipt.clone());
+    BEFORE_REMOVAL.set(Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"another writer's file").unwrap();
+    })));
+    BEHIND_COMPARE.set(Some(Box::new(move || {
+        fs::write(&took, b"a file that took the name").unwrap();
+    })));
+    let left_aside = open(&receipt, &retaken).unwrap_err();
+    let hooks = (
+        BEFORE_REMOVAL.take().is_none(),
+        BEHIND_COMPARE.take().is_none(),
+    );
+    let retaken_left = (read(&receipt), read(&aside(&receipt)));
+    let stays_at = format!("stays at {}", aside(&receipt).display());
+    remove(&retaken);
+
+    assert!(absent.contains("names no entry"), "{absent}");
+    assert_eq!(
+        absent_left,
+        (
+            Some(std::io::ErrorKind::NotFound),
+            Some(std::io::ErrorKind::NotFound)
+        )
+    );
+    assert!(
+        names.iter().all(|name| held.contains(name.as_str())),
+        "{held}"
+    );
+    assert_eq!(
+        held_left,
+        (Ok(Vec::new()), Ok(b"an earlier process's entry".to_vec()))
+    );
+    assert_eq!(hooks, (true, true), "{left_aside}");
+    assert!(left_aside.contains(&stays_at), "{left_aside}");
+    assert_eq!(
+        retaken_left,
+        (
+            Ok(b"a file that took the name".to_vec()),
+            Ok(b"another writer's file".to_vec())
+        )
+    );
 }
 
 #[test]
@@ -959,6 +1115,17 @@ fn make_fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// `make_socket` creates a filesystem-only socket inode at `path`.
+fn make_socket(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` keeps the NUL-terminated path valid throughout the call. `S_IFSOCK` permits `0` as the device
+    // argument.
+    assert_eq!(
+        unsafe { libc::mknod(name.as_ptr(), libc::S_IFSOCK | 0o600, 0) },
+        0
+    );
 }
 
 /// A blocking write-only open of a FIFO with no reader waits until a reader opens it, and the soak holds the owner

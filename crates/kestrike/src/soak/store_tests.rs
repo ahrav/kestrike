@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::bind::fixture::Live;
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
@@ -51,8 +52,37 @@ pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
     ShardRecord::decode(&item.value).unwrap()
 }
 
-fn lock(state: &Path) -> OwnerLock {
-    OwnerLock::acquire(state).unwrap()
+/// Field drop order keeps the [`Live`] membership active through the release of `lock`.
+struct Held {
+    lock: OwnerLock,
+    _live: Live,
+}
+
+impl std::ops::Deref for Held {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        &self.lock
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut OwnerLock {
+        &mut self.lock
+    }
+}
+
+/// `lock` enters [`Live`] before it acquires the owner lock of `state`.
+///
+/// # Panics
+///
+/// `lock` panics if `OwnerLock::acquire(state)` returns an error.
+fn lock(state: &Path) -> Held {
+    let live = Live::enter();
+    Held {
+        lock: OwnerLock::acquire(state).unwrap(),
+        _live: live,
+    }
 }
 
 fn owner() -> u32 {

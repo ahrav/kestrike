@@ -183,6 +183,28 @@ impl HeldDirectory {
         Ok(())
     }
 
+    /// If `to` already names an entry, `rename_noreplace` leaves both entries unchanged. Both names resolve in the
+    /// held directory.
+    ///
+    /// # Errors
+    ///
+    /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
+    /// `renameat2`: `AlreadyExists` when `to` names an entry, `NotFound` when `from` is absent, and `EINVAL` from a
+    /// file system that refuses the flag.
+    pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let (from, to) = (component(from)?, component(to)?);
+        let directory = self.0.as_raw_fd();
+        let flags = libc::RENAME_NOREPLACE;
+        // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it.
+        let renamed =
+            unsafe { libc::renameat2(directory, from.as_ptr(), directory, to.as_ptr(), flags) };
+        if renamed != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `links` reports whether `name`, read as the link itself, has the device and inode of `file`. The result
     /// applies only to the entry observed during lookup.
     ///

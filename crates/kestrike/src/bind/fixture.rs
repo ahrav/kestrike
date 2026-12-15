@@ -143,13 +143,14 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     assert_eq!(shared(), before, "the caller's working directory");
 }
 
-/// A fixture's or a lock-holding test's membership in [`LIVE`].
-pub(super) struct Live;
+/// One membership in [`LIVE`]: [`Live::enter`] starts it, and dropping the returned value ends it.
+#[must_use = "the membership ends when the value drops"]
+pub(crate) struct Live(());
 
 impl Live {
-    pub(super) fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self
+        Self(())
     }
 }
 

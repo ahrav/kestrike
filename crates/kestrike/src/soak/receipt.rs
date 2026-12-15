@@ -6,8 +6,14 @@
 //! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
 //!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
 //!   the path is compared with the records it can reach.
-//! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
-//!   the receipt path changes.
+//! - CREATED-ONLY-REMOVAL: if validation fails for a receipt created by this open, cleanup uses the receipt's
+//!   name in the directory [`Entry`] holds and the created file's device and inode, read by `fstat` of the
+//!   created descriptor. Cleanup stays bound to that directory even if a link in the receipt path changes.
+//!   Cleanup renames the entry at the name to `<name>.<pid>.aside` with `RENAME_NOREPLACE` and unlinks the aside
+//!   entry only if its device and inode both match. If either differs or the metadata lookup fails, cleanup
+//!   attempts to restore the receipt name with `RENAME_NOREPLACE`. The first rename frees the receipt name before
+//!   the metadata lookup, and another entry can claim it then. That entry keeps the name, and the entry set aside
+//!   stays at the aside name if the restore encounters that entry.
 //! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
 //!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
 //!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
@@ -119,6 +125,7 @@ struct Entry<'p> {
     directory: HeldDirectory,
     readable: File,
     name: &'p OsStr,
+    path: &'p Path,
 }
 
 impl<'p> Entry<'p> {
@@ -129,6 +136,7 @@ impl<'p> Entry<'p> {
             directory,
             readable,
             name,
+            path,
         })
     }
 
@@ -185,17 +193,74 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
+    /// `remove` renames the receipt's name aside and unlinks the aside entry only where its device and inode match
+    /// `own`.
+    ///
+    /// # Errors
+    ///
+    /// An absent name, or an entry at the aside name, leaves every entry where it stands. A file system that
+    /// refuses `RENAME_NOREPLACE` leaves the created receipt at its name. If the device or inode differs from
+    /// `own`, or the metadata lookup fails, `remove` renames the aside entry back to the receipt name under
+    /// no-replace; if that rename fails, the entry stays at the aside name. A directory sync error can follow a
+    /// successful unlink or restoration.
     fn remove(&self, own: &Metadata) -> Result<(), String> {
+        let mut aside = self.name.to_os_string();
+        aside.push(format!(".{}.aside", std::process::id()));
+        let (named, kept) = (self.path.display(), self.path.with_file_name(&aside));
+        let kept = kept.display();
         let failed = |error: io::Error| format!("removing the receipt: {error}");
-        let named = self.directory.link_metadata(self.name).map_err(failed)?;
-        if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
-            return Err(
-                "removing the receipt: its name links another file, which stays".to_owned(),
-            );
+        let synced = || {
+            (self.readable.sync_all())
+                .map_err(|error| format!("syncing the receipt's directory: {error}"))
+        };
+        match self.directory.rename_noreplace(self.name, &aside) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "removing the receipt: {named} names no entry, so the cleanup removes nothing"
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(format!(
+                    "removing the receipt: {kept} names an entry, so it and the entry at {named} stay"
+                ));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                return Err(format!(
+                    "removing the receipt: the file system refuses a no-replace rename, so the created receipt \
+                     stays at {named}"
+                ));
+            }
+            Err(error) => return Err(format!("{}; {named} keeps its entry", failed(error))),
         }
-        self.directory.unlink(self.name).map_err(failed)?;
-        (self.readable.sync_all())
-            .map_err(|error| format!("syncing the receipt's directory: {error}"))
+        let created = self
+            .directory
+            .link_metadata(&aside)
+            .map(|taken| (taken.dev(), taken.ino()) == (own.dev(), own.ino()));
+        #[cfg(test)]
+        if let Some(pause) = BEHIND_COMPARE.take() {
+            pause();
+        }
+        if let Ok(true) = created {
+            self.directory.unlink(&aside).map_err(failed)?;
+            return synced();
+        }
+        let unread = match created {
+            Err(error) => format!("removing the receipt: {kept}: {error}"),
+            Ok(_) => "removing the receipt: its name links another file, which stays".to_owned(),
+        };
+        match self.directory.rename_noreplace(&aside, self.name) {
+            Ok(()) => Err(match synced() {
+                Ok(()) => unread,
+                Err(unsynced) => format!("{unread}; {unsynced}"),
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "{unread}; another entry took {named}, so the entry taken from it stays at {kept}"
+            )),
+            Err(error) => Err(format!(
+                "{unread}; the entry taken from {named} stays at {kept}: {error}"
+            )),
+        }
     }
 }
 
@@ -358,6 +423,7 @@ thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_COMPARE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
