@@ -54,7 +54,7 @@ use super::binder_tests::{
 use super::eni::{Eni, EniError, NetState};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, output_quiet,
-    status_quiet, tmpfs_or_temp_dir,
+    status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -903,6 +903,9 @@ fn the_guest_campaign_requires_each_namespace_tool() {
 /// user, network and mount namespaces, mapped to root inside.
 const UNSHARE: [&str; 4] = ["--user", "--map-root-user", "--net", "--mount"];
 
+/// [`NAMESPACE_BASE`] names the base directory for the namespace child's sysfs mount point.
+const NAMESPACE_BASE: &str = "KESTRIKE_NAMESPACE_BASE";
+
 /// The report a namespace child writes once its case's checks passed.
 fn passed(id: &str) -> String {
     format!("passed {id}")
@@ -910,8 +913,19 @@ fn passed(id: &str) -> String {
 
 /// Runs namespace case `id` in a fresh child under `unshare` [`UNSHARE`] and panics
 /// unless that child enters and passes it before `deadline`.
+///
+/// The child mounts its sysfs under the base that [`NAMESPACE_BASE`] names. When
+/// [`NAMESPACE_BASE`] is unset, the parent obtains the base from [`temp_base`] before
+/// starting `unshare`. A namespace child passes on the base its own parent gave it.
 fn spawn_namespace(id: &str, deadline: Duration) {
-    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[])
+    let base = match std::env::var_os(NAMESPACE_BASE) {
+        Some(base) => PathBuf::from(base),
+        None => temp_base(),
+    };
+    let base = base
+        .to_str()
+        .unwrap_or_else(|| panic!("the namespace base {} is no UTF-8 path", base.display()));
+    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, base)])
         .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
         .finish(Instant::now() + deadline);
     assert!(
@@ -942,7 +956,10 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o700);
+        let base = std::env::var_os(NAMESPACE_BASE).unwrap_or_else(|| {
+            panic!("a namespace child takes its base from {NAMESPACE_BASE}, which its parent sets")
+        });
+        let sys = crate::scratch::own_dir(Path::new(&base), "bind-namespace-sys", 0o700);
         run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
         assert!(
             sys.join("class/net/lo").exists(),

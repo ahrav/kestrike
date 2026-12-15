@@ -13,9 +13,8 @@
 //! loss, writeback error or a crash image needs a crash-image test.
 //!
 //! Every case's fixture tree and publication directory lie under
-//! [`tmpfs_or_temp_dir`]: `/dev/shm` where it is a
-//! writable tmpfs, so a case's steps wait on no disk that other work on the
-//! host writes to, and `TMPDIR` on a machine without one.
+//! [`tmpfs_or_temp_dir`], which selects `/dev/shm` when it is a writable tmpfs
+//! and [`temp_base`] otherwise.
 //!
 //! Every case has a stable name and a bound it declares before it runs. The
 //! bound limits how long [`Run::judge`] waits for the case's completion. The
@@ -42,8 +41,8 @@ use super::binder_tests::{
     stale_gateway, untouched, with_secondary_under,
 };
 use super::fixture::{
-    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, on_writable_tmpfs,
-    tmpfs_or_temp_dir,
+    BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, euid, group_of, on_writable_tmpfs,
+    temp_base, tmpfs_or, tmpfs_or_temp_dir,
 };
 use super::host::{Host, Kernel};
 use super::lock::OwnerLock;
@@ -1718,7 +1717,9 @@ fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
 /// The cases' base is `/dev/shm` only where it is a tmpfs directory this process may write to and search: an absent
 /// path, a directory on another filesystem, a file on the tmpfs and, for a real user other than root, a directory
 /// on the tmpfs without its owner's write bit or search bit are refused, so a machine without that mount runs the
-/// cases under `TMPDIR`.
+/// cases under [`temp_base`]. On the tmpfs, [`tmpfs_or`] takes a directory owned by the effective user at mode
+/// `0o700`, and selects the fallback when another account can write to the user-owned directory, even with the
+/// sticky bit set.
 #[test]
 fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     use std::os::unix::fs::PermissionsExt;
@@ -1727,8 +1728,21 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     )));
     assert!(!on_writable_tmpfs(Path::new("/proc")));
     let shm = Path::new("/dev/shm");
-    if on_writable_tmpfs(shm) {
+    if on_writable_tmpfs(shm) && crate::scratch::checked(shm, euid()).is_ok() {
         assert_eq!(tmpfs_or_temp_dir(), shm);
+        let fallback = || PathBuf::from("/the-fallback");
+        let dir = crate::scratch::own_dir(shm, "bind-faults-open", 0o700);
+        let taken = [0o700, 0o777, 0o1777].map(|mode| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            tmpfs_or(&dir, fallback)
+        });
+        fs::remove_dir(&dir).unwrap();
+        let sticky = if euid() == 0 { dir.clone() } else { fallback() };
+        assert_eq!(
+            taken,
+            [dir, fallback(), sticky],
+            "a tmpfs directory another account can write gives the fallback"
+        );
         let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o700);
         let file = dir.join("file");
         fs::write(&file, b"").unwrap();
@@ -1760,6 +1774,6 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
             );
         }
     } else {
-        assert_eq!(tmpfs_or_temp_dir(), std::env::temp_dir());
+        assert_eq!(tmpfs_or_temp_dir(), temp_base());
     }
 }

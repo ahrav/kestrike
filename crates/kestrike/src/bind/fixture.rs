@@ -356,7 +356,7 @@ impl ReplayScratch {
     }
 
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(&std::env::temp_dir(), name);
+        let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
@@ -373,19 +373,28 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
-/// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
+/// `temp_base` supplies the root for test scratch trees.
+pub(crate) fn temp_base() -> PathBuf {
+    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+}
+
+pub(crate) fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// The first call selects the fixture root; later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| {
-        let shm = Path::new("/dev/shm");
-        if on_writable_tmpfs(shm) {
-            shm.to_path_buf()
-        } else {
-            std::env::temp_dir()
-        }
-    })
-    .clone()
+    BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
+        .clone()
+}
+
+pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
+    match crate::scratch::checked(shm, euid()) {
+        Ok(base) if on_writable_tmpfs(&base) => base,
+        _ => fallback(),
+    }
 }
 
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
@@ -412,7 +421,7 @@ impl Fixture {
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
     pub(super) fn new(sector: u32) -> Self {
-        Self::under(&std::env::temp_dir(), sector)
+        Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
@@ -1784,3 +1793,6 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
+
+#[path = "fixture_base_tests.rs"]
+mod base_tests;

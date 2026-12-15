@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use super::fixture::{
     BDF, ENI_BDF, ENI_NETDEV, Fixture, TRACER, VOLUME, hold_readers, hold_ring, inotify_premise,
-    make_fifo, mountinfo, release, ring_info, tmpfs_or_temp_dir,
+    make_fifo, mountinfo, release, ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
@@ -6840,7 +6840,7 @@ fn check_beside_a_moving_export(base: &Path, moves: bool) -> Option<ExportCheck>
 
 /// The base directories the export fixture is tried under, in their order: the temporary directory, then `/dev/shm` where that is a tmpfs.
 fn export_bases() -> Vec<PathBuf> {
-    let temp = std::env::temp_dir();
+    let temp = temp_base();
     let shm = tmpfs_or_temp_dir();
     if shm == temp {
         vec![temp]
