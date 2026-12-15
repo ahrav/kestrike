@@ -1,8 +1,8 @@
-//! The network GET and PUT endpoints' substrate: one endpoint's fixed memory over the arena's packet pools, charged once, and the one datagram seam it drives.
+//! The network GET and PUT endpoints' substrate: one endpoint's fixed memory over the arena's packet pools, each request table charged when it is built, and the one datagram seam it drives.
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: packet buffers are the [`BufferArena`](crate::storage::BufferArena)'s packet kinds, whose backing, padding, records and device reference counts the arena charges once; every request slot and census entry is allocated at initialization from a validated [`EndpointConfig`] and charged once to the caller's [`EngineBudget`](crate::storage::EngineBudget), and the transport's constructors charge their own retained state, the payload descriptor memory included, to that budget; a refused initialization leaves the caller's budget and configuration unchanged. Steady-state lease, admit, drain, release and send calls allocate nothing.
+//! - BOUNDED: packet buffers are the [`BufferArena`](crate::storage::BufferArena)'s packet kinds, whose backing, padding, records and device reference counts the arena charges once; every request slot and census entry is allocated with its request table, built from a validated [`EndpointConfig`], and each table is charged to the caller's [`EngineBudget`](crate::storage::EngineBudget) when it is built, with nothing returned when it drops; the transport's constructors charge their own retained state, the payload descriptor memory included, to that budget; a refused build or initialization leaves the caller's budget and configuration unchanged. Steady-state lease, admit, drain, release and send calls allocate nothing.
 //! - A [`PacketLease`] holds one arena buffer exclusively, stays on its pool's thread, cannot outlive its pool and returns its buffer to that pool when dropped, so leases outlive an endpoint's polling and close safely. Data leases never take the receive pool's control reserve.
 //! - A [`RequestId`] names a 16-bit slot and a 48-bit generation; a released request's handle never names its successor, and a slot whose generation is exhausted retires. Live requests are active or draining, and both count against their peer's share and the table's total until released.
 //! - A [`FragmentGeometry`] exists only for a storage geometry under which every 8192-byte fragment intersects at most two consecutive backing buffers.
@@ -226,6 +226,8 @@ mod lost_link_close_tests;
 #[cfg(test)]
 mod manifest_grant_tests;
 mod memory;
+#[cfg(test)]
+mod memory_rebuild_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]

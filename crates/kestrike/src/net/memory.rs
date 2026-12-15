@@ -1,24 +1,29 @@
 //! One endpoint's fixed memory: its receive packet pool, a view over the
-//! arena's `PacketReceive` kind, and its request table, validated together
-//! and charged once.
+//! arena's `PacketReceive` kind, and its request table, validated together;
+//! each request table is charged when it is built.
 //!
 //! Invariants owned by this module:
 //!
 //! - The arena already maps and charges the packet backing, its alignment
 //!   padding, the pool records and the device reference counts; the endpoint
-//!   charges only what it allocates itself, its request table. The
+//!   charges only what it allocates itself, its request tables. The
 //!   transport's constructors charge their own state, the payload
-//!   descriptor pool its descriptor memory, so each byte is charged once.
+//!   descriptor pool its descriptor memory, so each byte is charged by the
+//!   one that allocates it.
 //! - [`EndpointConfig::validate`] refuses an arena without both packet kinds,
 //!   a receive data room shorter than one whole frame, and every shape the
 //!   endpoint cannot run; it computes every product with checked
-//!   arithmetic, and its charge is the request table
-//!   [`ValidEndpointConfig::initialize`] allocates.
-//! - Initialization charges the whole computed total to a copy of the
+//!   arithmetic, and its charge is the bytes of one request table.
+//! - [`ValidEndpointConfig::request_table`] is the module's one body that
+//!   charges and allocates a request table, and
+//!   [`ValidEndpointConfig::initialize`] takes its table from it. A build
+//!   charges exactly [`ValidEndpointConfig::charge`] to a copy of the
 //!   caller's [`EngineBudget`] before it allocates, and writes the copy back
 //!   only after every allocation, so a refusal leaves the caller's budget,
-//!   and its configuration, unchanged; success charges exactly
-//!   [`ValidEndpointConfig::charge`] once.
+//!   and its configuration, unchanged.
+//! - Every table is charged when it is built, and nothing is returned when
+//!   it drops: [`EngineBudget`] only grows, so a caller that builds a table
+//!   again holds budget for each build.
 //! - The receive pool's control reserve covers a whole batch, so while no
 //!   control lease or posting from an earlier batch holds them, a receive
 //!   finds its buffers even when data leases hold every buffer data may take.
@@ -75,7 +80,7 @@ pub enum EndpointConfigError {
     Overflow,
 }
 
-/// A configuration that passed every check for request state `T` against one arena configuration, with the exact bytes its initialization charges.
+/// A configuration that passed every check for request state `T` against one arena configuration, with the exact bytes each request table it builds charges.
 ///
 /// Its traits do not depend on `T`, which only names the table it initializes.
 pub struct ValidEndpointConfig<T> {
@@ -175,15 +180,45 @@ impl<T> std::fmt::Debug for ValidEndpointConfig<T> {
 }
 
 impl<T> ValidEndpointConfig<T> {
-    /// Bytes [`initialize`](Self::initialize) charges.
+    /// Bytes one request table of this configuration costs: what each [`request_table`](Self::request_table) call charges, the one inside [`initialize`](Self::initialize) included.
     pub fn charge(&self) -> usize {
         self.charge
     }
 
+    /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.
+    ///
+    /// The table comes from the validated configuration alone, so the call may be repeated. Each call charges, and nothing is returned to `budget` when the table drops: [`EngineBudget`] only grows, so a caller that builds again holds budget for each build.
+    ///
+    /// A table is one part of a client's memory. A client built again over the arena of an earlier [`initialize`](Self::initialize) also takes:
+    ///
+    /// - that call's receive view, by reference. A pool gives one view for each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the pool's whole data cap, and its transport's receive ring plus its batch against the pool's whole control reserve, so the caller sizes both for the sum over the clients that live together.
+    /// - a release board ([`Releases`](super::Releases)). A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped.
+    /// - source slots of its own, from [`sources`].
+    /// - the application's one [`ShardRoutes`](super::ShardRoutes) table, which all its clients share.
+    ///
+    /// # Errors
+    ///
+    /// `EngineBudgetExceeded` when the charge does not fit; `budget` is unchanged and nothing is allocated.
+    pub fn request_table(
+        &self,
+        budget: &mut EngineBudget,
+    ) -> Result<RequestTable<T>, EngineBudgetExceeded> {
+        let mut staged = *budget;
+        staged.charge(self.charge)?;
+        let config = &self.config;
+        let table = RequestTable::new(config.request_slots, config.peers, config.peer_requests);
+        *budget = staged;
+        Ok(table)
+    }
+
     /// Builds the receive pool over `arena`, which must be the arena this
-    /// configuration was validated against, and allocates the request table
-    /// after charging [`charge`](Self::charge) bytes to a copy of `budget`,
-    /// then writes the copy back.
+    /// configuration was validated against, and takes the request table from
+    /// [`request_table`](Self::request_table) over a copy of `budget`, which
+    /// it writes back once the receive view stands.
+    ///
+    /// The receive view is the pool's one view of its kind, so one call
+    /// serves an arena while that view lives; a later build shares the view
+    /// and takes its table from [`request_table`](Self::request_table).
     ///
     /// # Errors
     ///
@@ -203,17 +238,16 @@ impl<T> ValidEndpointConfig<T> {
             "an endpoint initializes over the arena its configuration was validated against"
         );
         let mut staged = *budget;
-        staged.charge(self.charge)?;
+        let requests = self.request_table(&mut staged)?;
         let config = &self.config;
         let receive = PacketPool::new(arena, PoolKind::PacketReceive, config.receive_reserve)
             .expect("the validated arena's receive pool, viewed once");
-        let memory = EndpointMemory {
+        *budget = staged;
+        Ok(EndpointMemory {
             config: *config,
             receive,
-            requests: RequestTable::new(config.request_slots, config.peers, config.peer_requests),
-        };
-        *budget = staged;
-        Ok(memory)
+            requests,
+        })
     }
 }
 
