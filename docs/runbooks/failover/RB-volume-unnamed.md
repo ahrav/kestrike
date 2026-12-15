@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's and that record states shared reach): the displaced volume of a flip that committed and whose retirement did not finish, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -105,9 +105,11 @@ volume record names. A shard of single reach takes no spare.
 
 A spare that the shard record names, short of retired, whose record names no shard has no retire act, no
 abandon and no flip in this build. The loop's rejection of it, its abandon of it, once it lists lost, and its
-flip to it each raise `Step(ForeignVolume)` with no store write. The sealed status counts each of these
-refusals in `zones.events.errors.foreign-volume`, whose unit in `failover/report/status_contract.json` lists
-every refusal that count holds. Its receipt stays `Created`, so no next attempt
+flip to it each raise `Step(ForeignVolume)` with no store write. A loop that actuates (`ZoneLoop::actuate`)
+counts each of these refusals in `zones.events.errors.foreign-volume` of its status, whose unit in
+`failover/report/status_contract.json` lists every refusal that count holds. The reconciler service of this tree
+surveys only (`ZoneLoop::tick`): it runs none of these steps, and its sealed status counts none of these
+refusals. The spare's receipt stays `Created`, so no next attempt
 opens for the shard, and the loop flips the shard to no spare. While that receipt reads pending and unheld it keeps
 one unit of `replacements_inflight_max`, so at a limit of 1 no other shard of the zone starts work that needs a
 free unit, and the shard's `Replace` step still counts as a designation for the deploy gate, which holds the
