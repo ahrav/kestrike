@@ -5,10 +5,10 @@
 //! source location of each potential shadow.
 //!
 //! Each text has an `edge`, three tokens at its top level that lead down to the sealed file.
-//! `shadows` rejects a text whose top level lacks its `edge`. For a text with `whole` unset,
-//! `shadows` reads the top-level definitions ahead of the last `edge` and rejects an attribute on
-//! any `edge`. For a text with `whole` set, `shadows` reads the top-level definitions of the whole
-//! text.
+//! `shadows` rejects a text whose top level lacks its `edge`. For a text with `bare` set, `shadows`
+//! rejects an outer attribute on any `edge`. For a text with `whole` unset, `shadows` reads the
+//! top-level definitions ahead of the last `edge`. For a text with `whole` set, `shadows` reads
+//! the top-level definitions of the whole text.
 //!
 //! `macro_use` rejects input containing the identifier `macro_use` or `macro_escape` at any nesting
 //! depth. `macro_escape` is an alias for `macro_use` on modules. On a module,
@@ -27,6 +27,7 @@ pub(crate) struct Above<'a> {
     pub(crate) text: &'a str,
     pub(crate) edge: [&'a str; 3],
     pub(crate) whole: bool,
+    pub(crate) bare: bool,
 }
 
 /// `path` and `line` locate the `macro_rules!` definition.
@@ -57,6 +58,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         text,
         edge,
         whole,
+        bare,
     } in above
     {
         let tokens = lexed(text).map_err(|refusal| format!("{path}: {refusal}"))?;
@@ -73,10 +75,14 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         let last = *edges
             .last()
             .ok_or_else(|| format!("{path}: the top level holds no {named}"))?;
-        for at in edges.iter().filter(|_| !whole) {
+        for at in edges.iter().filter(|_| bare) {
             for before in (0..*at).rev().filter(|before| top(*before)) {
                 match entries[before].kind() {
                     Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
+                        let mark = before.checked_sub(1).filter(|mark| top(*mark));
+                        if mark.map_or("", word) != "#" {
+                            break;
+                        }
                         let line = entries[before].line();
                         return Err(format!("{path}: line {line} holds an attribute on {named}"));
                     }

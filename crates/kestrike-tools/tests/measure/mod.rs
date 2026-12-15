@@ -1044,20 +1044,21 @@ fn sealed() -> Vec<String> {
 
 /// `tools/mod.rs` includes the file that declares both modules in `ROOTS`.
 fn modules_above<'a>(file: &'a str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
-    let above = |path, text, edge, whole| Above {
+    let above = |path, text, edge, whole, bare| Above {
         path,
         text,
         edge,
         whole,
+        bare,
     };
     let child = |name| ["mod", name, ";"];
     match file.strip_suffix(".rs").filter(|_| ROOTS.contains(&file)) {
         Some(root) => vec![
-            above(LIB, lib, child("tools"), false),
-            above(TOOLS, tools, ["include", "!", INCLUDED], true),
-            above(LIST, list, child(root), true),
+            above(LIB, lib, child("tools"), false, true),
+            above(TOOLS, tools, ["include", "!", INCLUDED], true, true),
+            above(LIST, list, child(root), true, false),
         ],
-        None => vec![above(LIB, lib, child("measure"), false)],
+        None => vec![above(LIB, lib, child("measure"), false, true)],
     }
 }
 
@@ -1615,6 +1616,7 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     for lib in [
         clean.to_owned(),
         beside.to_owned(),
+        "#![forbid(unsafe_code)]\npub mod measure;".to_owned(),
         format!("pub mod measure;\n{format}"),
         "macro_rules! tools { () => {} }\npub mod measure;".to_owned(),
         format!("mod inner {{\n    {format}\n}}\npub mod measure;"),
@@ -1664,6 +1666,11 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             ));
             assert_eq!(root(name, lib, tools, &listed), unplaced, "{name}: {tools}");
         }
+        let decoy = format!("#[cfg(any())]\n{include}\nmod alt;");
+        let refusal = Err(format!(
+            "{TOOLS}: line 1 holds an attribute on include ! {INCLUDED}"
+        ));
+        assert_eq!(root(name, lib, &decoy, &listed), refusal, "{name}");
         let nested = format!("mod wrap {{\n    {format}\n    {listed}\n}}");
         for list in ["tools!();", &nested] {
             let unplaced = Err(format!("{LIST}: the top level holds no mod {stem} ;"));
@@ -1678,6 +1685,7 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             text,
             edge: ["mod", child, ";"],
             whole: false,
+            bare: true,
         };
         let above = [
             above(LIB, "pub mod outer;", "outer"),
