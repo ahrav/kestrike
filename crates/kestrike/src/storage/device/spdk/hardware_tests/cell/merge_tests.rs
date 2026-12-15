@@ -731,6 +731,15 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
     let read = unlisted(read_units(&given, whole, EXECUTABLE)).err();
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Some(unit_named(&pair, 0, digest)));
+    let phase_lines = 5 * 2 * 96;
+    let rows = other.len() as u64 - (header().len() as u64 + 1 + phase_lines);
+    let fits = 2 * rows;
+    assert!(fits >= other.len() as u64, "{fits}");
+    let read = unlisted(read_units(&given, fits, EXECUTABLE)).err();
+    assert_eq!(read, Some(unit_named(&pair, 0, digest)));
+    let early = unlisted(read_units(&given, fits - 1, EXECUTABLE)).err();
+    let passes = format!("the merged file would pass {} bytes", fits - 1);
+    assert_eq!(early, Some(passes));
     assert_eq!(FILE_LIMIT, 8 * 1024 * 1024 * 1024);
 }
 

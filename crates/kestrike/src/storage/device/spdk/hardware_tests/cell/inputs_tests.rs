@@ -1496,3 +1496,24 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     assert_eq!(refusal(&whole, &[shape]), named);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
 }
+
+/// The collision check reserves the `state/cell-tape` subtree by spelling before the state directory exists. With a missing workload, `state/cell-tape/below` therefore yields `KESTRIKE_CELL_SHAPE` first; `state/other/below` yields `KESTRIKE_CELL_WORKLOAD`.
+#[test]
+fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
+    let below = state.join("cell-tape").join("below");
+    let beside = state.join("other").join("below");
+    assert!(super::measure::collides(&state, &below).unwrap());
+    assert!(!super::measure::collides(&state, &beside).unwrap());
+    let shape = ("SHAPE", below.to_str().unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let shape = ("SHAPE", beside.to_str().unwrap());
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
+    assert!(!state.exists());
+}

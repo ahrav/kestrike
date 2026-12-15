@@ -2362,7 +2362,7 @@ fn micro_ticks() -> impl FnMut() -> Option<u64> {
     }
 }
 
-/// When `go` and `ready` come from one pipe, `stepping` returns an error with both descriptors' status flags unchanged. For ends from distinct pipes, `Step::new` sets `O_NONBLOCK` on both and preserves all other status flags.
+/// When `go` and `ready` come from one pipe, `stepping` returns an error and preserves both descriptors' status flags. For ends from distinct pipes, `Step::new` sets `O_NONBLOCK` on both and preserves all other status flags, including `O_DIRECT` on `ready`.
 #[test]
 fn stepping_refuses_one_pipe_s_two_ends_with_their_status_flags_unchanged_and_a_step_of_two_pipes_sets_o_nonblock()
  {
@@ -2383,10 +2383,12 @@ fn stepping_refuses_one_pipe_s_two_ends_with_their_status_flags_unchanged_and_a_
     assert_eq!(flags(&looks), before);
 
     let (go, _release) = std::io::pipe().unwrap();
-    let (_word, ready) = std::io::pipe().unwrap();
+    let (_word, ready) = packet_pipe();
+    let ready = PipeWriter::from(ready);
     let looks = (go.try_clone().unwrap(), ready.try_clone().unwrap());
     let before = flags(&looks);
     assert!(blocking(before));
+    assert_ne!(before[1] & libc::O_DIRECT, 0, "{before:x?}");
     let ends = stepped(go, ready);
     assert_eq!(flags(&looks), before);
     let _step = Step::new(ends).unwrap();
@@ -2404,16 +2406,22 @@ fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_pag
     assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
 }
 
-fn packet_gate() -> (PipeWriter, PipeReader, Step) {
+/// `packet_pipe` returns the read end and the write end of a packet-mode pipe, whose write end holds `O_DIRECT` in its status flags.
+fn packet_pipe() -> (OwnedFd, OwnedFd) {
     let mut ends = [0; 2];
     // SAFETY: `ends` is writable for the two descriptors that `pipe2` returns.
     let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
     assert_eq!(made, 0);
     // SAFETY: the kernel opened both descriptors for this call, and these two values alone own them.
-    let (go, release) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `release` holds the descriptor open.
-    let flags = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_GETFL) };
+    let (read, written) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `written` holds the descriptor open.
+    let flags = unsafe { libc::fcntl(written.as_raw_fd(), libc::F_GETFL) };
     assert!(flags >= 0 && flags & libc::O_DIRECT != 0, "{flags:#x}");
+    (read, written)
+}
+
+fn packet_gate() -> (PipeWriter, PipeReader, Step) {
+    let (go, release) = packet_pipe();
     let (word, ready) = std::io::pipe().unwrap();
     let step = Step::new(stepped(go, ready)).unwrap();
     (PipeWriter::from(release), word, step)
@@ -2756,6 +2764,27 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
     assert_eq!(readied.load(Relaxed), 3);
 }
 
+/// When the `go` readiness check fails, `released` reports `step` before the next turn.
+#[test]
+fn a_wait_whose_go_s_readiness_check_fails_ends_with_step() {
+    let (go, _release) = std::io::pipe().unwrap();
+    let (_word, ready) = std::io::pipe().unwrap();
+    let unread = |_: &PipeReader| Err(std::io::Error::other("readiness"));
+    let mut step = Step::polled(stepped(go, ready), Box::new(unread)).unwrap();
+    let waited = within(move || {
+        let (mut tick, mut reads, mut turns) = (ticks(1), 0, 0);
+        let mut clock = || {
+            reads += 1;
+            tick()
+        };
+        let waited = released(&mut step, "steady", (&mut clock, secs(40)), &mut || {
+            turns += 1
+        });
+        (waited.map_err(|cut| cut.what), turns + 2 == reads)
+    });
+    assert_eq!(waited, Some((Err("step".to_owned()), true)));
+}
+
 const HELD: Duration = Duration::from_secs(20);
 
 /// `Asleep` stalls the first `look` after `ahead` calls for up to `HELD`. When a test sends `release` after the wait returns, `true` on `woke` confirms that the stall outlasted the wait. Each later `entered` signal identifies another `look`.
@@ -3020,6 +3049,7 @@ fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends
     let (stale, last) = (readings[1], readings[2]);
     assert_eq!(stale, limit_us - 1);
     let floor = FLOOR.as_micros() as u64;
+    const { assert!(FLOOR.as_millis() == 20 && FLOOR.as_micros() > super::tools::POLL.as_micros()) };
     assert!(last - stale >= floor, "{readings:?}");
     assert!(last - limit_us < 100_000, "{readings:?}");
 }
