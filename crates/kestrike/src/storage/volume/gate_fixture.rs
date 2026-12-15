@@ -342,7 +342,8 @@ pub(crate) struct Registry {
     pub(crate) after_acquire: Option<Registrant>,
     /// The reservation type the Acquire leaves, 2 unless a test sets another.
     pub(crate) acquired_rtype: u8,
-    /// The reservation type a preempt that moves the reservation to its issuer leaves, 2 unless a test sets another.
+    /// The reservation type a preempt that a [`Reserving`] double executes leaves when it moves the reservation to
+    /// its issuer, 2 unless a test sets another.
     pub(crate) preempted_rtype: u8,
     /// The refusal every reservation submit returns while set, before the driver logs the command.
     pub(crate) refuse: Option<RefusalReason>,

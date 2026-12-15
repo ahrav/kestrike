@@ -2626,21 +2626,14 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     let store = store(shard_record(0), unactivated_record());
     let log = Log::default();
     let mut local = records(&log);
-    let requests = crate::storage::store::sim::Requests::default();
-    let mut counted = Client::open(
-        crate::storage::store::sim::Counting {
-            store: store.clone(),
-            requests: requests.clone(),
-        },
-        MemLog::default(),
-    )
-    .unwrap();
+    let mut traced = fresh_client(&store, &mut local);
+    let mut monitor = Refusals::default();
     let run = fresh_of(shard(), holder).run(
-        &mut counted,
+        &mut traced,
         &mut listed,
         &mut local,
         &mut Card::new(&log),
-        &mut Refusals::default(),
+        &mut monitor,
     );
     assert_eq!(
         run.map(drop)
@@ -2653,16 +2646,25 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     assert_eq!(
         *log.borrow(),
         ["record"],
-        "the local record's write, and no device command behind it"
+        "the local record's write, with no bump and no device command behind it"
     );
     assert_eq!(local.record, Some(local_record()));
-    assert_eq!(
-        requests.seen().1,
-        0,
-        "no store write: neither the enrollment nor the bump"
-    );
     assert_eq!(shard_now(&store).attempts, 0);
-    assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume_id())), 1);
+    assert_eq!(
+        store.0.borrow().commit_count(&Key::Volume(volume_id())),
+        1,
+        "no enrollment write"
+    );
+    assert_eq!(
+        monitor,
+        Refusals {
+            before_commands: 1,
+            flip_requests: 1,
+            last: Some(Check::Local(Local::Binding)),
+            ..Refusals::default()
+        },
+        "the monitored entry counts the refusal ahead of the device commands, with its flip request"
+    );
 }
 
 /// A store that logs each committed write of the volume and shard records into the card's log.

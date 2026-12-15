@@ -335,7 +335,8 @@ fn under_mdts(fields: Fields, mdts: u8) -> Fields {
 
 /// A unit above the command the driver forms from MDTS refuses `UnitExceedsCommand` with the unit's bytes and the
 /// command. MDTS 1 admits 8,192 bytes, below the EBS fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the
-/// command is the driver's 256 KiB, below a unit of 1,024 blocks that both sources report.
+/// command is the driver's 256 KiB, below a unit of 1,024 blocks that both sources report. A unit equal to the
+/// command derives: MDTS 2 admits the fixture's 16,384 bytes.
 #[test]
 fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
     let wide = Fields {
@@ -357,6 +358,11 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
             })
         ]
     );
+    let equal = derive(under_mdts(EBS, 2)).map(|profile| {
+        let unit_bytes = profile.unit() * u64::from(profile.sector_size());
+        (unit_bytes, profile.limits().command)
+    });
+    assert_eq!(equal, Ok((16_384, 16_384)));
 }
 
 /// Under U = 32, G = 8 and S = 512: aligned 4, 8 and 16 KiB writes and the

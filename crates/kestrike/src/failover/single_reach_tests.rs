@@ -2147,12 +2147,19 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let mut local = Locals::default();
     let run = activated(&store, &mut local, &mut script);
     assert_eq!(
-        run.map(drop).map_err(|refused| refused.check),
-        Err(SingleReachCheck::EnrollRefused(Enrollment::Altered))
+        run.map(drop),
+        Err(Refused {
+            check: SingleReachCheck::EnrollRefused(Enrollment::Altered),
+            recovery: Some(Target::of(&record)),
+        })
     );
     assert!(script.calls().is_empty());
     assert_eq!(shard_now(&store), record);
-    assert_eq!(local.persists, 1, "the refusal follows the local record");
+    assert_eq!(
+        (local.persists, local.held.get(), local.markers),
+        (1, true, 0),
+        "the refusal follows the local record and its hold, and writes no marker"
+    );
     let stored = client(&store)
         .read::<VolumeRecord>(Key::Volume(volume.volume))
         .unwrap();

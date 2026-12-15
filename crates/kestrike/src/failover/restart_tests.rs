@@ -1209,11 +1209,14 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
     });
 }
 
-/// A record that moves between the role read and the restart's own step 1 refuses `Fresh`. One client reads the role
-/// of an owned record at `E > 0`, which selects the restart. A writer outside this host then raises the generation
-/// at `E = 0` under the same owner and active volume, and the restart on that client refuses at its step 1 with no
-/// flip, no recovery hint, no device command and no write. The raised generation stands above the client's
-/// watermark, so the client stays in service.
+/// The defensive check of step 1: a record at `E = 0` behind a role read that selected the restart refuses `Fresh`.
+/// One client reads the role of an owned record at `E > 0`. A raw store write then raises the generation at `E = 0`
+/// under the same owner and active volume, and the restart on that client refuses at its step 1 with no flip, no
+/// recovery hint, no device command and no write. The raised generation stands above the client's watermark, so the
+/// client stays in service. The raw write stands for a writer outside the code, since no writer in it leaves that
+/// record. `flip::flipped` names the spare, a volume other than the active one, as the next generation's active
+/// volume, which step 1 refuses as `Deposed`. `flip::superseded` refuses a shared reach. The store client creates a
+/// shard record only where none stands, and each of its other writes keeps the generation and keeps or raises `E`.
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());

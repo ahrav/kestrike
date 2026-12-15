@@ -2845,19 +2845,19 @@ fn spdk_attach_error_connect() {
     DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
 }
 
-/// The restart's attach over `setup` under the fixture's local record.
-fn restart_attach<'l>(
-    setup: &'l crate::bind::authority_tests::Setup,
-    registration: &mut ArenaRegistration<'_>,
-) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+/// The refusal of the restart's attach over `setup` under the fixture's local record.
+fn restart_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
     SpdkDisk::<Scripted>::attach_restart(
         setup.host(),
         &setup.lock,
-        registration,
+        &mut registration,
         CONFIG,
         crate::failover::assignment_tests::record(),
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
+    .err()
 }
 
 /// Whether the restart's admission passes over `setup`: its read of the mappings pairs the fixture's local record
@@ -2881,10 +2881,7 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
         "premise: the restart's admission passes"
     );
     std::fs::remove_file(setup.state.join("mappings")).unwrap();
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let refused = restart_attach(&setup, &mut registration);
-    assert_eq!(refused.err(), Some(SpdkAttachError::Mappings));
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Mappings));
     assert_eq!(calls(), []);
     assert!(!attached().contains(bdf));
 }
@@ -2904,10 +2901,7 @@ fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_s
     other.boot = "6f2a9a1c-0000-4000-8000-0000000000ff".to_owned();
     let path = setup.state.join("mappings");
     BETWEEN_RESTART_READS.set(Some(Box::new(move || other.write(&path).unwrap())));
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let refused = restart_attach(&setup, &mut registration);
-    assert_eq!(refused.err(), Some(SpdkAttachError::Stale));
+    assert_eq!(restart_refusal(&setup), Some(SpdkAttachError::Stale));
     assert!(
         BETWEEN_RESTART_READS.with_borrow(Option::is_none),
         "the restart ran the rewrite between its two reads"
@@ -2936,11 +2930,8 @@ fn a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_
             ..script.facts.unwrap()
         });
     });
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let refused = restart_attach(&setup, &mut registration);
     assert_eq!(
-        refused.err(),
+        restart_refusal(&setup),
         Some(SpdkAttachError::Limits(LimitsError::Formatted))
     );
     assert_eq!(

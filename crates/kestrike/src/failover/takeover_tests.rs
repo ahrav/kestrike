@@ -16,12 +16,12 @@ use crate::failover::restart::tests::{
 use crate::failover::retire::{Retirement, Role, Stale};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, Release};
+use crate::host::fencer_tests::{fencer_of, host as host_double};
 use crate::storage::device::connect::ConnectError;
-use crate::storage::gate_fixture::{Reserving, Ticking, encode_report, limits, reserving_as};
+use crate::storage::gate_fixture::{Reserving, Ticking, encode_report, limits};
 use crate::storage::store::sim::{Arm, Request, Shared};
 use crate::storage::store::{Outcome, Write};
 use crate::storage::store_tests::{UNKNOWN, client, committed, shard, stored};
-use crate::storage::volume_fixture::{BUFFER, device_with};
 use crate::storage::{DeviceStatus, ReservationCommand, SpdkAttachError};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1526,35 +1526,21 @@ fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_
 /// reserved value is no observation of the reservation.
 const RESERVED_TYPE: u8 = 7;
 
-/// Runs C's nominated takeover over the fixture's records through the product fencer in reserving mode. Its connect
-/// reads the committed takeover and hands the fencer the gate fixture's reserving driver on `registry`, issuing as
-/// C's pair. Returns the run's refusal, or `Ok` for a takeover that acquired its tenure, and the store. The
-/// fencer's table has ended every command, so its release returns the driver.
+/// Runs C's nominated takeover over the fixture's records through the product fencer in reserving mode, connected
+/// to the gate fixture's reserving driver on `registry` as C's pair. Returns the run's refusal, or `Ok` for a
+/// takeover that acquired its tenure, and the store. The fencer's table has ended every command, so its release
+/// returns the driver.
 fn nominated_through_the_fencer(
     registry: &Rc<RefCell<Reservation>>,
 ) -> (Result<(), Refused>, Shared) {
     let store = restart_tests::store(shard_record(), with_c());
     let arena = crate::storage::gate_fixture::arena();
     let clock = Ticking::default();
-    let (disk, _control) = device_with(7, BUFFER);
-    let disk = reserving_as(disk, registry, c_pair(), 9);
-    let mut fencer = Fencer::new(
-        &HostGate::qualified(),
-        || {
-            assert_eq!(
-                shard_now(&store),
-                taken(&shard_record(), c_host()),
-                "the connect follows the committed takeover"
-            );
-            Ok((disk, c_pair()))
-        },
-        limits(),
-        &arena,
-        &clock,
-    );
+    let (disk, _control) = host_double(registry, c_pair(), 9);
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
     let run = nominated(&store).run(&mut client(&store), &stored_c(), &mut fencer);
     let run = run.map(drop);
-    assert!(matches!(fencer.release(), Release::Driver(_)));
+    assert!(matches!(fencer.release(), Release::Driver(_)), "{run:?}");
     (run, store)
 }
 
