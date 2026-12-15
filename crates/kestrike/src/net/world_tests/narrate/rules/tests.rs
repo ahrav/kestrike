@@ -302,6 +302,11 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
             "macro_rules",
         ),
         (
+            "macro_rules! declare { () => { const RULE_TEXT: ::text::Rule = \"hidden\"; }; }",
+            "1:1",
+            "macro_rules",
+        ),
+        (
             "#[doc = stringify!(const RULE_TEXT: &str = \"hidden\";)] fn note() {}",
             "1:9",
             "stringify",
@@ -1597,28 +1602,6 @@ fn rule_block_tails_use_their_lexical_bindings() {
 }
 
 #[test]
-fn mutable_borrows_and_compound_assignments_invalidate_rule_bindings() {
-    for write in [
-        "rule += replace();",
-        "rule = replace();",
-        "if active { rule = replace(); }",
-        "(_, rule) = replace_pair();",
-        "let raw = &raw mut rule; consume(raw);",
-        "let ref mut slot = rule; *slot = replace();",
-    ] {
-        let source =
-            format!("fn run() {{ let mut rule = \"old\"; {write} Violation {{ rule }}; }}");
-        let report = ast_scan(&source);
-        assert!(report.rules.is_empty(), "{report:?}");
-        assert_eq!(report.failures.len(), 1);
-        assert!(
-            report.failures[0].ends_with("rule binding can be changed"),
-            "{report:?}"
-        );
-    }
-}
-
-#[test]
 fn trait_helpers_and_function_values_receive_diagnostics() {
     for source in [
         "trait T { fn send(&self, rule: &str) { Violation { rule }; } }",
@@ -2151,6 +2134,10 @@ fn a_method_in_a_macro_of_a_trait_impl_is_a_visible_helper() {
             "impl Trait for Type { fn run(&self) { mod inner { fn send(rule: &str) { Violation { rule }; } fn call() { send(\"inner\"); } } } }",
             "inner",
         ),
+        (
+            "impl Trait for Type { wrap! { mod inner { fn send(rule: &str) { Violation { rule }; } fn call() { send(\"module\"); } } } }",
+            "module",
+        ),
     ] {
         assert_ast_rules(ast_scan(source), &[rule]);
     }
@@ -2220,6 +2207,9 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
         for local in [
             format!("fn run() {{ wrap! {{ {declaration} }} Failure::Violation(0, RULE_TEXT); }}"),
             format!("wrap! {{ {declaration} }}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"),
+            format!(
+                "wrap! {{ fn inner() {{ {declaration} }} }}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"
+            ),
         ] {
             let report =
                 ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan();
@@ -2230,18 +2220,25 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
                 "{local}: {report:?}"
             );
         }
-        let local = format!(
-            "const RULE_TEXT: &str = \"actual\";\nwrap! {{ {declaration} }}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"
-        );
-        assert_ast_rules(
-            ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
-            &["actual"],
-        );
+        for input in [
+            format!("wrap! {{ {declaration} }}"),
+            format!("wrap! {{ fn inner() {{ {declaration} }} }}"),
+        ] {
+            let local = format!(
+                "const RULE_TEXT: &str = \"actual\";\n{input}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"
+            );
+            assert_ast_rules(
+                ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
+                &["actual"],
+            );
+        }
     }
     for local in [
         "fn run() { wrap!([tag] static RULE_TEXT: &str = \"local\";); Failure::Violation(0, RULE_TEXT); }",
         "wrap!([tag] static mut RULE_TEXT: &str = \"local\";);\nfn run() { Failure::Violation(0, RULE_TEXT); }",
         "fn run() { wrap!([tag] static RULE_TEXT:&str = \"local\";); Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] static RULE_TEXT: ::text::Rule = \"local\";); Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] static mut RULE_TEXT: ::text::Rule = \"local\";); Failure::Violation(0, RULE_TEXT); }",
     ] {
         let report = ast_fixture(&[("fixture.rs", local), ("remote.rs", remote)], false).scan();
         assert!(report.rules.is_empty(), "{local}: {report:?}");
@@ -2252,7 +2249,7 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
         );
     }
     for local in [
-        "fn run() { wrap!([tag] &'static RULE_TEXT::Type); Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] where &'static RULE_TEXT: Send); Failure::Violation(0, RULE_TEXT); }",
         "fn run() { wrap!([tag] static RULE_TEXT::Type); Failure::Violation(0, RULE_TEXT); }",
     ] {
         assert_ast_rules(
@@ -2319,12 +2316,21 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
         "{report:?}"
     );
     for source in [
-        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::send; send(\"imported\"); } }",
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::fixture::send; send(\"imported\"); } }",
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use std::fmt::Debug; send(\"imported\"); } }",
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use other::DEFAULT as _; send(\"imported\"); } }",
-        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::send as send; send(\"imported\"); } }",
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::fixture::send as send; send(\"imported\"); } }",
+        "fn run() { fn send(rule: &str) { Violation { rule }; } { use other::post; send(\"imported\"); } }",
     ] {
         assert_ast_rules(ast_scan(source), &["imported"]);
+    }
+    for source in [
+        "fn run() { fn send(rule: &str) { Violation { rule }; } { use other::send; send(\"decoy\"); } }",
+        "fn run() { let send = |rule: &str| { Violation { rule }; }; { use other::send; send(\"decoy\"); } }",
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert!(report.failures.is_empty(), "{source}: {report:?}");
     }
 }
 
@@ -2345,6 +2351,9 @@ fn a_borrow_of_an_aggregate_value_leaves_its_operands_unchanged() {
         "let ref mut slot = rule; *slot = replace();",
         "let slot = &mut rule; *slot = replace();",
         "let slot = &mut (rule); *slot = replace();",
+        "let slot = &mut *rule; *slot = replace();",
+        "let slot = &mut rule.0; *slot = replace();",
+        "rule[0] += replace();",
     ] {
         let source = format!("fn run() {{ let rule = \"old\"; {write} Violation {{ rule }}; }}");
         let report = ast_scan(&source);
@@ -2355,10 +2364,10 @@ fn a_borrow_of_an_aggregate_value_leaves_its_operands_unchanged() {
             "{source}: {report:?}"
         );
     }
-    assert_ast_rules(
-        ast_scan("fn run() { let rule = \"old\"; let _copy = rule; Violation { rule }; }"),
-        &["old"],
-    );
+    for read in ["let _copy = rule;", "let _view = &rule;"] {
+        let source = format!("fn run() {{ let rule = \"old\"; {read} Violation {{ rule }}; }}");
+        assert_ast_rules(ast_scan(&source), &["old"]);
+    }
 }
 
 /// The world scope holds exactly the cataloged texts the single-owner

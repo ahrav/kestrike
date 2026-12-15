@@ -1243,7 +1243,10 @@ A run goes through these steps:
    rename cut a merge's swap. `corpus.swap` names by inode the
    directories the swap or an earlier start acted on, and the start reads
    it and the directories at `corpus`, `corpus.old` and `corpus.new`
-   first. Under a record of the merged directory and the corpus it
+   first. A record names each directory by its inode number within the
+   root's file system alone, a limit: a directory made behind the
+   removal of a recorded one can get its number, and the record then
+   names the new directory. Under a record of the merged directory and the corpus it
    replaced: the merged directory at `corpus/` is kept and the replaced
    corpus at `corpus.old/` removed; the merged or the replaced directory
    alone at `corpus/` is kept; with no `corpus/`, the replaced corpus at
@@ -1253,8 +1256,15 @@ A run goes through these steps:
    swap leaves the replaced corpus there, so the merged directory at
    `corpus/` does not show that the swap installed it. Under a record of the merged
    directory alone, which a swap writes where it finds no `corpus/` or
-   reads the merged directory itself at `corpus/`,
-   that directory alone at `corpus/` is kept. Under a record of one
+   an entry there that is no directory, or reads the merged directory
+   itself at `corpus/`,
+   that directory alone at `corpus/` is kept, and a directory at
+   `corpus.new/` beside it ends the run with exit 4 with nothing written
+   or removed: a swap writes that record with the merged directory at
+   `corpus.new/` only where `corpus/` is vacant or holds an entry that
+   is no directory, so a directory at
+   `corpus.new/` beside the merged directory at `corpus/` is one that
+   another party put there. Under a record of one
    corpus alone, `original <inode>`, which a restore, a start that ends
    with exit 4 or a swap that keeps the corpus it meant to replace
    writes, the recorded directory alone at `corpus/` is kept, and alone
@@ -1272,7 +1282,9 @@ A run goes through these steps:
    unrecorded: that directory at `corpus/` is kept, and a directory
    beside it at `corpus.old/` is removed though the record does not
    name it; `corpus.old/` alone, or another directory alone at
-   `corpus/`, ends the run with exit 4. Every other root under a record,
+   `corpus/`, ends the run with exit 4, and so does a directory at
+   `corpus.new/` beside the merged directory, with nothing written or
+   removed, as under a record of the merged directory alone. Every other root under a record,
    such as another directory at either name or a root with neither, ends
    the run with exit 4 and every corpus directory and the record as they
    stand, and so does a record that does not parse, a record of the
@@ -1326,26 +1338,79 @@ A run goes through these steps:
    of both directories, fails, finds the name vacant or gives another
    directory than the merged one, it writes `original <inode>` of the
    corpus it has read at `corpus/` since that record. Where that read
-   did not fail and the write succeeded, it then syncs the root and
-   removes the record where `corpus.old/` is vacant and `corpus/`, read
-   last, still gives that corpus; where the read or the write failed,
-   it removes no record. A swap whose first read of `corpus/` gives the
-   merged directory itself, or finds no directory there, has written no
-   record and renamed nothing. It reads `corpus.swap`: where no record
-   stands it writes `merged <inode>` of the merged directory, and a
-   record that stands, one that does not parse or whose read fails
-   included, stays as it is; then it ends. Where its record is
-   published, the next start ends with exit 4 where a directory stands
-   at `corpus.old/` or none stands at `corpus/`. A write that
-   fails behind its publication, at the root's sync, leaves the record
-   standing; one that fails ahead of it, at the staged file's sync,
-   leaves none, and the next start is one with no record. A
+   did not fail and the write succeeded, it then syncs the root, reads
+   `corpus.old/` and then `corpus/`, removes the record where
+   `corpus.old/` is vacant and `corpus/` still gives that corpus, and
+   syncs the root again; where the read or the write failed,
+   it removes no record. A swap renames nothing and has written no
+   record at three exits: where its first read of `corpus.new/` gives
+   another directory than the merged one or none, finds an entry that
+   is no directory, or fails; and, where that read gives the merged
+   directory, where its read of `corpus/` behind it gives the merged
+   directory itself or an entry that is no directory, a file or a
+   symlink, whose error reads `corpus is no directory` and names a
+   failed read or write of `corpus.swap` behind those words, or finds no
+   entry there. A read of `corpus/` there that fails, or whose status
+   holds no file type, ends the swap with that read's error and writes
+   no record; a record that stands stays as it is. The first exit's
+   error is the refusal of `corpus.new/` where its read gave a
+   directory or none, and that read's own error otherwise. At
+   the first exit it reads `corpus/`: where
+   that read gives another directory or none, it ends with no record
+   written; where the read fails, it ends with that read's error named
+   beside its own and no record written; where the read gives the
+   merged directory, it goes on as the other two exits do. Those exits
+   read `corpus.swap`: where no record stands they write `merged <inode>`
+   of the merged directory, and a record that stands, one that does not
+   parse or whose read fails included, stays as it is; then the swap
+   ends. So another party's exchange of `corpus/` and `corpus.new/` at
+   the swap's first read, or its move of `corpus/` to `corpus.old/` and
+   of `corpus.new/` to `corpus/`, leaves a record behind the swap, also
+   where that party puts a file at `corpus.new/`. Where
+   its record is published, the next start ends with exit 4 where a
+   directory stands at `corpus.old/` or at `corpus.new/`, or where
+   `corpus/` gives another directory or none. A kill behind the
+   rename leaves the entry the rename put at `corpus.swap`: the record,
+   unless another file took the staged name. A write that fails at the
+   root's sync behind a check of the published name that passed leaves
+   the record standing while `corpus.swap` still names it. Where the
+   kill came ahead of the root's sync, and where that sync failed, no
+   root sync made the rename durable, and a power loss can take it
+   back. A write
+   whose check of the published name fails leaves what stands at
+   `corpus.swap` then: the record where the check's read alone failed,
+   another file where one took the staged or the published name, and
+   none where the name is vacant; no root sync follows, so a power loss
+   can take that rename back too, and the next start reads that entry as
+   it reads any record. One that fails ahead
+   of its publication, at the removal of a staged file a cut left, at the staged
+   file's create, write or sync or at its rename, leaves no record at
+   each of the three exits, and so does a kill ahead of that rename.
+   The swap writes none either where a step ahead of its record of both
+   directories fails: its sync of the merged directory's file system,
+   its open of the root, its read of `corpus/`, or an exit's read of
+   `corpus.swap`. Where no record stood, the next start is then one
+   with no record: a limit, since that start keeps the directory at
+   `corpus/`, or restores the one at `corpus.old/` where `corpus/` is
+   vacant, and removes a directory beside it at `corpus.old/` or
+   `corpus.new/`, an original that another party's renames left there
+   included. Behind that party's move of `corpus.new/` to `corpus.old/`
+   and of `corpus/` to `corpus.new/` at the swap's first read, the
+   first exit reads a vacant `corpus/` and writes no record, and the
+   next start restores the merged directory and removes the original. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its
-   record, move the directory to keep to `corpus/` and every other
-   corpus directory out of the root, then remove `corpus.swap`: a start
+   record, first move every entry at `corpus/` other than the directory
+   to keep, a directory included, out of the root; then, where the
+   directory to keep stands at another name, rename it to the vacant
+   name `corpus/` with `mv -T`, which refuses a file, a symlink or a
+   filled directory at that name and replaces an empty one; then move
+   every other
+   entry at a corpus name, files and symlinks included, and a directory
+   at `.corpus.swap.tmp`, out of the
+   root; then remove `corpus.swap`: a start
    with no record removes a directory at `corpus.old/` beside
    `corpus/`. It makes `findings.jsonl`
    and the key counts agree with the

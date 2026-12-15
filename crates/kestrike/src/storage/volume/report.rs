@@ -4,6 +4,7 @@
 
 use super::super::device::Disk;
 use super::super::os::Platform;
+use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
 use super::super::recovery::LoadCause;
 use super::attach::Volume;
@@ -107,6 +108,8 @@ pub struct WarmReport {
     /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
     /// no class.
     pub cause: Option<LoadCause>,
+    /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
+    pub reason: Option<ClockReason>,
     pub cold_root: bool,
 }
 
@@ -163,6 +166,7 @@ struct Record {
     suffix_missed: u64,
     suffix_overlong: u64,
     cause: Option<LoadCause>,
+    reason: Option<ClockReason>,
     cold_root: bool,
     warm: WarmRecord,
 }
@@ -276,9 +280,10 @@ impl Recorder {
         self.warm_decided = true;
     }
 
-    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>) {
+    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>, reason: Option<ClockReason>) {
         if self.warm_loaded {
             self.report.cause = cause;
+            self.report.reason = reason.filter(|_| cause == Some(LoadCause::Clock));
         }
     }
 
@@ -299,6 +304,7 @@ impl Recorder {
             suffix_missed,
             suffix_overlong,
             cause,
+            reason,
             cold_root,
             warm,
         } = self.report;
@@ -326,6 +332,7 @@ impl Recorder {
                 omitted: warm.omitted,
                 installed: warm.installed,
                 cause,
+                reason,
                 cold_root,
             },
         }
@@ -425,7 +432,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn open_reason(&self) -> super::OpenReason {
         match self.metadata_outcome() {
             super::super::MetadataOutcome::Unloadable(refusal) => {
-                super::OpenReason::unloadable(refusal, self.recovery.report.cause)
+                let report = &self.recovery.report;
+                super::OpenReason::unloadable(refusal, report.cause, report.reason)
             }
             outcome => super::OpenReason::Metadata(outcome),
         }
