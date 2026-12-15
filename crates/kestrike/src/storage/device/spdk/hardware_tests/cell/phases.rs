@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
-    stop, zero,
+    stop, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -103,6 +103,11 @@ pub(crate) trait Bench<'a> {
         Ok(dir.to_owned())
     }
 
+    /// `Some` holds the path of a descriptor the bench keeps open on the admitted directory. Each zeroing then runs through [`zero_held`] on that path.
+    fn held(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Runs `stretch` of `run` over a rig of this bench through [`Runner::stretch`].
     fn over<C: FnMut() -> Option<u64>>(
         &mut self,
@@ -117,6 +122,7 @@ pub(crate) trait Bench<'a> {
 /// What a run holds across its stretches: the clock, the samples and the open records.
 pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     dir: PathBuf,
+    held: Option<PathBuf>,
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
@@ -609,7 +615,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
-        zero(rig, &self.dir, &self.plan.shape, &mut admit)
+        match &self.held {
+            Some(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
+            None => zero(rig, &self.dir, &self.plan.shape, &mut admit),
+        }
     }
 
     fn served<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -718,6 +727,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
 ) -> Result<(), Cut> {
     run.fitted()?;
     run.dir = bench.admits(&run.dir)?;
+    run.held = bench.held();
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
@@ -758,6 +768,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     };
     let mut runner = Runner {
         dir: dir.to_owned(),
+        held: None,
         plan,
         tape,
         slots,

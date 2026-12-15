@@ -27,7 +27,7 @@ fn crate_dir() -> &'static Path {
 
 /// Requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` under `OUT_DIR`,
 /// and retries with a fresh count on `AlreadyExists`.
-fn scratch(case: &str) -> PathBuf {
+pub(crate) fn scratch(case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     loop {
         let count = MADE.fetch_add(1, Ordering::Relaxed);

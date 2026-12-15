@@ -291,6 +291,8 @@ impl Invalidating {
 
 struct Getting {
     lengths: (u32, u32),
+    split: (u32, u32),
+    manifests: (Option<(u32, u32)>, bool),
     get: Option<RequestId>,
     taken: Taken,
 }
@@ -348,6 +350,12 @@ impl Getting {
         };
         let retire = Some(Retire::Get(id));
         while let Some(fragment) = client.take(id) {
+            let manifest = fragment.manifest();
+            let split = (manifest.metadata_len, manifest.body_len);
+            match self.manifests.0 {
+                None => self.manifests.0 = Some(split),
+                Some(seen) => self.manifests.1 |= seen != split,
+            }
             self.taken.add(fragment.offset(), fragment.bytes());
         }
         let Some(fetched_as) = client.outcome(id) else {
@@ -363,7 +371,12 @@ impl Getting {
             fetched_as,
             usize::try_from(taken.consumed).unwrap_or(usize::MAX),
         );
-        let (outcome, verified) = judged(outcome, taken.over, std::mem::take(&mut taken.bytes));
+        let split = self.manifests == (Some(self.split), false);
+        let (outcome, verified) = judged(
+            outcome,
+            taken.over || !split,
+            std::mem::take(&mut taken.bytes),
+        );
         Step {
             verified,
             ..Step::ended(outcome, seen, retire)
@@ -631,8 +644,10 @@ impl Ops for Wire<'_, '_> {
                 prepared: false,
                 next: 0,
             }),
-            (Op::Get, _, Some(_)) => Stage::Get(Getting {
+            (Op::Get, _, Some((_, split))) => Stage::Get(Getting {
                 lengths: self.caps,
+                split,
+                manifests: (None, false),
                 get: None,
                 taken: Taken::new(self.largest),
             }),
