@@ -38,8 +38,8 @@ const REJECTED: (Verdict, Option<Replaced>) =
     (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected));
 
 #[test]
-fn a_record_whose_first_entry_ended_beside_another_host_s_live_attach_keeps_no_rejection() {
-    for kind in [EventKind::Ended, EventKind::Gone] {
+fn a_record_of_two_entries_keeps_no_rejection_whatever_its_first_entry_reads() {
+    for kind in [EventKind::Attach, EventKind::Ended, EventKind::Gone] {
         let (mut cell, lost) = lost_zone();
         let replacement = recorded(&mut cell);
         let first = record_of(&cell, replacement).events[0];
@@ -287,15 +287,13 @@ fn an_abandon_whose_retirement_fails_keeps_the_rejection() {
     cell.fixture.world.volume(replacement, error());
     let mut abandoning = false;
     for _ in 0..40 {
-        let from = cell.fixture.world.events().len();
         let step = step_of(&mut cell, 3);
-        let judged = Event::Read(Key::Replacement(shard(3)));
-        let read = cell.fixture.world.events()[from..].contains(&judged);
-        abandoning = lost_on_this_tick(&cell, replacement) && read;
+        abandoning = lost_on_this_tick(&cell, replacement) && step == unknown;
         if abandoning {
-            assert_eq!(step, unknown);
             break;
         }
+        let waits = [Reason::Unknown, Reason::Unconfirmed].map(Verdict::Wait);
+        assert!(waits.contains(&step.0), "{step:?}");
     }
     assert!(abandoning, "the lost replacement's abandon runs");
     assert!(cell.zone.rejected.contains_key(&replacement));
@@ -333,4 +331,113 @@ fn a_kept_rejection_that_a_peer_s_retirement_settled_ends_with_no_volume_write()
     assert_eq!(cell.writes_since(from), 0);
     assert!(cell.zone.rejected.is_empty());
     assert_eq!(versions(&cell, key), written);
+}
+
+#[test]
+fn a_kept_rejection_over_a_record_that_changed_behind_its_sighting_raises_a_conflict() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = attached(&mut cell);
+    let request = receipt(&cell, 1).unwrap().request;
+    let latched = peer(&cell).latch(&StandbyGate::qualified(), request);
+    assert!(latched.unwrap().value().held);
+    cell.fixture.world.attach(replacement, foreign_instance());
+    cell.tick();
+    assert!(cell.zone.rejected.contains_key(&replacement));
+    cell.fixture.world.detach(replacement, foreign_instance());
+    let first = record_of(&cell, replacement).events[0];
+    let mut hosts = (1..=cell.fixture.hosts).map(host);
+    let other = hosts.find(|&listed| listed != first.host).unwrap();
+    plant_record(&cell, replacement, |held| {
+        held.events[0].kind = EventKind::Ended;
+        held.push(EventKind::Attach, other, first.era);
+    });
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
+    assert!(released.unwrap().value().released);
+    let key = Key::Volume(replacement);
+    let written = versions(&cell, key);
+    let conflict = Verdict::Alarm(Reason::Step(ReconcileError::Conflict));
+    for tick in 0..3 {
+        assert_eq!(step_of(&mut cell, 1), (conflict, None), "tick {tick}");
+    }
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Fresh);
+    assert_eq!(versions(&cell, key), written);
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_displaced_retirement_and_a_settling_read_that_both_fail_take_the_tick_s_write_in_turn() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    config.create_settle_us = config.tick_us;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let first = before[0].active;
+    cell.fixture.world.volume(first, error());
+    named(&mut cell);
+    let surveyed = cell.zone.ticks;
+    let issued: Vec<u64> = (0..4).map(|_| cell.survey().status().tick).collect();
+    assert_eq!(cell.zone.ticks, surveyed + 1);
+    assert_eq!(issued[3], issued[0] + 3);
+    let layout = cell.bounds.config().replacement;
+    issued_at(&mut cell, &before[1], layout, true);
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = Some(layout.units + 1);
+    provider.refuses = Some(SettleError::Ambiguous);
+    let key = Key::Volume(first);
+    for _ in 0..20 {
+        if flipped(&cell, &before[0]) {
+            break;
+        }
+        fail_next_write_to(&cell, key, Some(Key::Shard(shard(1))));
+        cell.tick();
+    }
+    assert!(flipped(&cell, &before[0]));
+    let mut turns = Vec::new();
+    for _ in 0..8 {
+        fail_next_write_to(&cell, key, None);
+        let from = cell.fixture.world.events().len();
+        let reads = cell.fixture.world.provider.reads;
+        cell.tick();
+        let events = cell.fixture.world.events();
+        let retired = events[from..].contains(&Event::Write(key));
+        turns.push((retired, cell.fixture.world.provider.reads > reads));
+    }
+    let wanted: Vec<(bool, bool)> = (0..8).map(|tick| (tick % 2 == 0, tick % 2 == 1)).collect();
+    assert_eq!(turns, wanted);
+    assert_eq!(record_of(&cell, first).state, VolumeState::Active);
+    assert!(cell.zone.displaced.contains_key(&(shard(1), first)));
+}
+
+#[test]
+fn an_admitted_abandon_waits_for_a_write_with_no_store_write_and_abandons_on_the_next() {
+    let (mut cell, _) = lost_zone();
+    let replacement = recorded(&mut cell);
+    cell.fixture.world.volume(replacement, error());
+    spent_writes(&mut cell, 0);
+    let waits = (Verdict::Wait(Reason::Budget), None);
+    let mut waited = None;
+    for _ in 0..40 {
+        let from = cell.fixture.world.events().len();
+        if step_of(&mut cell, 1) == waits {
+            waited = Some(cell.writes_since(from));
+            break;
+        }
+    }
+    assert_eq!(
+        waited,
+        Some(0),
+        "the abandon reaches its spend with no write left"
+    );
+    assert!(lost_on_this_tick(&cell, replacement));
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Fresh);
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(kept, Some((1, Phase::Created(replacement))));
+    spent_writes(&mut cell, 1);
+    let abandoned = (Verdict::Advance, Some(Replaced::Abandoned));
+    assert_eq!(step_of(&mut cell, 1), abandoned);
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(next, Some((2, Phase::Open)));
 }

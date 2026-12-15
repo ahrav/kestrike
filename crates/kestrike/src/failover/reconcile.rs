@@ -2540,6 +2540,12 @@ enum SparePlan {
     Retire,
 }
 
+impl SpareJudged<'_> {
+    pub(crate) fn volume(&self) -> &VolumeRecord {
+        self.read.value()
+    }
+}
+
 /// What the receipt of an earlier replacement holds for a step that starts a later one.
 enum Prior {
     /// A token outcome the shard needs: an issued attempt whose create may have made a volume, or a recorded volume

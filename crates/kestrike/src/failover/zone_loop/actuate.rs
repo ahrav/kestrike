@@ -19,14 +19,9 @@
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
 //!   spends one write and one call before its provider call. A create step whose layout or attempt alarm comes
 //!   ahead of that spend spends neither (CREATE-AFTER-ISSUE in `zone_loop::replace`). An attachment listing read
-//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick. After the planned
-//!   steps of the view's shards `actuate` repeats the unfinished retirement of each volume a flip of this loop
-//!   displaced (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under
-//!   either zone hold and with no `Outcome`.
-//!   The release the plan gives a census entry outside the view (DIRECTORY-SCOPE in `zone_loop::plan`) runs after
-//!   those retirements, so it takes a write only when the view's shards and the retirements leave one, and waits
-//!   with `Budget` otherwise. The census keeps some of these entries for good, and their release then waits on
-//!   every tick.
+//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick.
+//!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
+//!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
 //!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
 //!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
@@ -424,7 +419,7 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
 
 /// Whether `shard`'s pending, unheld receipt records a created volume whose survey row shows a mismatch that
 /// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
-/// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
+/// spent; the retirement's write checks the write budget itself.
 fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
     let unheld = |held: &&ShardRecords| pending(held).is_some_and(|receipt| !receipt.held);
     let held = records(view, shard).filter(unheld);
@@ -629,16 +624,17 @@ pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
     recorded: Option<(VolumeState, usize)>,
     hold: bool,
+    kept: bool,
     landed: Option<bool>,
     health: Option<Health>,
 }
 
 impl Staged {
-    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, the
+    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded`, `hold` and `kept` are equal, the
     /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
     fn stands(&self, read: &Self) -> bool {
-        let records =
-            (self.receipt, self.recorded, self.hold) == (read.receipt, read.recorded, read.hold);
+        let records = (self.receipt, self.recorded, self.hold, self.kept)
+            == (read.receipt, read.recorded, read.hold, read.kept);
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
@@ -675,11 +671,13 @@ fn stage(
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let flags = [receipt.held, receipt.released, named];
-    let listed = made.filter(|made| !rejected.contains_key(made));
+    let kept = made.is_some_and(|made| rejected.contains_key(&made));
+    let listed = made.filter(|_| !kept);
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
         hold: hold_due(held),
+        kept,
         landed: listed.and_then(|made| landed(view, held, made)),
         health: listed.and_then(|made| volumes.health(made, tick)),
     })
@@ -702,6 +700,14 @@ fn fresh(survey: &Survey, shard: Shard) -> bool {
 /// Whether `step` is charged against `writes_per_tick`.
 fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
+}
+
+fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
+    let listed = view.shards.iter().any(|held| held.shard == shard);
+    match records(view, shard) {
+        Some(held) => held.record.active != volume,
+        None => !listed,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1106,13 +1112,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
     /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
     /// places. The release of a census entry outside `view` is no write step of this count.
-    /// Each volume in `self.displaced` counts as one write toward `writes_per_tick` when determining contention.
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<Turn> {
         let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
         let planned = steps.iter().filter(counted).count();
-        let contended = planned.saturating_add(self.displaced.len()) > budget;
+        let displaced: Vec<_> = (self.displaced.iter())
+            .filter(|&(&pair, _)| due(view, pair))
+            .collect();
+        let contended = planned.saturating_add(displaced.len()) > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick, _) in self.tried.iter().filter(|_| contended) {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
@@ -1152,7 +1160,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => run.push(Turn::Step(at)),
             }
         }
-        for (&(shard, volume), &tried) in &self.displaced {
+        for (&(shard, volume), &tried) in displaced {
             let retire = Turn::Retire(shard, volume);
             match tried {
                 Some(tick) => last.push(((tick, shard, steps.len()), retire)),

@@ -127,12 +127,7 @@
 //! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
 //!   on that volume's record and left the record at or past active, so the retirement's check of that name holds
 //!   and it reads no receipt. It writes the volume's
-//!   retired state and the settling shard write; the volume stays attached. This loop keeps each displaced volume in
-//!   memory, across later flips of the same shard, and repeats a failed retirement at the end of each later
-//!   actuation while the shard record names another active volume, also after the directory omits the shard, when
-//!   the retry reads the shard record itself. That retry runs outside the plan, within the tick's remaining writes,
-//!   under the operator hold and the zone host hold too, and returns no `Outcome`; its errors reach the status
-//!   events. A rejection's retry runs only inside a planned step, so it waits while the directory omits its shard.
+//!   retired state and the settling shard write; the volume stays attached.
 //! - SUPERSEDED-RECEIPT: a receipt of an earlier request that still reads `Issued`, or records a created volume the
 //!   shard names in no role and whose record is short of retired, refuses the start of a later replacement with a
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
@@ -166,7 +161,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::ZoneView;
+use crate::failover::zone_loop::observe::{ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
@@ -832,6 +827,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(judged) => judged,
             Err(error) => return (self.failed(error), None),
         };
+        let held = judged.volume();
+        if held.state < VolumeState::Retired && debtor(held).is_none() {
+            return (self.conflicted(), None);
+        }
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
@@ -878,8 +877,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// `retire_displaced` spends one write from `budget` per retirement attempt and requires a known active volume
-    /// distinct from `volume`. A failed attempt stores `self.ticks` in the pair's `displaced` entry; a settled one
-    /// removes the entry.
+    /// distinct from `volume`.
     pub(super) fn retire_displaced(
         &mut self,
         view: &ZoneView,
@@ -903,7 +901,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.displaced.remove(&(shard, volume));
             }
             Err(error) => {
-                self.displaced.insert((shard, volume), Some(self.ticks));
+                self.displaced.insert((shard, volume), Some(self.actuated));
                 self.failed(error);
             }
         }

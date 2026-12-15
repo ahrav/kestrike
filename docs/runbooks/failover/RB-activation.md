@@ -26,7 +26,8 @@ On this tree no production path reaches an owner process (`HostGate::qualified` 
 constructors `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`
 (`failover/reconcile.rs`). Six writes of the same file take no gate: `Reconciler::create_shard`, `provision`,
 `record_attach`, `add_spare`, `retire` and `retire_spare`. No production binary calls them: the zone loop
-reaches `record_attach`, `add_spare`, `retire` and `retire_spare` only from its actuation, which takes a
+reaches `record_attach`, `add_spare`, `retire` and the two halves of `retire_spare`, `judge_spare` and
+`retire_judged`, only from its actuation, which takes a
 `StandbyGate`, and the service runs the survey alone. Every runbook step that drives a reconciler write or an
 owner process reads `TBD - BLOCKS EXECUTION` until the change names its command. Steps that control the
 reconciler unit or edit its configuration or the directory file run on this tree, under their own target proofs
@@ -253,11 +254,14 @@ and approvals.
 - **Precondition:** the change gives `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` or
   `Reconciler::create_shard` a production caller. None of the four takes a gate (`failover/reconcile.rs`), and
   each takes its volume and its shard from its caller as separate inputs, so three changes do: the one that opens
-  the standby gate, under which the zone loop's actuation calls the first three, the one that wires or enables
+  the standby gate, under which the zone loop's actuation calls `retire` and `add_spare` and makes the spare
+  retirement through `judge_spare` and `retire_judged`, the one that wires or enables
   the service's actuation under a standby gate an earlier change opened, and one that gives any of the four a
   caller outside that actuation, whether or not it opens a gate. An operator's retire command is such a caller,
   and so is a path of the service or a command that creates a shard. On this tree, outside the tests, the
-  actuation is the one caller of the first three, and `create_shard` has none. The change that opens the
+  actuation is the one caller of `retire`, `add_spare`, `judge_spare` and `retire_judged`, and `retire_spare`
+  and `create_shard` have none. A caller of `judge_spare` or `retire_judged` outside that actuation is a caller
+  of `retire_spare` for this step. The change that opens the
   operator's release takes this step as well, for the flip's refusal alone: `Reconciler::flip_for` runs under an
   `OperatorRelease`.
 - **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
@@ -293,11 +297,11 @@ and approvals.
   displaces it. The test
   `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume` holds that path as it stands on
   this tree. Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
-  writer and the check that holds its slot to the volume record's name. `retire_spare` makes its reads and each refusal of its request and of its volume in `judge_spare`,
-  before any write, and its writes in `retire_judged`, which takes only the reads `judge_spare` returned and
-  the writes it chose. `retire_judged` can return a store refusal or an unknown outcome after an earlier write
-  of the step committed; the zone loop's rejection and its abandon each call the two in turn and spend the
-  write between them. So a
+  writer and the check that holds its slot to the volume record's name. `retire_spare` makes its reads and
+  every pairing refusal in `judge_spare`, before any write, and its writes in
+  `retire_judged`, which takes only the reads `judge_spare` returned; a write of `retire_judged` can still fail
+  behind an earlier one that committed; the zone loop's rejection and its abandon
+  each call the two in turn and spend the write between them. So a
   retirement writes a volume's retired state only where the volume's own record names the shard it is given,
   and a call that carries a shard whose record does not name the volume writes nothing unless the volume's own
   record names that shard: the tests
