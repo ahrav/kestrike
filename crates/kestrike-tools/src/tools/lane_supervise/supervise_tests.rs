@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -47,6 +47,18 @@ fn ended(pid: u32) -> Held {
 
 fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
+}
+
+fn marking(scratch: &Scratch) -> (PathBuf, Vec<OsString>) {
+    let mark = scratch.0.join("ran");
+    let command = words(&[
+        "sh",
+        "-c",
+        ": > \"$1\"",
+        "sh",
+        mark.to_str().expect("UTF-8"),
+    ]);
+    (mark, command)
 }
 
 fn requested<'a>(limit: Duration, shown: &str, command: &'a [OsString]) -> Request<'a> {
@@ -433,14 +445,7 @@ fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
 #[test]
 fn a_refused_state_reading_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
-    let mark = scratch.0.join("ran");
-    let command = words(&[
-        "sh",
-        "-c",
-        ": > \"$1\"",
-        "sh",
-        mark.to_str().expect("UTF-8"),
-    ]);
+    let (mark, command) = marking(&scratch);
     let absent = scratch.0.join("absent");
     let unstarted = words(&[absent.to_str().expect("UTF-8")]);
     let rows: [(Reading<'_>, &str); 2] = [
@@ -902,17 +907,10 @@ type Cut = (u8, Vec<libc::c_int>, Vec<String>, Duration, bool, bool);
 
 /// `cut` runs a command whose child stalls ahead of its `execve` under a launch bound of
 /// `launch`. With `Some(stop)`, a timer thread records SIGTERM at least `stop` after it receives
-/// the prepare hook's signal.
+/// the prepare hook's message.
 fn cut(launch: Duration, stop: Option<Duration>, held: Reading<'_>) -> Cut {
     let scratch = Scratch::new("lane-supervise");
-    let mark = scratch.0.join("ran");
-    let command = words(&[
-        "sh",
-        "-c",
-        ": > \"$1\"",
-        "sh",
-        mark.to_str().expect("UTF-8"),
-    ]);
+    let (mark, command) = marking(&scratch);
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let group = Cell::new(0);
@@ -928,23 +926,23 @@ fn cut(launch: Duration, stop: Option<Duration>, held: Reading<'_>) -> Cut {
     let began = Instant::now();
     let code = thread::scope(|scope| {
         let (begun, begins) = mpsc::channel();
-        if let Some((stop, begins)) = stop.map(|stop| (stop, begins)) {
-            let interrupt = &interrupt;
-            scope.spawn(move || {
-                if begins.recv().is_ok() {
-                    thread::sleep(stop);
-                    interrupt.record(libc::SIGTERM);
-                }
-            });
+        match stop {
+            Some(stop) => {
+                let interrupt = &interrupt;
+                scope.spawn(move || {
+                    if begins.recv().is_ok() {
+                        thread::sleep(stop);
+                        interrupt.record(libc::SIGTERM);
+                    }
+                });
+            }
+            None => drop(begins),
         }
-        // If `begun` still holds the sender when the scope closure returns, dropping the sender
-        // ends the timer's `recv` with an error, and the timer records no SIGTERM.
-        let begun = Cell::new(Some(begun));
+        // If the launch ends before it calls the hook, the scope body drops `begun` on return or
+        // unwind, which ends the timer's `recv` with an error before the scope joins the timer.
         let prepare = |command: &mut Command| {
             stalled(command);
-            if let Some(begun) = begun.take() {
-                let _ = begun.send(());
-            }
+            let _ = begun.send(());
         };
         let kernel = Kernel {
             held,
@@ -957,8 +955,11 @@ fn cut(launch: Duration, stop: Option<Duration>, held: Reading<'_>) -> Cut {
     });
     let took = began.elapsed();
     let lines = lines.into_inner();
-    let unlaunched = format!("the tool gave {code} with no child launched: {lines:?}");
-    assert_ne!(group.get(), 0, "{unlaunched}");
+    assert_ne!(
+        group.get(),
+        0,
+        "the tool gave {code} and its signal hook saw no group: {lines:?}"
+    );
     let left = process::held(group.get().unsigned_abs()).expect("the child's state reads");
     let named = format!("({})", group.get());
     let lines = lines
@@ -976,16 +977,17 @@ fn cut(launch: Duration, stop: Option<Duration>, held: Reading<'_>) -> Cut {
     )
 }
 
-/// The child stalls ahead of its `execve`, so the start of the command does not return. A SIGTERM
-/// recorded 300 milliseconds on cuts the launch: the child gets its KILL, the tool reaps it and
-/// returns 143 inside the reap's bound, and the command's program never ran.
+/// Command startup stays pending while the child stalls before `execve`. The timer of `cut` records
+/// SIGTERM at least 300 milliseconds after it receives the prepare hook's message, and the stop cuts
+/// the launch: the tool kills and reaps the child before `execve` and returns 143 within the reap
+/// bound.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     let stop = Duration::from_millis(300);
     let first = Cell::new(true);
     let slow = |pid| {
         if first.replace(false) {
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(stop + Duration::from_millis(100));
         }
         (Kernel::REAL.held)(pid)
     };
@@ -1018,30 +1020,34 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
 #[test]
 fn a_signal_recorded_ahead_of_the_start_starts_no_command_and_gives_the_signal_s_code() {
     let scratch = Scratch::new("lane-supervise");
-    let mark = scratch.0.join("ran");
-    let command = words(&[
-        "sh",
-        "-c",
-        ": > \"$1\"",
-        "sh",
-        mark.to_str().expect("UTF-8"),
-    ]);
-    let interrupt = Interrupt::new();
-    interrupt.record(libc::SIGTERM);
-    let (calls, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let signal = |to: libc::pid_t, signal: libc::c_int| {
-        calls.borrow_mut().push("signal");
-        (Kernel::REAL.signal)(to, signal)
-    };
-    let kernel = Kernel {
-        signal: &signal,
-        prepare: &|_| calls.borrow_mut().push("prepare"),
-        say: &|line| lines.borrow_mut().push(line),
-        ..Kernel::REAL
-    };
-    let request = requested(Duration::from_secs(600), "600", &command);
-    assert_eq!(supervised(&request, &kernel, &interrupt), 143);
-    assert_eq!(*calls.borrow(), [] as [&str; 0]);
-    assert_eq!(*lines.borrow(), [] as [String; 0]);
-    assert!(!mark.exists(), "the command's program ran");
+    let (mark, command) = marking(&scratch);
+    let rows = [
+        (libc::SIGHUP, 129),
+        (libc::SIGINT, 130),
+        (libc::SIGTERM, 143),
+    ];
+    for (recorded, code) in rows {
+        let interrupt = Interrupt::new();
+        interrupt.record(recorded);
+        let (calls, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let signal = |to: libc::pid_t, signal: libc::c_int| {
+            calls.borrow_mut().push("signal");
+            (Kernel::REAL.signal)(to, signal)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            prepare: &|_| calls.borrow_mut().push("prepare"),
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let request = requested(Duration::from_secs(600), "600", &command);
+        let ended = supervised(&request, &kernel, &interrupt);
+        assert_eq!(
+            (ended, lines.into_inner()),
+            (code, Vec::new()),
+            "{recorded}"
+        );
+        assert_eq!(calls.into_inner(), [] as [&str; 0], "{recorded}");
+        assert!(!mark.exists(), "{recorded}: the command's program ran");
+    }
 }
