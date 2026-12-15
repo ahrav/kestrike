@@ -59,6 +59,11 @@ const RESTORE: &str = "restore the soak store that last attached this volume, or
 /// A link-count refusal during reload means the watermark file decoded successfully.
 const UNLINK: &str = "the file decodes, so keep it: remove its other names, which `find -samefile` lists on its mount, and run again";
 
+/// `UNLINK_RECORD` gives the operator step when [`LocalStore::open`] rejects a record file with more than one hard
+/// link.
+const UNLINK_RECORD: &str =
+    "remove its other names, which `find -samefile` lists on its mount, and run again";
+
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
 /// directory; a record of this format that refuses is damaged, and only a new state directory replaces it.
@@ -139,11 +144,18 @@ impl LocalStore {
         };
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        let admitted = meta.is_file() && private && meta.nlink() == 1;
-        if !admitted || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Some(file))
+        match meta.nlink() {
+            1 => Ok(Some(file)),
+            0 => Err(io::ErrorKind::InvalidData.into()),
+            _ => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let cause = LinkedRecord(name.into_owned());
+                Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+            }
+        }
     }
 
     /// The record at `path`, or `None` when no file is there.
@@ -153,6 +165,19 @@ impl LocalStore {
             .transpose()
     }
 }
+
+/// `LinkedRecord` identifies the `InvalidData` error that [`LocalStore::open`] returns for a record file with more
+/// than one hard link. Its field holds the record file's name.
+#[derive(Debug)]
+struct LinkedRecord(String);
+
+impl std::fmt::Display for LinkedRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the record file {} has more than one hard link", self.0)
+    }
+}
+
+impl std::error::Error for LinkedRecord {}
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
 /// slots sends a slot written by a process that exited before its own sync returned to the device before an
@@ -567,7 +592,9 @@ impl Unopened {
 
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
+        let linked = (error.get_ref()).is_some_and(|cause| cause.is::<LinkedRecord>());
         match error.kind() {
+            _ if linked => Self::Records(format!("{text}; {UNLINK_RECORD}")),
             io::ErrorKind::InvalidData => Self::Records(text),
             _ => Self::Other(text),
         }

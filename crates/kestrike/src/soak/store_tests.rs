@@ -781,14 +781,16 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     let written = store.write(&key, &exact);
     let read = store.read(&key);
     let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let linked = "soak store: the record file shard-1 has more than one hard link; remove its other names, \
+                  which `find -samefile` lists on its mount, and run again";
     assert_eq!(
-        (written, read, run.is_err()),
+        (written, read, run),
         (
             Outcome::NotCommitted(Refusal::Rejected),
             Err(Unavailable),
-            true
+            Err(linked.to_owned())
         ),
-        "a record under two names: {run:?}"
+        "a record under two names: the write, the read and the run"
     );
     assert_eq!(
         (fs::read(&record).unwrap(), fs::read(&second).unwrap()),
@@ -806,6 +808,12 @@ fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
     assert!(
         run.is_ok(),
         "control: the record under one name admits a run: {run:?}"
+    );
+    fs::write(&record, b"no record\n").unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err("soak store: invalid data".to_owned()),
+        "control: a record under one name whose slots hold no item"
     );
     drop(lock);
     remove(&state);
