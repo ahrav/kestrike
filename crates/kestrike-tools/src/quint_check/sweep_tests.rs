@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::case_tests::{array, fields, object, pairs, text};
+use super::traces::{LIMIT, bounded};
 use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
 use crate::ownership::{Opened, PathError, open_regular};
@@ -38,7 +39,8 @@ pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
     })
 }
 
-/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. When `open_regular` returns `Opened::Absent` and `fs::metadata` then reports `NotFound`, or when the open itself fails with `NotFound`, `read_blob` returns the value supplied by `missing(path)` or, for `None`, that error prefixed with `{path}: `.
+/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. It reads at most one byte past the size that `bounded` checks, and refuses a file that yields more bytes than that size.
+/// After `open_regular` returns `Opened::Absent` or fails with `NotFound`, `read_blob` calls `missing(path)` only if `fs::symlink_metadata` reports `NotFound`. It returns the fallback value for `Some` or the metadata error prefixed with `{path}: ` for `None`. Any entry present at the metadata check, including a dangling symlink, causes `read_blob` to return an error.
 pub(super) fn read_blob(
     top: &Path,
     path: &str,
@@ -54,25 +56,31 @@ fn blob_of(
     opened: Result<Opened, PathError>,
     missing: impl FnOnce(&str) -> Option<String>,
 ) -> Result<String, String> {
-    let absent = |error: &io::Error| match error.kind() {
-        io::ErrorKind::NotFound => missing(path).ok_or_else(|| format!("{path}: {error}")),
-        _ => Err(format!("{path}: {error}")),
+    let fallback = |stands: String| match fs::symlink_metadata(full) {
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => {
+            missing(path).ok_or_else(|| format!("{path}: {gone}"))
+        }
+        Err(other) => Err(format!("{path}: {other}")),
+        Ok(_) => Err(stands),
     };
     let file = match opened {
         Ok(Opened::File(file)) => file,
         Ok(Opened::Other) => return Err(format!("{path}: not a regular file")),
-        Ok(Opened::Absent) => {
-            return match fs::metadata(full) {
-                Err(error) => absent(&error),
-                Ok(_) => Err(format!("{path}: absent")),
-            };
+        Ok(Opened::Absent) => return fallback(format!("{path}: absent")),
+        Err(error) if error.error().kind() == io::ErrorKind::NotFound => {
+            return fallback(format!("{path}: {}", error.error()));
         }
-        Err(error) => return absent(error.error()),
+        Err(error) => return Err(format!("{path}: {}", error.error())),
     };
+    let size = bounded(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
     let mut bytes = Vec::new();
     (&file)
+        .take(size.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{path}: {error}"))?;
+    if bytes.len() as u64 > size {
+        return Err(format!("{path} grew while it was read"));
+    }
     Ok(blob_id::<sha1::Sha1>(&bytes))
 }
 
@@ -148,6 +156,53 @@ fn a_blob_of_more_than_a_mebibyte_is_hashed_whole() {
         source_blob(&scratch.0, "long.qnt"),
         Ok(blob_id::<sha1::Sha1>(&long))
     );
+}
+
+#[test]
+fn an_entry_that_stands_at_the_path_takes_no_recorded_blob() {
+    let scratch = Scratch::new("source-blob-stands");
+    let recorded = |_: &str| Some("recorded".to_owned());
+    let model = scratch.0.join("model.qnt");
+    fs::write(&model, b"module m {}\n").unwrap();
+    let found = io::Error::from(io::ErrorKind::NotFound);
+    let opened = Err(PathError::new(&model, io::ErrorKind::NotFound.into()));
+    assert_eq!(
+        blob_of(&model, "model.qnt", opened, recorded),
+        Err(format!("model.qnt: {found}"))
+    );
+    // `open_regular` follows the dangling link and reports `Opened::Absent`.
+    std::os::unix::fs::symlink("nowhere.py", scratch.0.join("dangling.py")).unwrap();
+    assert_eq!(
+        read_blob(&scratch.0, "dangling.py", recorded),
+        Err("dangling.py: absent".into())
+    );
+}
+
+#[test]
+fn a_blob_past_the_bound_or_longer_than_its_size_is_refused() {
+    let scratch = Scratch::new("source-blob-bound");
+    let big = fs::File::create(scratch.0.join("big.qnt")).unwrap();
+    big.set_len(LIMIT).unwrap();
+    let bound = vec![0; usize::try_from(LIMIT).unwrap()];
+    assert_eq!(
+        source_blob(&scratch.0, "big.qnt"),
+        Ok(blob_id::<sha1::Sha1>(&bound))
+    );
+    big.set_len(LIMIT + 1).unwrap();
+    assert_eq!(
+        source_blob(&scratch.0, "big.qnt"),
+        Err(format!("big.qnt holds more than {LIMIT} bytes"))
+    );
+    // `/proc/self/status` reports a size of 0 but yields bytes when read.
+    #[cfg(target_os = "linux")]
+    if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
+        let status = Path::new("/proc/self/status");
+        let opened = Ok(Opened::File(fs::File::open(status).unwrap()));
+        assert_eq!(
+            blob_of(status, "status", opened, |_| None),
+            Err("status grew while it was read".into())
+        );
+    }
 }
 
 #[test]
