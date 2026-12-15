@@ -2941,4 +2941,5 @@ tape of a small workload whose p99 rows each count 368 rows or more, compare eac
 the figure computed by hand from the fixture's layout, and refuse a file that differs from the tape in
 one offset, one operation, one class or one count, or that lacks a part.
 `cargo test -p kestrike-tools --test tools -- measure_raw_pair::` starts the built tool and holds the exit
-statuses 0, 1, 2 and 3 with what a run writes.
+statuses 0, 1, 2 and 3 of `plan` with what a run writes, and of `lines` a usage fault and a samples file
+that is unread or refused; the library's cases hold what `lines` writes for accepted files.
