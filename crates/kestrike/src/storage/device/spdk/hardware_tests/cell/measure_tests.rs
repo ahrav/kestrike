@@ -1126,6 +1126,21 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     for (word, count) in counts {
         assert_eq!(command.matches(word).count(), count, "{word}");
     }
+    let named: Vec<&str> = (command.lines())
+        .filter(|line| line.contains("provenance"))
+        .collect();
+    let lines = [
+        "    let mut provenance = Provenance {",
+        "                let generated = &mut provenance.generator;",
+        "                tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "    (provenance.teardown, provenance.unstopped) = (teardown, unstopped);",
+        "    provenance.samples_sha256 = digest;",
+        "    provenance.load_end = load();",
+        "    provenance.limit_reached = !inside(clock_us(), limit_us);",
+        "    let kept = provenance.samples_sha256.is_some();",
+        "        provenance,",
+    ];
+    assert_eq!(named, lines);
 }
 
 /// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
