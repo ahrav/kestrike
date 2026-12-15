@@ -657,10 +657,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   stopped, crashed or was killed. No reading of the controller's record counts as the lost gate's last state,
   so the controller opens no phase on the successor of a lost gate until step 5's cause is repaired and
   `{approver}` agrees: record the lost halt and escalate to `{escalation_owner}`. Where the controller's record
-  reads the lost gate `Halted` and holds no `Resume` and no `Rollback` that the controller sent behind that
-  reading, step 5 reads that halt's reason: the gate holds a latched halt until a `Resume` or an admitted
-  `Rollback` clears it (`Command::Resume`, `Command::Rollback`). Where the record shows the lost gate no halt,
-  or holds a `Resume` or a `Rollback` that the controller sent behind its last reading of a halt, the lost
+  reads the lost gate `Halted` and holds, at or ahead of that reading, the decision of each `Resume` and
+  `Rollback` the controller sent to that gate, step 5 reads that halt's reason: the gate holds a latched halt
+  until a `Resume` or an admitted `Rollback` clears it, at the deploy phase that decides the command
+  (`Command::Resume`, `Command::Rollback`). Where the record shows the lost gate no halt, or holds a `Resume`
+  or a `Rollback` sent to that gate with no decision at or ahead of its last reading of a halt, the lost
   gate's cause is unknown: record its last published state and any halt its record holds, where one exists, as
   evidence of the lost gate, and the read that shows whether the lost gate latched a halt behind its last
   published status is `TBD - BLOCKS EXECUTION`, so the successor's phase stays closed. Step 6's own precondition and target proof cannot be read on that successor: a closed
@@ -724,7 +725,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the shard and its stored format where a stored record met it, and each host the wave restarted toward the
   target. For a wave stopped at a restarted owner found on a build other than the release's target, the
   owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose record
-  shows no halt, or a halt behind which the controller sent a `Resume` or a `Rollback`, its last published
+  shows no halt, or a halt beside a `Resume` or a `Rollback` it holds no decision of, its last published
   state and any halt its record holds, where one exists, that its cause is unknown, the closed successor and
   the escalation. For a reopen, the reading of the live gate it counted, its source and the survey's tick where
   a survey gave it, and the times on the gate's clock of that reading, of the loop's last `ZoneLoop::actuate`

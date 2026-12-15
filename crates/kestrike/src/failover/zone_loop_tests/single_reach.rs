@@ -1334,8 +1334,9 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
         Some(Blocker::ReplacementExhausted),
     );
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        for attempts in [0, 1] {
-            let case = format!("{reach:?} E = {attempts} at the last generation");
+        for (attempts, confirmed) in [(0, true), (1, true), (0, false), (1, false)] {
+            let case =
+                format!("{reach:?} E = {attempts} confirmed {confirmed} at the last generation");
             let mut read = records(1, OWNER, None, volume_record());
             read.record.reach = reach;
             read.record.attempts = attempts;
@@ -1345,17 +1346,19 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
                 others: 1,
                 complete: false,
                 streak: 0,
-                confirmed: true,
+                confirmed,
             };
             let plan = Scene::new(vec![read]).plan_under(&bounds_with(|_| {}));
             let replaces = (plan.steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
             assert!(!replaces, "{case}: {:?}", plan.steps);
             let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
             let read = (row.state, row.blocker);
-            match (reach, attempts) {
-                (Reach::Shared, _) => assert_eq!(read, exhausted, "{case}"),
-                (_, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
-                _ => assert_eq!(read, (ShardState::Protected, None), "{case}"),
+            assert_eq!(row.protected, reach != Reach::Shared, "{case}");
+            match (confirmed, reach, attempts) {
+                (false, _, _) => assert_eq!(read, unconfirmed, "{case}"),
+                (true, Reach::Shared, _) => assert_eq!(read, exhausted, "{case}"),
+                (true, _, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
+                (true, _, _) => assert_eq!(read, (ShardState::Protected, None), "{case}"),
             }
         }
     }
