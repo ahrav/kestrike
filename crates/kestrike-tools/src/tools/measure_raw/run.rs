@@ -198,12 +198,13 @@ Where the directory sync or the check behind the rename fails, the command requi
 to hold the file it wrote, moves it to cell-record.withdrawn, removes it there where it is
 still that file, says so, and exits 1. Where that removal or its sync fails in turn, it says
 that cell-record may stand. It reads the identity of the entry at cell-record ahead of the
-directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that is
-another writer's stays as it is: the command moves and removes no such entry, says that the
-name holds another file and exits 1.
+directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
+command reads as another writer's stays as it is: the command says that the name holds another
+file and exits 1. An entry that takes the name between that reading and the rename is moved to
+the .withdrawn name, read as another file there and moved back.
 The publication of a record of exit 0 reads the recorded signals ahead of each of its steps,
-the rename included. A signal it reads there removes the staged file, and the command publishes
-the record of exit 1 in its place.
+the rename included. A signal it reads there removes the file it staged or installed, and the
+command publishes the record of exit 1 in its place.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
 last second. A signal recorded behind the record refuses the lines where the command reads it
