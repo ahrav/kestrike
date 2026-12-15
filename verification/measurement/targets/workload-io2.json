@@ -82,6 +82,10 @@
    "sha256": "5d5953be949b08335bac494008ffbc58000359e4017f09e7a8235c3ea333dfad"
   },
   {
+   "path": "crates/kestrike-tools/src/stream.rs",
+   "sha256": "64d25df944ffb9cf2e9170a14fadf75a40099c0f0e739c2b2dee5b0d7c76e0ea"
+  },
+  {
    "path": "crates/kestrike-tools/src/text.rs",
    "sha256": "73f8bd0e79996f8fdc4a3b53576e6c2b8ffeed747a74b91a69bc09737becd120"
   },
