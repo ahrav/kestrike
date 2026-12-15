@@ -1976,6 +1976,7 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
         &[OPEN, FIRST, SECOND, "", "   "],
         &[&format!("        run: {FOLDED}")],
         &[&format!("        'run': {FOLDED}")],
+        &[&format!("        run: {FOLDED}  \t")],
         &[&format!("        \"run\": {FOLDED}")],
     ] {
         assert_eq!(fis(sound), Ok(Some(FOLDED.to_owned())), "{sound:?}");
@@ -1987,6 +1988,11 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
     let commented = format!("        run: # {FOLDED}");
     let spaced = format!("        run:  \"{FOLDED}\"");
     let dashed = format!("        run: - {FOLDED}");
+    let marked: Vec<String> = [",", "]", "}", "?", ":"]
+        .iter()
+        .map(|mark| format!("        run: {mark} {FOLDED}"))
+        .collect();
+    let trailed = "        run: >- ";
     for (refused, refusal) in [
         (
             &[OPEN, FIRST, "", SECOND][..],
@@ -2054,6 +2060,12 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
         (&[&commented], "the run value opens with a YAML indicator"),
         (&[&spaced], "the run value opens with a YAML indicator"),
         (&[&dashed], "the run value opens with a YAML indicator"),
+        (&[&marked[0]], "the run value opens with a YAML indicator"),
+        (&[&marked[1]], "the run value opens with a YAML indicator"),
+        (&[&marked[2]], "the run value opens with a YAML indicator"),
+        (&[&marked[3]], "the run value opens with a YAML indicator"),
+        (&[&marked[4]], "the run value opens with a YAML indicator"),
+        (&[trailed, FIRST, SECOND], "the run block is no `>-` block"),
     ] {
         assert_eq!(
             fis(refused),
@@ -2138,6 +2150,10 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
     }
     let closed = "    steps:\n      - name: one\n    - run: bash scripts/rust-lane.sh fis\n";
     assert_eq!(fis_of(closed), None);
+    let reopened = "    steps:\n      - name: one\n    - name: two\n        run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(fis_of(reopened), None);
+    let noted = "    steps: # the lane\n      - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(fis_of(noted), command);
     let second = "two run values start the lane fis";
     let behind = "a run value calls the lane fis behind its first call";
     for (line, refusal) in [
@@ -2171,11 +2187,48 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
             "      - *first",
             "a step the run reader cannot place, a step of a flow or alias form: *first".to_owned(),
         ),
+        (
+            "      - [run, x]",
+            "a step the run reader cannot place, a step of a flow or alias form: [run, x]"
+                .to_owned(),
+        ),
+        (
+            "      - &two {run: x}",
+            "a step the run reader cannot place, a step of a flow or alias form: {run: x}"
+                .to_owned(),
+        ),
+        (
+            "      - &two run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - !!map run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - # note\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      -   # note\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - &two\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - !!map\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - name: two\n        &key run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
     ] {
         assert_eq!(fis(&[OPEN, FIRST, SECOND, line]), Err(refusal), "{line:?}");
     }
-    let unread =
-        "a step the run reader cannot place, a steps value of another form than a block sequence";
+    let unread = "a step the run reader cannot place, a steps key with a value behind its colon";
     for (tail, below) in [
         ("&steps", "\n      - run: bash scripts/rust-lane.sh fis"),
         ("!!seq", "\n      - run: bash scripts/rust-lane.sh fis"),

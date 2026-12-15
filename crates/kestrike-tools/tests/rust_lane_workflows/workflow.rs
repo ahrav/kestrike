@@ -1,6 +1,7 @@
 //! [`read`] reads `\r\n` and `\r` as `\n`, as Python reads a file opened as text. The readers other
-//! than [`run_values`] break lines by the rules of Python's `str`, and every reader strips whitespace
-//! by them; [`run_values`] breaks lines at line feeds alone.
+//! than [`run_values`] break lines by the rules of Python's `str`; [`run_values`] breaks lines at
+//! line feeds alone, strips a block's lines by Python's rules and a plain value of its spaces and
+//! tabs.
 
 use std::sync::LazyLock;
 
@@ -223,8 +224,8 @@ pub fn workflow_jobs(text: &str) -> Keyed {
     jobs
 }
 
-/// A value of a `run` key that stands on an item of a `steps` sequence, with the reader's judgment
-/// of its form.
+/// A value of a `run` key that stands on an item of a `steps` sequence, or the text of a step or a
+/// `steps:` value that the reader refuses to place, with the reader's judgment of its form.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunValue {
     /// A plain value with the spaces and tabs around it dropped, joined by one space to the
@@ -258,14 +259,16 @@ impl RunValue {
 /// A step written as a flow collection or as an alias.
 const FLOW_STEP: &str = "a step of a flow or alias form";
 
-/// A `steps:` key whose value stands on its own line: an anchor, an alias, a tag or a flow sequence.
-const OTHER_STEPS: &str = "a steps value of another form than a block sequence";
+/// A `steps:` key with text behind its colon other than a comment: an anchor, an alias, a tag, a
+/// flow sequence or a scalar. The reader holds every key named `steps` to this rule.
+const OTHER_STEPS: &str = "a steps key with a value behind its colon";
 
 /// The refusals of a text whose run keys the reader cannot find.
 const UNPLACED: [&str; 2] = [FLOW_STEP, OTHER_STEPS];
 
 /// The characters that open a plain value's text where YAML reads a quoted scalar, a tag, an
-/// anchor, an alias, a flow collection, a comment or a reserved indicator.
+/// anchor, an alias, a flow collection or its separator or end, a comment, a directive or a
+/// reserved indicator.
 const INDICATORS: [char; 14] = [
     '"', '\'', '!', '&', '*', '{', '[', '%', '@', '`', '#', ',', ']', '}',
 ];
@@ -288,8 +291,8 @@ impl Sequence {
 
     /// `holds` tells whether a line at `indent` stays inside the sequence: a line deeper than the
     /// key, or an item at the key's own column where the sequence [`admits`](Self::admits) one.
-    fn holds(&self, indent: usize, entry: Option<&str>) -> bool {
-        indent > self.key || (indent == self.key && entry.is_some() && self.admits(indent))
+    fn holds(&self, indent: usize, item: Option<&str>) -> bool {
+        indent > self.key || (indent == self.key && item.is_some() && self.admits(indent))
     }
 
     /// `entry` returns the column and the text of a key of the sequence's own item on the line:
@@ -305,15 +308,20 @@ impl Sequence {
                 return None;
             }
             self.dash = Some(indent);
-            let column = indent + rest.len() - entry.len();
-            self.keys = (!entry.is_empty()).then_some(column);
-            return Some((column, entry));
+            let content = unpropertied(entry);
+            let column = indent + rest.len() - content.len();
+            let opens = !content.is_empty() && !content.starts_with('#');
+            self.keys = opens.then_some(column);
+            return Some((column, content));
         }
         if self.dash.is_none_or(|dash| indent <= dash) {
             return None;
         }
         let keys = *self.keys.get_or_insert(indent);
-        (keys == indent).then_some((indent, rest))
+        (keys == indent).then(|| {
+            let content = unpropertied(rest);
+            (indent + rest.len() - content.len(), content)
+        })
     }
 }
 
@@ -325,8 +333,19 @@ fn item(rest: &str) -> Option<&str> {
         .map(|behind| behind.trim_start_matches(' '))
 }
 
+/// `unpropertied` returns `text` behind the node properties that open it, each an anchor `&name`
+/// or a tag `!tag` with the spaces and tabs behind it.
+fn unpropertied(text: &str) -> &str {
+    let mut rest = text;
+    while rest.starts_with(['&', '!']) {
+        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+        rest = rest[end..].trim_start_matches([' ', '\t']);
+    }
+    rest
+}
+
 /// `behind_key` returns the value behind `name` spelled plain, in single or in double quotes, with
-/// spaces ahead of its colon, where a space, a tab or the line's end follows the colon. The value
+/// any spaces ahead of its colon, where a space, a tab or the line's end follows the colon. The value
 /// keeps no space or tab ahead of its text.
 fn behind_key<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
     let behind = [name.to_owned(), format!("'{name}'"), format!("\"{name}\"")]
@@ -409,12 +428,16 @@ fn run_value(below: &[&str], column: usize, value: &str) -> RunValue {
     while body.last().is_some_and(|line| strip_str(line).is_empty()) {
         body.pop();
     }
-    let value = value.trim_end_matches([' ', '\t']);
     let words: Vec<&str> = body.iter().map(|line| strip_str(line)).collect();
     let style = value
         .chars()
         .next()
         .filter(|first| matches!(first, '|' | '>'));
+    let value = if style.is_none() {
+        value.trim_end_matches([' ', '\t'])
+    } else {
+        value
+    };
     let text = if style == Some('|') {
         words.join("\n")
     } else {
@@ -461,6 +484,13 @@ fn spaces(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
+/// `receipt_credit` returns the command of the step `Obligation receipt and credit` of `job` in
+/// [`WORKFLOW`], read from the job's body, which [`workflow_jobs`] breaks by Python's line rules.
+///
+/// # Panics
+///
+/// `receipt_credit` panics where the job holds no such step or two, where the step holds another
+/// count of run values than one, and where [`run_values`] refuses the value or reads it empty.
 #[cfg(target_os = "linux")]
 pub(crate) fn receipt_credit(job: &str) -> String {
     const CREDIT: &str = "\n      - name: Obligation receipt and credit\n";

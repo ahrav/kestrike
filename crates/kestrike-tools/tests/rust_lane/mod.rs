@@ -529,7 +529,7 @@ pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
 /// # Panics
 ///
 /// `workflow_step` panics where [`checkout_lane_commands`] panics, where the workflows hold no lane
-/// command for `job`, and where `step.sh` already exists.
+/// command for `job`, and where `step.sh` cannot be created new or written.
 pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
     let commands = checkout_lane_commands();
     let script = lane.path("step.sh");

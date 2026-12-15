@@ -4,7 +4,7 @@
 //! behind the command's exit through [`clear`]. It reaps the command behind its last signal. It
 //! exits 125 where the probe of the state reading fails, where a reading of the command's state
 //! fails, where a clearing or the wait behind it is incomplete, where another waiter or no wait
-//! reaps the command, and where it cuts the launch at its bound.
+//! reaps the command, and where it cuts the launch at its bound or on a failed wait for its start.
 //!
 //! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
 //! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.
