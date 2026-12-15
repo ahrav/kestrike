@@ -797,10 +797,8 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let original = held.directory(&current)?;
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
-        return Err(with_record(io::Error::new(
-            io::ErrorKind::InvalidData,
-            reason,
-        )));
+        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
+        return Err(with_record(refused));
     }
     let Some(original) = original else {
         let reason = "the root holds no corpus for the swap to replace";

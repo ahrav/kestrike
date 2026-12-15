@@ -1358,16 +1358,18 @@ A run goes through these steps:
    of `corpus.new/` to `corpus/`, leaves a record behind the swap. Where
    its record is published, the next start ends with exit 4 where a
    directory stands at `corpus.old/` or at `corpus.new/`, or where
-   `corpus/` gives another directory or none. A write that
-   fails behind its publication, at the root's sync, leaves the record
-   standing until a power loss, which can take the record's rename
-   back. One that fails ahead of it, at the staged file's create,
-   write or sync or at its rename, leaves none, at each of the three
-   exits, and so does a kill ahead of that rename; the next start is
-   then one with no record. The same holds behind the first exit's
-   failed read of `corpus/` or of `corpus.swap`, and behind a first
-   read of `corpus.new/` that fails, which ends the swap with that
-   read's error. These are limits: a start with no record removes an
+   `corpus/` gives another directory or none. A write that fails or
+   is killed behind its publication, at its check of the published name
+   or at the root's sync, leaves the record standing until a power
+   loss, which can take the record's rename back. One that fails ahead
+   of it, at the removal of a staged file a cut left, at the staged
+   file's create, write or sync or at its rename, leaves no record at
+   each of the three exits, and so does a kill ahead of that rename.
+   The swap writes none either where a read ahead of its record of both
+   directories fails: its first read of `corpus.new/`, which ends the
+   swap with that read's error, its read of `corpus/` behind it, or an
+   exit's read of `corpus.swap`. Where no record stood, the next start
+   is then one with no record: a limit, since that start removes an
    original that another party's renames left at `corpus.old/` or
    `corpus.new/`. A
    symlink in the
