@@ -212,8 +212,8 @@ pub enum Cause<E> {
     Port(PortError),
     /// The environment refused to finish while this many registrations lived.
     Registered(u32),
-    /// The teardown watchdog had expired ahead of the stage, and asked the
-    /// supervisor to contain.
+    /// The teardown watchdog had expired ahead of the stage, or inside the
+    /// environment's finish, and asked the supervisor to contain.
     Expired,
     /// The arena refused its release: buffers are held, a device pool serves
     /// a kind, or a registration's hold has not ended.
@@ -682,20 +682,23 @@ impl<P: Platform> Stages<P> for Native {
 /// directory the mappings were read from, as
 /// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
 /// release of that directory runs while the dataplane is up. Behind a held
-/// release the port keeps its device, and the caller keeps the lock for the
-/// life of the process.
+/// release the caller keeps the lock for the life of the process: a release
+/// held ahead of the port's close leaves the device with the port.
 ///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A second
 /// start in the process returns [`StartError::Second`] before any stage.
 ///
-/// A body that unwinds runs no release stage and returns no result. The
-/// port stops as its drop stops it, which asks the supervisor to contain
-/// where that stop stays unproven. The caller's stage gets neither its stop
-/// nor its detach. The pools, the registration and the arena stay as a held
-/// release leaves them, and the environment stays started, so a later start
-/// in the process returns [`StartError::Second`].
+/// A body that unwinds runs no release stage and returns no result, and so
+/// does a caller's stage that unwinds. A started port stops as its drop
+/// stops it, which asks the supervisor to contain where that stop stays
+/// unproven, and no port is closed. The caller's stage gets neither its
+/// stop nor its detach. The pools, the registration and the arena stay as a
+/// held release leaves them, and the environment stays started, so a later
+/// start in the process returns [`StartError::Second`]. A caller that
+/// outlives the unwind keeps the lock for the life of the process, as
+/// behind a held release.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -940,10 +943,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 let watch = RecoveryWatch::new(config.recovery, Arc::clone(&self.supervisor));
                 let batch = config.batch;
                 match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
-                    Err(BurstRefusal { error, port, wire }) => {
-                        drop(wire);
-                        (Err(StartError::Burst(error)), port)
-                    }
+                    Err(BurstRefusal { error, port, .. }) => (Err(StartError::Burst(error)), port),
                     Ok(burst) => {
                         let dataplane = Dataplane {
                             transport: burst,
