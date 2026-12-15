@@ -641,7 +641,11 @@ impl Member<'_> {
     /// the publication's version counts when it takes effect below the hit's
     /// tenure, in that tenure where [`precedes`] orders it before the hit, or
     /// in `landing` where [`precedes`] orders it before the publication:
-    /// coverage of a named version is permanent. An unversioned invalidation
+    /// coverage of a named version is permanent. For a `landing` below the
+    /// hit's tenure, the hit follows a restore of the member in the hit's
+    /// tenure, so a cover in the hit's tenure also counts where
+    /// [`precedes`] orders the cover before each restore of the member that
+    /// the hit can follow. An unversioned invalidation
     /// covers the labels its key holds when it takes effect, so it counts
     /// when it takes effect before the hit in one of the first two ways and
     /// after the publication: above `landing`, or in `landing` where
@@ -649,6 +653,17 @@ impl Member<'_> {
     fn covered(&self, publication: &Row, landing: Tenure) -> bool {
         let ordered = |first: &Row, last: &Row, segment: Tenure| {
             precedes(self.live, first, last, segment, self.log)
+        };
+        let ahead_of_each_restore = |invalidation: &Row| {
+            let mut restores = self.rows.iter().filter(|restore| {
+                restore.kind == ActionKind::Restore
+                    && restore.records_event()
+                    && self.names(restore)
+                    && self.log.tag(restore) == self.serving
+                    && restore.interval().1 < self.hit.interval().1
+                    && !ordered(self.hit, restore, self.serving)
+            });
+            restores.all(|restore| ordered(invalidation, restore, self.serving))
         };
         self.live.iter().any(|invalidation| {
             if invalidation.kind != ActionKind::Invalidate
@@ -658,16 +673,21 @@ impl Member<'_> {
                 return false;
             }
             let landed = self.log.domain(invalidation);
-            let before_hit = landed < self.serving
-                || (landed == self.serving && ordered(invalidation, self.hit, landed));
+            let before_hit = || {
+                landed < self.serving
+                    || (landed == self.serving && ordered(invalidation, self.hit, landed))
+            };
             match invalidation.covers {
                 Some(cover) => {
                     cover.contains(publication.version)
-                        && (before_hit
-                            || (landed == landing && ordered(invalidation, publication, landed)))
+                        && (before_hit()
+                            || (landed == landing && ordered(invalidation, publication, landed))
+                            || (landing < landed
+                                && landed == self.serving
+                                && ahead_of_each_restore(invalidation)))
                 }
                 None => {
-                    before_hit
+                    before_hit()
                         && (landing < landed
                             || (landing == landed && ordered(publication, invalidation, landed)))
                 }
@@ -675,15 +695,97 @@ impl Member<'_> {
         })
     }
 
+    /// Whether `publication` remains within its deadline in every legal
+    /// order when `ended`, a visibility end recorded in `tenure`, takes
+    /// effect. Returns `false` when one of these rows may precede `ended`:
+    /// a row of `tenure`'s clock domain that samples a second at or past
+    /// the deadline; an eviction, an expiry or another visibility end of
+    /// the member recorded in `tenure`; or an invalidation whose cover
+    /// holds the publication's version. The key model accepts a visibility
+    /// end of a label that such a removal or cover already took out,
+    /// whatever the label's deadline.
+    fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
+        !self.live.iter().any(|row| {
+            let sampled = row.samples_clock()
+                && self.log.clock_domain(row) == Some(tenure)
+                && expired(publication.deadline, row.clock);
+            let removed = matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            ) && row.records_event()
+                && self.names(row)
+                && self.log.tag(row) == tenure;
+            let covering = row.kind == ActionKind::Invalidate
+                && row.key() == publication.key()
+                && row
+                    .covers
+                    .unwrap_or(Cover::All)
+                    .contains(publication.version);
+            (sampled || removed || covering)
+                && !std::ptr::eq(*row, ended)
+                && !precedes(self.live, ended, row, tenure, self.log)
+        })
+    }
+
+    /// Whether `used`, a use of the member in `tenure`, is illegal once
+    /// `publication` lands in `tenure`: a hit at which the publication's
+    /// deadline has passed, an expired lookup or a recorded expiry before
+    /// that deadline, or a visibility end by expiry that the publication
+    /// outlives ([`Member::outlives`]). A label publishes once, so the
+    /// publication's deadline judges every such use of `tenure`.
+    fn contradicts(&self, used: &Row, publication: &Row, tenure: Tenure) -> bool {
+        match (used.kind, used.outcome) {
+            (ActionKind::Lookup, Some(Outcome::Hit)) => expired(publication.deadline, used.clock),
+            (ActionKind::Lookup, Some(Outcome::Expired)) | (ActionKind::Expire, _) => {
+                !expired(publication.deadline, used.clock)
+            }
+            (ActionKind::VisibilityEnded, _) => {
+                used.cause == Some(VisibilityCause::Expiry)
+                    && self.outlives(used, publication, tenure)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a use of the member rules out `publication` landing in
+    /// `tenure`: a use that ended before the publication began or that
+    /// belongs to an earlier tenure, or a use of `tenure` that
+    /// [`precedes`] orders before the publication or that the
+    /// publication's deadline contradicts ([`Member::contradicts`]).
+    fn served(&self, publication: &Row, tenure: Tenure) -> bool {
+        self.live.iter().any(|used| {
+            self.used(used) && {
+                let used_in = self.log.tag(used);
+                used.interval().1 < publication.interval().0
+                    || used_in < tenure
+                    || (used_in == tenure
+                        && (self.contradicts(used, publication, tenure)
+                            || precedes(self.live, used, publication, tenure, self.log)))
+            }
+        })
+    }
+
+    /// Whether the member's uses ([`Member::served`]) and the covers at the
+    /// hit ([`Member::covered`]) agree with `publication` taking hold in
+    /// `tenure`.
+    fn agrees(&self, publication: &Row, tenure: Tenure) -> bool {
+        !self.served(publication, tenure) && !self.covered(publication, tenure)
+    }
+
+    /// Whether `publication` may take hold in `tenure` behind the drop.
+    fn placed(&self, publication: &Row, tenure: Tenure) -> bool {
+        segments(self.live, publication, self.log)
+            .is_some_and(|(low, high)| high > self.dropper && low == tenure)
+    }
+
     /// Whether `activation`'s tenure holds the member before `bound`, a hit
     /// or a capture of that tenure, counting the publications and restores
     /// `kept` selects. A publication holds the member when it may take hold
-    /// in that tenure before `bound`, its deadline stands at `bound`'s
-    /// sample, [`Member::covered`] returns `false` for the publication at the
-    /// hit, and each use of the member can follow the publication in
-    /// that tenure or a later tenure. A restore holds the member when it
-    /// responds before `bound` and its cut captured the member before the
-    /// drop or carries it ([`Member::carried`]).
+    /// in that tenure ([`Member::placed`], [`Member::agrees`]) and some
+    /// legal order places it
+    /// before `bound`. A restore holds the member when it responds before
+    /// `bound` and its cut captured the member before the drop or carries
+    /// it ([`Member::carried`]).
     fn held_while(
         &self,
         activation: &Activation,
@@ -692,39 +794,14 @@ impl Member<'_> {
     ) -> bool {
         let tenure = activation.tenure;
         let until = bound.interval().1;
-        let later = |held: &Row| {
-            let lapsed = matches!(held.kind, ActionKind::Publish | ActionKind::Replace)
-                && bound.samples_clock()
-                && expired(held.deadline, bound.clock);
-            lapsed || precedes(self.live, bound, held, tenure, self.log)
-        };
-        let contradicts = |used: &Row, publication: &Row| match (used.kind, used.outcome) {
-            (ActionKind::Lookup, Some(Outcome::Hit)) => expired(publication.deadline, used.clock),
-            (ActionKind::Lookup, Some(Outcome::Expired)) | (ActionKind::Expire, _) => {
-                !expired(publication.deadline, used.clock)
-            }
-            _ => false,
-        };
-        let served = |publication: &Row| {
-            self.live.iter().any(|used| {
-                let used_in = self.log.tag(used);
-                self.used(used)
-                    && (used.interval().1 < publication.interval().0
-                        || used_in < tenure
-                        || (used_in == tenure
-                            && (precedes(self.live, used, publication, tenure, self.log)
-                                || contradicts(used, publication))))
-            })
-        };
+        let later = |held: &Row| precedes(self.live, bound, held, tenure, self.log);
         let published = self.live.iter().any(|publication| {
             matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
                 && self.names(publication)
-                && !served(publication)
-                && !self.covered(publication, tenure)
+                && self.agrees(publication, tenure)
                 && !later(publication)
                 && kept(publication)
-                && segments(self.live, publication, self.log)
-                    .is_some_and(|(low, high)| high > self.dropper && low == tenure)
+                && self.placed(publication, tenure)
         });
         let Some(cut) = activation.cut else {
             return published;
@@ -767,16 +844,7 @@ impl Member<'_> {
         let tenure = self.log.tag(capture);
         let until = capture.interval().1;
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let supplies = |row: &Row| {
-            let restore = row.kind == ActionKind::Restore
-                && row.records_event()
-                && self.log.tag(row) == tenure;
-            let publication = matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-                && !row.evidence.is_recovery()
-                && segments(self.live, row, self.log).is_some_and(|(low, _)| low == tenure);
-            (restore || publication) && self.names(row)
-        };
-        let removals: Vec<(&Row, Vec<&Row>)> = (self.live.iter())
+        let removals: Vec<&Row> = (self.live.iter().copied())
             .filter(|removal| {
                 matches!(
                     removal.kind,
@@ -786,24 +854,36 @@ impl Member<'_> {
                     && self.log.tag(removal) == tenure
                     && ordered(removal, capture)
             })
-            .map(|&removal| {
-                let suppliers = (self.rows.iter().copied())
-                    .filter(|&row| supplies(row) && !ordered(removal, row))
-                    .collect();
-                (removal, suppliers)
-            })
             .collect();
-        let ends = |removal: &Row, suppliers: &[&Row], hold: &Row| match hold.kind {
+        let holders = std::cell::OnceCell::new();
+        let supplied = |removal: &Row, hold: &Row| {
+            let holders: &Vec<&Row> = holders.get_or_init(|| {
+                (self.rows.iter().copied())
+                    .filter(|row| {
+                        self.names(row)
+                            && match row.kind {
+                                ActionKind::Restore => {
+                                    row.records_event() && self.log.tag(row) == tenure
+                                }
+                                ActionKind::Publish | ActionKind::Replace => {
+                                    !row.evidence.is_recovery()
+                                        && self.placed(row, tenure)
+                                        && self.agrees(row, tenure)
+                                }
+                                _ => false,
+                            }
+                    })
+                    .collect()
+            });
+            (holders.iter()).any(|&other| !std::ptr::eq(other, hold) && !ordered(removal, other))
+        };
+        let ends = |removal: &Row, hold: &Row| match hold.kind {
             ActionKind::Restore => {
-                ordered(hold, removal)
-                    || (!ordered(removal, hold)
-                        && suppliers.iter().all(|&other| std::ptr::eq(other, hold)))
+                ordered(hold, removal) || (!ordered(removal, hold) && !supplied(removal, hold))
             }
             _ => !ordered(removal, hold),
         };
-        let kept = |hold: &Row| {
-            !(removals.iter()).any(|(removal, suppliers)| ends(removal, suppliers, hold))
-        };
+        let kept = |hold: &Row| !removals.iter().any(|removal| ends(removal, hold));
         self.log.activations().iter().any(|recorder| {
             recorder.tenure == tenure
                 && recorder.at > self.dropped
