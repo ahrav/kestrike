@@ -1,4 +1,4 @@
-//! Each case reads one forward of the capped driver, on the driver and through a command table over the simulated disk.
+//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, and the latched loss, the loss word and the drain word on the driver and through a command table over it.
 
 use super::super::cap::Capped;
 use crate::storage::volume_fixture::{arena, attached, config_for};
