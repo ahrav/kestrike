@@ -11,9 +11,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
-    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, composed, end_record, end_status,
+    identity_serial, in_host_time, last_start, last_start_of_all, open_record, opening,
+    record_name, serial_held, serial_named, serve, start_reading, start_record, started,
+    successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -361,7 +362,7 @@ pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
     }
 }
 
-fn own_euid() -> u32 {
+pub(crate) fn own_euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -973,7 +974,10 @@ impl Hand<'_> {
         }
         let code = untenured.why();
         noted(code);
-        if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(&self.base.state)) {
+        let state = &self.base.state;
+        let held = (OwnerLock::acquire(state).ok())
+            .filter(|lock| super::binding::state_held(Some(lock), state).is_ok());
+        if let (false, Some(lock)) = (code == "lock", held) {
             self.back(lock, Some(binding), false);
         }
         None
@@ -1074,6 +1078,10 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
+    if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
+        told(format_args!("{reason}"));
+        return Err(Refused::new("lock"));
+    }
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
@@ -1098,17 +1106,22 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     is_last(last_start_of_all(dir), ordinal)
 }
 
-/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
-/// may hold the device, so `held_last` preserves the mappings record and the custody mark, attempts to publish the open
-/// refusal with the code from [`still_last`], calls `teardown(env)` under `lock`, drops `lock`, and returns `None`
-/// regardless of the publication outcome.
+/// `held_last` returns `Some((lock, env))` when `ordinal` matches the last start in `base.state` and `reserved`
+/// confirms room for `OWNER_REMAINDER`.
+///
+/// Otherwise `held_last` attempts to publish the open refusal. Regardless of the publication outcome, `held_last` runs
+/// `teardown(env)` under `lock`, drops `lock`, and returns `None`.
 pub(crate) fn held_last<E>(
     base: &Base,
     ordinal: u64,
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let held = super::binding::state_held(Some(&lock), &base.state)
+        .map_err(|reason| (Refused::new("lock"), Some(reason)));
+    let last = held.and_then(|()| {
+        is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None))
+    });
     let roomy = last.and_then(|()| {
         let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
         room.map_err(|reason| (Refused::new("history"), Some(reason)))
@@ -1170,10 +1183,13 @@ pub(crate) fn relinquished(
 }
 
 fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
-    let name = record_name("took", ordinal);
+    let (name, took) = (record_name("took", ordinal), took_record(ordinal, boot));
     let read = state::read(dir, &name);
-    let own = read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()));
-    if own && let Err(error) = state::remove(dir, &name) {
+    let own = read.is_ok_and(|text| text.as_deref() == Some(took.as_str()));
+    // `remove_read` reads the name once more and removes the file it read those bytes from, so an entry that
+    // takes the name behind that read stays.
+    let removed = || state::remove_read(dir, &name, took.len(), |held| held == took.as_bytes());
+    if own && let Err(error) = removed() {
         told(format_args!("{name}: {:?}", error.kind()));
         return false;
     }
@@ -1221,9 +1237,9 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
 }
 
 /// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
-/// driver runs. Behind a refused publication it installs `over` by `state::lodged`, which links a file that has
-/// no name, and its removal unlinks the entry at `name` alone, so a file that stands at the staging name keeps
-/// its bytes.
+/// driver runs. Behind a refused publication it installs `over`, where the name stands empty, by `state::lodged`,
+/// which links a file that has no name. It removes no entry: an entry at `name` that holds neither `pending` nor
+/// `line` stays as it stands and reads `Held::Other`.
 fn confirmed(
     dir: &Path,
     name: &str,
@@ -1234,24 +1250,37 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
-    let read = match held(dir, name, (pending, line)) {
-        // Behind a failed publication the writer of the entry at the end name is unknown, so the end's line read
-        // there confirms nothing and is taken as another writer's.
-        Held::Confirmed if over.is_some() => Held::Other,
-        read => read,
+    if over.is_none() && (state::replaced(&error) || state::foreign_staging(&error)) {
+        let other = match state::foreign_staging(&error) {
+            true => format!("{name}.tmp"),
+            false => name.to_owned(),
+        };
+        notes.push(format!(
+            "{name}'s confirmation: {:?}; {other} holds another file than the one written, which stays",
+            error.kind()
+        ));
+        return Held::Other;
+    }
+    let held = held(dir, name, (pending, line));
+    // After publication fails, the writer treats a `Held::Confirmed` line at `name` as foreign and preserves it,
+    // with one exception: the ready record behind `installed_unsynced`, where the writer found its own file at
+    // `name` before the directory sync failed.
+    let own = over.is_none() && super::binding::installed_unsynced(&error);
+    let foreign = held == Held::Confirmed && !own;
+    let read = match foreign {
+        true => Held::Other,
+        false => held,
     };
+    let stays = "holds an entry of no confirmed publication, which stays";
     let cleared =
         match (&read, over) {
-            (Held::Other, Some(_)) => Some(Ok(
-                "holds an entry of no confirmed publication, which stays",
-            )),
+            (Held::Other, _) => Some(Ok(stays)),
             (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
                 |own| match own {
                     true => "holds the failed record",
                     false => "holds an entry that arrived behind the read, which stays",
                 },
             )),
-            (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
             (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
         };
     notes.push(format!(
@@ -1267,7 +1296,8 @@ fn confirmed(
 }
 
 /// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
-/// no driver runs.
+/// no driver runs. Behind a publish whose error `state::replaced` reads true for, of the line or of the spare, the
+/// entry at `name` is another writer's: `published` makes no further write and removes nothing.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1278,10 +1308,19 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
+    if state::replaced(&error) {
+        return Err(error);
+    }
     // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
     // another file there.
-    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
-    if !spared && let Err(kept) = state::remove(dir, name) {
+    if !state::foreign_staging(&error) {
+        match publish(dir, name, spare.as_bytes()) {
+            Ok(()) => return Err(error),
+            Err(taken) if state::replaced(&taken) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    if let Err(kept) = state::remove(dir, name) {
         notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
@@ -1425,6 +1464,7 @@ fn tenure(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
@@ -1497,7 +1537,10 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
+    owner_with(var, (0, (own_euid(), &Host::system())), kind)
+}
+
+pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
     owner_by(var, caller, kind, served)
 }
 
@@ -2378,28 +2421,84 @@ pub(crate) fn announced(
     if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
         return Err(Deferred(notes));
     }
-    let (dir, name) = (&base.state, ready_name(ordinal));
+    let dir = &base.state;
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
+    let published = (base, ordinal, workload_sha256);
+    let writer: (Publish<'_>, Admission<'_>) = (&mut state::publish, &mut || true);
+    match ready_confirmed(&within, published, writer, &mut notes) {
+        true => Ok(Deferred(notes)),
+        false => Err(Deferred(notes)),
+    }
+}
+
+/// `Admission` returns `true` while the ready record's writer may confirm its record.
+pub(crate) type Admission<'a> = &'a mut dyn FnMut() -> bool;
+
+pub(crate) const WITHDRAWN: &str =
+    "the ready record's writer was withdrawn behind its pending publication";
+
+pub(crate) const UNWRITTEN: &str =
+    "the ready record's writer was withdrawn ahead of its pending publication";
+
+/// `Withdrawn` is the payload of [`withdrawal`], so [`ready_confirmed`] tells that refusal from a failed write.
+#[derive(Debug)]
+struct Withdrawn;
+
+impl std::fmt::Display for Withdrawn {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "the ready record's writer was withdrawn")
+    }
+}
+
+impl std::error::Error for Withdrawn {}
+
+/// `withdrawal` is the error a withdrawn writer's publisher returns ahead of a write.
+pub(crate) fn withdrawal() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, Withdrawn)
+}
+
+fn withdrew(error: &std::io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<Withdrawn>())
+}
+
+pub(crate) fn ready_confirmed(
+    within: &Path,
+    (base, ordinal, workload_sha256): (&Base, u64, &str),
+    (publish, admitted): (Publish<'_>, Admission<'_>),
+    notes: &mut Vec<String>,
+) -> bool {
+    let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
-        let removed = state::remove(&within, &name);
+    let line = ready_record(base, ordinal, workload_sha256);
+    if let Err(error) = publish(within, &name, pending.as_bytes()) {
+        if withdrew(&error) {
+            notes.push(UNWRITTEN.to_owned());
+            return false;
+        }
+        // A failed `publish` can leave another writer's entry at `name`.
+        let claimed = |bytes: &[u8]| bytes == pending.as_bytes() || bytes == line.as_bytes();
+        let limit = pending.len().max(line.len());
+        let removed = state::remove_read(within, &name, limit, claimed);
         notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
             notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
-        return Err(Deferred(notes));
+        return false;
     }
-    let line = ready_record(base, ordinal, workload_sha256);
+    if !admitted() {
+        notes.push(WITHDRAWN.to_owned());
+        return false;
+    }
     let lines = (pending.as_str(), line.as_str(), None);
-    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
+    let read = confirmed(within, &name, lines, publish, notes);
     match read {
-        Held::Confirmed => Ok(Deferred(notes)),
-        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),
+        Held::Confirmed => true,
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => false,
     }
 }
 
@@ -2426,7 +2525,8 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
             "start {last} holds an open record and no tenure record"
@@ -2747,8 +2847,30 @@ pub(crate) fn check_as<C: Call>(
             boot: boot_id(),
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
-        checked(&exercise, &seen, seams, clock, out)
+        checked_held(exercise, owner, &seen, seams, clock, out)
     })
+}
+
+pub(crate) fn checked_held<C: Call>(
+    mut exercise: Exercise,
+    owner: u32,
+    seen: &Seen,
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+) -> i32 {
+    let configured = outside_state(&exercise.base.state, &inputs(&exercise));
+    let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    exercise.base.state = pinned(&held);
+    let exit = checked(&exercise, seen, seams, clock, out);
+    drop(held);
+    exit
 }
 
 const LEDGER_TAKEN: &str = "the ledger's name was taken behind check's read of its absence";
@@ -2811,6 +2933,33 @@ pub(crate) fn ledgered(
         }
     };
     Ok((ledger, book, strayed))
+}
+
+const CHECK_FORM: u64 = 1;
+
+const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
+                          replacement; the crate's case over the loss decision is the evidence that a host loss \
+                          starts none";
+
+pub(crate) fn check_report(
+    exercise: &Exercise,
+    ordinal: u64,
+    result: &serde_json::Value,
+    missed_fills: u64,
+) -> String {
+    let mut value = serde_json::json!({
+        "form": CHECK_FORM,
+        "run": exercise.base.run,
+        "cycle": exercise.base.cycle,
+        "ordinal": ordinal,
+        "arm": exercise.arm.word(),
+        "result": result,
+        "missed_fills": missed_fills,
+    });
+    if exercise.event == Event::Cut {
+        value["replacement"] = UNREPLACED.into();
+    }
+    format!("{value}\n")
 }
 
 pub(crate) fn checked<C: Call>(
@@ -2888,8 +3037,13 @@ pub(crate) fn checked<C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    match super::exercise::check(&scene, (ledger, &mut book), call, clock) {
-        Ok(result) => {
+    match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
+        Ok((result, unanswered)) => {
+            let report = check_report(exercise, last, &result, unanswered);
+            if let Err(error) = state::publish(dir, &record_name("check", last), report.as_bytes())
+            {
+                return failed(&format!("the check report: {:?}", error.kind()));
+            }
             let clock = serde_json::json!({
                 "source": if start_us.is_some() { "monotonic" } else { "none" },
                 "boot_id": seen.boot,

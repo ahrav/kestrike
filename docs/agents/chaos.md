@@ -403,7 +403,9 @@ stale, and the validator prints `stale-receipt` for it. A status change and a ne
 leave earlier receipts valid. When such a change lands, the session of the unit that
 owns the runs makes them again in the order below. A stale receipt counts for nothing and
 keeps the validator's finding, and while any finding stands the validator renders no
-claim and the pre-push check refuses a push that changes a path under `chaos/`. The
+claim. [The pre-push checks](ci.md#pre-push-checks) state what a push that changes a
+path under `chaos/` must pass: the contract check compared with the pushed ref's base,
+and the receipt replay. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
 or retire a run only with the owner. The validator enforces no approval, and it cannot
 see a run whose evidence and receipts were removed together.
@@ -458,29 +460,22 @@ rules come from the briefs that skill renders.
 
 ### Render the briefs
 
-The render requires a release of the skill whose `--validator` accepts a command.
-With that release, run it from the repository root with the full freeze commit ID:
+The render requires a release of the skill whose `--validator` accepts a command, the
+full freeze commit ID and a ready contract. It needs a budget that limits the whole
+campaign written as its own clause, such as "12 runs for the whole campaign", in `budgets`
+of `chaos/project.yaml`. A campaign renders with its own tool text and its own directory,
+by the command below the next paragraph.
 
-```sh
-python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
-  --project chaos/project.yaml --freeze-commit <freeze id> \
-  --tools chaos/loop/driver-tools.txt --validator 'bash scripts/tool.sh chaos-validate-contract' \
-  --out <directory outside the checkout>
-```
-
-It runs the validator with `--freeze-commit` first and renders only a ready contract.
-Exit 0 prints the SHA-256 of `run-rules.md`, `coordinator-prompt.md` and
-`worker-prompt.md`; exit 1 lists what the contract lacks; exit 2 names an input to
-correct. On exit 1 or 2 start no coordinator: correct the input the render names, and
-take a gap in the contract after the freeze to the owner or the workstream's lead. The
-three files stay uncommitted, and the final report records their digests.
-The render needs a budget that limits the whole campaign written as its own clause, such
-as "12 runs for the whole campaign", in `budgets` of `chaos/project.yaml`.
-
-`chaos/loop/driver-tools.txt` is the rehearsal's tool text, the input whose SHA-256
-`chaos/loop/final-report.md` records, and it stays as that render read it. It names the
-rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory, and the
-render copies it into both prompts unchanged. A later campaign writes its own tool text
+`chaos/loop/driver-tools.txt` is the rehearsal's tool text, kept as a reference copy.
+`chaos/loop/final-report.md` records the SHA-256 of the text the render of the rehearsal
+of record read, and `chaos/loop/first-pass-final-report.md` that of the first pass. The
+tracked file hashes to neither digest from the import of the repository on, which
+rewrote its identifiers; a later change put a name of the work where one tracker number
+stood. So the checkout alone reproduces neither set of prompts, and a render of either
+rehearsal needs the tool text that hashes to its report's digest. The recorded digests
+stay as the reports give them. The file names the
+rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory. A
+render puts the tool text it is given into the coordinator's and the worker's prompt. A later campaign writes its own tool text
 at `chaos/loop/<campaign>/driver-tools.txt`, where `<campaign>` is a new name in the form of
 a run id. That text names the campaign's own checkout, archive, binary, build, roots and
 brief directory, the `--out` directory of its render. It puts every record path it names
@@ -490,7 +485,7 @@ text is older than parts of this guide: the fence check before a run on another 
 and the probe of the harness fence ("Run a scenario"), the owner's answer to A1 before a
 sweep, and the second hold check before the rules read `held` ("Statuses"). So a later
 campaign takes each procedure from this guide. The campaign
-renders with that file and its directory:
+renders with that file and its directory, from the repository root:
 
 ```sh
 python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
@@ -499,7 +494,14 @@ python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
   --validator 'bash scripts/tool.sh chaos-validate-contract' --out <directory outside the checkout>
 ```
 
-Then it starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names
+It runs the validator with `--freeze-commit` first and renders only a ready contract.
+Exit 0 prints the SHA-256 of `run-rules.md`, `coordinator-prompt.md` and
+`worker-prompt.md`; exit 1 lists what the contract lacks; exit 2 names an input to
+correct. On exit 1 or 2 start no coordinator: correct the input the render names, and
+take a gap in the contract after the freeze to the owner or the workstream's lead. The
+three files stay uncommitted, and the final report records their digests.
+
+Then the campaign starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names
 `chaos/loop/stops/` for stop notes, and `--loop-dir` moves the rendered rules' stop notes
 to `chaos/loop/<campaign>/stops/`; which of the two a later campaign uses is the owner's
 to settle at the next freeze.
@@ -528,7 +530,7 @@ the coordinator starts a worker.
 
 | Record | Path |
 | --- | --- |
-| The tool text the render reads | `chaos/loop/driver-tools.txt` |
+| The rehearsal's tool text, a reference copy edited since its renders | `chaos/loop/driver-tools.txt` |
 | One entry per iteration, in the form of rule 10 of the run rules, after a first entry that names the freeze, the build and the run directories that were there before | `chaos/loop/log.md` |
 | One note per change or question that stops for the owner, with its run ids, receipts, options and one recommendation | `chaos/loop/stops/` |
 | One finding per audited break, in the form of [Report format](simulation.md#report-format) | `chaos/loop/findings/` |

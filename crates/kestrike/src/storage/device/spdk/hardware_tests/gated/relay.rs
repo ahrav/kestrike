@@ -134,6 +134,7 @@ impl<D: Disk> Relayed<D> {
         let lost = Rc::clone(&sampled.lost);
         let word = sampled.loss_word();
         sampled.sample();
+        let word = sampled.loss_word();
         let disk =
             Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
         Self { disk, lost, word }

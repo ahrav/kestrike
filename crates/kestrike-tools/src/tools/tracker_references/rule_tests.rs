@@ -243,7 +243,11 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
     ]
     .map(Text::from);
     for path in [
-        "chaos/loop/log.md",
+        "chaos/READINESS.md",
+        "chaos/ledger.json",
+        "chaos/receipts/fences/a.json",
+        "chaos/runs/upload-live/run.json",
+        "chaos/tests/README.md",
         "crates/kestrike-tools/tests/chaos_recorded/ledger.json",
         "crates/kestrike-tools/tests/chaos_contract_streams/a.rs",
         "tools/frozen/run.rs",
@@ -256,7 +260,24 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
     for path in [
         "tools/other.rs",
         "tools/pinned.rs.bak",
-        "notes/chaos/a.md",
+        "notes/chaos/runs/a.md",
+        "notes/chaos/ledger.json",
+        "chaos/loop/log.md",
+        "chaos/interview.md",
+        "chaos/survey.md",
+        "chaos/project.yaml",
+        "chaos/approval-policy.md",
+        "chaos/ledger.json.bak",
+        "chaos/ledger.json/notes.md",
+        "chaos/READINESS.md/notes.md",
+        "chaos/runs",
+        "chaos/runs-old/run.json",
+        "chaos/receipts.md",
+        "crates/kestrike-tools/tests/agent_hooks.rs",
+        "crates/kestrike-tools/tests/chaos_recorded.rs",
+        "crates/kestrike-tools/tests/chaos_recorded_old/ledger.json",
+        "crates/kestrike-tools/tests/chaos_contract_streams.rs",
+        "crates/kestrike-tools/tests/chaos_contract_streams_old/a.rs",
         "tools/bare-old/run.rs",
     ] {
         assert!(!exempt(path.as_bytes(), &frozen), "{path}");

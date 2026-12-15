@@ -80,9 +80,10 @@ fn help() -> String {
          whose slug starts with the number and a hyphen; as a colour value of a paint\n\
          attribute, or of a paint property of a style attribute, in an SVG file; and in the\n\
          recorded disassembly of the tag-compare scan.\n\n\
-         The tool checks no file for references under these paths: chaos/, each path the\n\
-         tree's chaos/project.yaml lists under frozen_paths, and the chaos tools' recorded\n\
-         cases under crates/kestrike-tools/tests/. It reads chaos/project.yaml of the tree it\n\
+         The tool checks no file for references under these paths: the chaos contract's\n\
+         readiness claim, ledger, receipts, run evidence and judges' cases under chaos/, each\n\
+         path the tree's chaos/project.yaml lists under frozen_paths, and the chaos tools'\n\
+         recorded cases under crates/kestrike-tools/tests/. It reads chaos/project.yaml of the tree it\n\
          scans for that list, and a tree with no such file freezes no path. In the campaign\n\
          supervisor's known-findings rows the member issue passes. A file with a NUL byte in\n\
          its first 8000 bytes is unchecked.\n\n\

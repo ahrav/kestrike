@@ -642,7 +642,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         table.poll(&mut out),
         PollReport {
             delivered: 0,
-            stale: 0
+            stale: 0,
+            limit: 8,
+            drained: true,
         },
         "the device completed nothing"
     );
@@ -661,7 +663,9 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         table.poll(&mut out),
         PollReport {
             delivered: 1,
-            stale: 0
+            stale: 0,
+            limit: 8,
+            drained: true,
         }
     );
     assert_eq!(table.report().stale, 0);
@@ -3037,8 +3041,8 @@ fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
 }
 
 #[test]
-fn an_adverse_report_withdraws_after_a_renewed_window() {
-    use crate::failover::serving::{Event, OwnReport, State};
+fn an_adverse_report_in_flight_across_a_window_close_withdraws() {
+    use crate::failover::serving::{Denial, Event, Operation, State};
     for foreign in [false, true] {
         let arena = arena_with_len(16384);
         let mut storage =
@@ -3056,19 +3060,16 @@ fn an_adverse_report_withdraws_after_a_renewed_window() {
         SCRIPT.with_borrow_mut(|s| s.report_bytes = bytes);
         let mut out = Vec::with_capacity(16);
         time.set(10);
-        volume.poll_storage(0, &mut out);
+        assert_eq!(volume.poll_storage(0, &mut out).submitted, 1);
         volume.authority_event(Event::Expire { now: 10 });
+        let read = volume.admit_authority(Operation::Read, volume.serving_token());
+        assert_eq!(
+            (volume.authority_report().state, read.map(|_| ())),
+            (State::Serving, Err(Denial::WindowExpired)),
+            "foreign {foreign}, premise: the tenure serves behind a window that closed at 10 with the adverse \
+             Report in flight"
+        );
         time.set(11);
-        volume.authority_event(Event::OwnHolder(OwnReport {
-            pair: Pair {
-                key: key(2),
-                ..dummy().pair
-            },
-            lineage: 1,
-            submitted_at: 11,
-            certified_at: 11,
-        }));
-        assert_eq!(volume.authority_report().state, State::Serving);
         volume.poll_storage(0, &mut out);
         assert_eq!(volume.authority_report().state, State::Withdrawn);
         volume.close();

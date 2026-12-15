@@ -65,7 +65,7 @@ The runs this rests on: `upload-live-1212b`, `upload-corrupted-1212b`,
 `reach-live-1212b`, `reach-control-1212b`, `ordering-live-1212b` and
 `ordering-premise-unmet-1212b`, with their 28 receipts under `chaos/receipts/`.
 `chaos/loop/stops/2075-fix-record.md`, item 1, asks the same question for the fix of
-#298 and has no answer in the tree.
+several-extent-fill-promised and has no answer in the tree.
 
 ## Options
 
@@ -198,12 +198,13 @@ the answer of the owner's delegate, the side session, of 13 December 2026 at 12:
 which is yes: "The delegate names the twelve `-1212b` pairs, by the run ids the stop
 note lists, for retirement and one make behind the probe change." The retirement and
 the one make are those of option 1 above. A lead of the campaign relayed the answer's
-text, as copied from the record, to the helper session of #1613 that wrote these lines.
+text, as copied from the record, to the helper session of cells-start-scan-parses that wrote these lines.
 That session read the relayed text and not the record, and the owner did not write it.
 The answer says of itself: "It was read first by a second reader on the other model
 family: it holds only with its changes, and all eight are taken." Its ten terms follow
 word for word; a bracket stands where the answer names a record or a session of the
-campaign:
+campaign, and a bracket that holds the name of a piece of work stands where the answer
+gives that work's tracker number:
 
 > (1) Scope. The twelve pairs and no other; the three `ks-escape-2075` pairs stay
 > retired. A pair is retired only where its receipt reads `stale-receipt` from either
@@ -216,9 +217,9 @@ campaign:
 > answer; it is accepted by its id as the change, since it has reached no record.
 >
 > (3) One make behind the later landing. No probe and no run starts before the later
-> of the probe change and the `tool.sh` change (#2424) is on `main`, and the note names
-> #2424's change before it lands. The remake guard stands from the first of the two
-> landings to the make's merge. If #2424 is closed, one make stands behind the probe
+> of the probe change and the `tool.sh` change ([lanes-unchecked-build-inputs]) is on `main`, and the note names
+> [lanes-unchecked-build-inputs]'s change before it lands. The remake guard stands from the first of the two
+> landings to the make's merge. If [lanes-unchecked-build-inputs] is closed, one make stands behind the probe
 > change and nothing more is owed on its account.
 >
 > (4) The probe change lands as its own freeze merge by the driver's hand. The push of
@@ -265,7 +266,7 @@ three options.
 Term (2). The commit that holds these lines cites the answer. With the commit ahead of
 it, which holds this section's first text, it is the whole push: two commits of text
 under `chaos/loop/` and nothing else. "The patch" is the pair of commits that a session
-of #1613 made on 13 December 2026, ahead of the answer: the first at 08:54:16 UTC, with
+of cells-start-scan-parses made on 13 December 2026, ahead of the answer: the first at 08:54:16 UTC, with
 this section's text as far as "Recommendation", and the second at 08:55:37 UTC, the
 change. The id the answer accepts is that second commit's,
 `44da9369185be610fcd18c78d340d5d9ed06d3f4`. No branch of this repository held it at a
@@ -279,19 +280,19 @@ lines with the SHA-256
 note records no vote of a sitting; that record belongs to the pull request that carries
 the change.
 
-Term (3) and the change of #2424. #2424 is an issue of this repository, "Lanes:
+Term (3) and the change of lanes-unchecked-build-inputs. That name is the name of an issue of this repository, "Lanes:
 unchecked build inputs reach the Quint replay, and the Kani and GenMC lanes publish
 Cargo configuration that can hold a credential", closed on 13 December 2026 at 02:31 UTC,
 ahead of the answer of 12:24 UTC. That closing is not the closing that the term's last
-sentence names, "If #2424 is closed". The terms do not say so. The follow's owner, the
-lead of #1613, does, in a reading of 13 December 2026 at 13:37 UTC that is recorded
-outside the repository and was given to the session that wrote these lines: "#2424" in
-the term is the change that its first sentence names, "the `tool.sh` change (#2424)",
+sentence names, "If [lanes-unchecked-build-inputs] is closed". The terms do not say so. The follow's owner, the
+lead of cells-start-scan-parses, does, in a reading of 13 December 2026 at 13:37 UTC that is recorded
+outside the repository and was given to the session that wrote these lines: "[lanes-unchecked-build-inputs]" in
+the term is the change that its first sentence names, "the `tool.sh` change ([lanes-unchecked-build-inputs])",
 and "closed" means that change set aside without landing under a ruling of the
 maintainers. No file of this repository holds such a ruling. So the issue's closing
 starts no probe and no run. The change
 the term names is a change to the launcher, `scripts/tool.sh`, whose first commits say that
-they are part of #2424. By its own decision texts the launcher prints a fixed line in
+they are part of lanes-unchecked-build-inputs. By its own decision texts the launcher prints a fixed line in
 place of a failed build's output that ends in the shape of Cargo's message for a
 configuration it could not load, reads a toolchain pin as ASCII graphic bytes in the C
 locale, and builds the tools crate in a shell that `env -i` starts with a fixed list of
@@ -321,12 +322,12 @@ Term (7). "The answer of 04:50" is the delegate's answer of 13 December 2026 at 
 UTC, which `chaos/loop/stops/scenario-rows-1210.md` holds under "Answers of 13 December
 2026 on the corrected cause and on the fence receipts", and its four fences are the
 four that option 1 above names. That section gives the follow's receipts a due time,
-within 24 hours of the landing of the pull request that holds it, which is #2499,
+within 24 hours of the landing of the pull request that holds it, which is twelve-stale-runs-record,
 merged into `main` on 13 December 2026 at 07:12 UTC. By the word of the follow's owner
-of 13:37 UTC that the paragraph on term (3) cites, the lead of #1613 sets that due time:
-the answer of 04:50 UTC asked for a named owner and minute, and the lead of #1613 named
+of 13:37 UTC that the paragraph on term (3) cites, the lead of cells-start-scan-parses sets that due time:
+the answer of 04:50 UTC asked for a named owner and minute, and the lead of cells-start-scan-parses named
 them. Terms (3) and (7) put the same receipts behind the later of two landings, and none
-of the ten terms names a due time. So the lead of #1613 replaced it in that word: the
+of the ten terms names a due time. So the lead of cells-start-scan-parses replaced it in that word: the
 receipts are due within 24 hours of the later of two events, the probe change's landing
 and the launcher change's landing or its being set aside. No probe starts ahead of that
 later event to meet a due time. The same note holds the answer of 11 December 2026 at
@@ -335,7 +336,7 @@ repository holds an answer of 13 December at 08:28. The words stay above because
 terms are quoted whole, and the session that probes the fences reads that answer's
 terms from the record outside the repository.
 
-**No other run of record stands to go stale.** An earlier follow of #1613 was to make
+**No other run of record stands to go stale.** An earlier follow of cells-start-scan-parses was to make
 two runs for a witness of `ks-no-fill-admitted-after-close`. The answer says that they
 "would go stale unnamed if they ever land ahead of the change" and asks this note to
 say that they are unmade. They were never made, as a lead of the campaign relayed with

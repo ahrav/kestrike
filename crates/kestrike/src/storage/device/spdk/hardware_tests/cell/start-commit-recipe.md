@@ -46,7 +46,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
-| `staging_refused`, `install_refused` | the typed cause of the record writer's refusal: the staging name, or the record's name, links another file than the one written | `false`: the start commit's writer carries no typed cause |
+| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
 | `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, and the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it | the lock's state path |
@@ -55,7 +55,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
 | `head_form!` | expands its tokens | expands to nothing |
 | `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` and `begin_at` return none: the start commit's shim has no log callback, and the start form holds no line |
-| `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
+| `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -70,14 +70,26 @@ tree expands to nothing.
 single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver's forward of the
-single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
-binding file, as the next paragraph states.
+each of those two files and none in any other file of this directory. The capped driver (`cell/cap.rs`) names
+`forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
+and the loss word, whose bodies stand in the binding file and whose cases stand in
+`cell/binding/forward_tests.rs`, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
-driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
-single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
-list, since the `Disk` trait of the start commit ends at the reservation methods.
+driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
+answer unchanged: `single_reach`, the single-reach statement; `drained`, the drain word of the
+latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the driver's loss flag. Their cases
+stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;` of `cell/binding.rs` names. In
+`cell/binding_start.rs` the macro expands to an empty item list, since the `Disk` trait of the start commit holds
+none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
+text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
+behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
+`CommandTable::lost`, while its admission is open, which the volume makes at a read's admission and the cell's
+settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
+where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
+has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
+submits, read admissions and settles are among those calls. A run on the head form therefore makes those reads
+of the inner driver, and the table of the start commit makes none of them.
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
 of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
@@ -91,7 +103,8 @@ checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is t
 block-write verdict the storage holds, and the area is built under the verdict of the driver's attach facts,
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
-In the binding file's own calls, a baseline on the start form and a run on the head form differ by the verdict's
+In the binding file's own calls, apart from the capped driver's forwards that the paragraph on
+`forward_single_reach!` lists, a baseline on the start form and a run on the head form differ by the verdict's
 read at those two places and by the detach's form at the driver's teardown, and neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
 teardown of a clean stop, of a stop behind a run's last span and of a zeroing ends ahead of the next span's

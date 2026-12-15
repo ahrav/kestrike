@@ -477,8 +477,9 @@ pub(super) enum End {
 
 /// `Ok(None)` means the deadline or a recorded signal ended the wait. Read errors take precedence
 /// over a child reaped by another waiter. For a running or exited child, the signal that
-/// `recorded` returns takes precedence. With no signal after an expired deadline, `last` takes
-/// one more reading: an exited child returns its own status, and a running one is past its limit.
+/// `recorded` returns takes precedence. With no signal after an expired deadline, `last` takes a
+/// second reading after the wait's final `step`. If the child exits between the two readings, it
+/// returns its own status, and a running one is past its limit.
 /// A signal recorded during `last` takes precedence over the child's exit status or timeout.
 pub(super) fn settled(
     recorded: &dyn Fn() -> Option<i32>,

@@ -285,7 +285,7 @@ pub(crate) fn unmarked<E>(
 ) -> Result<(OwnerLock, E), Untenured> {
     let refused = |refused: Refused| Untenured::refused(refused.code);
     let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
-    read(lock.0.state_dir(), boot).map_err(Untenured::marked)?;
+    read(&super::binding::held_state(&lock), boot).map_err(Untenured::marked)?;
     let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
@@ -330,6 +330,7 @@ pub(crate) fn attachable(
     binding: &Recorded,
 ) -> Result<(OwnerLock, Recorded), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
+    super::binding::state_held(Some(&lock), state).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = host
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
@@ -548,6 +549,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
+            limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
         let Spdk {
@@ -612,6 +614,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
+    pub(crate) limits: Option<ReservationLimits>,
 }
 
 /// What admits a started driver's reads and writes. Under `Canary` the start reads the canary from the device.
@@ -708,7 +711,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
-        let limits = limits()?;
+        let limits = self.limits.map_or_else(limits, Ok)?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
