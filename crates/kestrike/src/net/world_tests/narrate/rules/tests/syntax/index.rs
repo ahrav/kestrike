@@ -207,6 +207,7 @@ impl Index {
 
     fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
         let local_impl = associated && !self.scopes.is_empty();
+        let quoted = !self.macro_names.is_empty() && !self.scopes.is_empty();
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
@@ -232,6 +233,7 @@ impl Index {
         for (arg, input) in inputs.enumerate() {
             if let FnArg::Typed(input) = input {
                 self.bind_pattern(&input.pat, |_, projection| match projection {
+                    Some([]) if quoted => Value::Unknown("opaque block helper binding"),
                     Some([]) if local_impl => {
                         Value::Unknown("local impl helper calls are unresolved")
                     }
@@ -794,9 +796,13 @@ impl Index {
             }
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
+                let local = match self.lookup(&original) {
+                    Some(Binding::Callable(id, true)) if prefix.is_empty() => Some(*id),
+                    _ => None,
+                };
                 let mut path = prefix.clone();
                 path.push(original.clone());
-                self.push(alias.span(), Event::Reference(path, None));
+                self.push(alias.span(), Event::Reference(path, local));
                 if !self.history_ending {
                     self.push(alias.span(), Event::HistoryName(original));
                 }

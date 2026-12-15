@@ -1068,6 +1068,62 @@ fn a_parameter_rule_of_a_local_impl_function_fails_the_scan() {
 }
 
 #[test]
+fn a_renamed_import_of_a_block_function_fails_the_scan() {
+    for import in [
+        "use {std::fmt::Debug, send as alias};",
+        "use send as alias;",
+    ] {
+        let report = ast_scan(&format!(
+            r#"fn outer() {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {import} alias("actual"); }}"#
+        ));
+        assert!(report.rules.is_empty(), "{import}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{import}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("send used other than as a call"),
+            "{import}: {report:?}"
+        );
+    }
+    for source in [
+        r#"fn outer() { fn send(rule: &str) { Violation { rule }; } use unrelated::send as other; send("actual"); }"#,
+        r#"fn outer() { let send = |rule: &str| Violation { rule }; use send as other; send("actual"); }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &["actual"]);
+    }
+}
+
+#[test]
+fn a_block_function_of_a_macro_input_fails_the_scan_at_its_parameter_rule() {
+    for source in [
+        r#"fn outer() { wrap! { fn send(rule: &str) { Violation { rule }; } } send("actual"); }"#,
+        r#"wrap! { fn outer() { fn send(rule: &str) { Violation { rule }; } send("actual"); } }"#,
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("opaque block helper binding"),
+            "{source}: {report:?}"
+        );
+    }
+    for (source, rule) in [
+        (
+            r#"wrap! { fn send(rule: &str) { Violation { rule }; } } fn outer() { send("module"); }"#,
+            "module",
+        ),
+        (
+            r#"fn outer() { fn send(rule: &str) { Violation { rule }; } wrap! { fn other() {} } send("beside"); }"#,
+            "beside",
+        ),
+        (
+            r#"fn outer() { wrap! { fn raise() { Violation { rule: "literal" }; } } }"#,
+            "literal",
+        ),
+    ] {
+        assert_ast_rules(ast_scan(source), &[rule]);
+    }
+}
+
+#[test]
 fn a_constant_of_the_group_in_another_file_keeps_an_opaque_header_blocking() {
     let report = ast_fixture(
         &[
