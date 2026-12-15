@@ -116,8 +116,18 @@ impl BuildScratch {
     }
 
     /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
+    /// `with_state` compares the device and inode of the opened `state`'s parent with the root's, so a calling thread whose table holds another directory at the root's number gets an error and `write` does not run.
     pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
         let state = Self::directory(&within(&self.root).join("state"))?;
+        let parent = std::fs::metadata(within(&state).join(".."))?;
+        let found = (parent.dev(), parent.ino());
+        let own = (self.device, self.inode);
+        if found != own {
+            return Err(std::io::Error::other(format!(
+                "the opened state directory's parent is device {} inode {}, and the fixture holds device {} inode {}",
+                found.0, found.1, own.0, own.1
+            )));
+        }
         Ok(write(&within(&state)))
     }
 
@@ -573,6 +583,100 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     assert_eq!(named, Some((other.device, other.inode)), "{kept}");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(other.path()), nothing, "the leader's directory");
+}
+
+#[test]
+fn a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing",
+        std::time::Duration::from_secs(60),
+        written_where_another_directory_holds_the_roots_number,
+    );
+}
+
+fn written_where_another_directory_holds_the_roots_number() {
+    use std::os::fd::AsRawFd;
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    for held in [&scratch, &other] {
+        std::fs::create_dir(held.path().join("state")).unwrap();
+    }
+    let made = |name: &'static str| move |dir: &Path| put(&dir.join(name), b"made");
+    let replaced = || {
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) };
+        let refused = std::io::Error::last_os_error();
+        assert_eq!(
+            alone, 0,
+            "premise: the thread unshares its descriptor table: {refused}"
+        );
+        let own = scratch.with_state(made("own"));
+        assert!(
+            matches!(own, Ok(Ok(()))),
+            "the thread's write through the held root: {own:?}"
+        );
+        let number = scratch.root.as_raw_fd();
+        // SAFETY: `dup3` takes both descriptors and its flags by value. On success, `number` in the thread's private table names the other fixture's root, and the leader's table keeps the held root at `number`.
+        let placed = unsafe { libc::dup3(other.root.as_raw_fd(), number, libc::O_CLOEXEC) };
+        let refused = std::io::Error::last_os_error();
+        assert_eq!(
+            placed, number,
+            "premise: the thread places the other root: {refused}"
+        );
+        let named = std::fs::metadata(within(&scratch.root));
+        let named = named.map(|meta| (meta.dev(), meta.ino())).ok();
+        let elsewhere =
+            "premise: the root's number names the other directory in the thread's table";
+        assert_eq!(named, Some((other.device, other.inode)), "{elsewhere}");
+        scratch
+            .with_state(made("elsewhere"))
+            .map_err(|error| error.kind())
+    };
+    let written = std::thread::scope(|scope| scope.spawn(replaced).join().unwrap());
+    let refused = matches!(written, Err(std::io::ErrorKind::Other));
+    assert!(
+        refused,
+        "a write through another directory at the root's number: {written:?}"
+    );
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(
+        listed(&other.path().join("state")),
+        nothing,
+        "the other directory's state"
+    );
+    assert_eq!(
+        listed(&scratch.path().join("state")),
+        ["own"],
+        "the held directory's state"
+    );
+}
+
+#[test]
+fn a_writer_through_with_state_reaches_the_state_beneath_a_root_whose_mode_refuses_reads() {
+    let scratch = BuildScratch::new();
+    std::fs::create_dir(scratch.anchored().join("state")).unwrap();
+    let mode = |bits: u32| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        scratch.root.set_permissions(bits).unwrap();
+    };
+    mode(0o300);
+    let listing = std::fs::read_dir(scratch.anchored()).map(drop);
+    let written = scratch.with_state(|dir: &Path| put(&dir.join("own"), b"made"));
+    mode(0o700);
+    let listing = listing.map_err(|error| error.kind());
+    assert!(
+        matches!(listing, Ok(()) | Err(std::io::ErrorKind::PermissionDenied)),
+        "the listing of the root of mode 0300: {listing:?}"
+    );
+    assert!(
+        matches!(written, Ok(Ok(()))),
+        "a write through with_state beneath a root of mode 0300: {written:?}"
+    );
+    assert_eq!(
+        listed(&scratch.path().join("state")),
+        ["own"],
+        "the held directory's state"
+    );
 }
 
 #[test]
@@ -1095,6 +1199,44 @@ fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
     let (held, _) = mappings.standing(Check::Current).unwrap();
     let refused = unmarked(&host, (&state, boot), &held, marked, started(None)).map(drop);
     assert_eq!(refused, Err(Untenured::refused("recovery-cpus".to_owned())));
+    let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    assert!(free.is_ok());
+}
+
+#[test]
+fn an_attach_whose_lock_holds_another_directory_than_the_state_path_reads_no_mark_and_starts_no_environment()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's state_held compares no directory");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let linked = scratch.path().join("linked");
+    std::os::unix::fs::symlink(&state, &linked).unwrap();
+    let mappings = Record::sample();
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let (reads, starts) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let read = |_: &std::path::Path, _: &str| -> Result<(), String> {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let start = |_: &Recorded| -> Result<(), Refused> {
+        starts.set(starts.get() + 1);
+        Ok(())
+    };
+    let refused = unmarked(&host, (&linked, boot), &held, read, start).map(drop);
+    assert_eq!(refused, Err(Untenured::refused("lock".to_owned())));
+    assert_eq!(
+        (reads.get(), starts.get()),
+        (0, 0),
+        "the refusal comes ahead of the mark and the environment"
+    );
     let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
     assert!(free.is_ok());
 }
@@ -1772,9 +1914,17 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
+    std::fs::write(state.join("probe"), b"held").unwrap();
+    let (aside, at) = (scratch.path().join("aside"), state.clone());
     let read_in = std::cell::RefCell::new(None);
+    // Only the locked directory contains `probe`, so reading `held` during the swap confirms the reader's path still reaches that directory.
     let read = |state: &Path, _: &str| {
-        read_in.replace(Some(state.to_owned()));
+        std::fs::rename(&at, &aside).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        let reached = std::fs::read(state.join("probe")).ok();
+        std::fs::remove_dir(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        read_in.replace(Some((state.to_owned(), reached)));
         Ok(())
     };
     let start = |nvme: &Recorded| Ok(nvme.clone());
@@ -1787,7 +1937,15 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (lock, _) = began.unwrap().unwrap();
     let locked = std::fs::canonicalize(&state).unwrap();
     assert_ne!(given, locked);
-    assert_eq!(read_in.take(), Some(locked.clone()));
+    let (read, reached) = read_in.take().unwrap();
+    assert_eq!(std::fs::canonicalize(read).unwrap(), locked);
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        let held = Some(b"held".to_vec());
+        assert_eq!(
+            reached, held,
+            "the reader's path reaches the locked directory"
+        );
+    }
     assert_eq!(held_dir(&lock, &given), Err(private()));
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(held_dir(&lock, &given), Ok(locked));
@@ -3737,6 +3895,7 @@ pub(crate) fn rig_under<'a, 'l>(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     }
 }
 
@@ -4203,6 +4362,40 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
     assert_eq!(refused.as_deref(), Some("Config"));
     assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
     assert!(rig.started.is_empty());
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let gated = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    assert_ne!(
+        Ok(gated),
+        limits(),
+        "premise: the gated rig's limits differ"
+    );
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    rig.limits = Some(gated);
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        (own, super::device::Medium::Canary),
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, _, reserved| {
+            handed.set(Some(reserved));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    assert_eq!(handed.get(), Some(gated), "the bind step's limits");
+    assert_eq!(
+        refused.err().map(|refused| refused.code).as_deref(),
+        Some("Config")
+    );
     drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");

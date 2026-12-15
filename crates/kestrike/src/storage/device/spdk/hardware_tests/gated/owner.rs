@@ -82,6 +82,7 @@ const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
+const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
@@ -161,10 +162,14 @@ pub(crate) struct Direct {
 }
 
 impl Direct {
-    pub(crate) fn new() -> Result<Self, Refused> {
-        let limits = super::super::cell::device::limits()?;
-        Ok(Self { limits })
+    pub(crate) fn new(limits: ReservationLimits) -> Self {
+        Self { limits }
     }
+}
+
+pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
+    let timeout = DEADLINE_FLOOR_US.saturating_mul(10);
+    ReservationLimits::new(2, 2, timeout, timeout).map_err(|_| Refused::new("limits"))
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
@@ -234,17 +239,23 @@ pub(crate) struct Gated<'g> {
     pub(crate) shape: &'g Shape,
     pub(crate) pattern: Pattern,
     pub(crate) seed: u64,
+    /// The exercise's key count, which the start's record states beside `seed`.
+    pub(crate) keys: u64,
     /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
     pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
+    /// The serving turn calls `opened` when the open record's writer reports success and the socket listens.
     pub(crate) opened: &'g dyn Fn(),
+    /// The serving turn takes requests from the socket only while `intake` returns true.
+    pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
+    pub(crate) launch: Option<String>,
 }
 
 #[derive(Debug)]
@@ -399,10 +410,14 @@ struct Scope<'d> {
     run: String,
     cycle: u64,
     ordinal: u64,
+    /// The exercise's seed and key count, which the start's record states.
+    pattern: (u64, u64),
     publish: &'d Publisher<'d>,
+    launch: Option<String>,
     /// `kept` latches when a start-record publish fails with an entry at the staging name. While that entry stands,
     /// `written` returns `AlreadyExists` before calling the publisher on a later start-record attempt.
     kept: AtomicBool,
+    taken: AtomicBool,
     unsettled: AtomicBool,
     /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
     /// when `failed.foreign` is true.
@@ -416,12 +431,18 @@ struct Scope<'d> {
 impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8], form: Put) -> io::Result<()> {
         let start = name == self.start_name();
+        if start && self.taken.load(Ordering::Acquire) {
+            return Err(state::another(&self.dir, name));
+        }
         if start && self.kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let publish = || (self.publish)(&self.dir, name, bytes, form);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
+        if start && written.as_ref().is_err_and(state::replaced) {
+            self.taken.store(true, Ordering::Release);
+        }
         if start && written.is_err() && state::staged(&self.dir, name) {
             self.kept.store(true, Ordering::Release);
         }
@@ -455,12 +476,14 @@ impl Scope<'_> {
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
-            "owner": "gated",
+            "owner": WORDS.0,
             "why": WHY,
             "checkpoint_named": named,
             "seeded": seeded,
             "played": PLAYED,
             "first_publish": first,
+            "seed": self.pattern.0,
+            "keys": self.pattern.1,
         });
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
@@ -478,7 +501,7 @@ impl Scope<'_> {
         session: Option<(u64, u64)>,
         fallback: Option<&str>,
     ) -> String {
-        let value = json!({
+        let mut value = json!({
             "open": open.word(),
             "reason_code": code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -486,13 +509,16 @@ impl Scope<'_> {
             "session": session.map(|(_, session)| session),
             "owner_file": false,
             "fallback": fallback,
-            "authority": "gated",
-            "coverage": "store",
+            "authority": WORDS.0,
+            "coverage": WORDS.1,
             "form": FORM,
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
         });
+        if let Some(launch) = &self.launch {
+            value["launch"] = launch.clone().into();
+        }
         format!("{value}\n")
     }
 
@@ -661,8 +687,11 @@ where
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
+        pattern: (gated.seed, gated.keys),
         publish: gated.publish,
+        launch: gated.launch.clone(),
         kept: AtomicBool::new(false),
+        taken: AtomicBool::new(false),
         unsettled: AtomicBool::new(false),
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
@@ -1484,10 +1513,11 @@ where
                             if let Some(why) = faulted {
                                 return Some(turned(exit, why));
                             }
-                            if let Err(why) = serving.listen(scope, session.1) {
-                                return Some(turned(exit, why));
+                            match serving.listen(scope, session.1) {
+                                Err(why) => return Some(turned(exit, why)),
+                                Ok(true) => (gated.opened)(),
+                                Ok(false) => {}
                             }
-                            (gated.opened)();
                         }
                     }
                     Write::Done(_) => {}
@@ -1598,14 +1628,14 @@ struct Serving<'m, 'c> {
 }
 
 impl Serving<'_, '_> {
-    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<(), String> {
+    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<bool, String> {
         if self.drain.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
         let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
-        Ok(())
+        Ok(true)
     }
 
     fn turn(
@@ -1641,7 +1671,7 @@ impl Serving<'_, '_> {
             }
         }
         if self.drain.is_none() {
-            if let Some(server) = self.server.as_mut() {
+            if let Some(server) = self.server.as_mut().filter(|_| (gated.intake)()) {
                 let listened = server.turn(&mut self.wire);
                 listened.map_err(|error| format!("socket {:?}", error.kind()))?;
             }

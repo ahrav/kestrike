@@ -190,6 +190,7 @@ pub(super) struct Run<'r> {
     pub(super) ordinal: u64,
     pub(super) pair: Pair,
     pub(super) pattern: Pattern,
+    pub(super) keys: u64,
     pub(super) stopped: bool,
     pub(super) patience_us: u64,
     pub(super) limit_s: u64,
@@ -203,9 +204,12 @@ pub(super) struct Run<'r> {
     pub(super) requested: Option<&'r AtomicBool>,
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
+    pub(super) launch: Option<String>,
+    pub(super) intake: &'r dyn Fn() -> bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
+pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
 
 impl Run<'_> {
@@ -214,6 +218,7 @@ impl Run<'_> {
             ordinal,
             pair: own(),
             pattern: PATTERN,
+            keys: KEYS,
             stopped: false,
             patience_us: 10_000_000,
             limit_s: LIMIT_S,
@@ -227,6 +232,8 @@ impl Run<'_> {
             requested: None,
             local: None,
             stops_at_open: true,
+            launch: None,
+            intake: &|| true,
         }
     }
 }
@@ -277,15 +284,18 @@ where
                 shape: &shape,
                 pattern: run.pattern,
                 seed: SEED,
+                keys: run.keys,
                 requested,
                 stop,
                 limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
+                intake: run.intake,
                 ticks_ns: run.ticks_ns,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 publish: run.publish,
+                launch: run.launch.clone(),
             },
         )
     });
@@ -439,6 +449,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
+        "seed": SEED, "keys": KEYS,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -1041,11 +1052,12 @@ fn device<'a, 'l>(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     }
 }
 
 fn direct() -> Direct {
-    Direct::new().unwrap()
+    Direct::new(super::owner::limits().unwrap())
 }
 
 fn untouched(rig: &Spdk<'_, '_>) -> bool {
@@ -1155,11 +1167,12 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     }
 
     let mut rig = device(&held, &env, &arena, own());
-    let mut shipped = direct();
-    assert_eq!(
-        Inside::<Spdk<'_, '_>>::limits(&shipped),
-        super::super::cell::device::limits().unwrap()
-    );
+    let shipped = Inside::<Spdk<'_, '_>>::limits(&direct());
+    let (report, preempt) = (shipped.report_timeout(), shipped.preempt_timeout());
+    let floor = super::owner::DEADLINE_FLOOR_US;
+    assert!(report.min(preempt) >= floor, "{shipped:?}");
+    assert!(preempt <= super::owner::WINDOW_US, "{shipped:?}");
+    let mut shipped = Direct::new(super::super::cell::device::limits().unwrap());
     let tenured = on_device(&mut rig, &mut shipped, 4);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
@@ -1410,6 +1423,84 @@ fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_
         "the marker's removal ahead of the store: {seen:?}"
     );
     assert!(absent(&setup.state.join("soak-store.retiring")));
+}
+
+struct Swapping<'d> {
+    doubled: &'d mut Doubled,
+    swap: std::cell::RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
+    type Inner = Reserving;
+
+    fn limits(&self) -> ReservationLimits {
+        if let Some(swap) = self.swap.borrow_mut().take() {
+            swap();
+        }
+        Inside::<Sim<'a>>::limits(&*self.doubled)
+    }
+
+    fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
+        Inside::<Sim<'a>>::issued(&*self.doubled, rig, caller)
+    }
+
+    fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
+        Inside::<Sim<'a>>::binds(&*self.doubled, rig, local)
+    }
+
+    fn unproven(&self, rig: &Sim<'a>) -> bool {
+        Inside::<Sim<'a>>::unproven(&*self.doubled, rig)
+    }
+
+    fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
+        Inside::<Sim<'a>>::wrap(&mut *self.doubled, capped, pair)
+    }
+
+    fn unwrap(&mut self, disk: Capped<Reserving>) -> Capped<SimDisk> {
+        Inside::<Sim<'a>>::unwrap(&mut *self.doubled, disk)
+    }
+}
+
+#[test]
+fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_takes_its_path_behind_the_local_check()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let state = setup.state.clone();
+    let parent = state.parent().unwrap();
+    let aside = crate::scratch::own_dir(parent, "held-aside", 0o700);
+    let substitute = crate::scratch::own_dir(parent, "substitute", 0o700);
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = "7 11\n";
+    state::publish(&substitute, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let swapped = (state.clone(), aside.clone(), substitute.clone());
+    let swap = Box::new(move || {
+        std::fs::rename(&swapped.0, &swapped.1).unwrap();
+        std::fs::rename(&swapped.2, &swapped.0).unwrap();
+    });
+    let mut swapping = Swapping {
+        doubled: &mut doubled,
+        swap: std::cell::RefCell::new(Some(swap)),
+    };
+    let tenured = tenured_by(&mut rig, &mut swapping, &setup, Run::of(1));
+    assert!(swapping.swap.borrow().is_none(), "premise: the swap ran");
+    std::fs::rename(&state, &substitute).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    let kept = state::read(&substitute, "soak-store.retiring").unwrap();
+    assert_eq!(kept.as_deref(), Some(marker), "{tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "store")
+    );
+    let store = crate::soak::STORE_DIR;
+    assert!(
+        absent(&substitute.join(store)) && absent(&state.join(store)),
+        "{tenured:?}"
+    );
+    std::fs::remove_dir_all(&substitute).unwrap();
 }
 
 #[test]
@@ -4048,6 +4139,100 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_ahead_of_the_refused_li
         }
         assert_eq!(opens.load(Ordering::Acquire), 1, "{label}");
     }
+}
+
+#[test]
+fn an_open_record_s_name_that_another_writer_took_keeps_that_writer_s_entry() {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::AtomicU64;
+    for accepted in [true, false] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (opens, inode) = (AtomicU32::new(0), AtomicU64::new(0));
+        let taken = |dir: &std::path::Path| -> io::Result<()> {
+            let other = dir.join("another-writer");
+            std::fs::write(&other, FOREIGN)?;
+            inode.store(std::fs::metadata(&other)?.ino(), Ordering::Release);
+            std::fs::rename(&other, dir.join("cell-open.1"))
+        };
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if !name.starts_with("cell-open.") {
+                if !accepted && absent(&dir.join("cell-open.1")) {
+                    taken(dir)?;
+                }
+                return put(dir, name, bytes, form);
+            }
+            opens.fetch_add(1, Ordering::AcqRel);
+            put(dir, name, bytes, form)?;
+            taken(dir)?;
+            Err(state::another(dir, name))
+        };
+        let run = Run {
+            stopped: !accepted,
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let row = format!("an accepted open {accepted}: {tenured:?}");
+        let entry = setup.state.join("cell-open.1");
+        let held = std::fs::read(&entry).ok();
+        assert_eq!(held.as_deref(), Some(FOREIGN), "{row}");
+        let kept = std::fs::metadata(&entry).unwrap().ino();
+        assert_eq!(kept, inode.load(Ordering::Acquire), "{row}");
+        let writes = u32::from(accepted);
+        assert_eq!(opens.load(Ordering::Acquire), writes, "{row}");
+        assert_eq!(
+            (tenured.open, tenured.record),
+            (Opened::Refused, Recorded::Unresolved),
+            "{row}"
+        );
+        let stays = "cell-open.1 holds another writer's entry, which stays";
+        let ended = tenured.ended.as_deref().unwrap_or_default();
+        assert!(ended.contains(stays), "{row}");
+        assert_eq!(rig.stops, 1, "{row}");
+    }
+}
+
+/// Another writer replaces `cell-gated.1` during the start-record publication that names a publish. The tenure
+/// makes one such publisher call, and the other writer's entry keeps its inode and bytes.
+#[test]
+fn a_start_record_s_name_that_another_writer_took_takes_no_later_publish() {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::AtomicU64;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (calls, inode) = (AtomicU32::new(0), AtomicU64::new(0));
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        if !names_a_publish(name, bytes) {
+            return put(dir, name, bytes, form);
+        }
+        calls.fetch_add(1, Ordering::AcqRel);
+        put(dir, name, bytes, form)?;
+        let other = dir.join("another-writer");
+        std::fs::write(&other, FOREIGN)?;
+        inode.store(std::fs::metadata(&other)?.ino(), Ordering::Release);
+        std::fs::rename(&other, dir.join(name))?;
+        Err(state::another(dir, name))
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let entry = setup.state.join("cell-gated.1");
+    let held = std::fs::read(&entry).ok();
+    assert_eq!(held.as_deref(), Some(FOREIGN), "{tenured:?}");
+    let kept = std::fs::metadata(&entry).unwrap().ino();
+    assert_eq!(kept, inode.load(Ordering::Acquire), "{tenured:?}");
+    assert_eq!(calls.load(Ordering::Acquire), 1, "{tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.start_unsettled),
+        (Opened::Refused, true),
+        "{tenured:?}"
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
 }
 
 #[test]
