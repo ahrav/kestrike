@@ -37,10 +37,10 @@ program's exit and the end of both its output streams. A deadline and two
 graces that `Instant` cannot hold are refused before any file is created; a
 grace of zero sends SIGKILL with SIGTERM. Before any file, the runner also
 refuses an existing `<name>.out`, `.err`, `.pgid`, `.status` or
-`.status.partial`, and, once no stop is pending, a kernel that refuses
-`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself and a soft
-file-size limit (`RLIMIT_FSIZE`) under which a stream file of 64 MiB and one
-byte would raise SIGXFSZ. A stop flag that holds SIGINT or
+`.status.partial` and a soft file-size limit (`RLIMIT_FSIZE`) under which a
+stream file of 64 MiB and one byte would raise SIGXFSZ, and, once no stop is
+pending, a kernel that refuses `PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor
+of the judge itself. A stop flag that holds SIGINT or
 SIGTERM before the spawn, read before the phase's files are created and
 again after, records `sent 130` or `sent 143` and starts nothing.
 
