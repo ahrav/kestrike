@@ -3686,3 +3686,45 @@ fn a_use_item_the_parser_keeps_verbatim_fails_the_scan() {
         &["imported"],
     );
 }
+
+/// A qualified read inside a block names the block's own inline module
+/// over a module-level namesake, and a read outside the block names the
+/// module-level one. A plain `mod` of a block's module finds its file
+/// under the module's name.
+#[test]
+fn a_block_module_is_named_inside_its_block_alone() {
+    let outer = "mod source { pub const RULE_TEXT: &str = \"outer\"; }";
+    let inner = "mod source { pub const RULE_TEXT: &str = \"inner\"; }";
+    for (source, rule) in [
+        (
+            format!(
+                "{outer}\npub fn run() {{ {inner} Failure::Violation(0, source::RULE_TEXT); }}"
+            ),
+            "inner",
+        ),
+        (
+            format!(
+                "{outer}\npub fn run() {{ {inner} {{ use source::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }} }}"
+            ),
+            "inner",
+        ),
+        (
+            format!(
+                "{outer}\npub fn run() {{ {inner} fn raise() {{ Failure::Violation(0, source::RULE_TEXT); }} }}"
+            ),
+            "inner",
+        ),
+        (
+            format!(
+                "{outer}\npub fn run() {{ {inner} }}\npub fn other() {{ Failure::Violation(0, source::RULE_TEXT); }}"
+            ),
+            "outer",
+        ),
+    ] {
+        assert_ast_rules(ast_scan(&source), &[rule]);
+    }
+    let root = "fn run() { mod inner { mod child; } }";
+    let child = "pub fn raise() { Failure::Violation(0, \"child\"); }";
+    let report = ast_fixture(&[("lib.rs", root), ("inner/child.rs", child)], false).scan();
+    assert_ast_rules(report, &["child"]);
+}

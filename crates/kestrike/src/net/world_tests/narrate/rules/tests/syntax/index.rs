@@ -546,10 +546,17 @@ impl Index {
             .flat_map(|scope| &scope.items)
             .map(|(name, binding)| (name.clone(), binding.clone()))
             .collect();
+        let modules = self
+            .scopes
+            .iter()
+            .flat_map(|scope| &scope.modules)
+            .map(|(name, identity)| (name.clone(), identity.clone()))
+            .collect();
         let scopes = std::mem::replace(
             &mut self.scopes,
             vec![Scope {
                 items,
+                modules,
                 ..Scope::default()
             }],
         );
