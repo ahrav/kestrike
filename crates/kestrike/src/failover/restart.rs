@@ -42,9 +42,7 @@
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//! 9. Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations
-//!    precede the tenure's service; the shard record read at step 1, or for the lineage arm its read after
-//!    Report #2, names the checkpoint, cut and ancestry the tenure's warm bootstrap reads ([`WarmSource`]).
+//! 9. `Fencing::fenced` fences every coverage page under the new session so the tenure starts serving after the invalidations are acknowledged. In the lineage arm, the shard record read after Report #2 names the checkpoint, cut and ancestry that [`WarmSource`] uses for warm bootstrap.
 //!
 //! Invariants:
 //!

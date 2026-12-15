@@ -71,6 +71,21 @@ pub fn decide(account: &Account) -> Verdict {
     }
 }
 
+/// Only code in this module or its descendants can assign directly to the `verdict` field:
+///
+/// ```compile_fail,E0616
+/// use kestrike::host::fallback::{Decided, Verdict};
+/// fn assign(decided: &mut Decided) {
+///     decided.verdict = Verdict::Drop;
+/// }
+/// ```
+///
+/// ```
+/// use kestrike::host::fallback::{Decided, Verdict};
+/// fn read(decided: &Decided) -> Verdict {
+///     decided.verdict()
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
     verdict: Verdict,

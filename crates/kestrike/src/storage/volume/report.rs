@@ -107,6 +107,7 @@ pub struct WarmReport {
     /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
     /// no class.
     pub cause: Option<LoadCause>,
+    /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
 }
 
