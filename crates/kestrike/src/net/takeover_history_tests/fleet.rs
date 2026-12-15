@@ -2280,13 +2280,23 @@ fn judge(
         .map(|row| row.shard.get())
         .collect();
     rostered.sort_unstable();
+    let placed = |of: crate::net::ownership::Shard| {
+        let mut logged = (shards.iter()).filter(|shard| shard.placement.shard == of);
+        match (logged.next(), logged.next()) {
+            (Some(shard), None) => Some(shard),
+            _ => None,
+        }
+    };
     let swept = |row: &oracles::Retention| {
-        let mut logged = (shards.iter()).filter(|shard| shard.placement.shard == row.shard);
-        let (Some(shard), None) = (logged.next(), logged.next()) else {
+        let Some(shard) = placed(row.shard) else {
             return false;
         };
+        let activated = |recovered: &Recovered| {
+            let entry = (row.shard, recovered.tenure, recovered.host);
+            evidence.activations.contains(&entry)
+        };
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        sweeps.eq(row.sweeps.iter().copied())
+        shard.recoveries.iter().all(activated) && sweeps.eq(row.sweeps.iter().copied())
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,

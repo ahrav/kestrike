@@ -232,6 +232,38 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         report.shards[other].recoveries[0].sweep = Some((9, 9));
     });
     assert_eq!(resized.evidence.retention[other].sweeps, [Some((8, 8))]);
+    let [backing] = legal.shards[other].recoveries[..] else {
+        panic!("one recovery: {:?}", legal.shards[other].recoveries);
+    };
+    let id = legal.shards[other].placement.shard;
+    let logged = &legal.evidence.activations;
+    assert!(logged.contains(&(id, backing.tenure, backing.host)));
+    let never = Tenure {
+        a: backing.tenure.a + 2,
+        ..backing.tenure
+    };
+    let elsewhere = legal.shards[third].recoveries[0].host;
+    assert_ne!(elsewhere, backing.host);
+    let next = legal.shards[third].placement.shard;
+    assert!(
+        logged.contains(&(next, backing.tenure, elsewhere)),
+        "the third shard activated that tenure on its own host"
+    );
+    assert!(!logged.contains(&(id, backing.tenure, elsewhere)));
+    assert!(
+        !logged
+            .iter()
+            .any(|(shard, tenure, _)| *shard == id && *tenure == never)
+    );
+    let unactivated = altered(&|report| {
+        report.shards[other].recoveries[0].tenure = never;
+    });
+    let hosted_elsewhere = altered(&|report| {
+        report.shards[other].recoveries[0].host = elsewhere;
+    });
+    for report in [&unactivated, &hosted_elsewhere] {
+        assert_eq!(report.evidence.retention, legal.evidence.retention);
+    }
     let renumbered = altered(&|report| {
         let beyond = report.config.shape.shards + 1;
         let id = crate::net::ownership::Shard::new(beyond).expect("a shard id");
@@ -316,12 +348,22 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
             "a retention row whose sweep counts differ from those of its shard's recovery",
             &resized,
         ),
+        (
+            "a retention row backed by a recovery of a tenure its shard did not activate",
+            &unactivated,
+        ),
+        (
+            "a retention row backed by a recovery on another shard's host, where that shard activated the tenure",
+            &hosted_elsewhere,
+        ),
     ];
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
     let mut credited = Vec::new();
     for (name, report) in unbacked {
         assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
-        credited.extend(Some((name, report.credit())).filter(|(_, credit)| *credit != unswept));
+        let judged = (report.verdicts.retained.clone(), report.credit());
+        let required = (unswept.clone(), unswept.clone());
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
     }
     assert!(credited.is_empty(), "{credited:#?}");
     let violated = altered(&|report| {
