@@ -13,8 +13,8 @@ use syn::{
 };
 
 use super::{
-    Arc, Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes,
-    modules,
+    Arc, Bound, Call, Event, File, Function, Hiding, Owner, Site, Value, config,
+    config::Attributes, modules,
 };
 
 mod bindings;
@@ -104,8 +104,9 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
-    /// The index identifies the candidate local callable.
-    Undetermined(usize),
+    /// The name may refer to an unresolved binding or to the callable it
+    /// shadows. If the callable is local, the index identifies it.
+    Undetermined(Option<usize>, Hiding),
 }
 
 impl Binding {
@@ -763,12 +764,18 @@ impl<'ast> Visit<'ast> for Index {
         {
             self.push(expr.span(), Event::HistoryName(word.clone()));
         }
-        if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
-            self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _) | Binding::Undetermined(id)) =
-            self.lookup(&parts[0])
-        {
-            self.push(expr.span(), Event::Reference(parts, Some(*id)));
+        let local = match parts.as_slice() {
+            [single] => match self.lookup(single) {
+                None | Some(Binding::Undetermined(None, _)) => Some(None),
+                Some(Binding::Callable(id, _) | Binding::Undetermined(Some(id), _)) => {
+                    Some(Some(*id))
+                }
+                Some(Binding::Rule(..)) => None,
+            },
+            _ => Some(None),
+        };
+        if let Some(local) = local {
+            self.push(expr.span(), Event::Reference(parts, local));
         }
         visit::visit_expr_path(self, expr);
     }
@@ -797,9 +804,9 @@ impl<'ast> Visit<'ast> for Index {
                     None
                 };
                 let (local, undetermined) = match binding {
-                    Some(Binding::Callable(id, _)) => (Some(*id), false),
-                    Some(Binding::Undetermined(id)) => (Some(*id), true),
-                    _ => (None, false),
+                    Some(Binding::Callable(id, _)) => (Some(*id), None),
+                    Some(Binding::Undetermined(id, hiding)) => (*id, Some(*hiding)),
+                    _ => (None, None),
                 };
                 let generic = callee.qself.is_some()
                     || callee
@@ -807,7 +814,7 @@ impl<'ast> Visit<'ast> for Index {
                         .segments
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
-                let shadowed = binding.is_some() && local.is_none();
+                let shadowed = matches!(binding, Some(Binding::Rule(..)));
                 let args = args.iter().map(|arg| self.value(arg, &[])).collect();
                 self.push(
                     callee.span(),
@@ -845,7 +852,7 @@ impl<'ast> Visit<'ast> for Index {
                 method: true,
                 local: None,
                 shadowed: false,
-                undetermined: false,
+                undetermined: None,
             }),
         );
         visit::visit_expr_method_call(self, call);
@@ -1250,13 +1257,12 @@ impl Index {
         ) {
             return;
         }
-        match self.lookup(&key) {
-            Some(Binding::Callable(id, _) | Binding::Undetermined(id)) => {
-                let id = *id;
-                self.bind(ident, Binding::Undetermined(id));
-            }
-            _ => self.unavailable(ident),
-        }
+        let outer = match self.lookup(&key) {
+            Some(Binding::Callable(id, _)) => Some(*id),
+            Some(Binding::Undetermined(id, _)) => *id,
+            _ => return self.unavailable(ident),
+        };
+        self.bind(ident, Binding::Undetermined(outer, Hiding::Import));
     }
 
     fn hides_binding(&self, ident: &Ident) -> bool {
@@ -1532,7 +1538,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true) | Binding::Undetermined(_)) | None => {}
+                Some(Binding::Callable(_, true) | Binding::Undetermined(..)) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {

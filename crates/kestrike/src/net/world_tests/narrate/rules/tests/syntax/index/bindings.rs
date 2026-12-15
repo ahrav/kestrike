@@ -26,6 +26,9 @@ type Slot = (usize, Option<usize>);
 struct Names<'a, F> {
     bind: &'a mut F,
     projection: Option<Vec<Slot>>,
+    /// Each identifier of a macro pattern's tokens. The expansion decides
+    /// which of them the pattern binds.
+    possible: Vec<Ident>,
 }
 
 impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, F> {
@@ -74,16 +77,7 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                     for token in group {
                         match token {
                             TokenTree::Group(group) => groups.push(group.stream()),
-                            TokenTree::Ident(ident) => (self.bind)(
-                                &syn::PatIdent {
-                                    attrs: Vec::new(),
-                                    by_ref: None,
-                                    mutability: None,
-                                    ident,
-                                    subpat: None,
-                                },
-                                None,
-                            ),
+                            TokenTree::Ident(ident) => self.possible.push(ident),
                             _ => {}
                         }
                     }
@@ -108,9 +102,9 @@ impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
         if let Some(scope) = self.scopes.last_mut() {
             let names = match &binding {
-                Binding::Callable(_, true) | Binding::Rule(_, true) | Binding::Undetermined(_) => {
-                    &mut scope.items
-                }
+                Binding::Callable(_, true)
+                | Binding::Rule(_, true)
+                | Binding::Undetermined(_, Hiding::Import) => &mut scope.items,
                 _ => &mut scope.locals,
             };
             names.insert(name(ident), binding);
@@ -122,14 +116,34 @@ impl Index {
         pat: &Pat,
         mut value: impl FnMut(&Ident, Option<&[Slot]>) -> Value,
     ) {
-        Names {
-            bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
-                let value = value(&pat.ident, projection);
-                self.bind(&pat.ident, Binding::rule(value, pat.mutability.is_some()))
-            },
-            projection: Some(Vec::new()),
+        let possible = {
+            let mut names = Names {
+                bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
+                    let value = value(&pat.ident, projection);
+                    self.bind(&pat.ident, Binding::rule(value, pat.mutability.is_some()))
+                },
+                projection: Some(Vec::new()),
+                possible: Vec::new(),
+            };
+            names.visit_pat(pat);
+            names.possible
+        };
+        self.bind_possible(possible);
+    }
+
+    /// A macro pattern's name may refer to the pattern's binding or to an
+    /// outer callable. Reading the name as a rule yields `Value::Unknown`,
+    /// and `Binding::Undetermined` preserves the outer callable's index
+    /// when one is bound.
+    fn bind_possible(&mut self, names: Vec<Ident>) {
+        for ident in names {
+            let outer = match self.lookup(&name(&ident)) {
+                Some(Binding::Callable(id, _)) => Some(*id),
+                Some(Binding::Undetermined(id, _)) => *id,
+                _ => None,
+            };
+            self.bind(&ident, Binding::Undetermined(outer, Hiding::MacroPattern));
         }
-        .visit_pat(pat);
     }
 
     pub(super) fn mask(&mut self, pat: &Pat) {
@@ -147,17 +161,20 @@ impl Index {
             });
             found.push((pat.ident.clone(), pat.mutability.is_some(), value));
         };
-        Names {
+        let mut names = Names {
             bind: &mut collect,
             projection: Some(Vec::new()),
-        }
-        .visit_pat(pat);
+            possible: Vec::new(),
+        };
+        names.visit_pat(pat);
+        let possible = names.possible;
         if borrowed {
             self.mark_place_written(expr);
         }
         for (ident, mutable, value) in found {
             self.bind(&ident, Binding::rule(value, mutable));
         }
+        self.bind_possible(possible);
     }
 
     pub(super) fn condition(&mut self, expr: &Expr) {
@@ -248,7 +265,10 @@ impl Index {
                 {
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
-                        Binding::Callable(..) | Binding::Undetermined(_) => {
+                        Binding::Undetermined(_, Hiding::MacroPattern) => {
+                            Value::Unknown("a macro pattern can bind the rule")
+                        }
+                        Binding::Callable(..) | Binding::Undetermined(..) => {
                             Value::Unknown("a callable is not a rule")
                         }
                     };

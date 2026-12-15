@@ -3094,3 +3094,55 @@ fn a_cfg_on_an_unparsed_member_of_macro_input_keeps_its_evidence() {
     );
     assert_ast_rules(ast_scan(&outside), &["cataloged"]);
 }
+
+/// A name in a macro pattern can be the pattern's binding or the callable
+/// it hides, so a call through the name reports it at the call.
+#[test]
+fn a_macro_pattern_leaves_a_call_of_the_helper_it_can_hide_reported() {
+    let closure = "pub fn run() { let send = |rule: &'static str| { let _ = Failure::Violation(0, rule); }; match () { ignore!(fn send() {}) => { send(\"uncataloged\"); } } }";
+    assert_one_failure(
+        &ast_scan(closure),
+        "send may name a macro pattern's binding",
+    );
+    let function = "fn relay(rule: &'static str) { Failure::Violation(0, rule); } fn run() { relay(\"cataloged\"); let discard!(fn relay() {}) = (); relay(\"uncataloged\"); }";
+    let report = ast_scan(function);
+    assert_eq!(
+        report.rules,
+        BTreeSet::from(["cataloged".to_owned()]),
+        "{report:?}"
+    );
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("relay may name a macro pattern's binding"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_macro_pattern_binding_is_no_declared_forward() {
+    let forwarding = |body: &str| {
+        let source = format!(
+            "impl Cluster {{
+            fn binding_rule(&self) -> Option<&str> {{ Some(\"forwarded\") }}
+            fn check(&self) {{ {body} }}
+        }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
+    };
+    for body in [
+        "let rule = \"outer\"; if let Some(bind!(rule)) = Some(\"uncataloged\") { Failure::Violation(0, rule); }",
+        "if let bind!(rule) = Some(\"uncataloged\") { Failure::Violation(0, rule); }",
+        "match pick() { bind!(rule) => { Failure::Violation(0, rule); } }",
+        "while let Some(bind!(rule)) = next() { Failure::Violation(0, rule); }",
+        "for bind!(rule) in rules() { Failure::Violation(0, rule); }",
+        "consume(|bind!(rule)| { Failure::Violation(0, rule); });",
+    ] {
+        let report = forwarding(body);
+        assert!(report.forwarded.is_empty(), "{body}: {report:?}");
+        assert_one_failure(&report, "a macro pattern can bind the rule");
+    }
+    let parsed =
+        forwarding("if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }");
+    assert_eq!(parsed.forwarded.len(), 1, "{parsed:?}");
+    assert_ast_rules(parsed, &["forwarded"]);
+}

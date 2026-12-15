@@ -88,7 +88,27 @@ struct Call {
     method: bool,
     local: Option<usize>,
     shadowed: bool,
-    undetermined: bool,
+    /// What can bind the called name in place of the callable `local`
+    /// identifies or the scanned helper of that name.
+    undetermined: Option<Hiding>,
+}
+
+/// A binding that can shadow a callable's name.
+#[derive(Clone, Copy)]
+enum Hiding {
+    /// A block import, which can bring in a value of the name.
+    Import,
+    /// A macro pattern, whose expansion decides which of its names it binds.
+    MacroPattern,
+}
+
+impl fmt::Display for Hiding {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Import => "a block import",
+            Self::MacroPattern => "a macro pattern's binding",
+        })
+    }
 }
 
 /// One fact of a source file that rule attribution reads.
