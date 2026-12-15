@@ -35,9 +35,12 @@ leading zero in groups parted by one `_`, or `0x` and hexadecimal digits in such
 which Quint reads as a number and a name, are refused. The check reads keywords and names
 alone, across every module of each file read: it shows that I is declared as a value or an
 operator and by no other kind of declaration in those files. It reads neither I's body nor its
-arity, and it runs on the tree before a mutant applies, so a declaration that a mutant changes
-is read as the tree holds it; a name that another module of the same file declares as an
-action is refused, though `--main` names a module where it is a value.
+arity: Quint's run of an invariant that is no Boolean, such as a `val` of an integer, ends with
+its `Expected a Boolean value` error and exit 1, a tool failure (2). The check runs on the tree
+and again on the copy after a mutant applies, so a mutant that declares I otherwise or imports a
+file outside `quint/` is refused (2) as the tree's own file would be; a name that another
+module of the same file declares as an action is refused, though `--main` names a module where
+it is a value.
 
 ## The command
 

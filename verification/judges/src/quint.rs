@@ -349,6 +349,10 @@ impl Selectors {
         &self.read
     }
 
+    pub fn prepare(&self, tree: &Path) -> Judged<()> {
+        declaration(tree, &self.case, &self.main, &self.invariant).map(drop)
+    }
+
     pub fn run(&self, quint: &str) -> Judged<Vec<String>> {
         let quint = crate::tlc::program(quint)?;
         let samples = self.samples.to_string();

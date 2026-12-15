@@ -57,7 +57,8 @@ impl Check {
     pub fn prepare(&self, tree: &Path) -> Judged<()> {
         match self {
             Check::Tlc(selectors) => selectors.prepare(tree),
-            Check::Libtest { .. } | Check::Quint(_) => Ok(()),
+            Check::Quint(selectors) => selectors.prepare(tree),
+            Check::Libtest { .. } => Ok(()),
         }
     }
 

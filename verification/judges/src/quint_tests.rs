@@ -907,3 +907,53 @@ fn a_hash_bang_line_a_bare_carriage_return_or_a_glued_number_is_refused() {
         assert!(declared(text, &[], "safety").is_ok(), "{text:?}");
     }
 }
+
+#[test]
+fn a_mutant_that_changes_the_declaration_or_imports_is_read_again_on_the_copy() {
+    let scratch = tree();
+    let chosen = Selectors::parse(&words(KEYOPS), scratch.path()).expect("the selectors");
+    chosen
+        .prepare(scratch.path())
+        .expect("the copy as the tree holds it");
+    let mutants = [
+        (
+            MODULE.replace("val safety = true", "action safety = true"),
+            "--invariant safety is declared by action in verification/statements/keyops-safety.qnt, \
+             not by val or def alone",
+        ),
+        (
+            MODULE.replace(
+                "  val safety = true\n",
+                "  import other.* from \"./other\"\n  val safety = true\n",
+            ),
+            "verification/statements/keyops-safety.qnt imports \"./other\", which resolves to \
+             verification/statements/other.qnt, not a file quint/<name>.qnt",
+        ),
+    ];
+    for (mutated, reason) in mutants {
+        fs::write(scratch.path().join(CASE), &mutated).expect("a mutated copy");
+        let detail = chosen.prepare(scratch.path()).expect_err("a mutant").detail;
+        assert_eq!(detail, reason, "{mutated}");
+    }
+}
+
+const NOT_BOOLEAN: &str = "/opt/npm/node_modules/@informalsystems/quint/dist/src/runtime/impl/runtimeValue.js:404
+            throw new Error('Expected a Boolean value');
+                  ^
+
+Error: Expected a Boolean value
+    at RuntimeValueInt.toBool (/opt/npm/node_modules/@informalsystems/quint/dist/src/runtime/impl/runtimeValue.js:404:19)
+    at isTrue (/opt/npm/node_modules/@informalsystems/quint/dist/src/runtime/impl/evaluator.js:415:43)
+
+Node.js v24.22.3
+";
+
+#[test]
+fn an_integer_val_named_as_the_invariant_is_not_credited() {
+    let scratch = tree();
+    let module = "module keyopsSafety {\n  val safety = 1\n}\n";
+    fs::write(scratch.path().join(CASE), module).expect("a case module");
+    let chosen = Selectors::parse(&words(KEYOPS), scratch.path()).expect("a declared val");
+    let found = verdict(1, "", NOT_BOOLEAN, &chosen);
+    assert_eq!(found.outcome, Outcome::ToolFailure, "{}", found.detail);
+}
