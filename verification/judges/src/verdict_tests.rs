@@ -998,3 +998,33 @@ fn a_binary_whose_stem_extends_the_rows_is_another_binary() {
         "an indented skip line",
     );
 }
+
+#[test]
+fn a_detail_quotes_each_line_up_to_its_width() {
+    let long = "é".repeat(50_000);
+    let panic = PANIC.replace("assertion `left == right` failed", &long);
+    let verdict = judged(&out(&block_failed(&panic)), 101);
+    assert_eq!(verdict.outcome, Outcome::Mismatch, "{}", verdict.detail);
+    assert!(
+        verdict.detail.len() < 16 * 256 + 512,
+        "{}",
+        verdict.detail.len()
+    );
+    let skip = passed(&format!("not run: {long}"));
+    let verdict = judged(&skip, 0);
+    assert_eq!(verdict.outcome, Outcome::Mismatch, "{}", verdict.detail);
+    assert!(verdict.detail.len() < 1024, "{}", verdict.detail.len());
+}
+
+#[test]
+fn a_block_in_libtests_plain_form_is_refused() {
+    let plain = format!(
+        "\nrunning 1 test\ntest {PATH} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5849 filtered out; finished in 0.02s\n\n"
+    );
+    refused(
+        &out(&plain),
+        RAN,
+        0,
+        "a block without the --show-output sections",
+    );
+}
