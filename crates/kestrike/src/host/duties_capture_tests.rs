@@ -3510,7 +3510,7 @@ fn a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write() {
     );
 }
 
-/// A warm volume's layout with one entry fewer: the same units, slots and slot width, and another entry cap.
+/// [`layout`] with one entry fewer: the same units, slots and slot width, and another entry cap.
 fn other_entry_cap() -> crate::failover::records::Layout {
     let other = crate::failover::records::Layout {
         entries: layout().entries - 1,
@@ -3552,7 +3552,7 @@ fn record_overlong_own_suffix(
 /// shard record's commit count. The trace starts on the first turn that leaves `duties.open` in `Open::Stopped` or `Open::Opened`.
 /// The run ends on the first turn at least `12 * VIEW_US` after the first turn.
 /// For `Some(WriteRefused::Tenure)`, `storage` publishes session `owner.tenure().get() + 2` before the first turn.
-/// For `Some(WriteRefused::Layout)`, `storage` records [`other_entry_cap`] as its warm layout on the turn after the duty built its set, while the Confirm is outstanding.
+/// For `Some(WriteRefused::Layout)`, `storage` records [`other_entry_cap`] as its warm layout ahead of the first turn that finds the duty in `Open::Confirming`: the duty built its set, and the lane has not run the open.
 /// For `Some(WriteRefused::Manifest)`, the store's record holds an own suffix longer than the delta region before the first View.
 /// The lane runs one open, which returns `refusing`, or opens for `None`.
 fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>) {
@@ -3615,9 +3615,9 @@ fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>
     })
 }
 
-/// The lane's open returns `refused`, the duty stops its open with the log closed, and over the twelve view periods
-/// that follow the open stays stopped and the shard record takes no commit, so the duty submits no Confirm and no
-/// second open.
+/// The lane's open returns `refused` and the duty stops its open with the log closed. From the turn of the stop to
+/// the run's end, twelve view periods after the first turn, the open stays stopped and the shard record takes no
+/// commit, and the lane ran that one open, so the duty submits no Confirm and no second open.
 fn stops_the_open(refused: WriteRefused) {
     let (open, log, settled) = open_under(Some(refused));
     assert_eq!(open, Open::Stopped, "{refused:?}: the refused open stops");
