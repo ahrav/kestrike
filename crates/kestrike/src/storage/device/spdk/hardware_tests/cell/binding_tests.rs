@@ -1640,11 +1640,15 @@ const PRINTED: &str = concat!(
     r#"  "${second%% *}" "${kept##*/}" "${counts%% *}""#,
 );
 const COUNTS: &str = concat!(
-    "counts=\"$(sha256sum < /dev/fd/7)\" && cmp -s -- /dev/fd/5 - <<<\"${counts%% *}  codegen-units=1\" \\",
+    "cmp -s -- /dev/fd/5 - <<<\"${counts%% *}  codegen-units=1\" \\",
     "\n",
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
-const PROBED: &str = r#"test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }"#;
+const PROBED: &str = concat!(
+    "counts=\"$(sha256sum < /dev/fd/7)\" && test \"$counts\" = \"$digest\" \\",
+    "\n",
+    r#"  || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }"#,
+);
 const INSTALLED: [&str; 2] = [
     r#"owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \"#,
     r#"  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
@@ -2142,6 +2146,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let counts = COUNTS
         .split_once('\n')
         .expect("the count check's two lines");
+    let probed = PROBED
+        .split_once('\n')
+        .expect("the probed check's two lines");
     let printed = PRINTED.split_once('\n').expect("the receipt's two lines");
     let tail = [
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
@@ -2170,9 +2177,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         UNIGNORED,
         INSTALLED[0],
         INSTALLED[1],
+        probed.0,
+        probed.1,
         counts.0,
         counts.1,
-        PROBED,
         BOUND,
         PAIRED[0],
         PAIRED[1],
@@ -2641,7 +2649,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "a count line stands ahead",
         ),
         (format!("{PROBED}\n").as_str(), "", key),
-        (PROBED, "test \"$counts\" = \"$digest\" || true", key),
+        (
+            "\"$counts\" = \"$digest\" \\\n",
+            "\"$counts\" = \"$digest\" || true \\\n",
+            key,
+        ),
         ("mv -f -T \"$counted\" \"$copy.units\"; counted=\n", "", key),
         (
             "; counted=\nmv -f -T \"$summed\"",
@@ -11410,6 +11422,10 @@ fn the_final_check_reads_each_final_name_s_identity_and_the_bytes_through_the_bl
         )
     };
     let said = " does not hold the file this block staged for it";
+    const PROBED_SAID: &str = " does not hold the bytes of the probed file";
+    const COUNT_SAID: &str = " does not hold the digest of ";
+    const BINDER_SAID: &str = " does not hold the bytes of the copied binder";
+    const PAIR_SAID: &str = " does not hold the digests of ";
     for (at, block) in [first, later].into_iter().enumerate() {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let helpers = [function(block, "owned"), function(block, "undo")].concat();
@@ -11426,40 +11442,65 @@ fn the_final_check_reads_each_final_name_s_identity_and_the_bytes_through_the_bl
             .expect("the ignored signals")
             + 1;
         let tail = block[from..].strip_suffix("\n)").expect("the block's end");
+        let grown = |name: &str| format!("printf 'other\\n' >> \"{name}\"");
         let swaps = [
-            ("no swap", ":".to_owned(), Some(0), false),
+            ("no swap", ":".to_owned(), Some(0), None),
             (
                 "the binder's final name replaced by a file of the same bytes",
                 same("$kept"),
                 Some(1),
-                true,
+                Some(said),
             ),
             (
                 "the measure copy's final name replaced by a file of the same bytes",
                 same("$copy"),
                 Some(1),
-                true,
+                Some(said),
             ),
             (
                 "the pair file replaced by a file of the same bytes",
                 same("$pair"),
                 Some(1),
-                true,
+                Some(said),
             ),
             (
                 "the count file replaced by a file of the same bytes",
                 same("$copy.units"),
                 Some(1),
-                true,
+                Some(said),
             ),
             (
                 "the binder's final name replaced by a sparse file of one tebibyte",
                 "command rm -f -- \"$kept\" && command truncate -s 1T -- \"$kept\"".to_owned(),
                 Some(1),
-                true,
+                Some(said),
+            ),
+            (
+                "the measure copy's bytes changed in place behind the renames",
+                grown("$copy"),
+                Some(1),
+                Some(PROBED_SAID),
+            ),
+            (
+                "the count file's bytes changed in place behind the renames",
+                grown("$copy.units"),
+                Some(1),
+                Some(COUNT_SAID),
+            ),
+            (
+                "the binder's bytes changed in place behind the renames",
+                grown("$kept"),
+                Some(1),
+                Some(BINDER_SAID),
+            ),
+            (
+                "the pair file's bytes changed in place behind the renames",
+                grown("$pair"),
+                Some(1),
+                Some(PAIR_SAID),
             ),
         ];
-        for (row, (how, swap, code, refused)) in swaps.into_iter().enumerate() {
+        for (row, (how, swap, code, refusal)) in swaps.into_iter().enumerate() {
             let kind = dir.join(format!("kind-{at}-{row}"));
             std::fs::create_dir(&kind).unwrap();
             for (name, text) in [
@@ -11485,15 +11526,20 @@ fn the_final_check_reads_each_final_name_s_identity_and_the_bytes_through_the_bl
             let set = [("KIND", kind.as_os_str())];
             let bound = ["timeout", "-k", "5", "30"];
             let (ended, output) = ran_under(dir, &script, &set, &bound);
+            let messages: Vec<&str> = [said, PROBED_SAID, COUNT_SAID, BINDER_SAID, PAIR_SAID]
+                .into_iter()
+                .filter(|message| output.contains(message))
+                .collect();
             assert_eq!(
                 (
                     ended,
-                    output.contains(said),
+                    messages,
                     output.lines().any(|line| line.starts_with("trees ")),
                 ),
-                (code, refused, !refused),
+                (code, refusal.into_iter().collect(), refusal.is_none()),
                 "block {at}, {how}: the final check reads each final name once, without following a \
-                 link, and the bytes through the block's descriptors, within 30 seconds: {output}"
+                 link, and the bytes through the block's descriptors, within 30 seconds, and names the \
+                 file whose bytes differ: {output}"
             );
         }
     }

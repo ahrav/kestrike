@@ -663,9 +663,10 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
   || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
-counts="$(sha256sum < /dev/fd/7)" && cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
+counts="$(sha256sum < /dev/fd/7)" && test "$counts" = "$digest" \
+  || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
 test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
 cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
   || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
@@ -978,9 +979,10 @@ trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
   || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
-counts="$(sha256sum < /dev/fd/7)" && cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
+counts="$(sha256sum < /dev/fd/7)" && test "$counts" = "$digest" \
+  || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
 test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
 cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
   || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
@@ -1696,9 +1698,11 @@ as no pair.
   final names once more, without following a link, and ends, with a message and ahead of its digests and
   its receipt, where one of them holds another entry than the file the block staged for it, by the device
   and inode it recorded, or where that read fails. It then reads the four files through the descriptors
-  it holds, 7, 8, 6 and 5, and ends where the count file is not the line of the probed digest, where the
-  measure copy or the binder holds other bytes than the SHA-256 the block took through its descriptor, and
-  where the pair file holds other bytes than its two rows, so a link at a final name to a file of the same
+  it holds, 7, 8, 6 and 5, and ends, with the message that names the file, where the measure copy holds
+  other bytes than the SHA-256 the block took through descriptor 7, where the count file is not the line of
+  that digest, where the binder holds other bytes than the SHA-256 the block took through descriptor 8, and
+  where the pair file holds other bytes than its two rows, in that order, so a measure copy whose bytes
+  changed behind its probe ends the block with the message of the probed file, and a link at a final name to a file of the same
   bytes ends the block as well. A staging name exchanged for a file of other
   bytes, or for a link, between its write and its rename therefore ends the block with no receipt, though the renames have put
   that file under its final name; the probes ran the file the block wrote and no other. The compare says
