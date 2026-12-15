@@ -1151,6 +1151,10 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// their release refuses; a port that holds no lease fails the start at the
 /// first pool and has no stop proof to give. None unmaps the arena or asks
 /// for containment.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
 fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcome() {
     let finish = ReleaseStage::EnvironmentFinish;
@@ -1263,8 +1267,9 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
 }
 
 /// A body that unwinds runs no release stage: the caller's stage gets
-/// neither its stop nor its detach, the arena makes no unmap call and
-/// nothing asks for containment.
+/// neither its stop nor its detach and the arena makes no unmap call. The
+/// scripted port was never started, so its drop runs no stop and nothing
+/// asks for containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
