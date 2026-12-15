@@ -1002,18 +1002,43 @@ fn measure_setters(
     name: &str,
 ) -> Result<BTreeSet<String>, Error> {
     let name = regex::escape(name);
-    let pattern = format!(
-        r"(?-u)(?m){name}[+:]?=|^[^\n]*\b(?:export|declare|typeset|readonly|local)\b[^\n]*\b{name}\b"
-    );
-    let setter =
-        regex::bytes::Regex::new(&pattern).map_err(|error| fault(format!("{pattern}: {error}")))?;
+    let word = "[A-Za-z_][A-Za-z0-9_]*";
+    let clearing = [
+        format!(r"\bunset(?:[ \t]+-[nvf]+)*(?:[ \t]+{word})+"),
+        format!(r#"\bset[ \t]+--(?:[ \t]+(?:{word}|"\$\{{!{word}@\}}"))+"#),
+        format!(r"\benv(?:[ \t]+-u[ \t]+{word})+"),
+        format!(r"\b(?:declare|typeset)[ \t]+-p(?:[ \t]+{word})+"),
+        r"\bprintf[ \t]+'[^'\n]*'".to_owned(),
+        format!(r"\$\{{{name}\+{word}\}}"),
+        format!(r"\[\[(?:[ \t]+!)?[ \t]+-[Rv][ \t]+{name}\b"),
+    ]
+    .join("|");
+    let compiled = |pattern: &str| {
+        regex::bytes::Regex::new(&format!("(?-u){pattern}"))
+            .map_err(|error| fault(format!("{pattern}: {error}")))
+    };
+    let clearing = compiled(&clearing)?;
+    let named = compiled(&format!(r"\b{name}\b"))?;
     let mut setting = BTreeSet::new();
     for path in MEASURE_CLEARERS {
         if !found.contains(path) {
             continue;
         }
         let sets = match regular_bytes(&top.join(path))? {
-            Some(bytes) => setter.is_match(&bytes),
+            Some(bytes) => {
+                let mut joined = Vec::with_capacity(bytes.len());
+                let mut at = 0;
+                while let Some(&byte) = bytes.get(at) {
+                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
+                        joined.push(b' ');
+                        at += 2;
+                    } else {
+                        joined.push(byte);
+                        at += 1;
+                    }
+                }
+                named.is_match(&clearing.replace_all(&joined, &b" "[..]))
+            }
             None => true,
         };
         if sets {
@@ -1036,7 +1061,7 @@ fn measure_problems(
             if setting.contains(path) {
                 problems.push(text!(
                     path.as_str(),
-                    " sets the measure tick's variable, which it may only clear"
+                    " names the measure tick's variable in a form other than clearing or testing it"
                 ));
             }
         } else if path != WARM

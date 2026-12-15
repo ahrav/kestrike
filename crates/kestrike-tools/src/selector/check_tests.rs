@@ -1073,13 +1073,13 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
             ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
             "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
-            "scripts/rust-lane.sh sets the measure tick's variable, which it may only clear",
+            "scripts/rust-lane.sh names the measure tick's variable in a form other than clearing or testing it",
         ]
     );
 }
 
 #[test]
-fn a_clearer_that_assigns_or_declares_the_measure_tick_variable_sets_it() {
+fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_it() {
     let scratch = Scratch::new("selector-measure-setter");
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
     let path = "scripts/tool.sh";
@@ -1088,25 +1088,36 @@ fn a_clearer_that_assigns_or_declares_the_measure_tick_variable_sets_it() {
     let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
     let rows = [
         (
-            format!("unset -n {name} && unset -v {name} &&\n  [[ -z ${{{name}+set}} ]]\n"),
+            format!(
+                "unset -n {name} && unset -v {name} &&\n  [[ ! -R {name} && -z ${{{name}+set}} ]] || {{\n  printf 'lane: {name} does not unset\\n' >&2\n"
+            ),
             false,
         ),
         (
-            format!("set -- RUSTC {name} \"${{!CARGO_PROFILE_@}}\" ||\nunset RUSTDOC {name}\n"),
+            format!(
+                "set -- RUSTC \\\n  RUSTDOC {name} \"${{!CARGO_PROFILE_@}}\" ||\n  fail \"x\"\nunset RUSTDOC {name}\n"
+            ),
             false,
         ),
-        (format!("printf '{name} does not unset\\n' >&2\n"), false),
         (format!("env -u {name} cargo test\n"), false),
+        (format!("declare -p {name} >&2\n"), false),
+        (format!("[[ -v {name} ]] || :\n"), false),
         (format!("{name}=shipped cargo test\n"), true),
         (format!("export {name}=shipped\n"), true),
         (format!(": \"${{{name}:=shipped}}\"\n"), true),
         (format!(": \"${{{name}=shipped}}\"\n"), true),
         (format!("{name}+=shipped\n"), true),
+        (format!("{name}[0]=shipped\n"), true),
         (format!("export RUSTC {name}\n"), true),
+        (format!("export RUSTC \\\n  {name}\n"), true),
         (format!("declare -x {name}\n"), true),
         (format!("typeset -n {name}\n"), true),
         (format!("readonly {name}\n"), true),
         (format!("local {name}\n"), true),
+        (format!("read -r {name}\n"), true),
+        (format!("printf -v {name} shipped\n"), true),
+        (format!("eval '{name}=shipped'\n"), true),
+        (format!("unset -v RUSTC; {name}=shipped\n"), true),
     ];
     let mut read = Vec::new();
     for (text, _) in &rows {
@@ -1179,7 +1190,9 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     let set: std::collections::BTreeSet<String> = ["scripts/tool.sh".to_owned()].into();
     assert_eq!(
         shown(&super::measure_problems(&cleared, &set, &probes)),
-        ["scripts/tool.sh sets the measure tick's variable, which it may only clear"]
+        [
+            "scripts/tool.sh names the measure tick's variable in a form other than clearing or testing it"
+        ]
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
