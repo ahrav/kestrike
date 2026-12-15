@@ -9680,8 +9680,9 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     re_pointed_at_a_refused_write();
     re_pointed_at_a_failed_unlink();
     re_pointed_at_a_failed_unlink_of_an_unread_copy();
-    vacated_ahead_of_the_mark(false);
-    vacated_ahead_of_the_mark(true);
+    vacated(Handing::Checked, false);
+    vacated(Handing::Checked, true);
+    vacated(Handing::Created, false);
 }
 
 fn re_point(
@@ -10004,7 +10005,7 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     drop(locked(&aside));
 }
 
-fn vacated_ahead_of_the_mark(marked: bool) {
+fn vacated(at: Handing, marked: bool) {
     let bound = Bound::on("nvme");
     let (_, boot) = bound.mappings.pair();
     if marked {
@@ -10014,13 +10015,13 @@ fn vacated_ahead_of_the_mark(marked: bool) {
     let aside = bound.state.with_file_name("aside");
     let mut moved = re_point(&bound.state, &aside, |_| {});
     let vacated = move |reached: Handing| {
-        if reached == Handing::Checked {
+        if reached == at {
             moved();
         }
     };
     let binder = bound.binder();
     let released = handing(vacated, || freed(|| binder.release(SERIAL, None)));
-    assert!(aside.is_dir(), "the re-point ahead of the mark");
+    assert!(aside.is_dir(), "the re-point at {at:?}");
     let at_the_path = std::fs::symlink_metadata(&bound.state).map(|_| ());
     let at_the_path = at_the_path.map_err(|error| error.kind());
     assert_eq!(at_the_path, Err(io::ErrorKind::NotFound), "the path");
