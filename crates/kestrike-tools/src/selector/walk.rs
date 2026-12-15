@@ -9,9 +9,11 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::FromRawFd;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use crate::control_text::readable;
 use crate::verify_receipts::{c_name, kind_at, open_at};
 
 /// On Linux and Android, `O_PATH` lets the walk search directories with search permission alone.
@@ -63,16 +65,42 @@ fn entry(
     })
 }
 
+/// `rooted` follows symbolic links when opening `root`.
+fn rooted(root: &Path) -> io::Result<File> {
+    let path = c_name(root.as_os_str())?;
+    loop {
+        // SAFETY: `path` is a NUL-terminated string live for the call, and the flags open an
+        // existing entry, so `open` reads its two named arguments alone.
+        let descriptor =
+            unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | FOLDER) };
+        if descriptor >= 0 {
+            // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
+            return Ok(unsafe { File::from_raw_fd(descriptor) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// `open` opens each directory of `name` with [`FOLDER`] and the file with `O_NONBLOCK`, which
 /// makes the open of a FIFO return at once, and `O_NOCTTY`, which keeps a terminal from becoming
-/// the process's controlling terminal. `open` skips `.` components.
+/// the process's controlling terminal. `open` skips `.` components. With `directory`, the last
+/// component opens with `O_DIRECTORY` as well, the requirement of a name spelled with a trailing
+/// separator.
 ///
 /// # Errors
 ///
 /// `open` returns [`Unopened::Unnamed`] ahead of any open, [`Unopened::Linked`] for the first
 /// component that is a symbolic link, and [`Unopened::System`] for every other error, including
 /// a NUL byte in a component.
-pub(super) fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
+pub(super) fn open(
+    root: &Path,
+    name: &Path,
+    directory: bool,
+    step: &mut dyn FnMut(&Path),
+) -> Result<File, Unopened> {
     let mut parts = Vec::new();
     for part in name.components() {
         match part {
@@ -84,18 +112,41 @@ pub(super) fn open(root: &Path, name: &Path) -> Result<File, Unopened> {
     let Some((last, folders)) = parts.split_last() else {
         return Err(Unopened::Unnamed);
     };
-    let mut folder = File::options()
-        .read(true)
-        .custom_flags(FOLDER)
-        .open(root)
-        .map_err(Unopened::System)?;
+    let mut folder = rooted(root).map_err(Unopened::System)?;
     let mut reached = PathBuf::new();
+    step(&reached);
     for part in folders {
         reached.push(part);
         folder = entry(&folder, part, FOLDER, &reached)?;
+        step(&reached);
     }
     reached.push(last);
-    entry(&folder, last, libc::O_NONBLOCK | libc::O_NOCTTY, &reached)
+    let file = leaf(&folder, last, directory, &reached)?;
+    step(&reached);
+    Ok(file)
+}
+
+/// On Linux, `leaf` returns an `O_PATH` descriptor for a FIFO or device, so callers can inspect
+/// its type before opening it for data.
+#[cfg(target_os = "linux")]
+fn leaf(folder: &File, last: &OsStr, directory: bool, reached: &Path) -> Result<File, Unopened> {
+    let kind = if directory { libc::O_DIRECTORY } else { 0 };
+    let held = entry(folder, last, libc::O_PATH | kind, reached)?;
+    let status = held.metadata().map_err(Unopened::System)?;
+    if status.file_type().is_symlink() {
+        return Err(Unopened::Linked(reached.to_owned()));
+    }
+    if !status.is_file() {
+        return Ok(held);
+    }
+    readable(held, &status).map_err(Unopened::System)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn leaf(folder: &File, last: &OsStr, directory: bool, reached: &Path) -> Result<File, Unopened> {
+    let kind = if directory { libc::O_DIRECTORY } else { 0 };
+    let flags = libc::O_NONBLOCK | libc::O_NOCTTY | kind;
+    entry(folder, last, flags, reached)
 }
 
 #[cfg(test)]

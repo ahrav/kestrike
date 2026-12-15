@@ -6,8 +6,12 @@ use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{Unopened, open};
+use super::Unopened;
 use crate::paths::tests::Scratch;
+
+fn open(root: &Path, name: &Path, directory: bool) -> Result<File, Unopened> {
+    super::open(root, name, directory, &mut |_| {})
+}
 
 fn text_of(opened: Result<File, Unopened>) -> String {
     let mut text = String::new();
@@ -46,11 +50,11 @@ fn tree(label: &str) -> Scratch {
 fn a_name_of_directories_and_a_file_opens_the_file() {
     let scratch = tree("walk-plain");
     assert_eq!(
-        text_of(open(&scratch.0, Path::new("real/sub/file"))),
+        text_of(open(&scratch.0, Path::new("real/sub/file"), false)),
         "held"
     );
     assert_eq!(
-        text_of(open(&scratch.0, Path::new("./real/./sub/file"))),
+        text_of(open(&scratch.0, Path::new("./real/./sub/file"), false)),
         "held"
     );
 }
@@ -67,7 +71,7 @@ fn a_link_at_a_directory_or_at_the_file_is_refused_with_its_path_below_the_root(
         let joined = fs::read_to_string(scratch.0.join(name)).expect("the path resolves");
         assert_eq!(joined, "held", "{name}");
         assert_eq!(
-            linked_at(open(&scratch.0, Path::new(name))),
+            linked_at(open(&scratch.0, Path::new(name), false)),
             Path::new(link),
             "{name}"
         );
@@ -78,7 +82,7 @@ fn a_link_at_a_directory_or_at_the_file_is_refused_with_its_path_below_the_root(
 fn links_in_the_root_s_own_path_are_followed() {
     let scratch = tree("walk-root");
     assert_eq!(
-        text_of(open(&scratch.0.join("via"), Path::new("sub/file"))),
+        text_of(open(&scratch.0.join("via"), Path::new("sub/file"), false)),
         "held"
     );
 }
@@ -88,7 +92,10 @@ fn a_name_that_leaves_the_root_or_names_no_entry_is_unnamed() {
     let scratch = tree("walk-unnamed");
     for name in ["", ".", "..", "real/../real/sub/file", "/real/sub/file"] {
         assert!(
-            matches!(open(&scratch.0, Path::new(name)), Err(Unopened::Unnamed)),
+            matches!(
+                open(&scratch.0, Path::new(name), false),
+                Err(Unopened::Unnamed)
+            ),
             "{name:?}"
         );
     }
@@ -104,9 +111,79 @@ fn a_missing_entry_and_a_file_in_a_directory_s_place_are_the_system_s_errors() {
         ("absent", "file", libc::ENOENT),
     ] {
         assert_eq!(
-            errno_of(open(&scratch.0.join(root), Path::new(name))),
+            errno_of(open(&scratch.0.join(root), Path::new(name), false)),
             Some(errno),
             "{root:?} {name:?}"
         );
     }
+}
+
+#[test]
+fn the_file_opens_with_o_nonblock() {
+    use std::os::fd::AsRawFd;
+
+    let scratch = tree("walk-flags");
+    let file = open(&scratch.0, Path::new("real/sub/file"), false).expect("the file opens");
+    // SAFETY: `file` holds the descriptor open, and `F_GETFL` reads its two named arguments alone.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+}
+
+/// A process that lists a directory of mode 0100 passes permission checks, so its walk shows
+/// nothing of the flags.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_root_and_a_directory_with_search_permission_alone_are_walked() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = tree("walk-search");
+    let (real, sub) = (scratch.0.join("real"), scratch.0.join("real/sub"));
+    let mode = |directory: &Path, mode: u32| {
+        fs::set_permissions(directory, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(&sub, 0o100);
+    mode(&real, 0o100);
+    let listed = fs::read_dir(&real).is_ok();
+    let below = open(&scratch.0, Path::new("real/sub/file"), false);
+    let rooted = open(&real, Path::new("sub/file"), false);
+    mode(&real, 0o700);
+    mode(&sub, 0o700);
+    if !listed {
+        assert_eq!(text_of(below), "held");
+        assert_eq!(text_of(rooted), "held");
+    }
+}
+
+#[test]
+fn a_component_with_a_nul_byte_is_a_system_error_of_invalid_input() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = tree("walk-nul");
+    for name in [&b"real/a\0b"[..], b"a\0b/file"] {
+        match open(&scratch.0, Path::new(OsStr::from_bytes(name)), false) {
+            Err(Unopened::System(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            }
+            other => panic!("{other:?} is no system error"),
+        }
+    }
+}
+
+#[test]
+fn a_directory_requirement_refuses_a_file_names_a_link_and_opens_a_directory() {
+    let scratch = tree("walk-directory");
+    assert_eq!(
+        errno_of(open(&scratch.0, Path::new("real/sub/file"), true)),
+        Some(libc::ENOTDIR)
+    );
+    for link in ["real/sub/alias", "real/hop"] {
+        assert_eq!(
+            linked_at(open(&scratch.0, Path::new(link), true)),
+            Path::new(link)
+        );
+    }
+    let directory = open(&scratch.0, Path::new("real/sub"), true).expect("the directory opens");
+    assert!(directory.metadata().expect("the status reads").is_dir());
 }

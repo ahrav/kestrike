@@ -2056,10 +2056,13 @@ Every command that loads the inventory, the registry and the catalog reads them 
 level, which refuses a symbolic link at each directory of a document's name and at the file. The refusal
 carries the code 2 and the reason `unreadable input <path>: <link> is a symbolic link`: a command exits 2
 with it, and `judged` writes it into its report and exits 0. The top level's own path is resolved with
-its links followed. `inventory --catalog FILE` reads FILE in the place of `verification/obligations.json`
+its links followed. On Linux the walk reads the type of a document's entry through an `O_PATH` descriptor
+and opens a regular file alone for reading. `inventory --catalog FILE` reads FILE in the place of `verification/obligations.json`
 and walks the directories of FILE's path alone: from the top level where FILE's written leading
 components are the top level's, and otherwise from the root directory for an absolute FILE or the working
-directory for a relative one. A FILE with a `..` component behind that start is refused.
+directory for a relative one. A FILE with a `..` component behind that start is refused. A FILE that ends
+in `/` or in `/.` names a directory, as in path resolution, so a regular file spelled that way is refused
+with the system's `Not a directory`.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 

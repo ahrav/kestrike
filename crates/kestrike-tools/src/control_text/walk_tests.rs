@@ -242,3 +242,69 @@ fn a_listed_entry_is_asked_by_name_once_its_joined_path_passes_the_longest_path(
     assert_eq!(error.path().as_os_str(), joined(&past).as_os_str());
     assert_eq!(error.error().raw_os_error(), Some(libc::ENAMETOOLONG));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_a_module_path_gets_no_data_open_and_the_flat_file_beside_it_gets_one() {
+    use super::roots_tests::{fifo, opens, watched};
+
+    let scratch = Scratch::new("module-opens");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let conventional = || Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let found = |input: Input| walk(input, &[], &mut Declared::default()).unwrap();
+    fs::write(&flat, "flat").unwrap();
+    fifo(&nested);
+    let (mut at_flat, mut at_nested) = (watched(&flat), watched(&nested));
+    assert_eq!(found(conventional()), ["flat"]);
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (1, 0));
+    assert!(found(Input::Override(nested.clone())).is_empty());
+    assert_eq!(opens(&mut at_nested), 0);
+    fs::remove_file(&flat).unwrap();
+    fifo(&flat);
+    let mut at_flat = watched(&flat);
+    assert!(found(conventional()).is_empty());
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (0, 0));
+    fs::remove_file(&nested).unwrap();
+    fs::write(&nested, "nested").unwrap();
+    let mut at_nested = watched(&nested);
+    assert_eq!(found(conventional()), ["nested"]);
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (0, 1));
+}
+
+#[test]
+fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_text() {
+    let scratch = Scratch::new("module-denied");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    fs::write(&flat, "flat").unwrap();
+    fs::write(&nested, "nested").unwrap();
+    fs::set_permissions(&nested, Permissions::from_mode(0o000)).unwrap();
+    let conventional = Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let found = walk(conventional, &[], &mut Declared::default());
+    if File::open(&nested).is_ok() {
+        assert_eq!(found.unwrap(), ["flat"]);
+        return;
+    }
+    let fault = found.unwrap_err();
+    assert_eq!(fault.path(), nested);
+    assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
+    let fault = walk(
+        Input::Override(nested.clone()),
+        &[],
+        &mut Declared::default(),
+    )
+    .unwrap_err();
+    assert_eq!(fault.path(), nested);
+    assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
+}

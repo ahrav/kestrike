@@ -10,8 +10,7 @@ use std::path::Path;
 use crate::paths::tests::Scratch;
 
 use super::roots::{
-    crate_roots, open_sibling, open_source, open_source_with, read_source, sibling_text,
-    source_text,
+    crate_roots, open_source, open_source_with, read_source, sibling_text, source_text,
 };
 
 fn flags(file: &File) -> i32 {
@@ -22,7 +21,7 @@ fn flags(file: &File) -> i32 {
 }
 
 #[test]
-fn source_opens_follow_a_final_link_and_sibling_opens_refuse_it() {
+fn a_source_open_follows_a_final_link_and_carries_o_nonblock() {
     let scratch = Scratch::new("source-open");
     let regular = scratch.0.join("regular");
     File::create_new(&regular).unwrap();
@@ -32,17 +31,9 @@ fn source_opens_follow_a_final_link_and_sibling_opens_refuse_it() {
         flags(&open_source(&link).unwrap().unwrap()) & libc::O_NONBLOCK,
         0
     );
-    assert_ne!(
-        flags(&open_sibling(&regular).unwrap()) & libc::O_NONBLOCK,
-        0
-    );
-    assert_eq!(
-        open_sibling(&link).unwrap_err().raw_os_error(),
-        Some(libc::ELOOP)
-    );
 }
 
-fn fifo(path: &Path) {
+pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -110,7 +101,7 @@ fn sibling_descriptors_check_the_type_and_consume_at_most_one_excess_byte() {
     let path = scratch.0.join("regular");
     let file = File::create_new(&path).unwrap();
     assert_eq!(
-        sibling_text(open_sibling(&path).unwrap()).as_deref(),
+        sibling_text(File::open(&path).unwrap()).as_deref(),
         Some("")
     );
     let (reader, writer) = UnixStream::pair().unwrap();
@@ -118,7 +109,7 @@ fn sibling_descriptors_check_the_type_and_consume_at_most_one_excess_byte() {
     assert_eq!(sibling_text(File::from(OwnedFd::from(reader))), None);
     let limit = 8 << 20;
     file.set_len(limit + 2).unwrap();
-    let mut reader = open_sibling(&path).unwrap();
+    let mut reader = File::open(&path).unwrap();
     assert_eq!(sibling_text(reader.try_clone().unwrap()), None);
     assert_eq!(reader.stream_position().unwrap(), limit + 1);
 }
@@ -175,4 +166,168 @@ fn a_source_of_the_limit_reads_and_one_byte_more_is_refused_with_its_path() {
         error.error().to_string(),
         "stream did not contain valid UTF-8"
     );
+}
+
+/// A data open of `path` generates an `IN_OPEN` event; an `O_PATH` open leaves the queue unchanged.
+#[cfg(target_os = "linux")]
+pub(crate) fn watched(path: &Path) -> File {
+    use rustix::fs::inotify;
+    let queue = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+        .expect("the watch's queue is made");
+    inotify::add_watch(&queue, path, inotify::WatchFlags::OPEN).expect("the watch is added");
+    File::from(queue)
+}
+
+/// `opens` counts the records of `queue` since its last read. The kernel merges an `IN_OPEN`
+/// record into an unread one before it, so each case reads the count behind one call.
+#[cfg(target_os = "linux")]
+pub(crate) fn opens(queue: &mut File) -> usize {
+    use std::io::Read;
+    let record = size_of::<libc::inotify_event>();
+    let mut records = [0u8; 1024];
+    match queue.read(&mut records) {
+        Ok(read) => {
+            assert_eq!(
+                read % record,
+                0,
+                "a watch on one entry queues records with no name"
+            );
+            read / record
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("the watch's queue reads: {error}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn socket(path: &Path) {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    mknodat(CWD, path, FileType::Socket, Mode::from_raw_mode(0o600), 0)
+        .expect("the socket's entry is made");
+}
+
+/// Opening a FIFO for reading lets a writer blocked in `open` proceed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_or_a_socket_at_a_source_path_gets_no_data_open_and_a_regular_file_gets_one() {
+    let scratch = Scratch::new("source-opens");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let (root, part, bound) = (
+        source.join("lib.rs"),
+        source.join("part"),
+        source.join("bound.rs"),
+    );
+    let call = "include!(\"part\");";
+    fs::write(&root, call).unwrap();
+    fifo(&part);
+    socket(&bound);
+    let (mut at_root, mut at_part, mut at_bound) =
+        (watched(&root), watched(&part), watched(&bound));
+    for (path, queue) in [(&part, &mut at_part), (&bound, &mut at_bound)] {
+        assert!(open_source(path).unwrap().is_none());
+        assert_eq!(opens(queue), 0, "{}", path.display());
+        assert_eq!(read_source(path).unwrap(), None);
+        assert_eq!(opens(queue), 0, "{}", path.display());
+    }
+    assert_eq!(read_source(&root).unwrap().as_deref(), Some(call));
+    assert_eq!(opens(&mut at_root), 1);
+    assert_eq!(
+        crate_roots(&package).unwrap(),
+        [("lib.rs", call.to_owned())]
+    );
+    assert_eq!((opens(&mut at_root), opens(&mut at_part)), (1, 0));
+    fs::remove_file(&part).unwrap();
+    fs::write(&part, "body").unwrap();
+    let mut at_part = watched(&part);
+    assert_eq!(crate_roots(&package).unwrap(), [("lib.rs", "body".into())]);
+    assert_eq!(opens(&mut at_part), 1);
+}
+
+#[test]
+fn a_sibling_include_that_resolves_outside_its_package_is_left_as_written() {
+    let scratch = Scratch::new("sibling-outside");
+    let source = scratch.0.join("package/src");
+    fs::create_dir_all(&source).unwrap();
+    let call = "include!(\"part\");";
+    fs::write(source.join("lib.rs"), call).unwrap();
+    let outside = scratch.0.join("outside");
+    fs::write(&outside, "body").unwrap();
+    symlink(&outside, source.join("part")).unwrap();
+    let roots = || crate_roots(&scratch.0.join("package")).unwrap();
+    assert_eq!(roots(), [("lib.rs", call.to_owned())]);
+    fs::remove_file(source.join("part")).unwrap();
+    fs::rename(&outside, source.join("inside")).unwrap();
+    symlink("inside", source.join("part")).unwrap();
+    assert_eq!(roots(), [("lib.rs", "body".into())]);
+}
+
+#[test]
+fn a_path_with_a_nul_byte_is_no_source() {
+    let scratch = Scratch::new("source-nul");
+    let nul = scratch.0.join("a\0b.rs");
+    assert!(open_source(&nul).unwrap().is_none());
+    assert_eq!(read_source(&nul).unwrap(), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_closed_to_this_process_is_no_source() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("source-closed");
+    let closed = scratch.0.join("closed.rs");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let found = open_source(&closed);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(found.unwrap().is_none());
+}
+
+/// `denied` holds where this process is refused the read open of `path`; a process that passes
+/// permission checks reads a file of mode 0.
+fn denied(path: &Path) -> bool {
+    match File::open(path) {
+        Ok(_) => false,
+        Err(error) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            true
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_under_a_write_lease_is_a_fault_of_would_block_that_names_it() {
+    use crate::red_green::evidence::tests::Lease;
+
+    let scratch = Scratch::new("source-lease");
+    let path = scratch.0.join("module.rs");
+    fs::write(&path, "text").unwrap();
+    let Some(lease) = Lease::take(&path) else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return;
+    };
+    let found = open_source(&path);
+    assert!(lease.broken(), "the read open meets the lease");
+    let fault = found.unwrap_err();
+    assert_eq!(fault.path(), path);
+    assert_eq!(fault.error().raw_os_error(), Some(libc::EWOULDBLOCK));
+    assert_eq!(read_source(&path).unwrap().as_deref(), Some("text"));
+}
+
+#[test]
+fn a_file_this_process_may_not_read_is_a_fault_that_names_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("source-denied");
+    let path = scratch.0.join("module.rs");
+    fs::write(&path, "text").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if !denied(&path) {
+        assert_eq!(read_source(&path).unwrap().as_deref(), Some("text"));
+        return;
+    }
+    let fault = open_source(&path).unwrap_err();
+    assert_eq!(fault.path(), path);
+    assert_eq!(fault.error().kind(), std::io::ErrorKind::PermissionDenied);
 }

@@ -25,6 +25,7 @@ use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -85,24 +86,34 @@ pub(super) fn read_plain_walked(top: &Path, path: &Path) -> Result<Text, Error> 
 /// any other absolute path, and the working directory for any other relative path. An empty `top`
 /// stands for the working directory.
 fn anchored<'a>(top: &'a Path, path: &'a Path) -> (&'a Path, &'a Path) {
-    let here = Path::new(".");
-    if let Ok(name) = path.strip_prefix(top) {
-        let root = if top.as_os_str().is_empty() {
-            here
-        } else {
-            top
-        };
-        return (root, name);
+    if !top.as_os_str().is_empty()
+        && let Ok(name) = path.strip_prefix(top)
+    {
+        return (top, name);
     }
     match path.strip_prefix("/") {
         Ok(name) => (Path::new("/"), name),
-        Err(_) => (here, path),
+        Err(_) => (Path::new("."), path),
     }
 }
 
 fn walked(top: &Path, path: &Path, strip: bool) -> Result<Text, Error> {
+    walked_with(top, path, strip, &mut |_| {})
+}
+
+/// `walked_with` preserves path resolution semantics: a `path` ending in `/` or `/.` must resolve
+/// to a directory.
+fn walked_with(
+    top: &Path,
+    path: &Path,
+    strip: bool,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Text, Error> {
+    let spelled = path.as_os_str().as_bytes();
+    let directory = spelled.ends_with(b"/") || spelled.ends_with(b"/.");
     let (root, name) = anchored(top, path);
-    let file = walk::open(root, name).map_err(|unopened| match unopened {
+    let opened = walk::open(root, name, directory, step);
+    let file = opened.map_err(|unopened| match unopened {
         Unopened::Linked(link) => refused(path, text!(root.join(link), " is a symbolic link")),
         Unopened::Unnamed => refused(path, text!("it names no file below ", root)),
         Unopened::System(error) => unreadable(path, error),
