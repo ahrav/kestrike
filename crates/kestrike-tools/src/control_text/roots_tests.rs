@@ -10,7 +10,8 @@ use std::path::Path;
 use crate::paths::tests::Scratch;
 
 use super::roots::{
-    crate_roots, open_source, open_source_with, read_source, sibling_text, source_text,
+    crate_roots, open_source, open_source_with, read_source, sibling_text, sibling_with,
+    source_text,
 };
 
 fn flags(file: &File) -> i32 {
@@ -330,4 +331,76 @@ fn a_file_this_process_may_not_read_is_a_fault_that_names_it() {
     let fault = open_source(&path).unwrap_err();
     assert_eq!(fault.path(), path);
     assert_eq!(fault.error().kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_with_its_own_descriptor_table_reads_a_root_and_its_sibling() {
+    let scratch = Scratch::new("source-unshared");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("lib.rs"), "include!(\"part\");").unwrap();
+    fs::write(source.join("part"), "body").unwrap();
+    let read = std::thread::spawn(move || {
+        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a copy
+        // of the descriptor table.
+        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+        assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+        crate_roots(&package)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(read.unwrap(), [("lib.rs", "body".into())]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_include_whose_held_name_is_removed_is_left_as_written_under_a_package_named_for_its_link() {
+    let scratch = Scratch::new("sibling-removed");
+    let package = scratch.0.join("sample (deleted)");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let outside = scratch.0.join("sample");
+    let part = source.join("part");
+    symlink(&outside, &part).unwrap();
+    let removed = || fs::remove_file(&outside).unwrap();
+
+    fs::write(&outside, "body").unwrap();
+    assert_eq!(sibling_with(&part, &package, || {}), None);
+    assert_eq!(sibling_with(&part, &package, removed), None);
+
+    fs::write(&outside, "body").unwrap();
+    fs::hard_link(&outside, scratch.0.join("second")).unwrap();
+    assert_eq!(sibling_with(&part, &package, removed), None);
+
+    let inside = source.join("inside");
+    fs::write(&inside, "body").unwrap();
+    assert_eq!(
+        sibling_with(&inside, &package, || {}).as_deref(),
+        Some("body")
+    );
+    assert_eq!(
+        sibling_with(&inside, &package, || fs::remove_file(&inside).unwrap()),
+        None
+    );
+}
+
+#[test]
+fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path() {
+    let scratch = Scratch::new("root-sum");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let limit: usize = 8 << 20;
+    fs::write(source.join("part"), "a".repeat((1 << 20) - 1)).unwrap();
+    let calls = "include!(\"part\");\n".repeat(8);
+    fs::write(source.join("lib.rs"), &calls).unwrap();
+    let roots = crate_roots(&package).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].1.len(), limit);
+    fs::write(source.join("lib.rs"), format!("{calls}b")).unwrap();
+    let error = crate_roots(&package).unwrap_err();
+    assert_eq!(error.path(), source.join("lib.rs"));
+    assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
 }

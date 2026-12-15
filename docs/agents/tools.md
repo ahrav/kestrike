@@ -2148,7 +2148,7 @@ The word `unheld-kept FILE SHA256` takes a descriptor of `FILE` with `O_PATH` an
 entry's type at that descriptor, and prints nothing where the entry is a regular file of at most 2^30 bytes
 whose SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It refuses a link at the last component, a
 FIFO, a socket and a device by that type, ahead of any read open, so it starts the open of a regular file
-alone. It opens `/proc/self/fd` as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
+alone. It opens `/proc/thread-self/fd`, the descriptors of the calling thread, as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
 open directory, and reads the device and inode numbers of the descriptor's entry there through an
 `O_PATH` open, by `openat` from the directory it holds. It requires those numbers to equal the held
 entry's, opens the entry for reading with `O_NONBLOCK` and `O_NOCTTY`, and requires the same numbers of
@@ -2168,7 +2168,7 @@ The word `killed NAME FILE` reads `FILE`, the end file of a command the lane ran
 returned 137, and prints one line that opens with `NAME ended with 137` and says what the file states
 of the command's end. It exits 0 behind every reading. It takes a descriptor of `FILE` with
 `O_PATH` and `O_NOFOLLOW`, reads the entry's type at that descriptor, and starts the read open of a
-regular file alone, through the descriptor's entry of `/proc/self/fd` under the checks of the word
+regular file alone, through the descriptor's entry of `/proc/thread-self/fd` under the checks of the word
 `unheld-kept` (`entry` of `crates/kestrike-tools/src/tools/lane_read/unheld.rs` serves both words), so a
 device, a FIFO or a socket at the name gets no read open. It takes at
 most 12 bytes of a regular file, one more than the longest line. `signal 9` reads as the
@@ -2194,7 +2194,7 @@ bytes its `text` gives and no others.
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
 | 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not five`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
-| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
+| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 

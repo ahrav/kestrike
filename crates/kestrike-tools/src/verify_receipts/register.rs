@@ -239,7 +239,7 @@ pub(crate) fn open_followed(
 
 /// The directory whose entries name this process's descriptors.
 #[cfg(target_os = "linux")]
-pub(crate) const DESCRIPTORS: &str = "/proc/self/fd";
+pub(crate) const DESCRIPTORS: &str = "/proc/thread-self/fd";
 
 /// `on_procfs` reads the filesystem type of the open `directory` with `fstatfs` and compares it
 /// with `PROC_SUPER_MAGIC`.

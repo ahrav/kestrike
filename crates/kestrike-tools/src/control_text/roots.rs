@@ -7,6 +7,8 @@ use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 #[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -55,35 +57,46 @@ fn readable(held: File, _: &Metadata) -> io::Result<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn included(path: &Path, under: &Path) -> Option<File> {
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
     let held = held(path).ok()?;
+    step();
+    let entry = held.metadata().ok()?;
+    if !entry.is_file() || entry.nlink() == 0 {
+        return None;
+    }
     let resolved = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
     let resolved = std::fs::read_link(resolved).ok()?;
     if !resolved.starts_with(under.canonicalize().ok()?) {
         return None;
     }
-    let entry = held.metadata().ok()?;
-    if !entry.is_file() {
+    let named = std::fs::symlink_metadata(&resolved).ok()?;
+    if (named.dev(), named.ino()) != (entry.dev(), entry.ino()) {
         return None;
     }
     readable(held, &entry).ok()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn included(path: &Path, under: &Path) -> Option<File> {
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
     let resolved = path.canonicalize().ok()?;
     if !resolved.starts_with(under.canonicalize().ok()?) {
         return None;
     }
-    File::options()
+    let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(resolved)
-        .ok()
+        .ok()?;
+    step();
+    Some(file)
 }
 
 fn sibling(path: &Path, under: &Path) -> Option<String> {
-    sibling_text(included(path, under)?)
+    sibling_with(path, under, || {})
+}
+
+pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> Option<String> {
+    sibling_text(included(path, under, step)?)
 }
 
 pub(super) fn sibling_text(mut file: File) -> Option<String> {
@@ -165,17 +178,39 @@ pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>,
     let source = package.join("src");
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {
-        if let Some(text) = read_source(&source.join(name))? {
-            let masked = code(&text);
-            let spliced = INCLUDE.replace_all(&text, |c: &regex::Captures<'_>| {
-                let whole = c.get_match();
-                (masked.as_bytes()[whole.end() - 1] == b';')
-                    .then(|| sibling(&source.join(&c[1]), package))
-                    .flatten()
-                    .unwrap_or_else(|| whole.as_str().to_owned())
-            });
-            roots.push((name, spliced.into_owned()));
+        let root = source.join(name);
+        if let Some(text) = read_source(&root)? {
+            roots.push((name, spliced(&text, &source, package, &root)?));
         }
     }
     Ok(roots)
+}
+
+fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<String, PathError> {
+    let masked = code(text);
+    let mut whole = String::new();
+    let mut copied = 0;
+    let mut bytes = text.len() as u64;
+    for found in INCLUDE.captures_iter(text) {
+        let call = found.get_match();
+        if masked.as_bytes()[call.end() - 1] != b';' {
+            continue;
+        }
+        let Some(body) = sibling(&source.join(&found[1]), package) else {
+            continue;
+        };
+        bytes = bytes
+            .saturating_sub(call.len() as u64)
+            .saturating_add(body.len() as u64);
+        if bytes > LIMIT {
+            let words = format!("the root holds more than {LIMIT} bytes with its includes");
+            let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+            return Err(PathError::new(root, error));
+        }
+        whole.push_str(&text[copied..call.start()]);
+        whole.push_str(&body);
+        copied = call.end();
+    }
+    whole.push_str(&text[copied..]);
+    Ok(whole)
 }

@@ -575,6 +575,22 @@ pub(crate) mod closing {
     }
 
     #[test]
+    fn a_thread_with_its_own_descriptor_table_keeps_a_regular_file() {
+        let scratch = Scratch::new("kept-unshared");
+        let log = written(&scratch, "unheld.txt", b"abc");
+        let answer = std::thread::spawn(move || {
+            // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
+            // copy of the descriptor table.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+            assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+            kept(&log, OsStr::new(ABC))
+        })
+        .join()
+        .expect("the thread ends");
+        assert_eq!(answer, Ok(String::new()));
+    }
+
+    #[test]
     fn a_filesystem_read_that_fails_on_the_descriptor_directory_is_refused_with_its_error() {
         let scratch = Scratch::new("kept-unprobed");
         let log = written(&scratch, "unheld.txt", b"abc");
