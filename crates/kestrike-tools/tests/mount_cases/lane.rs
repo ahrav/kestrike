@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -1052,8 +1052,20 @@ fn a_link_at_failure_txt_ahead_of_a_refusal_behind_the_run_is_replaced_and_its_t
 /// `refusing` starts the lane script's `fail` alone, with `evidence` as `EVIDENCE`, under a limit
 /// of 20 seconds, and returns `None` for a `fail` that still ran at the limit.
 fn refusing(scratch: &Path, evidence: &Path, reason: &str) -> Option<Ran> {
+    refusing_behind(scratch, evidence, reason, "", None)
+}
+
+/// `refusing_behind` runs `prelude` before defining `fail`, and puts `bin`, where given, ahead of
+/// the inherited `PATH`.
+fn refusing_behind(
+    scratch: &Path,
+    evidence: &Path,
+    reason: &str,
+    prelude: &str,
+    bin: Option<&Path>,
+) -> Option<Ran> {
     let program = format!(
-        "set -Eeuo pipefail\n{}fail \"$1\"\n",
+        "set -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
         function(&lane_script(), "fail")
     );
     let mut command = Command::new("bash");
@@ -1062,7 +1074,31 @@ fn refusing(scratch: &Path, evidence: &Path, reason: &str) -> Option<Ran> {
         .current_dir(scratch)
         .env("EVIDENCE", evidence)
         .env("GITHUB_STEP_SUMMARY", scratch.join("summary.md"));
+    if let Some(bin) = bin {
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&inherited)),
+        )
+        .expect("the stand-ins' directory joins the inherited PATH");
+        command.env("PATH", path);
+    }
     ran_within(&mut command, scratch, Duration::from_secs(20))
+}
+
+fn entry(path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Err(error) => format!("no entry ({})", error.kind()),
+        Ok(status) if status.file_type().is_fifo() => "a FIFO".to_owned(),
+        Ok(status) if status.file_type().is_symlink() => match fs::read_link(path) {
+            Ok(target) => format!("a link to {}", target.display()),
+            Err(error) => format!("a link that does not read ({})", error.kind()),
+        },
+        Ok(status) if status.is_file() => match fs::read_to_string(path) {
+            Ok(text) => format!("a file of {} links holding {text:?}", status.nlink()),
+            Err(error) => format!("a file that does not read ({})", error.kind()),
+        },
+        Ok(status) => format!("another entry ({:?})", status.file_type()),
+    }
 }
 
 /// Under `noclobber` Bash opens a FIFO for writing, and the open of a FIFO that no reader holds
@@ -1119,6 +1155,131 @@ fn a_failure_txt_that_fail_cannot_create_ends_fail_with_its_line_and_the_summary
     assert_eq!(
         fs::read_to_string(scratch.0.join("summary.md")).ok(),
         Some(format!("- red: {reason}\n"))
+    );
+}
+
+/// The `command` wrapper puts the row's entry at failure.txt right after `fail`'s `rm` of that
+/// name succeeds. Under `noclobber` Bash opens an existing FIFO or a link to a device, so a `fail`
+/// that opens failure.txt by name blocks on the FIFO or writes its line into the null device. Each
+/// row's `fail` must exit 1 with one standard error line that begins with `lead`. The evidence
+/// directory must contain only the unchanged planted `failure.txt`, and `outside.txt` must retain
+/// its original bytes.
+#[test]
+fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the_create_line() {
+    let reason = "a refusal of the lane";
+    let lead = "rust-lane.sh: the lane could not create failure.txt in the evidence for its \
+                refusal: ";
+    let rows = [
+        "mkfifo -- \"$EVIDENCE/failure.txt\"",
+        "ln -s -- /dev/null \"$EVIDENCE/failure.txt\"",
+        "ln -s -- \"$PWD/outside.txt\" \"$EVIDENCE/failure.txt\"",
+        "ln -- \"$PWD/outside.txt\" \"$EVIDENCE/failure.txt\"",
+        "ln -s -- \"$PWD/absent.txt\" \"$EVIDENCE/failure.txt\"",
+        "printf 'planted\\n' > \"$EVIDENCE/failure.txt\"",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for put in rows {
+        let scratch = Scratch::new();
+        let evidence = scratch.0.join("evidence");
+        fs::create_dir(&evidence).expect("the evidence directory is made");
+        let outside = scratch.0.join("outside.txt");
+        fs::write(&outside, "outside\n").expect("the outside file is written");
+        let prelude = format!(
+            "command() {{\n  builtin command \"$@\" || return\n  \
+             if [[ $# -ge 4 && $1 == -p && $2 == rm && ${{!#}} == */failure.txt ]]; then\n    \
+             {put}\n  fi\n}}\n"
+        );
+        let ran = refusing_behind(&scratch.0, &evidence, reason, &prelude, None);
+        let named = evidence.join("failure.txt");
+        let stands = entry(&named);
+        // A reader's open releases a writer that still waits in its open of the FIFO.
+        if stands == "a FIFO" {
+            drop(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&named),
+            );
+        }
+        let mut names: Vec<String> = fs::read_dir(&evidence)
+            .expect("the evidence directory lists")
+            .map(|name| {
+                let name = name.expect("an evidence entry reads").file_name();
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        ended.push((
+            put,
+            ran.map(|Ran { code, out, err }| {
+                (code, out, err.starts_with(lead) && err.lines().count() == 1)
+            }),
+            stands,
+            fs::read_to_string(&outside).ok(),
+            scratch.0.join("absent.txt").exists(),
+            names,
+            fs::read_to_string(scratch.0.join("summary.md")).ok(),
+        ));
+        let put_entry = match put {
+            _ if put.starts_with("mkfifo") => "a FIFO".to_owned(),
+            _ if put.starts_with("ln -s -- /dev/null") => "a link to /dev/null".to_owned(),
+            _ if put.starts_with("ln -s -- \"$PWD/outside.txt\"") => {
+                format!("a link to {}", outside.display())
+            }
+            _ if put.starts_with("ln -s -- \"$PWD/absent.txt\"") => {
+                format!("a link to {}", scratch.0.join("absent.txt").display())
+            }
+            _ if put.starts_with("ln --") => "a file of 2 links holding \"outside\\n\"".to_owned(),
+            _ => "a file of 1 links holding \"planted\\n\"".to_owned(),
+        };
+        expected.push((
+            put,
+            Some((Some(1), format!("::error::{reason}\n"), true)),
+            put_entry,
+            Some("outside\n".to_owned()),
+            false,
+            vec!["failure.txt".to_owned()],
+            Some(format!("- red: {reason}\n")),
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+/// On Bash 5.1, `command -p` looks a name up in the command hash before the standard path; Bash
+/// 5.2 searches the standard path. The stand-in `rm` on `PATH` appends its arguments to
+/// rm-calls.txt. Invoking the stand-in by name before `fail` caches its path under `rm` in Bash's
+/// command hash. If `fail` resolves `rm` to the cached stand-in, the stale `failure.txt` remains,
+/// and rm-calls.txt names that file.
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    fs::write(evidence.join("failure.txt"), "stale\n").expect("the stale record is written");
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the stand-ins' directory is made");
+    stand_in(
+        &scratch.0,
+        "rm",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PWD/rm-calls.txt\"\n",
+    );
+    let reason = "a refusal of the lane";
+    let prelude = "rm -f -- \"$EVIDENCE/primed\"\n";
+    let Ran { code, out, err } =
+        refusing_behind(&scratch.0, &evidence, reason, prelude, Some(&bin))
+            .expect("fail ended within 20 seconds");
+    assert_eq!(
+        (code, out, err),
+        (Some(1), format!("::error::{reason}\n"), String::new())
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("rm-calls.txt")).ok(),
+        Some(format!("-f -- {}\n", evidence.join("primed").display()))
+    );
+    assert_eq!(
+        entry(&evidence.join("failure.txt")),
+        format!("a file of 1 links holding {:?}", format!("{reason}\n"))
     );
 }
 

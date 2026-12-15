@@ -764,6 +764,72 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
     );
 }
 
+/// `miri` and `sweep` validate `EVIDENCE` before writing evidence.
+#[test]
+fn the_miri_lanes_refuse_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (scope, inventory) in [("miri", "miri"), ("sweep", "miri_sweep")] {
+        let lane = Lane::new();
+        provision(&lane);
+        let archive = lane.path("archive");
+        fs::create_dir(&archive).expect("the archive is made");
+        let record = archive.join("miri-env.txt");
+        fs::write(&record, "archived\n").expect("the archived record is written");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o444))
+            .expect("the archived record loses its write bit");
+        let failure = archive.join("failure.txt");
+        fs::write(&failure, "archived failure\n").expect("the archived failure is written");
+        let linked = lane.path("linked");
+        symlink(&archive, &linked).expect("the link is made");
+        for path in [linked, lane.path("evidence/../archive")] {
+            let corpus = Corpus::load(inventory);
+            let mut command = scoped(&lane, scope);
+            command.env("EVIDENCE", &path).env("STUB_RUN_EXIT", "101");
+            configure_corpus(&lane, &mut command, &corpus, false, &failed_run(&corpus));
+            let got = lane.run(command);
+            let mut names: Vec<String> = fs::read_dir(&archive)
+                .expect("the archive lists")
+                .map(|name| {
+                    let name = name.expect("an archive entry reads").file_name();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect();
+            names.sort();
+            let shown = path.display().to_string();
+            ended.push((
+                scope,
+                shown.clone(),
+                got.code,
+                got.stdout,
+                got.stderr,
+                names,
+                fs::read_to_string(&record).ok(),
+                fs::symlink_metadata(&record)
+                    .ok()
+                    .map(|status| status.mode() & 0o7777),
+                fs::read_to_string(&failure).ok(),
+                lane.path("evidence").exists(),
+            ));
+            expected.push((
+                scope,
+                shown.clone(),
+                Some(2),
+                String::new(),
+                format!(
+                    "{scope}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+                ),
+                vec!["failure.txt".to_owned(), "miri-env.txt".to_owned()],
+                Some("archived\n".to_owned()),
+                Some(0o444),
+                Some("archived failure\n".to_owned()),
+                false,
+            ));
+        }
+    }
+    assert_eq!(ended, expected);
+}
+
 #[test]
 fn a_link_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create_line() {
     let corpus = Corpus::load("miri");

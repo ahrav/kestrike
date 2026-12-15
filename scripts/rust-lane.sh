@@ -75,11 +75,15 @@ if [ "${1:-}" = tlc ]; then
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 case ${1:-} in
-  kani | genmc)
+  kani | genmc | miri | sweep)
     if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
       printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
       exit 2
     fi
+    ;;
+esac
+case ${1:-} in
+  kani | genmc)
     # Cargo and rustup resolve a relative CARGO_HOME from their working directories. The lane anchors a nonempty
     # relative CARGO_HOME to its physical starting directory so Cargo and rustup resolve the same home in every
     # working directory.
@@ -262,12 +266,27 @@ deadline() {
 fail() {
   local unwritten
   echo "::error::$1"
-  # Under `noclobber`, Bash can still open an existing FIFO for writing, and that open waits for a reader.
-  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
-  # The command substitution's subshell scopes `noclobber` to the write.
-  if unwritten=$(command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
-    unwritten=$({ set -o noclobber; printf '%s\n' "$1" > "$EVIDENCE/failure.txt"; } 2>&1) \
-      || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+  # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
+  # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  # `mktemp -u` selects a candidate staging path. If Bash finds the path absent under `noclobber`, Bash attempts
+  # creation with `O_EXCL`.
+  # `ln -LT` hard-links the file open on `$record` at `$EVIDENCE/failure.txt`. If that path already exists, `ln`
+  # fails and preserves the existing entry.
+  if unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+    unwritten=$(
+      exec 2>&1
+      set +h
+      opened='' linked=''
+      made=$(command -p mktemp -u "$EVIDENCE/failure.txt.XXXXXXXXXX") && {
+        set -C
+        exec {record}> "$made" && opened=1
+      }
+      [ -n "$opened" ] && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
+        && printf '%s\n' "$1" >&"$record" && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" \
+        && linked=1
+      [ -z "$opened" ] || command -p rm -f -- "$made" || linked=''
+      [ -n "$linked" ]
+    ) || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
@@ -1417,8 +1436,9 @@ interpreter() {
   # Unlinking a stale symlink, hard link, or FIFO lets the lane create a fresh regular file at `miri-env.txt`.
   # Reading via `/proc/self/fd/$record` keeps the check bound to the file the lane created even if another
   # process replaces `miri-env.txt`.
-  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
-  unlinked=$(command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`, and `set +h`
+  # keeps the lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  unlinked=$(set +h; command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
     || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
   # `mktemp -u` names the staging file without creating it. Under `noclobber` Bash opens an absent name with
   # `O_EXCL`, so the descriptor holds a file this step created, and the lane's own `noclobber` setting is restored
