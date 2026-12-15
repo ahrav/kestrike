@@ -78,7 +78,7 @@ use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
     BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings, now_us, peer,
-    recovery_watch, reservations, served,
+    recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -212,8 +212,8 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
-    let (mappings, mut lock) = mappings();
-    let authority = crate::soak::tenure_authority(&mut lock);
+    let (mappings, lock) = mappings();
+    let authority = crate::soak::tenure_authority(lock);
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     // SAFETY: reads this thread's CPU.
@@ -228,21 +228,16 @@ fn the_owner_serves_the_volume() {
         "one or two clients"
     );
     let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
-    let station = (OWNER_PORT, addressed.as_slice());
-    let mut controller = Controller {
-        lock: &lock,
-        disk: None,
-    };
+    let mut controller = Controller { lock, disk: None };
     let supervisor = Arc::new(Unexpected);
     served(
         &mappings,
-        &lock,
-        station,
+        lock,
+        (OWNER_PORT, &addressed),
         supervisor,
         &mut controller,
         |dataplane, controller| {
-            let served = serve_the_volume(dataplane, controller, authority, seconds, clients.len());
-            (served, ())
+            serve_the_volume(dataplane, controller, authority, seconds, clients.len())
         },
     );
 }
@@ -275,6 +270,11 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
 
+    /// A refused attach whose rollback ended its lease leaves the
+    /// registration as it found it. One whose rollback detach the device
+    /// refused leaves the controller's lease counted with no driver to stop
+    /// it: the registration's undo then refuses, and the release holds
+    /// there with the arena mapped.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
         let own = Pair {
             exhid: Exhid::new([1; 16]).unwrap(),
@@ -316,10 +316,14 @@ impl CallerStage<TestPlatform> for Controller<'_> {
         Ok(Some(proof))
     }
 
+    /// A refused detach hands the driver back, and the stage keeps it:
+    /// still stopped, still attached and holding its device lock.
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), String> {
         let disk = self.disk.take().ok_or("no controller is attached")?;
-        disk.detach(undone)
-            .map_err(|_| "the controller stayed attached after the undo".to_owned())
+        disk.detach(undone).map_err(|disk| {
+            self.disk = Some(disk);
+            "the controller stayed attached after the undo".to_owned()
+        })
     }
 }
 
@@ -477,6 +481,8 @@ fn serve_the_volume<'e>(
         ..
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
+    // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
     disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");
@@ -489,21 +495,10 @@ fn serve_the_volume<'e>(
     port
 }
 
-/// This host's station at base port `local` and its `peers`', which every
-/// burst over them shares.
-fn route(
-    mappings: &crate::bind::Mappings,
-    local: u16,
-    peers: &[(Ipv4Addr, u16)],
-) -> (Station, &'static [Station]) {
-    let (station, stations) = stations(mappings, local, peers).unwrap();
-    (station, Box::leak(stations.into_boxed_slice()))
-}
-
-/// The burst logic over `port` along `route`.
+/// The burst logic over `port` from this host's `station` toward `stations`.
 fn over<'a, 'e>(
     port: EnaPort<'e>,
-    (station, stations): (Station, &'static [Station]),
+    (station, stations): (Station, &'a [Station]),
     pools: [&'a PacketMempool<'_>; 3],
     registration: &'a ArenaRegistration<'_>,
 ) -> Burst<'a, EnaPort<'e>> {
@@ -838,16 +833,7 @@ fn the_client_fetches_the_volume() {
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("client on core {}", unsafe { libc::sched_getcpu() });
     let owner = [(peer(), OWNER_PORT)];
-    let station = (CLIENT_PORT, owner.as_slice());
-    let supervisor = Arc::new(Unexpected);
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (fetch_the_volume(dataplane), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), fetch_the_volume);
 }
 
 fn fetch_the_volume<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
@@ -1106,16 +1092,7 @@ fn the_client_puts_an_object_onto_the_volume() {
         libc::sched_getcpu()
     });
     let owner = [(peer(), OWNER_PORT)];
-    let station = (CLIENT_PORT, owner.as_slice());
-    let supervisor = Arc::new(Unexpected);
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (put_an_object(dataplane), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), put_an_object);
 }
 
 fn put_an_object<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
@@ -1168,16 +1145,7 @@ fn an_independent_client_reads_the_put_back() {
         libc::sched_getcpu()
     });
     let owner = [(peer(), OWNER_PORT)];
-    let station = (CLIENT_PORT, owner.as_slice());
-    let supervisor = Arc::new(Unexpected);
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (read_the_put_back(dataplane), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), read_the_put_back);
 }
 
 fn read_the_put_back<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
@@ -1209,9 +1177,7 @@ fn read_the_put_back<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<
     );
     let (report, burst) = client.close(pump.now_us());
     eprintln!("close {report:?}");
-    let mut port = burst.into_port();
-    port.stop().expect("the port's DMA stop is proven");
-    port
+    burst.into_port()
 }
 
 #[test]
@@ -1231,19 +1197,9 @@ fn the_client_fetches_from_two_owners() {
     let seconds: u64 =
         std::env::var("KESTRIKE_CLIENT_SECONDS").map_or(900, |text| text.parse().unwrap());
     let both: Vec<_> = owners.iter().map(|&owner| (owner, OWNER_PORT)).collect();
-    let station = (CLIENT_PORT, both.as_slice());
-    let supervisor = Arc::new(Unexpected);
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| {
-            let cycled = fetch_from_two_owners(dataplane, &mappings, &owners, expected, seconds);
-            (cycled, ())
-        },
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &both), |dataplane| {
+        fetch_from_two_owners(dataplane, &mappings, &owners, expected, seconds)
+    });
 }
 
 /// The body of [`the_client_fetches_from_two_owners`] over the started
@@ -1265,7 +1221,7 @@ fn fetch_from_two_owners<'e>(
     } = dataplane;
     let routes: Vec<_> = owners
         .iter()
-        .map(|&owner| route(mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]))
+        .map(|&owner| stations(mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]).unwrap())
         .collect();
     let index = client_index();
     let mut pump = Wall::new();
@@ -1274,12 +1230,12 @@ fn fetch_from_two_owners<'e>(
     let mut first = None;
     let mut cycle = 0;
     while pump.start.elapsed() < Duration::from_secs(seconds) && gone.contains(&false) {
-        for (at, &route) in routes.iter().enumerate() {
+        for (at, (local, owner)) in routes.iter().enumerate() {
             if gone[at] {
                 continue;
             }
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 16)).unwrap();
-            let burst = over(port.take().unwrap(), route, pools, registration);
+            let burst = over(port.take().unwrap(), (*local, owner), pools, registration);
             let mut session = match client(index, view, &releases, Box::default(), burst, &mut pump)
             {
                 Ok(session) => session,

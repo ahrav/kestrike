@@ -122,6 +122,12 @@ pub(super) enum Plant {
     RetainedRegistration,
     /// The port's attach returns a port that holds no lease.
     Unleased,
+    /// The port's stop stage refuses, as a stop repeated behind a proven one
+    /// does where its write to the function fails.
+    NoRepeat,
+    /// The burst's hand-back stops the port, as a burst that settles a
+    /// quarantined chain does.
+    SettledBack,
 }
 
 /// The calling thread's core under the script.
@@ -338,7 +344,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(PacketPoolError::Reserve);
         }
         assert_eq!(reserve, config().reserve);
-        // SAFETY: the mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back mapped.
+        // SAFETY: this stage is the first of a start to use the receive kind, so no reference into its buffers is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
         mock.arm();
@@ -356,7 +362,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::HeaderPool) {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
-        // SAFETY: as for the receive pool's mock; the returned pool borrows the arena.
+        // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
         Ok(pool(&mock, device))
@@ -374,7 +380,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Count);
         }
         assert_eq!(descriptors, config().descriptors);
-        // SAFETY: as for the receive pool's mock; the returned pool borrows the arena.
+        // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
         Ok(pool(&mock, device))
     }
@@ -470,12 +476,19 @@ impl Stages<TestPlatform> for Scripted {
 
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e> {
         self.script.down(ReleaseStage::PortBack);
-        burst.into_port()
+        let mut port = burst.into_port();
+        if self.script.plants(Plant::SettledBack) {
+            port.stop().expect("the scripted function proves its stop");
+        }
+        port
     }
 
     fn stop_port(&mut self, port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
         // A planted refusal stands in the port's driver, so the port's own stop meets it.
         self.script.down(ReleaseStage::PortStop);
+        if self.script.plants(Plant::NoRepeat) {
+            return Err(Unproven);
+        }
         stop_port(port)
     }
 
@@ -1023,8 +1036,11 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 
 /// Each refused release stage ends the release there with the stage, its
 /// cause and the stages that ran ahead of it; no stage behind it is called
-/// and the arena makes no unmap call, so what it and the later stages would
-/// release stays held and mapped. An unproven stop and an expired watchdog
+/// and the arena makes no unmap call, so nothing the coordinator calls
+/// releases what that stage and the later ones would. The count is of the
+/// platform's logged unmap calls: the heap platform frees its ranges when
+/// the held arena drops, which the Linux platform's drop does not. An
+/// unproven stop and an expired watchdog
 /// each asked the supervisor once; the watchdog's expiry holds ahead of the
 /// undo, of the port's close, of the caller's detach and of the
 /// environment's finish alike.
@@ -1153,7 +1169,11 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: no stage behind {stage:?} is called"
         );
         assert_eq!(ended.release, Err(Held { stage, cause, ran }), "{plant:?}");
-        assert_eq!(process.unmaps(), 0, "{plant:?}: the arena stays mapped");
+        assert_eq!(
+            process.unmaps(),
+            0,
+            "{plant:?}: the arena makes no unmap call"
+        );
         let undo = DOWN
             .iter()
             .position(|(down, _)| *down == ReleaseStage::Undo);
@@ -1196,7 +1216,11 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     };
     assert_eq!(ended.release, Err(held(finish, Cause::Registered(1), &[])));
     assert_eq!(downs(&log), [finish]);
-    assert_eq!(process.unmaps(), 0, "the registered arena stays mapped");
+    assert_eq!(
+        process.unmaps(),
+        0,
+        "the registered arena makes no unmap call"
+    );
     assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
@@ -1304,7 +1328,13 @@ fn a_body_that_unwinds_runs_no_release_stage() {
             (Returned::Transport(dataplane.transport), ())
         })
     }));
-    assert!(unwound.is_err(), "the body's panic leaves the call");
+    let Err(panic) = unwound else {
+        panic!("the body's panic leaves the call");
+    };
+    // The payload is the body's own, so no stage ahead of the body raised it.
+    let text = panic.downcast_ref::<&str>().copied();
+    let text = text.or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(text, Some("the body unwinds"));
     let log = process.script.log.take();
     assert_eq!(ups(&log), UP);
     assert_eq!(downs(&log), []);
@@ -1315,15 +1345,37 @@ fn a_body_that_unwinds_runs_no_release_stage() {
 /// The port's stop is callable apart from the release: a body that takes
 /// the port back and stops it keeps the lease, the pools and the
 /// registration as they were, and the release then takes the stopped port's
-/// proof and runs every later stage.
+/// proof as it stands and runs every later stage: the stage's stop, which
+/// the script refuses as a failed repeat of the stop would, is not called,
+/// so a proven stop is not lost to its repeat. A port that the burst's
+/// hand-back stopped, as a burst that settles a quarantined chain stops it,
+/// releases nothing on that stop: the pools and the undo stand behind the
+/// caller's stop and the port's proof, in the one order.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_port_the_body_stopped_releases_from_its_own_proof() {
+    let stop = ReleaseStage::PortStop;
+    let unstopped = |stage: &ReleaseStage| *stage != stop;
+
     let mut process = Process::new();
-    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+    let (ended, log) = process.served(None, Some(Plant::SettledBack));
+    ended.body.expect("the start reached its body");
+    let down = DOWN.map(|(stage, _)| stage);
+    let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
+    assert_eq!(
+        downs(&log),
+        called,
+        "no pool and no undo is released ahead of the caller's stop and the port's proof"
+    );
+    assert_eq!(released(ended.release), down);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    let mut process = Process::new();
+    let repeat = Some(Plant::NoRepeat);
+    let (ended, log) = process.start(None, repeat, &config(), |dataplane, _| {
         let mut port = dataplane.transport.into_port();
         port.stop().expect("the scripted function proves its stop");
         assert!(port.device_lease().is_some(), "the stop keeps the lease");
@@ -1334,7 +1386,9 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
     ended.body.expect("the start reached its body");
     let down = &DOWN.map(|(stage, _)| stage)[1..];
     assert_eq!(released(ended.release), down, "no burst gave the port back");
-    assert_eq!(downs(&log), down);
+    let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
+    assert_eq!(downs(&log), called, "the stopped port is not stopped again");
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// The stop proof of a port the body hands back stays the port's: a body

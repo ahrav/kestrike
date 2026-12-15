@@ -122,7 +122,7 @@ pub(super) fn unarmed_pool(
     kind: PoolKind,
     role: Role,
 ) -> MockPool {
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the arena is leaked, so it and its backing outlive the state and every handle made through it. The mbufs are written here, so a test calls this ahead of the first buffer it takes of the kind.
     unsafe { unarmed_pool_over(arena, kind, role) }
 }
 
@@ -130,7 +130,12 @@ pub(super) fn unarmed_pool(
 ///
 /// # Safety
 ///
-/// Nothing reads the returned pool's state or objects once the arena's backing is unmapped.
+/// - No reference into the bytes of `kind`'s buffers is live while this
+///   writes each buffer's mbuf and private area.
+/// - The arena lives, with its backing mapped, for as long as the returned
+///   pool's state or objects are read: every pool over the state and every
+///   buffer handle made through it is made, used and dropped ahead of the
+///   arena's release or drop.
 pub(super) unsafe fn unarmed_pool_over(
     arena: &BufferArena<TestPlatform>,
     kind: PoolKind,
@@ -140,7 +145,7 @@ pub(super) unsafe fn unarmed_pool_over(
     let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(kind) + layout.mbuf_offset;
-    // SAFETY: the caller keeps the backing mapped while the state is read.
+    // SAFETY: the caller keeps the arena and its backing live while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             role,
@@ -152,7 +157,7 @@ pub(super) unsafe fn unarmed_pool_over(
     }));
     let pool = mock(state);
     for index in 0..spec.count {
-        // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena.
+        // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena, and the caller holds no reference into the kind's buffers.
         unsafe {
             init_mbuf(
                 object(base, spec.buffer_len as usize, index),
@@ -166,7 +171,7 @@ pub(super) unsafe fn unarmed_pool_over(
 
 /// A mock pool of `count` payload descriptors in leaked memory.
 pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32) -> MockPool {
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the arena is leaked, so it outlives the state and every handle made through it.
     unsafe { payload_pool_over(arena, count) }
 }
 
@@ -174,13 +179,17 @@ pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32
 ///
 /// # Safety
 ///
-/// Nothing reads the returned pool's state once the arena's backing is unmapped.
+/// The arena lives for as long as the returned pool's state is read: the
+/// state anchors the arena's response pool, so every pool over the state and
+/// every buffer handle made through it is made, used and dropped ahead of
+/// the arena's release or drop. The descriptors lie in leaked memory of
+/// their own.
 pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count: u32) -> MockPool {
     let stride = (64 + size_of::<sys::rte_mbuf>() + PRIVATE).next_power_of_two();
     let memory: &'static mut [u64] =
         Box::leak(vec![0u64; stride / 8 * count as usize + 8].into_boxed_slice());
     let base = memory.as_mut_ptr().expose_provenance().next_multiple_of(64) + 64;
-    // SAFETY: the caller keeps the backing mapped while the state is read.
+    // SAFETY: the caller keeps the arena live while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             Role::Payload,
