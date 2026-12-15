@@ -2908,7 +2908,9 @@ a GET. `read` of `gate.rs` reads it through the hit gate judge's own items (`par
 refuses it
 unless the header holds its ten members; its `workload` is `request-weighted`; its `records` and
 `weights` are the workload file's body sizes, metadata sizes and weights; its `rate` is
-`requests_per_second`; its `requests` is `rate * steady_s`; its `seed` is one of the workload's; its
+`requests_per_second`; its `requests` is `rate * steady_s` and at most 4,194,304, `MAX_REQUESTS` of
+the judge and the most one run of the cell plans, so a workload file whose rate times `steady_s` is
+above that count has no file in this form; its `seed` is one of the workload's; its
 `slots`, `source` and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256,
 as the judge holds them; the file holds one line a request; line `i` is intended
 `floor(i * 1,000,000 / rate)` microseconds behind line 0; line `i`'s record is

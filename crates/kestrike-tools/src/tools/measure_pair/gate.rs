@@ -7,7 +7,8 @@
 //! the file unless the header's `workload` is
 //! `request-weighted`; its `records` are the workload file's body and metadata sizes, class by
 //! class, and its `weights` the workload file's; its `rate` is `requests_per_second`; its
-//! `requests` is `rate * steady_s`; its `seed` is one of the workload's; its `slots`, `source`
+//! `requests` is `rate * steady_s` and at most [`MAX_REQUESTS`], the most one run of the cell
+//! plans; its `seed` is one of the workload's; its `slots`, `source`
 //! and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256, as the
 //! judge holds them; the file holds one line
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
@@ -18,7 +19,7 @@
 //! its own comparison of every returned byte with the record it generates.
 
 use super::run::{Form, Request, Run, Stage};
-use crate::hit_gate::{self, DIGEST, HEADER_KEYS, NOMINAL, Sample, Stratum};
+use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::workload::Workload;
@@ -121,6 +122,11 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
     }
     if requests != rate * workload.steady_s() {
         return differs("requests are not its rate times the workload file's steady_s");
+    }
+    if requests > MAX_REQUESTS {
+        return Err(format!(
+            "the header's requests are above {MAX_REQUESTS}, the most one run of the cell plans"
+        ));
     }
     if !workload.seeds().contains(&seed) {
         return differs("seed is none of the workload file's seeds");

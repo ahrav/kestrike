@@ -193,3 +193,37 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
     let reason = "sample 3: is intended off the fixed-interval schedule";
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
 }
+
+/// A header that plans more requests than one run of the cell plans is refused by that count
+/// ahead of its lines, also where the workload file's rate and `steady_s` give the same count:
+/// at 1,000,000 a second for 8 seconds the header's 8,000,000 requests agree with the workload
+/// file and pass the cell's limit of 4,194,304. A plan of exactly the limit passes the header,
+/// so a file that holds that header and no line is refused by its count of lines.
+#[test]
+fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
+    let desk = Desk::new();
+    let header = |rate: u64| {
+        let planned = format!("\"requests\":{}", rate * 8);
+        let header = gate()[0].replace("\"rate\":400", &format!("\"rate\":{rate}"));
+        vec![header.replace("\"requests\":3200", &planned)]
+    };
+    for (rate, reason) in [
+        (
+            1_000_000,
+            "the header's requests are above 4194304, the most one run of the cell plans",
+        ),
+        (
+            524_288,
+            "the file holds 0 samples where its header plans 4194304",
+        ),
+    ] {
+        let paced = format!("\"requests_per_second\": {rate}");
+        desk.put(
+            "workload.json",
+            &WORKLOAD.replace("\"requests_per_second\": 400", &paced),
+        );
+        let ended = desk.lines(&header(rate), &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
+        assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+    }
+}
