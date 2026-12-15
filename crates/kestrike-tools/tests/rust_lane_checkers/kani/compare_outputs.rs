@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::{
-    BINARY, absent, borrowed, checkout, items, made, member, names, parsed, private_top, quoted,
-    read_file, run_file, string, written,
+    BINARY, absent, borrowed, checkout, env_dump, items, made, member, names, parsed, private_top,
+    quoted, read_file, run_file, string, written,
 };
 use super::left::{
     EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
@@ -538,6 +538,34 @@ fn a_stop_ahead_of_the_comparison_s_setup_writes_143_through_no_entry_left_at_ex
             "{kind:?}: the stop arrived behind the lane's setup"
         );
     }
+}
+
+/// Bash turns on each option that an inherited `BASHOPTS` names and exports the variable with
+/// the enabled options. `STUB_ENV_DUMP` names the file where the stand-in `cargo` records its
+/// environment.
+#[test]
+fn the_cargo_a_comparison_starts_inherits_none_of_the_options_the_script_turns_off() {
+    const OFF: [&str; 4] = ["failglob", "nocaseglob", "nocasematch", "nullglob"];
+    let fixture = Comparison::new();
+    let dump = fixture.lane.path("cargo-env.txt");
+    let step = fixture.run(
+        "compared\n",
+        &[
+            (
+                "BASHOPTS",
+                OsStr::new("failglob:nocaseglob:nocasematch:nullglob"),
+            ),
+            ("STUB_ENV_DUMP", dump.as_os_str()),
+        ],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    fixture.assert_judged("compared\n", "inherited options");
+    let inherited = env_dump(&dump).get("BASHOPTS").cloned().unwrap_or_default();
+    let on: Vec<&str> = inherited
+        .split(':')
+        .filter(|option| OFF.contains(option))
+        .collect();
+    assert_eq!(on, Vec::<&str>::new(), "{inherited}");
 }
 
 /// The `cargo` wrapper writes `exported` to the path behind `--export-json` through any link there.

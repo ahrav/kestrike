@@ -11,6 +11,7 @@ set +m
 # The lanes name evidence files by brace expansion and by pathname expansion. `+B` leaves a brace list literal, and
 # `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
 set -B +f
+shopt -u failglob nocaseglob nocasematch nullglob
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -230,6 +231,8 @@ unset COPY_PID
 # exit only after the system call returns. The handler waits only if its `kill`
 # succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
+# Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If removal fails, the handler
+# reports the cause on stderr and continues the stop.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -241,14 +244,17 @@ unset COPY_PID
 # if the tool's record names this shell as its parent. On every other reading
 # of that file the handler signals the tool by its ID alone.
 on_signal() {
-  local copier record code=143
+  local copier record unwritten code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
   fi
   trap '' TERM INT
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
-  printf '143\n' > "$EVIDENCE/exit.txt"
+  if [[ $- != *C* ]] || unwritten=$(rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+    printf '143\n' > "$EVIDENCE/exit.txt"
+  else
+    echo "rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten" >&2
+  fi
   if [ -n "$CHILD" ]; then
     record=''
     builtin read -r -d '' record 2>/dev/null < /proc/self/status || true

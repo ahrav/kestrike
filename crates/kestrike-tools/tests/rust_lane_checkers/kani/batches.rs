@@ -19,7 +19,8 @@ use super::KANI;
 use super::fixture::{BatchLane, HANG, ignoring};
 use super::left::{
     EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
-    assert_own_summary_replaced, assert_stopped_in_the_lock_digest,
+    assert_own_summary_replaced, assert_stop_keeps_an_entry_it_cannot_unlink,
+    assert_stopped_in_the_lock_digest,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -1236,6 +1237,80 @@ fn a_kani_run_reuses_its_evidence_directory_with_pathname_expansion_off() {
 #[test]
 fn a_kani_run_reuses_its_evidence_directory_with_brace_expansion_off() {
     assert_reused_under("+B", &["+B"], &[]);
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited() {
+    assert_reused_under("failglob", &[], &[("BASHOPTS", "failglob")]);
+}
+
+/// Under `nocaseglob` the pattern `kani-*.txt` matches `KANI-9.TXT`.
+#[test]
+fn a_kani_run_with_nocaseglob_inherited_keeps_the_files_whose_names_differ_in_case() {
+    const VARIANTS: [&str; 4] = ["KANI-9.ARGV", "KANI-9.TXT", "KANI-9.EXIT", "KANI-9.END"];
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in VARIANTS {
+        written(&fixture.evidence.join(name), "kept\n");
+    }
+    let step = fixture.run("pr", &[("BASHOPTS", "nocaseglob")]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert_eq!(&fixture.ran(), &fixture.pr, "{step:?}");
+    let kept: Vec<&str> = VARIANTS
+        .into_iter()
+        .filter(|name| {
+            fs::read_to_string(fixture.evidence.join(name))
+                .ok()
+                .as_deref()
+                == Some("kept\n")
+        })
+        .collect();
+    assert_eq!(
+        kept, VARIANTS,
+        "the lane removed a file its pattern does not name"
+    );
+}
+
+fn unlinks_despite_the_mode() -> bool {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    if root {
+        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+    }
+    root
+}
+
+#[test]
+fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
+    if unlinks_despite_the_mode() {
+        return;
+    }
+    for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
+        let fixture = BatchLane::new();
+        let command = fixture.command("pr", &[]);
+        assert_stop_keeps_an_entry_it_cannot_unlink(
+            &fixture.lane,
+            &fixture.evidence,
+            command,
+            kind,
+        );
+    }
+}
+
+/// With `noclobber`, Bash waits for a reader when opening a FIFO for writing.
+#[test]
+fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_write() {
+    if unlinks_despite_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let command = fixture.command("pr", &[]);
+    assert_stop_keeps_an_entry_it_cannot_unlink(
+        &fixture.lane,
+        &fixture.evidence,
+        command,
+        Left::Fifo,
+    );
 }
 
 /// With the supplied shell options, the second run must leave only its own batch files and

@@ -2,9 +2,9 @@
 //! regular file of its own at the name and leave the contents of `kept`, or its absence, unchanged.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::Path;
-use std::process::Command;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -148,18 +148,12 @@ fi
 PATH=${PATH#*:} exec sha256sum "$@"
 "#;
 
-/// On `SIGTERM` during the lock digest, the lane must replace the planted `exit.txt` entry and
-/// preserve the contents or absence of `kept`.
-pub(super) fn assert_stopped_in_the_lock_digest(
+/// The digest stand-in holds the lane's first lock digest until the case has sent `SIGTERM`.
+fn stopped_in_the_lock_digest(
     lane: &Lane,
-    evidence: &Path,
     mut command: Command,
-    kind: Left,
-) {
-    let row = format!("{kind:?}");
-    let (kept, exit) = (lane.path("outside.txt"), evidence.join("exit.txt"));
-    made(evidence);
-    kind.plant(&kept, &exit, "0\n");
+    row: &str,
+) -> (ExitStatus, String, String) {
     executable(&lane.bin().join("sha256sum"), HELD_DIGEST);
     let (reached, sent) = (lane.path("digest-reached"), lane.path("stop-sent"));
     command
@@ -181,7 +175,22 @@ pub(super) fn assert_stopped_in_the_lock_digest(
     }
     signal(child.pid(), libc::SIGTERM);
     written(&sent, "");
-    let (status, stdout, stderr) = child.wait(HANG);
+    child.wait(HANG)
+}
+
+/// On `SIGTERM` during the lock digest, the lane must replace the planted `exit.txt` entry and
+/// preserve the contents or absence of `kept`.
+pub(super) fn assert_stopped_in_the_lock_digest(
+    lane: &Lane,
+    evidence: &Path,
+    command: Command,
+    kind: Left,
+) {
+    let row = format!("{kind:?}");
+    let (kept, exit) = (lane.path("outside.txt"), evidence.join("exit.txt"));
+    made(evidence);
+    kind.plant(&kept, &exit, "0\n");
+    let (status, stdout, stderr) = stopped_in_the_lock_digest(lane, command, &row);
     assert_eq!(status.code(), Some(143), "{row}: {stdout}{stderr}");
     assert!(
         kind.intact(&kept, "0\n"),
@@ -189,4 +198,70 @@ pub(super) fn assert_stopped_in_the_lock_digest(
     );
     assert_own_file(&exit, &row);
     assert_eq!(read_file(&exit), "143\n", "{row}");
+}
+
+/// A directory of mode 0500 refuses the unlink of its entries. The drop restores mode 0700, so
+/// a case that panics leaves a directory its `Lane` can remove.
+struct Unwritable<'a>(&'a Path);
+
+impl<'a> Unwritable<'a> {
+    fn new(directory: &'a Path) -> Self {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o500))
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+        Self(directory)
+    }
+}
+
+impl Drop for Unwritable<'_> {
+    fn drop(&mut self) {
+        drop(fs::set_permissions(
+            self.0,
+            fs::Permissions::from_mode(0o700),
+        ));
+    }
+}
+
+fn shape(path: &Path) -> (String, u64, Option<PathBuf>) {
+    let entry =
+        fs::symlink_metadata(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    (
+        format!("{:?}", entry.file_type()),
+        entry.nlink(),
+        fs::read_link(path).ok(),
+    )
+}
+
+const NOT_UNLINKED: &str =
+    "rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: ";
+
+/// Mode 0500 on `evidence` refuses the unlink of the entry planted at `exit.txt`. A stop during
+/// the lock digest must exit 143, name the refused unlink on standard error, and preserve the
+/// entry and `kept`. The case requires a process subject to the directory's write permissions;
+/// a privileged process unlinks `exit.txt` despite mode 0500.
+pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
+    lane: &Lane,
+    evidence: &Path,
+    command: Command,
+    kind: Left,
+) {
+    let row = format!("{kind:?}");
+    let (kept, exit) = (lane.path("outside.txt"), evidence.join("exit.txt"));
+    made(evidence);
+    kind.plant(&kept, &exit, "0\n");
+    let planted = shape(&exit);
+    let (status, stdout, stderr) = {
+        let _held = Unwritable::new(evidence);
+        stopped_in_the_lock_digest(lane, command, &row)
+    };
+    assert_eq!(status.code(), Some(143), "{row}: {stdout}{stderr}");
+    assert!(stderr.contains(NOT_UNLINKED), "{row}: {stderr}");
+    assert!(
+        kind.intact(&kept, "0\n"),
+        "{row}: the stop wrote through the entry it could not unlink"
+    );
+    assert_eq!(
+        shape(&exit),
+        planted,
+        "{row}: another entry stands at exit.txt"
+    );
 }
