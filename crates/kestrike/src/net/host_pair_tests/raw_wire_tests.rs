@@ -9,9 +9,9 @@ use super::super::super::link::{LinkEnd, link};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
-    Plan, REPLY, Request, SCAN, SLOTS, STRIPE, Stamp, Stamped, Tape, created, datagrams,
-    names_a_commit, part, part_rows, pinger_word, placed, reserved, room, run, stamp, stamped,
-    totals, unrecovered, vacant,
+    Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Stamp, Stamped, Tape, created, datagrams,
+    names_a_commit, observe, part, part_rows, pinger_word, placed, reserved, room, run, stamp,
+    stamped, totals, unrecovered, vacant,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -1398,6 +1398,66 @@ fn a_run_with_a_recovery_of_the_port_is_refused() {
     );
 }
 
+/// The environment value that makes [`a_child_writes_the_readiness_line_and_waits`] the child of the case
+/// behind it.
+const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
+
+/// Started by the case behind it, with [`LINE_CHILD`] set: writes the readiness line as the responder does,
+/// prints a line through the print macro and waits until its standard input ends. In any other run it does
+/// nothing.
+#[test]
+fn a_child_writes_the_readiness_line_and_waits() {
+    if std::env::var_os(LINE_CHILD).is_none() {
+        return;
+    }
+    observe(format_args!("{READY}")).unwrap();
+    eprintln!("a line the harness holds back");
+    let mut rest = String::new();
+    std::io::stdin().read_line(&mut rest).unwrap();
+}
+
+/// A case's line reaches standard error past the harness's capture, while the case runs: a harness started with
+/// its own options, on a case that writes the readiness line as the responder does and then waits, shows that
+/// line alone on its standard error with the case still running, and nothing the case prints through the print
+/// macro though the case passes.
+#[test]
+fn a_case_s_line_reaches_standard_error_while_the_case_runs_under_the_harness_s_capture() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    let case = "net::host_pair_tests::raw_wire::tests::a_child_writes_the_readiness_line_and_waits";
+    let mut harness = Command::new(std::env::current_exe().unwrap());
+    harness.args([case, "--exact", "--test-threads=1"]);
+    harness
+        .env(LINE_CHILD, "1")
+        .env_remove("RUST_TEST_NOCAPTURE");
+    harness.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = harness.stderr(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let (lines, told) = std::sync::mpsc::channel();
+    // The reader hands over the first line as it arrives and returns what follows it once the stream ends.
+    let reader = std::thread::spawn(move || {
+        let (mut first, mut rest) = (String::new(), String::new());
+        said.read_line(&mut first).unwrap();
+        lines.send(first).unwrap();
+        said.read_to_string(&mut rest).unwrap();
+        rest
+    });
+    // A harness that held the line back would show none while its case waits: the bound ends that wait.
+    let first = told.recv_timeout(std::time::Duration::from_secs(60));
+    let running = child.try_wait().unwrap().is_none();
+    drop(child.stdin.take());
+    let mut printed = String::new();
+    let mut out = child.stdout.take().unwrap();
+    out.read_to_string(&mut printed).unwrap();
+    let status = child.wait().unwrap();
+    let rest = reader.join().unwrap();
+    assert_eq!(first, Ok(format!("{READY}\n")), "the first line");
+    assert!(running, "the case still ran when its line stood");
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}");
+    assert_eq!(rest, "", "the harness's standard error behind the line");
+}
+
 /// The samples path holds no entry only where its lookup finds nothing: an entry is refused, and so is a
 /// lookup that fails otherwise, here under a parent that is a file.
 #[test]
@@ -1543,8 +1603,7 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
     );
     assert_eq!((far.slots[0].sequence, far.slots[0].out), (8, 22));
     // A second pinger, under its own word: its first request on slot 0 is of sequence 1, below the slot's 8.
-    // A pinger draws its word from the system's randomness, so two draws differ.
-    assert_ne!(pinger_word().unwrap(), pinger_word().unwrap());
+    assert!(pinger_word().is_ok(), "a pinger's word is drawn");
     near.name_pinger(0x0000_0001_a1b2_c3d4);
     let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
     let now = Cell::new(0);

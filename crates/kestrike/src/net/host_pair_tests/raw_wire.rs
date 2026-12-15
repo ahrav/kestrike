@@ -1147,8 +1147,8 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// The word a pinger names itself by: eight bytes of the system's randomness, so no two pingers share it, whatever
-/// their hosts' clocks and process numbers read.
+/// The word a pinger names itself by: eight bytes of the system's randomness, so two pingers share it only where
+/// two such draws are equal, whatever their hosts' clocks and process numbers read.
 fn pinger_word() -> std::io::Result<u64> {
     let mut word = [0; 8];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut word)?;
