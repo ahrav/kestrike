@@ -313,10 +313,14 @@ fn refused_with(
         grace,
         stop: &stop,
     };
-    let detail = run(&phase, &context, &mut Clock::default())
-        .expect_err("a refused phase")
-        .detail;
-    (detail, scratch)
+    let verdict = run(&phase, &context, &mut Clock::default()).expect_err("a refused phase");
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::ToolFailure,
+        "{}",
+        verdict.detail
+    );
+    (verdict.detail, scratch)
 }
 
 fn entries(scratch: &Scratch) -> usize {
@@ -338,19 +342,55 @@ fn a_phase_with_no_program_or_a_name_that_leaves_its_directory_is_refused_unrun(
 }
 
 #[test]
-fn a_deadline_out_of_range_is_refused_before_the_spawn() {
-    let (detail, scratch) = refused_with("stand-in", &["sh", "-c", "touch ran"], u64::MAX, 10, 0);
-    assert!(detail.contains("out of range"), "{detail}");
-    assert_eq!(entries(&scratch), 0);
-    let (status, took, scratch) = stand_in("exec sleep 30", 1, u64::MAX, &AtomicI32::new(0));
-    assert_eq!(status, Status::Sent(124));
-    assert!(took < Duration::from_secs(10), "{took:?}");
-    assert!(group_gone(&scratch));
+fn a_deadline_or_a_grace_out_of_range_is_refused_before_the_spawn() {
+    let touch = ["sh", "-c", "touch ran"];
+    for (seconds, grace) in [
+        (u64::MAX, 10),
+        (60, u64::MAX),
+        (u64::MAX / 2, u64::MAX / 4),
+        (60, 0),
+    ] {
+        let (detail, scratch) = refused_with("stand-in", &touch, seconds, grace, 0);
+        assert!(
+            detail.contains("out of range"),
+            "{seconds} {grace}: {detail}"
+        );
+        assert_eq!(entries(&scratch), 0, "{seconds} {grace}");
+    }
 }
 
 #[test]
-fn a_stop_flag_of_another_signal_stops_the_group_and_is_refused() {
+fn a_stop_flag_of_another_signal_is_refused_before_the_spawn_and_stops_a_running_group() {
     let (detail, scratch) = refused_with("stand-in", &["sleep", "30"], 60, 10, libc::SIGHUP);
+    assert!(detail.contains("neither SIGINT nor SIGTERM"), "{detail}");
+    assert_eq!(entries(&scratch), 0);
+    let scratch = fresh();
+    let argv: Vec<String> = ["sleep", "30"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let stop = Arc::new(AtomicI32::new(0));
+    let sender = Arc::clone(&stop);
+    let raised = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        sender.store(libc::SIGHUP, Ordering::SeqCst);
+    });
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds: 60,
+    };
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let detail = run(&phase, &context, &mut Clock::default())
+        .expect_err("a refused phase")
+        .detail;
+    raised.join().expect("the stop is raised");
     assert!(detail.contains("neither SIGINT nor SIGTERM"), "{detail}");
     assert!(!scratch.path().join("stand-in.status").exists());
     assert!(group_gone(&scratch));
@@ -556,13 +596,18 @@ fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
         assert!(Instant::now() < until, "the group holds two members");
         thread::sleep(POLL);
     }
-    drop(Owned { child, armed: true });
+    drop(Owned::take(child).expect("the child's descriptor"));
     assert!(gone(pid));
-    let reaped = exited(pid).expect_err("the child was reaped");
-    assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD));
+    // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to fill.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG;
+    // SAFETY: `info` is a live, writable `siginfo_t`.
+    let waited = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+    let error = io::Error::last_os_error();
+    assert_eq!((waited, error.raw_os_error()), (-1, Some(libc::ECHILD)));
 }
 
-fn with_sync(script: &str, seconds: u64, sync: Sync) -> (Judged<Status>, Duration, Scratch) {
+fn with_seams(script: &str, seconds: u64, seams: Seams) -> (Judged<Status>, Duration, Scratch) {
     let scratch = fresh();
     let argv: Vec<String> = ["sh", "-c", script]
         .iter()
@@ -582,7 +627,7 @@ fn with_sync(script: &str, seconds: u64, sync: Sync) -> (Judged<Status>, Duratio
         stop: &stop,
     };
     let began = Instant::now();
-    let status = run_with(&phase, &context, &mut Clock::default(), sync);
+    let status = run_with(&phase, &context, &mut Clock::default(), seams);
     (status, began.elapsed(), scratch)
 }
 
@@ -592,7 +637,14 @@ fn a_sync_slower_than_the_deadline_keeps_the_childs_own_end() {
         thread::sleep(Duration::from_millis(1500));
         file.sync_all()
     }
-    let (status, took, scratch) = with_sync("echo out; exit 0", 1, slow);
+    let (status, took, scratch) = with_seams(
+        "echo out; exit 0",
+        1,
+        Seams {
+            stream: slow,
+            ..SEAMS
+        },
+    );
     assert_eq!(status.expect("the phase runs"), Status::Exited(0));
     assert!(took >= Duration::from_millis(1500), "{took:?}");
     assert_eq!(recorded(&scratch, "status"), "exit 0\n");
@@ -603,7 +655,14 @@ fn a_failed_sync_of_a_stream_leaves_no_status() {
     fn failing(_: &File) -> io::Result<()> {
         Err(io::Error::other("a failed sync"))
     }
-    let (status, _, scratch) = with_sync("echo out; exit 0", 60, failing);
+    let (status, _, scratch) = with_seams(
+        "echo out; exit 0",
+        60,
+        Seams {
+            stream: failing,
+            ..SEAMS
+        },
+    );
     let detail = status.expect_err("a refused phase").detail;
     assert!(detail.contains("a failed sync"), "{detail}");
     assert!(!scratch.path().join("stand-in.status").exists());
@@ -617,7 +676,7 @@ fn a_deadline_already_passed_stops_the_group_at_the_first_poll() {
         .process_group(0)
         .spawn()
         .expect("a child");
-    let mut owned = Owned { child, armed: true };
+    let mut owned = Owned::take(child).expect("the child's descriptor");
     let (done, events) = mpsc::channel();
     let ended = |index: usize| {
         let done = done.clone();
@@ -720,6 +779,14 @@ fn an_exited_child_stays_unreaped_until_the_last_signal_to_its_group() {
         let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
         let written = scratch.path().join("stand-in.pgid");
         while !std::fs::read_to_string(&written).is_ok_and(|text| text.ends_with('\n')) {
+            assert!(
+                !ran.is_finished(),
+                "the phase returned before it recorded its group id"
+            );
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the group id is recorded"
+            );
             thread::sleep(POLL);
         }
         let leader = pgid(&scratch);
@@ -779,4 +846,401 @@ fn a_phase_runs_in_its_directory_and_the_clock_spans_the_phases() {
     let printed = std::fs::read_to_string(scratch.path().join("first.out")).expect("the output");
     let canonical = scratch.path().canonicalize().expect("the directory");
     assert_eq!(printed, format!("{}\n", canonical.display()));
+}
+
+fn wait_for_group(scratch: &Scratch, began: Instant) -> libc::pid_t {
+    let written = scratch.path().join("stand-in.pgid");
+    while !std::fs::read_to_string(&written).is_ok_and(|text| text.ends_with('\n')) {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the group id is recorded"
+        );
+        thread::sleep(POLL);
+    }
+    pgid(scratch)
+}
+
+#[test]
+fn a_leader_another_waiter_reaps_leaves_no_member_of_its_group_running() {
+    let scratch = fresh();
+    let argv: Vec<String> = ["sh", "-c", "sleep 30 & sleep 1; exit 0"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let stop = AtomicI32::new(0);
+    thread::scope(|scope| {
+        let phase = Phase {
+            name: "stand-in",
+            argv: &argv,
+            cwd: scratch.path(),
+            env: &[],
+            seconds: 20,
+        };
+        let context = Context {
+            dir: scratch.path(),
+            grace: 10,
+            stop: &stop,
+        };
+        let began = Instant::now();
+        let ran = scope.spawn(move || run(&phase, &context, &mut Clock::default()));
+        let leader = wait_for_group(&scratch, began);
+        let mut status = 0;
+        // SAFETY: `status` remains live and writable throughout `waitpid`.
+        let reaped = unsafe { libc::waitpid(leader, &mut status, 0) };
+        assert_eq!(reaped, leader);
+        let detail = ran
+            .join()
+            .expect("the phase")
+            .expect_err("a phase whose leader another waiter reaped")
+            .detail;
+        assert!(detail.contains("another waiter reaped it"), "{detail}");
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(
+            gone(leader),
+            "a member of the reaped leader's group outlived the phase"
+        );
+    });
+}
+
+#[test]
+fn a_stream_copy_that_cannot_start_stops_and_reaps_the_group() {
+    fn first(index: usize) -> io::Result<()> {
+        thread::sleep(Duration::from_millis(300));
+        match index {
+            0 => Err(io::Error::other("no thread for stdout")),
+            _ => Ok(()),
+        }
+    }
+    fn second(index: usize) -> io::Result<()> {
+        thread::sleep(Duration::from_millis(300));
+        match index {
+            1 => Err(io::Error::other("no thread for stderr")),
+            _ => Ok(()),
+        }
+    }
+    type Start = fn(usize) -> io::Result<()>;
+    let starts: [(Start, &str); 2] = [(first, "stdout"), (second, "stderr")];
+    for (start, why) in starts {
+        let seams = Seams { start, ..SEAMS };
+        let script = "echo $$ > leader.pid; sleep 30 & exec sleep 30";
+        let (status, took, scratch) = with_seams(script, 60, seams);
+        let detail = status.expect_err("a refused phase").detail;
+        assert!(detail.contains(&format!("no thread for {why}")), "{detail}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(!scratch.path().join("stand-in.status").exists(), "{why}");
+        let leader = std::fs::read_to_string(scratch.path().join("leader.pid")).expect("the id");
+        let leader: libc::pid_t = leader.trim().parse().expect("a process id");
+        assert!(
+            gone(leader),
+            "{why}: a member of the group outlived the phase"
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while state(leader).is_some() {
+            assert!(Instant::now() < until, "{why}: the leader stays unreaped");
+            thread::sleep(POLL);
+        }
+    }
+}
+
+#[test]
+fn a_status_that_cannot_sync_is_removed() {
+    fn second(file: &File) -> io::Result<()> {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        match CALLS.fetch_add(1, Ordering::SeqCst) {
+            0 => file.sync_all(),
+            _ => Err(io::Error::other("a failed sync of the status")),
+        }
+    }
+    let (status, _, scratch) = with_seams(
+        "exit 0",
+        60,
+        Seams {
+            record: second,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(detail.contains("a failed sync of the status"), "{detail}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+}
+
+#[test]
+fn a_slow_record_of_the_group_id_leaves_the_deadline_on_time() {
+    fn slow_first(file: &File) -> io::Result<()> {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_secs(3));
+        }
+        file.sync_all()
+    }
+    let script = "trap 'date +%s%N > termed; exit 0' TERM; sleep 30 & wait";
+    let began = SystemTime::now();
+    let (status, took, scratch) = with_seams(
+        script,
+        1,
+        Seams {
+            record: slow_first,
+            ..SEAMS
+        },
+    );
+    assert_eq!(status.expect("the phase runs"), Status::Sent(124));
+    assert!(took >= Duration::from_secs(3), "{took:?}");
+    let termed = std::fs::read_to_string(scratch.path().join("termed")).expect("the trap ran");
+    let termed: u128 = termed.trim().parse().expect("nanoseconds");
+    let began = began
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time")
+        .as_nanos();
+    let after = Duration::from_nanos(u64::try_from(termed - began).expect("a span"));
+    assert!(
+        after < Duration::from_millis(2500),
+        "SIGTERM came {after:?} after the start"
+    );
+}
+
+#[test]
+fn a_spawn_diagnostic_that_cannot_sync_is_refused() {
+    fn failing(file: &File) -> io::Result<()> {
+        let named = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        match named.ends_with("stand-in.err") {
+            true => Err(io::Error::other("a failed sync of the diagnostic")),
+            false => file.sync_all(),
+        }
+    }
+    let scratch = fresh();
+    let argv = vec![scratch.path().join("absent").display().to_string()];
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds: 60,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let seams = Seams {
+        record: failing,
+        ..SEAMS
+    };
+    let detail = run_with(&phase, &context, &mut Clock::default(), seams)
+        .expect_err("a refused phase")
+        .detail;
+    assert!(
+        detail.contains("a failed sync of the diagnostic"),
+        "{detail}"
+    );
+    assert!(!scratch.path().join("stand-in.status").exists());
+}
+
+#[test]
+fn the_deadline_starts_at_the_spawn_after_the_files_are_created() {
+    fn slow() {
+        thread::sleep(Duration::from_millis(1500));
+    }
+    let (status, took, scratch) = with_seams(
+        "exit 0",
+        1,
+        Seams {
+            opened: slow,
+            ..SEAMS
+        },
+    );
+    assert_eq!(status.expect("the phase runs"), Status::Exited(0));
+    assert!(took >= Duration::from_millis(1500), "{took:?}");
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+}
+
+#[test]
+fn a_stop_keeps_its_code_when_the_child_outlives_its_sigkill() {
+    let concluded = |sent, end, fault: Option<&str>| {
+        concluded(sent, end, fault.map(str::to_owned), 7).map_err(|verdict| verdict.detail)
+    };
+    assert_eq!(concluded(Some(Ok(124)), None, None), Ok(Status::Sent(124)));
+    assert_eq!(concluded(Some(Ok(130)), None, None), Ok(Status::Sent(130)));
+    assert_eq!(
+        concluded(Some(Ok(143)), Some(Status::Exited(0)), None),
+        Ok(Status::Sent(143))
+    );
+    assert_eq!(
+        concluded(None, Some(Status::Exited(3)), None),
+        Ok(Status::Exited(3))
+    );
+    assert_eq!(
+        concluded(None, None, None),
+        Err("process 7 outlived its SIGKILL".to_owned())
+    );
+    assert_eq!(
+        concluded(
+            Some(Ok(124)),
+            Some(Status::Exited(0)),
+            Some("syncing x.out: no")
+        ),
+        Err("syncing x.out: no".to_owned())
+    );
+    assert_eq!(
+        concluded(Some(Err("the stream x.out".to_owned())), None, None),
+        Err("the stream x.out".to_owned())
+    );
+    assert_eq!(
+        concluded(
+            Some(Err("syncing x.out: no".to_owned())),
+            Some(Status::Exited(0)),
+            Some("syncing x.err: no")
+        ),
+        Err("syncing x.out: no".to_owned())
+    );
+}
+
+fn ended_streams() -> (mpsc::Receiver<Event>, [thread::JoinHandle<()>; 2]) {
+    let (done, events) = mpsc::channel();
+    let ended = |index: usize| {
+        let done = done.clone();
+        thread::spawn(move || {
+            let _ = done.send(Event::Ended(index, Ok(())));
+        })
+    };
+    let readers = [ended(0), ended(1)];
+    while !readers.iter().all(thread::JoinHandle::is_finished) {
+        thread::sleep(POLL);
+    }
+    (events, readers)
+}
+
+#[test]
+fn a_stop_or_deadline_at_the_first_look_at_an_ended_child_is_recorded_as_the_stop() {
+    let scratch = fresh();
+    for (signal, ahead, code) in [(libc::SIGINT, 60, 130), (0, 0, 124)] {
+        let child = Command::new("true")
+            .process_group(0)
+            .spawn()
+            .expect("a child");
+        let pid = child.id() as libc::pid_t;
+        let mut owned = Owned::take(child).expect("the child's descriptor");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !zombie(pid) {
+            assert!(Instant::now() < until, "the child exits");
+            thread::sleep(POLL);
+        }
+        let (events, readers) = ended_streams();
+        let stop = AtomicI32::new(signal);
+        let context = Context {
+            dir: scratch.path(),
+            grace: 10,
+            stop: &stop,
+        };
+        let deadline = Instant::now() + Duration::from_secs(ahead);
+        let (status, _) = watch(
+            &mut owned, deadline, &context, "stand-in", &events, &readers,
+        )
+        .expect("the phase is watched");
+        assert_eq!(status, Status::Sent(code));
+    }
+}
+
+fn zombie(pid: libc::pid_t) -> bool {
+    state(pid).as_deref() == Some("Z")
+}
+
+#[test]
+fn a_traced_childs_stop_is_no_end() {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "exec sleep 30"])
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the hook runs in the forked child ahead of `exec` and makes only the system call
+    // `ptrace`, which allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            let null = std::ptr::null_mut::<libc::c_void>();
+            if libc::ptrace(libc::PTRACE_TRACEME, 0, null, null) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().expect("a traced child");
+    let pid = child.id() as libc::pid_t;
+    let mut owned = Owned::take(child).expect("the child's descriptor");
+    let until = Instant::now() + Duration::from_secs(5);
+    while state(pid).as_deref() != Some("t") {
+        assert!(Instant::now() < until, "the child stops at its exec");
+        thread::sleep(POLL);
+    }
+    let (events, readers) = ended_streams();
+    let stop = AtomicI32::new(0);
+    let scratch = fresh();
+    let context = Context {
+        dir: scratch.path(),
+        grace: 1,
+        stop: &stop,
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let (status, _) = watch(
+        &mut owned, deadline, &context, "stand-in", &events, &readers,
+    )
+    .expect("the phase is watched");
+    assert_eq!(status, Status::Sent(124));
+    assert_eq!(state(pid), None, "the traced child is reaped");
+}
+
+#[test]
+fn the_reader_takes_a_stream_file_up_to_the_limit_and_refuses_one_byte_more() {
+    for (stream, redirect) in [("out", ""), ("err", " >&2")] {
+        for size in [READ_LIMIT - 1, READ_LIMIT] {
+            let script = format!("head -c {size} /dev/zero{redirect}");
+            let (status, _, scratch) = stand_in(&script, 60, 10, &AtomicI32::new(0));
+            assert_eq!(status, Status::Exited(0), "{stream} {size}");
+            let path = scratch.path().join(format!("stand-in.{stream}"));
+            let kept = crate::ledger::read(&path).expect("a stream file within the limit");
+            assert_eq!(kept.len() as u64, size, "{stream}");
+        }
+        let script = format!("head -c {} /dev/zero{redirect}", READ_LIMIT + 1);
+        let (detail, scratch) = refused_with("stand-in", &["sh", "-c", &script], 60, 10, 0);
+        assert!(detail.contains("more than"), "{stream}: {detail}");
+        let path = scratch.path().join(format!("stand-in.{stream}"));
+        let detail = crate::ledger::read(&path)
+            .expect_err("a stream file over the limit")
+            .detail;
+        assert!(detail.contains("holds more than"), "{stream}: {detail}");
+    }
+}
+
+#[test]
+fn a_sync_failure_while_the_child_runs_stops_the_phase_and_is_refused() {
+    fn failing(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let seams = Seams {
+        stream: failing,
+        ..SEAMS
+    };
+    let (status, took, scratch) = with_seams("exec >&-; exec sleep 30", 5, seams);
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(
+        detail.contains("syncing stand-in.out: a failed sync"),
+        "{detail}"
+    );
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_stop_pending_before_the_spawn_records_the_stop_and_starts_nothing() {
+    for (signal, code) in [(libc::SIGINT, 130), (libc::SIGTERM, 143)] {
+        let (status, _, scratch) = stand_in("touch ran", 60, 10, &AtomicI32::new(signal));
+        assert_eq!(status, Status::Sent(code));
+        assert_eq!(recorded(&scratch, "status"), format!("sent {code}\n"));
+        assert_eq!(entries(&scratch), 1, "{code}");
+    }
 }

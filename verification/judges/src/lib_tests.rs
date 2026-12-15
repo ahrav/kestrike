@@ -1,4 +1,59 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
 use super::*;
+
+/// Counts the bytes each thread requests while [`allocated`] measures it.
+struct Counting;
+
+thread_local! {
+    static COUNTED: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn count(bytes: usize) {
+    let _ = COUNTED.try_with(|counted| {
+        if let Some(sum) = counted.get() {
+            counted.set(Some(sum.saturating_add(bytes)));
+        }
+    });
+}
+
+// SAFETY: each method forwards its operands to `System` unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller's contract for `alloc` is the contract of `System::alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from `System` with `layout`, as the caller guarantees.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller's contract for `alloc_zeroed` is that of `System::alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size);
+        // SAFETY: the caller's contract for `realloc` is the contract of `System::realloc`.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Runs `work` and returns its result with the bytes the calling thread requested meanwhile.
+pub fn allocated<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    COUNTED.with(|counted| counted.set(Some(0)));
+    let result = work();
+    let bytes = COUNTED.with(|counted| counted.replace(None)).unwrap_or(0);
+    (result, bytes)
+}
 
 #[test]
 fn each_outcome_exits_with_the_contracts_code() {
@@ -11,4 +66,13 @@ fn each_outcome_exits_with_the_contracts_code() {
     for (outcome, code, name) in codes {
         assert_eq!((outcome.code(), outcome.name()), (code, name));
     }
+}
+
+#[test]
+fn the_count_of_a_measured_thread_holds_what_it_allocated() {
+    let (kept, bytes) = allocated(|| vec![0u8; 1 << 20]);
+    assert_eq!(kept.len(), 1 << 20);
+    assert!(bytes >= 1 << 20, "{bytes}");
+    let (_, bytes) = allocated(|| 7);
+    assert_eq!(bytes, 0);
 }

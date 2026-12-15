@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -104,10 +105,21 @@ pub fn create(path: &Path) -> Judged<File> {
 }
 
 pub fn write(path: &Path, text: &str) -> Judged<()> {
+    written(path, text, File::sync_all)
+}
+
+/// Writes `text` into a new file at `path` and syncs it. On a write or sync error, `written`
+/// attempts to remove the file it created and names a removal that failed.
+fn written(path: &Path, text: &str, sync: Sync) -> Judged<()> {
     let mut file = create(path)?;
-    file.write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| refuse(format!("{}: {error}", path.display())))
+    let done = file.write_all(text.as_bytes()).and_then(|()| sync(&file));
+    done.map_err(|error| {
+        let kept = match std::fs::remove_file(path) {
+            Ok(()) => String::new(),
+            Err(removal) => format!(", and removing it failed: {removal}"),
+        };
+        refuse(format!("{}: {error}{kept}", path.display()))
+    })
 }
 
 fn leaf(name: &str) -> bool {
@@ -130,10 +142,41 @@ fn waitable() -> Judged<()> {
     Ok(())
 }
 
-fn signal_group(group: libc::pid_t, signal: libc::c_int) {
-    // SAFETY: `kill` takes integer arguments. If the process group no longer exists, `kill`
-    // returns -1 and sets `errno` to `ESRCH`.
-    unsafe { libc::kill(-group, signal) };
+fn pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
+    // SAFETY: `pidfd_open` takes two integer operands, passed at the width of C's `long`.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            libc::c_long::from(pid),
+            0 as libc::c_long,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `pidfd_open` returned a new descriptor, and this `OwnedFd` is its only owner.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+/// Sends `signal` through the process descriptor `pin`: with `PIDFD_SIGNAL_PROCESS_GROUP` to the
+/// process group the process leads (Linux 6.9), and with no flag to the process alone. `pin`
+/// binds the signal target to the original process identity across PID reuse.
+fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a null `siginfo_t` and
+    // flags; each operand is passed at the width of C's `long`.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            libc::c_long::from(pin.as_raw_fd()),
+            libc::c_long::from(signal),
+            std::ptr::null::<libc::siginfo_t>() as libc::c_long,
+            libc::c_long::from(flags),
+        )
+    };
+    match sent {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn decode(code: libc::c_int, value: libc::c_int) -> io::Result<Option<Status>> {
@@ -147,50 +190,126 @@ fn decode(code: libc::c_int, value: libc::c_int) -> io::Result<Option<Status>> {
     }
 }
 
-fn exited(pid: libc::pid_t) -> io::Result<Option<Status>> {
-    // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to fill.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` is a live, writable `siginfo_t`.
-    let got = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
-    if got != 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::Interrupted {
+/// With `WNOHANG`, `waited` returns `Ok(None)` when `waitid` reports no event, and `WNOWAIT`
+/// leaves an exited child waitable.
+fn waited(pin: &OwnedFd, flags: libc::c_int) -> io::Result<Option<Status>> {
+    loop {
+        // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let id = pin.as_raw_fd() as libc::id_t;
+        // SAFETY: `info` is a live, writable `siginfo_t`.
+        if unsafe { libc::waitid(libc::P_PIDFD, id, &mut info, flags) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        // SAFETY: `waitid` returned 0, so `info` holds a child's state or a zero `si_pid`.
+        if unsafe { info.si_pid() } == 0 {
             return Ok(None);
         }
-        return Err(error);
+        // SAFETY: `si_pid` is set, so `si_status` holds the child's exit code or signal.
+        return decode(info.si_code, unsafe { info.si_status() });
     }
-    // SAFETY: `waitid` returned 0, so `info` holds a child's state or a zero `si_pid`.
-    if unsafe { info.si_pid() } == 0 {
-        return Ok(None);
-    }
-    // SAFETY: `si_pid` is set, so `si_status` holds the child's exit code or signal.
-    decode(info.si_code, unsafe { info.si_status() })
 }
 
-/// On early return or unwind, an armed `Owned` sends SIGKILL to the process group and calls
-/// `Child::wait`.
+const UNREAPED: libc::c_int = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+
 struct Owned {
-    child: Child,
-    armed: bool,
+    pid: libc::pid_t,
+    pin: Option<OwnedFd>,
 }
 
 impl Owned {
-    fn pid(&self) -> libc::pid_t {
-        self.child.id() as libc::pid_t
+    fn take(child: Child) -> Judged<Owned> {
+        let pid = child.id() as libc::pid_t;
+        let pin = match pidfd(pid) {
+            Ok(pin) => pin,
+            Err(error) => {
+                // SAFETY: Before the first wait, the unreaped child reserves its PID as the
+                // process group ID targeted by `kill(-pid, ...)`.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                let mut child = child;
+                let _ = thread::Builder::new().spawn(move || child.wait());
+                return Err(refuse(format!(
+                    "opening a process descriptor of process {pid}: {error}"
+                )));
+            }
+        };
+        let owned = Owned {
+            pid,
+            pin: Some(pin),
+        };
+        let Some(pin) = &owned.pin else {
+            return Err(refuse(format!("process {pid} has no descriptor")));
+        };
+        if let Err(error) = waited(pin, UNREAPED) {
+            return Err(refuse(format!("waiting for process {pid}: {error}")));
+        }
+        match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(refuse(format!(
+                "signalling the group of process {pid} through its descriptor, which takes \
+                 Linux 6.9: {error}"
+            ))),
+            _ => Ok(owned),
+        }
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        if let Some(pin) = &self.pin {
+            let _ = signalled(pin, signal, libc::PIDFD_SIGNAL_PROCESS_GROUP);
+        }
+    }
+
+    fn kill(&self) {
+        if let Some(pin) = &self.pin {
+            let _ = signalled(pin, libc::SIGKILL, 0);
+            let _ = signalled(pin, libc::SIGKILL, libc::PIDFD_SIGNAL_PROCESS_GROUP);
+        }
+    }
+
+    fn observe(&mut self) -> Judged<Option<Status>> {
+        let (pid, Some(pin)) = (self.pid, &self.pin) else {
+            return Ok(None);
+        };
+        match waited(pin, UNREAPED) {
+            Ok(end) => Ok(end),
+            Err(error) => {
+                self.kill();
+                if error.raw_os_error() == Some(libc::ECHILD) {
+                    self.pin = None;
+                    return Err(refuse(format!(
+                        "waiting for process {pid}: another waiter reaped it"
+                    )));
+                }
+                Err(refuse(format!("waiting for process {pid}: {error}")))
+            }
+        }
     }
 
     fn reap(&mut self) {
-        self.armed = false;
-        let _ = self.child.wait();
+        if let Some(pin) = self.pin.take() {
+            let _ = waited(&pin, libc::WEXITED);
+        }
+    }
+
+    fn hand_off(&mut self) {
+        if let Some(pin) = self.pin.take() {
+            let _ = thread::Builder::new().spawn(move || waited(&pin, libc::WEXITED));
+        }
     }
 }
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if self.armed {
-            signal_group(self.pid(), libc::SIGKILL);
-            self.reap();
+        if self.pin.is_none() {
+            return;
+        }
+        self.kill();
+        match self.observe() {
+            Ok(Some(_)) => self.reap(),
+            _ => self.hand_off(),
         }
     }
 }
@@ -198,9 +317,31 @@ impl Drop for Owned {
 enum Event {
     Ended(usize, io::Result<()>),
     Synced(usize, io::Result<()>),
+    Noted(io::Result<()>),
 }
 
 type Sync = fn(&File) -> io::Result<()>;
+
+#[derive(Clone, Copy)]
+struct Seams {
+    stream: Sync,
+    record: Sync,
+    start: fn(usize) -> io::Result<()>,
+    opened: fn(),
+}
+
+fn started(_: usize) -> io::Result<()> {
+    Ok(())
+}
+
+fn opened() {}
+
+const SEAMS: Seams = Seams {
+    stream: File::sync_all,
+    record: File::sync_all,
+    start: started,
+    opened,
+};
 
 fn capture(from: &mut impl Read, mut to: &File, limit: u64) -> io::Result<()> {
     let kept = io::copy(&mut from.by_ref().take(limit + 1), &mut to)?;
@@ -214,18 +355,33 @@ fn copier(
     index: usize,
     mut from: impl Read + Send + 'static,
     to: File,
-    sync: Sync,
+    seams: Seams,
     done: mpsc::Sender<Event>,
 ) -> io::Result<thread::JoinHandle<()>> {
+    (seams.start)(index)?;
     thread::Builder::new().spawn(move || match capture(&mut from, &to, READ_LIMIT) {
         Ok(()) => {
             let _ = done.send(Event::Ended(index, Ok(())));
-            let _ = done.send(Event::Synced(index, sync(&to)));
+            let _ = done.send(Event::Synced(index, (seams.stream)(&to)));
         }
         Err(error) => {
             let _ = done.send(Event::Ended(index, Err(error)));
             let _ = io::copy(&mut from, &mut io::sink());
         }
+    })
+}
+
+fn noter(
+    pid: libc::pid_t,
+    mut to: File,
+    sync: Sync,
+    done: mpsc::Sender<Event>,
+) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new().spawn(move || {
+        let noted = to
+            .write_all(format!("{pid}\n").as_bytes())
+            .and_then(|()| sync(&to));
+        let _ = done.send(Event::Noted(noted));
     })
 }
 
@@ -266,10 +422,10 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
 }
 
 pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status> {
-    run_with(phase, context, clock, File::sync_all)
+    run_with(phase, context, clock, SEAMS)
 }
 
-fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, sync: Sync) -> Judged<Status> {
+fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -> Judged<Status> {
     let (dir, name) = (context.dir, phase.name);
     if !leaf(name) {
         return Err(refuse(format!(
@@ -279,69 +435,90 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, sync: Sync) -> 
     let Some((program, args)) = phase.argv.split_first() else {
         return Err(refuse(format!("the {name} phase has no program")));
     };
+    let (seconds, grace) = (phase.seconds, context.grace);
+    let range = || {
+        refuse(format!(
+            "the {name} phase's deadline of {seconds} seconds with a grace of {grace} seconds \
+             is out of range"
+        ))
+    };
+    let span = Duration::from_secs(grace)
+        .checked_mul(2)
+        .and_then(|graces| graces.checked_add(Duration::from_secs(seconds)));
+    if grace == 0
+        || span
+            .and_then(|span| Instant::now().checked_add(span))
+            .is_none()
+    {
+        return Err(range());
+    }
     waitable()?;
-    let spawned = Instant::now();
-    let seconds = phase.seconds;
-    let deadline = spawned
-        .checked_add(Duration::from_secs(seconds))
-        .ok_or_else(|| {
-            refuse(format!(
-                "the {name} phase's deadline of {seconds} seconds is out of range"
-            ))
-        })?;
+    let status = file(dir, name, "status");
+    if let Some(stop) = stopped(context.stop) {
+        let sent = Status::Sent(stop.map_err(refuse)?);
+        written(&status, &sent.line(), seams.record)?;
+        return Ok(sent);
+    }
     let out = create(&file(dir, name, "out"))?;
     let mut err = create(&file(dir, name, "err"))?;
+    let pgid = create(&file(dir, name, "pgid"))?;
+    (seams.opened)();
+    let spawned = Instant::now();
+    let deadline = spawned
+        .checked_add(Duration::from_secs(seconds))
+        .ok_or_else(range)?;
     let mut command = command(program, args, phase);
     clock.first.get_or_insert((spawned, SystemTime::now()));
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let _ = writeln!(err, "{program}: {error}");
-            let written = write(&file(dir, name, "status"), &Status::Unstarted.line());
+            let noted = writeln!(err, "{program}: {error}").and_then(|()| (seams.record)(&err));
             clock.last = Some(Instant::now());
-            return written.map(|()| Status::Unstarted);
+            let shown = file(dir, name, "err");
+            noted.map_err(|error| refuse(format!("{}: {error}", shown.display())))?;
+            written(&status, &Status::Unstarted.line(), seams.record)?;
+            return Ok(Status::Unstarted);
         }
     };
-    let mut owned = Owned { child, armed: true };
-    let supervised = supervise(&mut owned, deadline, phase, context, [out, err], sync);
+    let supervised = supervise(child, deadline, phase, context, [out, err, pgid], seams);
     clock.last = Some(Instant::now());
     supervised
 }
 
 fn supervise(
-    owned: &mut Owned,
+    mut child: Child,
     deadline: Instant,
     phase: &Phase,
     context: &Context,
-    files: [File; 2],
-    sync: Sync,
+    files: [File; 3],
+    seams: Seams,
 ) -> Judged<Status> {
     let (dir, name) = (context.dir, phase.name);
-    let pid = owned.pid();
-    let pgid = file(dir, name, "pgid");
-    let unsynced = |error: io::Error| refuse(format!("{}: {error}", pgid.display()));
-    let mut held = create(&pgid)?;
-    held.write_all(format!("{pid}\n").as_bytes())
-        .map_err(unsynced)?;
-    let (done, events) = mpsc::channel();
-    let [out, err] = files;
-    let (Some(stdout), Some(stderr)) = (owned.child.stdout.take(), owned.child.stderr.take())
-    else {
+    let piped = (child.stdout.take(), child.stderr.take());
+    let mut owned = Owned::take(child)?;
+    let (Some(stdout), Some(stderr)) = piped else {
         return Err(refuse(format!("the {name} phase's streams are not piped")));
     };
-    let unstarted = |error| {
-        refuse(format!(
-            "starting a stream copy of the {name} phase: {error}"
-        ))
-    };
-    let first = copier(0, stdout, out, sync, done.clone()).map_err(unstarted)?;
-    let second = copier(1, stderr, err, sync, done).map_err(unstarted)?;
-    let (status, synced) = watch(owned, deadline, context, name, &events, &[first, second])?;
-    if !matches!(status, Status::Sent(_)) {
-        settled(&events, synced, context.grace, name)?;
-    }
-    held.sync_all().map_err(unsynced)?;
-    write(&file(dir, name, "status"), &status.line())?;
+    let [out, err, pgid] = files;
+    let (done, events) = mpsc::channel();
+    let unstarted =
+        |what: &str, error| refuse(format!("starting {what} of the {name} phase: {error}"));
+    let copy = |error| unstarted("a stream copy", error);
+    let first = copier(0, stdout, out, seams, done.clone()).map_err(copy)?;
+    let second = copier(1, stderr, err, seams, done.clone()).map_err(copy)?;
+    noter(owned.pid, pgid, seams.record, done)
+        .map_err(|error| unstarted("the group id's record", error))?;
+    let (status, streams) = watch(
+        &mut owned,
+        deadline,
+        context,
+        name,
+        &events,
+        &[first, second],
+    )?;
+    let waits = !matches!(status, Status::Sent(_));
+    settled(&events, streams, waits, context.grace, name)?;
+    written(&file(dir, name, "status"), &status.line(), seams.record)?;
     Ok(status)
 }
 
@@ -360,6 +537,7 @@ struct Streams {
     ended: [bool; 2],
     faulted: [bool; 2],
     synced: [Option<io::Result<()>>; 2],
+    noted: Option<io::Result<()>>,
     fault: Option<String>,
 }
 
@@ -374,7 +552,19 @@ impl Streams {
                     self.fault
                         .get_or_insert(format!("the stream {name}.{stream}: {error}"));
                 }
-                Event::Synced(index, synced) => self.synced[index] = Some(synced),
+                Event::Synced(index, Err(error)) => {
+                    let stream = STREAMS[index];
+                    self.fault
+                        .get_or_insert(format!("syncing {name}.{stream}: {error}"));
+                    self.synced[index] = Some(Err(error));
+                }
+                Event::Synced(index, Ok(())) => self.synced[index] = Some(Ok(())),
+                Event::Noted(Err(error)) => {
+                    self.fault
+                        .get_or_insert(format!("recording the group id of {name}: {error}"));
+                    self.noted = Some(Err(error));
+                }
+                Event::Noted(Ok(())) => self.noted = Some(Ok(())),
             }
         }
     }
@@ -406,18 +596,6 @@ impl Streams {
     }
 }
 
-fn observe(owned: &mut Owned) -> Judged<Option<Status>> {
-    let pid = owned.pid();
-    exited(pid).map_err(|error| {
-        if error.raw_os_error() == Some(libc::ECHILD) {
-            owned.armed = false;
-        }
-        refuse(format!("waiting for process {pid}: {error}"))
-    })
-}
-
-type Watched = (Status, [Option<io::Result<()>>; 2]);
-
 fn watch(
     owned: &mut Owned,
     deadline: Instant,
@@ -425,8 +603,8 @@ fn watch(
     name: &str,
     events: &mpsc::Receiver<Event>,
     readers: &[thread::JoinHandle<()>; 2],
-) -> Judged<Watched> {
-    let pid = owned.pid();
+) -> Judged<(Status, Streams)> {
+    let pid = owned.pid;
     let grace = Duration::from_secs(context.grace);
     let mut observed = None;
     let mut streams = Streams::default();
@@ -434,7 +612,7 @@ fn watch(
     let mut killed: Option<Instant> = None;
     loop {
         if observed.is_none() {
-            observed = observe(owned)?;
+            observed = owned.observe()?;
         }
         streams.check(events, readers, name);
         let done = observed.is_some() && streams.done(readers);
@@ -450,7 +628,7 @@ fn watch(
             match reason {
                 Some(reason) => {
                     if !done {
-                        signal_group(pid, libc::SIGTERM);
+                        owned.signal(libc::SIGTERM);
                     }
                     sent = Some((reason, now));
                 }
@@ -464,7 +642,7 @@ fn watch(
             }
             match killed {
                 None if now.duration_since(*at) >= grace => {
-                    signal_group(pid, libc::SIGKILL);
+                    owned.signal(libc::SIGKILL);
                     killed = Some(now);
                 }
                 Some(at) if now.duration_since(at) >= grace => break,
@@ -473,42 +651,70 @@ fn watch(
         }
         thread::sleep(POLL);
     }
-    signal_group(pid, libc::SIGKILL);
+    owned.signal(libc::SIGKILL);
     if observed.is_none() {
-        observed = observe(owned)?;
+        observed = owned.observe()?;
     }
-    let Some(end) = observed else {
-        owned.armed = false;
-        return Err(refuse(format!("process {pid} outlived its SIGKILL")));
-    };
-    owned.reap();
-    let status = match sent {
-        None => end,
-        Some((Ok(code), _)) => Status::Sent(code),
-        Some((Err(fault), _)) => return Err(refuse(fault)),
-    };
-    Ok((status, streams.synced))
+    streams.check(events, readers, name);
+    match observed {
+        Some(_) => owned.reap(),
+        None => owned.hand_off(),
+    }
+    let sent = sent.map(|(reason, _)| reason);
+    let status = concluded(sent, observed, streams.fault.take(), pid)?;
+    Ok((status, streams))
+}
+
+/// A fault after the judge's own stop refuses the phase. A judge-issued stop code takes
+/// precedence over the child's observed status. The child's status determines the phase result
+/// when both `sent` and `fault` are `None`.
+fn concluded(
+    sent: Option<Result<i32, String>>,
+    end: Option<Status>,
+    fault: Option<String>,
+    pid: libc::pid_t,
+) -> Judged<Status> {
+    if let Some(Err(first)) = sent {
+        return Err(refuse(first));
+    }
+    if let Some(fault) = fault {
+        return Err(refuse(fault));
+    }
+    match (sent, end) {
+        (Some(Err(fault)), _) => Err(refuse(fault)),
+        (Some(Ok(code)), _) => Ok(Status::Sent(code)),
+        (None, Some(end)) => Ok(end),
+        (None, None) => Err(refuse(format!("process {pid} outlived its SIGKILL"))),
+    }
 }
 
 fn settled(
     events: &mpsc::Receiver<Event>,
-    mut synced: [Option<io::Result<()>>; 2],
+    mut streams: Streams,
+    waits: bool,
     grace: u64,
     name: &str,
 ) -> Judged<()> {
     let (bound, began) = (Duration::from_secs(grace), Instant::now());
-    while synced.iter().any(Option::is_none) {
+    let pending = |streams: &Streams| {
+        streams.noted.is_none() || (waits && streams.synced.iter().any(Option::is_none))
+    };
+    while pending(&streams) {
         match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
-            Ok(Event::Synced(index, result)) => synced[index] = Some(result),
+            Ok(Event::Synced(index, result)) => streams.synced[index] = Some(result),
+            Ok(Event::Noted(result)) => streams.noted = Some(result),
             Ok(Event::Ended(..)) => {}
             Err(_) => {
                 return Err(refuse(format!(
-                    "the {name} phase's streams did not sync within {grace} seconds"
+                    "the {name} phase's records did not sync within {grace} seconds"
                 )));
             }
         }
     }
-    for (stream, result) in STREAMS.iter().zip(synced) {
+    if let Some(Err(error)) = streams.noted {
+        return Err(refuse(format!("recording the group id of {name}: {error}")));
+    }
+    for (stream, result) in STREAMS.iter().zip(streams.synced) {
         if let Some(Err(error)) = result {
             return Err(refuse(format!("syncing {name}.{stream}: {error}")));
         }
