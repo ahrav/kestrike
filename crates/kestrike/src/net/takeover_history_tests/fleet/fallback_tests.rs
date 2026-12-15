@@ -1122,7 +1122,45 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         };
         append(report, &[cold, unnamed, named]);
     };
-    let boundaries: [(&str, Edit<'_>); 2] = [
+    let fallen_with_the_name = |report: &mut Report| {
+        let named = published_behind_a_flip(report);
+        let copy = ShardRecord {
+            checkpoint: named.checkpoint,
+            ..cold
+        };
+        append(report, &[copy]);
+    };
+    let fallen_to_a_generation_that_held_the_name = |report: &mut Report| {
+        report.evidence.histories[FAULTED].1.truncate(2);
+        report.evidence.shard_versions[FAULTED].1.truncate(2);
+        report.evidence.drops.clear();
+        let held = versions(report)[1];
+        let named = published_behind_a_flip(report);
+        let captures = &mut report.evidence.captures[FAULTED];
+        captures.last_mut().expect("the publication's capture").2 = Some(0);
+        for record in &mut report.evidence.histories[FAULTED].1[..2] {
+            record.checkpoint = named.checkpoint;
+        }
+        let copy = ShardRecord {
+            checkpoint: named.checkpoint,
+            ..held
+        };
+        append(report, &[copy]);
+    };
+    let held_through_a_flip = |report: &mut Report| {
+        report.evidence.histories[FAULTED].1.truncate(2);
+        report.evidence.shard_versions[FAULTED].1.truncate(2);
+        report.evidence.drops.clear();
+        let held = versions(report)[1];
+        flip_to(report, next);
+        append(report, &[held]);
+    };
+    assert_eq!(
+        rule(&held_through_a_flip),
+        None,
+        "a flip's record, which names none, ahead of a record that keeps the name its generation last held"
+    );
+    let boundaries: [(&str, Edit<'_>); 4] = [
         (
             "a replacement's published checkpoint ahead of an unnamed record of the seeded generation",
             &fallen,
@@ -1130,6 +1168,14 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "the same fall to the seeded generation ahead of the replacement's publication again",
             &fallen_and_published_again,
+        ),
+        (
+            "a replacement's published checkpoint ahead of a record of the seeded generation that names it too",
+            &fallen_with_the_name,
+        ),
+        (
+            "the same equal copy where the seeded generation's own last record held that name",
+            &fallen_to_a_generation_that_held_the_name,
         ),
     ];
     let mut unfailed = Vec::new();

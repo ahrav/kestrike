@@ -2325,8 +2325,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         };
         let fell = versions.windows(2).any(|pair| {
             let (named, lower) = (&pair[0], &pair[1]);
-            let unkept = named.checkpoint.is_some() && lower.checkpoint != named.checkpoint;
-            lower.generation < named.generation && unkept
+            lower.generation < named.generation && named.checkpoint.is_some()
         });
         let runs: Vec<&[ShardRecord]> = versions
             .chunk_by(|a, b| a.generation == b.generation)
