@@ -102,7 +102,7 @@ const TICK: TickConfig = TickConfig {
     terminal_burst: 8,
     validate_bytes: 1 << 20,
 };
-const PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;
 

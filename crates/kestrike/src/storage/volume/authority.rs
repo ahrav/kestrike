@@ -1253,10 +1253,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// A machine that renews its window on shard-record reads takes its renewals through
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
+    ///
+    /// WINDOW-IS-AVAILABILITY: a Report-basis window starts at the submission time of a Report this volume submitted and judged, so [`Self::authority_terminal`] applies that Report's [`Event::OwnHolder`] and this dispatcher rejects every [`Event::OwnHolder`] as [`serving::Rejection::Unsupported`].
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
         let event = match event {
+            Event::OwnHolder(_) => {
+                let state = self.authority.machine.state();
+                return Outcome::Rejected(serving::Rejection::Unsupported { state });
+            }
             Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
                 Event::Metadata {
                     token,
