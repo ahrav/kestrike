@@ -37,7 +37,8 @@ fn the_word_takes_its_flag_and_another_form_is_a_usage_fault() {
 }
 
 /// `plan` writes the workload's plan, and a workload file that is missing or reads as no workload ends the run
-/// at status 1 with a sentence that names its path.
+/// at status 1 with a sentence that names its path. So does a workload whose open part holds a row more than a
+/// part of a raw samples file may, where one of exactly that count is planned.
 #[test]
 fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
     let scratch = Scratch::new("raw-pair-plan");
@@ -61,4 +62,19 @@ fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
         assert_eq!(status, 1, "{reason}");
         assert!(reason.starts_with(&format!("{path:?}: ")), "{reason}");
     }
+    let paced = |rate: u64, steady_s: u64| {
+        WORKLOAD
+            .replace(
+                "\"requests_per_second\":500",
+                &format!("\"requests_per_second\":{rate}"),
+            )
+            .replace("\"steady_s\":6", &format!("\"steady_s\":{steady_s}"))
+    };
+    let (_, most) = plan("most.json", Some(&paced(524_288, 64)));
+    let most = most.expect("an open part of 33,554,432 rows is planned");
+    assert!(most.contains("\nsteady_s 64\n") && most.lines().count() == 8);
+    let (path, over) = plan("over.json", Some(&paced(133_683, 251)));
+    let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
+                    samples file holds at most 33554432";
+    assert_eq!(over, Err((1, format!("{path:?}: {sentence}"))));
 }
