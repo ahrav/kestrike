@@ -8,6 +8,8 @@
 //! Test cases use [`executable`] to write executable stand-ins.
 
 #[cfg(target_os = "linux")]
+mod beside;
+#[cfg(target_os = "linux")]
 mod bounded;
 #[cfg(target_os = "linux")]
 mod holder;
@@ -34,6 +36,8 @@ use std::path::Path;
 pub use crate::stand_in::executable;
 #[cfg(target_os = "linux")]
 pub(crate) use crate::stand_in::waitable;
+#[cfg(target_os = "linux")]
+pub(crate) use beside::install_beside;
 #[cfg(target_os = "linux")]
 pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
