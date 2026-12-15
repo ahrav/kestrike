@@ -379,8 +379,8 @@ compiler() {
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
       exit n != 1 }'
 }
 clean() {
@@ -598,7 +598,7 @@ staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
 fresh "$staged" 7
 made="$(stat -L -c %d:%i /dev/fd/7)"
-cp "$measured" /dev/fd/7
+cp -- "$measured" /dev/fd/7
 chmod 0755 /dev/fd/7
 exec 7< /dev/fd/7
 unarmed /dev/fd/7
@@ -610,7 +610,7 @@ paired="$(mktemp -u "$kind/bind.XXXXXX")"
 set -C; exec 8> "$paired"; set +C
 fresh "$paired" 8
 mated="$(stat -L -c %d:%i /dev/fd/8)"
-cp "$binder" /dev/fd/8
+cp -- "$binder" /dev/fd/8
 chmod 0755 /dev/fd/8
 exec 8< /dev/fd/8
 second="$(sha256sum < /dev/fd/8)"
@@ -754,8 +754,8 @@ compiler() {
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
       exit n != 1 }'
 }
 clean() {
@@ -902,7 +902,7 @@ staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
 fresh "$staged" 7
 made="$(stat -L -c %d:%i /dev/fd/7)"
-cp "$measured" /dev/fd/7
+cp -- "$measured" /dev/fd/7
 chmod 0755 /dev/fd/7
 exec 7< /dev/fd/7
 unarmed /dev/fd/7
@@ -914,7 +914,7 @@ paired="$(mktemp -u "$kind/bind.XXXXXX")"
 set -C; exec 8> "$paired"; set +C
 fresh "$paired" 8
 mated="$(stat -L -c %d:%i /dev/fd/8)"
-cp "$binder" /dev/fd/8
+cp -- "$binder" /dev/fd/8
 chmod 0755 /dev/fd/8
 exec 8< /dev/fd/8
 second="$(sha256sum < /dev/fd/8)"
@@ -1651,7 +1651,8 @@ as no pair.
   of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
   form differs between the start commit and the head. The block reads the binder's path from that build's own
   artifact record and ends where it reads none or more than one, or a path that the record writes with an
-  escape, and names the count it read. It copies the binder into `$kind` under a fresh name, takes the
+  escape or that does not begin with `/`, and names the count it read. It copies the binder into `$kind` under a fresh name with
+  `cp --`, as it copies the measure executable, so no path is read as an option, takes the
   SHA-256 of the file it holds on descriptor 8 through `/dev/fd/8` and, behind the second read, renames the entry at the staging name to `$kind/bind-<T>-<H>` beside the measure copy of the same
   two commits, in place of an earlier copy of that name, and prints that SHA-256 beside the name. That copy is
   the binder the device-tests check binds with, so a later build that writes the target directory leaves it as

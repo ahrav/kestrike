@@ -1953,7 +1953,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"set -C; exec 7> "$staged"; set +C"#,
         r#"fresh "$staged" 7"#,
         r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
-        r#"cp "$measured" /dev/fd/7"#,
+        r#"cp -- "$measured" /dev/fd/7"#,
         mode,
         "exec 7< /dev/fd/7",
         "unarmed /dev/fd/7",
@@ -1966,7 +1966,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"set -C; exec 8> "$paired"; set +C"#,
         r#"fresh "$paired" 8"#,
         r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
-        r#"cp "$binder" /dev/fd/8"#,
+        r#"cp -- "$binder" /dev/fd/8"#,
         bound,
         "exec 8< /dev/fd/8",
         r#"second="$(sha256sum < /dev/fd/8)""#,
@@ -2315,8 +2315,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (hold, late.as_str(), between),
         (probed, copied.as_str(), between),
         (
-            "cp \"$binder\" /dev/fd/8\n",
-            "cp \"$binder\" \"$paired\"\n",
+            "cp -- \"$binder\" /dev/fd/8\n",
+            "cp -- \"$binder\" \"$paired\"\n",
             key,
         ),
         ("unarmed /dev/fd/7\n", "unarmed \"$staged\"\n", key),
@@ -2363,8 +2363,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            "cp \"$measured\" /dev/fd/7\n",
-            "cp \"$measured\" \"$staged\"\n",
+            "cp -- \"$measured\" /dev/fd/7\n",
+            "cp -- \"$measured\" \"$staged\"\n",
             key,
         ),
         ("fresh \"$staged\" 7\n", "", key),
@@ -2410,23 +2410,23 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             between,
         ),
         (
-            "cp \"$measured\" /dev/fd/7\n",
-            "cp \"$measured\" /dev/fd/7\nsync\n",
+            "cp -- \"$measured\" /dev/fd/7\n",
+            "cp -- \"$measured\" /dev/fd/7\nsync\n",
             between,
         ),
         (
-            "cp \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\n",
-            "cp \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\nsync\n",
+            "cp -- \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\n",
+            "cp -- \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\nsync\n",
             between,
         ),
         (
-            "cp \"$binder\" /dev/fd/8\n",
-            "cp \"$binder\" /dev/fd/8\nsync\n",
+            "cp -- \"$binder\" /dev/fd/8\n",
+            "cp -- \"$binder\" /dev/fd/8\nsync\n",
             between,
         ),
         (
-            "cp \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\n",
-            "cp \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\nsync\n",
+            "cp -- \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\n",
+            "cp -- \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\nsync\n",
             between,
         ),
         (
@@ -11687,6 +11687,100 @@ fn a_start_of_the_launcher_is_a_cargo_command_of_a_block_and_the_final_check_alo
             sequenced(&early, first),
             Err("a Cargo command stands ahead of the first read".to_owned()),
             "a start of the launcher ahead of the first read"
+        );
+    }
+}
+
+#[test]
+fn bound_reads_one_absolute_binder_path_and_the_copy_takes_an_option_shaped_path_as_a_path() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let record = |executable: &str| {
+        format!(
+            "{{\"reason\":\"compiler-artifact\",\"target\":{{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\
+             \"name\":\"kestrike-bind\",\"src_path\":\"s\"}},\"executable\":\"{executable}\",\"fresh\":false}}"
+        )
+    };
+    let absolute = "/built/release/kestrike-bind";
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let bound = function(block, "bound");
+        let refused = |count: usize| {
+            format!("bound: read {count} absolute binder paths with no escape, not one\n")
+        };
+        for (row, records, code, said) in [
+            (
+                "one absolute path",
+                vec![record(absolute)],
+                Some(0),
+                format!("{absolute}\n"),
+            ),
+            (
+                "an option-shaped path",
+                vec![record("--help")],
+                Some(1),
+                refused(0),
+            ),
+            (
+                "a relative path",
+                vec![record("built/kestrike-bind")],
+                Some(1),
+                refused(0),
+            ),
+            (
+                "an escaped path",
+                vec![record("/built/a\\\"b")],
+                Some(1),
+                refused(0),
+            ),
+            (
+                "two absolute paths",
+                vec![record(absolute), record(absolute)],
+                Some(1),
+                format!("{absolute}\n{absolute}\n{}", refused(2)),
+            ),
+        ] {
+            let lines = records.join("\n");
+            let set = [("RECORDS", os(&lines))];
+            let script = [options, bound, "printf '%s\\n' \"$RECORDS\" | bound\n"].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            assert_eq!(
+                (ended, output),
+                (code, said),
+                "block {at}, {row}: bound prints one absolute path or ends the block"
+            );
+        }
+        let fresh = function(block, "fresh");
+        let from = block
+            .find("\npaired=\"$(mktemp ")
+            .expect("the binder's staging")
+            + 1;
+        let to = from
+            + block[from..]
+                .find("\nsecond=")
+                .expect("the binder's digest")
+            + 1;
+        let end = to + block[to..].find('\n').expect("the digest's line") + 1;
+        let staging = &block[from..end];
+        let kind = dir.join(format!("kind-{at}"));
+        std::fs::create_dir(&kind).unwrap();
+        let set = [("KIND", kind.as_os_str())];
+        let named = "kind=\"$KIND\" binder=--help\n";
+        let script = [
+            options,
+            fresh,
+            named,
+            staging,
+            "printf 'second %s\\n' \"$second\"\n",
+        ]
+        .concat();
+        let (ended, output) = ran(dir, &script, &set);
+        assert_eq!(
+            (ended, output.contains("second ")),
+            (Some(1), false),
+            "block {at}, a binder path that reads as an option: the copy takes it as a path and ends \
+             the block ahead of the digest: {output}"
         );
     }
 }
