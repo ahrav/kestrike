@@ -623,6 +623,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                     | Check::Gameday
                     | Check::Suite
                     | Check::TlaCheck
+                    | Check::CellStarts
                     | Check::Replay
                     | Check::Judges
                     | Check::Reconcile
@@ -662,6 +663,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert_eq!(
         line,
         "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them"
+    );
+    let line = unrunnable(Check::CellStarts, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the hook runs the cell start scan's cases on Linux alone, so this host runs none of them"
     );
     let line = unrunnable(Check::Reconcile, false).expect("the row is skipped off Linux");
     assert_eq!(
@@ -3308,6 +3314,7 @@ fn a_tip_takes_the_shared_lock_only_for_a_shared_target_row_that_runs_on_this_ho
                 | Check::Suite
                 | Check::LinksSelfTest
                 | Check::TlaCheck
+                | Check::CellStarts
                 | Check::Judges
         );
         assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);

@@ -174,6 +174,14 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change under
+  `crates/kestrike-tools/tests/cell_start_scan/` or
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
+  `crates/kestrike/src/exact_child.rs`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on Linux on the pushed tips that need
+  them. If the hook does not run them and the tip holds the cases, run the
+  command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
