@@ -35,7 +35,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::pen::Pen;
 use super::super::{Error, KEYS, OTHER, held, key};
-use super::{Ended, Job, Session, Slot, form, store, tail};
+use super::{Ended, Filing, Job, Session, Slot, form, store, tail};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::typed_host as present;
@@ -459,18 +459,80 @@ fn published(base: &Path, key: &str, record: &Value) -> Result<String, Error> {
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
 /// record lock, removes the entry and wakes the waiting intakes, so an
 /// intake that returns an error or unwinds while it stages a key leaves
-/// the key free for the next intake.
+/// the key free for the next intake. [`Reserved::release`] releases the
+/// reservation under the record lock the intake already holds, and the
+/// drop then leaves `storing` as it is.
 struct Reserved<'a> {
     session: &'a Session<'a>,
-    entry: (PathBuf, String),
+    entry: Option<(PathBuf, String)>,
+}
+
+impl Reserved<'_> {
+    /// The caller holds the record lock through removal and notification.
+    fn release(&mut self, filing: &mut Filing) {
+        if let Some(entry) = self.entry.take() {
+            filing.storing.remove(&entry);
+            self.session.stored.notify_all();
+        }
+    }
 }
 
 impl Drop for Reserved<'_> {
     fn drop(&mut self) {
+        let Some(entry) = self.entry.take() else {
+            return;
+        };
         let filing = self.session.filing.lock();
         let mut filing = filing.unwrap_or_else(std::sync::PoisonError::into_inner);
-        filing.storing.remove(&self.entry);
+        filing.storing.remove(&entry);
         self.session.stored.notify_all();
+    }
+}
+
+#[derive(Debug)]
+enum Admitted {
+    /// The key's directory exists under the base: the failure is a repeat.
+    Known(String),
+    /// The key is new, and [`Filing::storing`] now holds it for this intake.
+    Reserved(String),
+    /// Another intake stages the key.
+    Staged,
+}
+
+impl Filing {
+    /// `admitted` selects the storage key under `base`: `key`, or [`OTHER`]
+    /// for a new key at the fuzz root (`rooted`) that already holds
+    /// [`KEYS`] keys distinct from [`OTHER`], including staged keys. It
+    /// reserves a new key when `fault` is `None`, and returns the failed
+    /// comparison that `fault` holds in place of the reservation, so each
+    /// reserved key belongs to an intake whose comparison passed.
+    fn admitted(
+        &mut self,
+        base: &Path,
+        rooted: bool,
+        key: &str,
+        fault: &mut Option<Error>,
+    ) -> Result<Admitted, Error> {
+        let entry = |key: &str| (base.to_owned(), key.to_owned());
+        let keys = &self.record.keys;
+        let staging = self.storing.iter().filter(|(at, _)| at == base);
+        let pending =
+            staging.filter_map(|(_, staged)| (!keys.contains_key(staged)).then_some(staged));
+        let keyed = keys.keys().chain(pending).filter(|keyed| *keyed != OTHER);
+        let admitted = !rooted || keyed.count() < KEYS;
+        let stored = self.storing.contains(&entry(key)) || known(base, key)?;
+        let key = if admitted || stored { key } else { OTHER };
+        if known(base, key)? {
+            return Ok(Admitted::Known(key.to_owned()));
+        }
+        if self.storing.contains(&entry(key)) {
+            return Ok(Admitted::Staged);
+        }
+        if let Some(fault) = fault.take() {
+            return Err(fault);
+        }
+        self.storing.insert(entry(key));
+        Ok(Admitted::Reserved(key.to_owned()))
     }
 }
 
@@ -491,8 +553,9 @@ impl Session<'_> {
     /// and retains its bytes through cleanup. If the read fails, `intake`
     /// holds the failure before incrementing its count. It compares the
     /// worker's files with those bytes before acquiring the record lock. A
-    /// failed comparison causes `intake` to hold the failure before
-    /// incrementing its count.
+    /// failed comparison holds the failure before [`Filing::admitted`]
+    /// reserves a new key and before a known key's count rises; a repeat
+    /// under [`OTHER`] is counted with its files in place.
     pub(super) fn intake(
         &self,
         base: &Path,
@@ -507,7 +570,10 @@ impl Session<'_> {
             }
             None => None,
         };
-        let owned = owned(failure.artifacts, &found, input.as_deref());
+        let (owned, mut fault) = match owned(failure.artifacts, &found, input.as_deref()) {
+            Ok(owned) => (owned, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         let rooted = base == self.plan.root;
         let entry = |key: &str| (base.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
@@ -516,45 +582,41 @@ impl Session<'_> {
         let mut reserved = None;
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let key = loop {
-            let keys = &filing.record.keys;
-            let staging = filing.storing.iter().filter(|(at, _)| at == base);
-            let pending = staging.filter_map(|(_, key)| (!keys.contains_key(key)).then_some(key));
-            let keyed = keys.keys().chain(pending).filter(|key| *key != OTHER);
-            let admitted = !rooted || keyed.count() < KEYS;
-            let stored = filing.storing.contains(&entry(&found.key)) || known(base, &found.key)?;
-            let key = if admitted || stored {
-                found.key.clone()
-            } else {
-                OTHER.to_owned()
-            };
-            if known(base, &key)? {
-                break key;
+            match filing.admitted(base, rooted, &found.key, &mut fault)? {
+                Admitted::Known(key) => break key,
+                Admitted::Reserved(key) => {
+                    reserved = Some(Reserved {
+                        session: self,
+                        entry: Some(entry(&key)),
+                    });
+                    break key;
+                }
+                Admitted::Staged => {
+                    filing = self
+                        .stored
+                        .wait(filing)
+                        .expect("no thread panics holding it");
+                }
             }
-            if filing.storing.insert(entry(&key)) {
-                reserved = Some(Reserved {
-                    session: self,
-                    entry: entry(&key),
-                });
-                break key;
-            }
-            filing = self
-                .stored
-                .wait(filing)
-                .expect("no thread panics holding it");
         };
         let repeat = reserved.is_none();
-        let owned = if repeat && key == OTHER {
-            Vec::new()
-        } else {
-            owned?
-        };
+        if let Some(fault) = fault.filter(|_| !(repeat && key == OTHER)) {
+            return Err(fault);
+        }
         let rerun = if repeat {
             None
         } else {
             drop(filing);
             let (rerun, record) = self.staged(base, origin, failure, &found, &key, pen)?;
             filing = self.filing.lock().expect("no thread panics holding it");
-            let line = published(base, &key, &record)?;
+            // The record lock covers the reservation's release on both
+            // publication success and failure, so the next admission sees
+            // the release.
+            let published = published(base, &key, &record);
+            if let Some(reserved) = reserved.as_mut() {
+                reserved.release(&mut filing);
+            }
+            let line = published?;
             if rooted {
                 printed(&line);
             }

@@ -1634,6 +1634,83 @@ fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
     );
 }
 
+/// At `KEYS - 1` recorded keys, a failed comparison leaves `storing`
+/// unchanged, so the next distinct failure can reserve its own key. For
+/// an already reserved key, `admitted` returns `Admitted::Staged` and
+/// preserves the pending fault.
+#[test]
+fn a_failed_comparison_reserves_no_key_toward_the_bound() {
+    {
+        let case = Case::new();
+        let mut filing = Filing {
+            record: super::super::Record::default(),
+            storing: BTreeSet::new(),
+        };
+        for number in 0..KEYS - 1 {
+            filing.record.keys.insert(format!("key {number}"), 1);
+        }
+        let fault = || Some(held(io::Error::from_raw_os_error(libc::EIO)));
+        let failed = filing.admitted(&case.root, true, "the failing", &mut fault());
+        assert!(matches!(failed, Err(Error::Held(_))), "{failed:?}");
+        assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+        let other = filing.admitted(&case.root, true, "the other", &mut None);
+        assert!(
+            matches!(&other, Ok(Admitted::Reserved(key)) if key == "the other"),
+            "{other:?}"
+        );
+        let mut kept = fault();
+        let staged = filing.admitted(&case.root, true, "the other", &mut kept);
+        assert!(matches!(staged, Ok(Admitted::Staged)), "{staged:?}");
+        assert!(kept.is_some());
+    }
+    session!(case, plan, worker, session);
+    for number in 0..KEYS - 1 {
+        let mut filing = session.filing.lock().unwrap();
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let failing = [
+        ("first-failure.claim", "the failing\n"),
+        ("first-failure.input", "a"),
+    ];
+    let failing = left(&session, "w0", &failing);
+    std::fs::create_dir(failing.join("crash-1")).unwrap();
+    let refused = filed(&session, &failing);
+    assert!(matches!(refused, Err(Error::Unreadable(_))), "{refused:?}");
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    let other = [
+        ("first-failure.claim", "the other\n"),
+        ("first-failure.input", "b"),
+    ];
+    let other = filed(&session, &left(&session, "w1", &other)).unwrap();
+    assert_eq!(other.key, "the other");
+    let failures = plan.root.join("failures");
+    assert!(failures.join(id("the other")).exists());
+    assert!(!failures.join(id(OTHER)).exists());
+    assert!(!failures.join(id("the failing")).exists());
+}
+
+/// Dropping `Reserved` after `release` under the record lock preserves a
+/// later reservation for the same key in `storing`.
+#[test]
+fn a_released_reservation_keeps_a_later_reservation_of_its_key() {
+    session!(case, plan, worker, session);
+    let entry = (plan.root.clone(), "a claim".to_owned());
+    let mut reserved = Reserved {
+        session: &session,
+        entry: Some(entry.clone()),
+    };
+    {
+        let mut filing = session.filing.lock().unwrap();
+        filing.storing.insert(entry.clone());
+        reserved.release(&mut filing);
+        assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+        filing.storing.insert(entry.clone());
+    }
+    drop(reserved);
+    let filing = session.filing.lock().unwrap();
+    assert!(filing.storing.contains(&entry), "{:?}", filing.storing);
+}
+
 /// If a corpus file grows after its status query, the discard keeps the
 /// file even when its prefix matches the failing input, and it removes
 /// an exact copy. If the end-of-file probe fails, the discard returns
