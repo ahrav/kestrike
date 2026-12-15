@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::lanes::{Environ, Lane, Plan, Probe, Stream};
+use crate::lanes::{self, BINDING, Environ, Lane, Plan, Probe, Stream};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tlc, tools, tree, verdict};
@@ -124,9 +125,11 @@ fn bound(plan: &Plan, inputs: &Value) -> Judged<()> {
 
 fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judged<Prepared> {
     let words = words::parse(lane.selectors, args)?;
-    let row = ledger::row(&root.join(LEDGER), &words.row)?;
+    let checkout = ledger::Root::open(root)?;
+    let row = ledger::row(&checkout, LEDGER, &words.row)?;
     let launcher = format!("verification/judges/{}-judge", lane.name);
-    let Some((first, rest)) = row.judge.split_first() else {
+    let judged: Vec<&str> = row.judge().collect();
+    let Some((first, rest)) = judged.split_first() else {
         return Err(refuse(format!("row {} has no judge words", words.row)));
     };
     if *first != launcher {
@@ -135,7 +138,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
             "row {id} names the judge {first}, not {launcher}"
         )));
     }
-    if rest != words.own.as_slice() {
+    if !rest.iter().eq(words.own.iter()) {
         let (own, id) = (words.own.join(" "), &words.row);
         return Err(refuse(format!(
             "the words `{own}` differ from row {id}'s judge words"
@@ -148,7 +151,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judg
         .map(|probe| probe.tool)
         .chain(plan.installs.iter().map(|install| install.tool))
         .collect();
-    let pins = ledger::pins(&root.join(PROJECT), &tools)?;
+    let pins = ledger::pins(&checkout, PROJECT, &tools)?;
     let target = receipt::target(root, &words.receipt)?;
     let path = searched(&plan, env("PATH"));
     let mut started = BTreeMap::new();
@@ -267,6 +270,18 @@ fn decide(
             )));
         }
     }
+    let mut stem = String::new();
+    if let Some(binding) = &plan.binding {
+        live(BINDING, &binding.argv, At::Copy(""), lane.bounds.probe)?;
+        let (code, out, err) = recorded(dir, BINDING)?;
+        if code != 0 {
+            let error = verdict::first_error(&err);
+            return Err(refuse(format!(
+                "the {BINDING} probe exited {code}: {error}"
+            )));
+        }
+        stem = lanes::bound(binding, &out)?;
+    }
     if let Some(build) = &plan.build {
         live("build", build, At::Copy(plan.dir), lane.bounds.build)?;
         let (code, out, err) = recorded(dir, "build")?;
@@ -274,7 +289,7 @@ fn decide(
     }
     live("run", &plan.run, At::Copy(plan.dir), lane.bounds.run)?;
     let (code, out, err) = recorded(dir, "run")?;
-    Ok(plan.check.verdict(code, &out, &err))
+    Ok(plan.check.verdict(code, &out, &err, &stem))
 }
 
 struct Ran {
@@ -282,6 +297,91 @@ struct Ran {
     starts: Value,
     lines: BTreeMap<String, String>,
     clock: Clock,
+}
+
+/// `unshaped` rejects entries at paths Cargo searches for configuration when building in
+/// `unshaped` rejects either `.cargo/config.toml` or `.cargo/config` in any ancestor of `tree`,
+/// and either `config.toml` or `config` in `home`, the effective Cargo home. It also requires the
+/// Cargo home to pass `scratch::owned`.
+fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
+    let home = tree.join(home);
+    scratch::owned(&home).map_err(|verdict| {
+        refuse(format!(
+            "{}; set CARGO_HOME to a directory of the grader's own",
+            verdict.detail
+        ))
+    })?;
+    let above = tree
+        .ancestors()
+        .skip(1)
+        .flat_map(|dir| [dir.join(".cargo/config.toml"), dir.join(".cargo/config")]);
+    let homed = [home.join("config.toml"), home.join("config")];
+    for path in above.chain(homed) {
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(refuse(format!("{}: {error}", path.display()))),
+            Ok(_) => {
+                return Err(refuse(format!(
+                    "the cargo configuration {} lies outside the copy",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cargo_home() -> PathBuf {
+    match std::env::var_os("CARGO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cargo"),
+    }
+}
+
+const COPY: [&str; 3] = ["git-rev-parse", "git-ls-files", "copy"];
+
+const INDEX: [&str; 2] = ["git-init", "git-add"];
+
+fn copy_stops(dir: &Path, names: &[&str]) -> Judged<()> {
+    for name in names {
+        let Ok(text) = ledger::text(&phase::file(dir, name, "status")) else {
+            continue;
+        };
+        if let Some(status) = Status::parse(&text) {
+            verdict::ended(name, status)?;
+        }
+    }
+    Ok(())
+}
+
+fn identity(prepared: &Prepared) -> Value {
+    json!({
+        "row": prepared.words.row,
+        "mode": prepared.words.mode.name(),
+        "command": prepared.plan.command(),
+        "copy": copy_env(),
+        "starts": json!(prepared.starts),
+    })
+}
+
+fn copy_env() -> Value {
+    let env: BTreeMap<&str, &str> = tree::GIT_ENV.into_iter().collect();
+    json!({ "env": env })
+}
+
+fn same(prepared: &Prepared, record: &Value) -> Judged<()> {
+    if record.get("row").and_then(Value::as_str) != Some(prepared.words.row.as_str()) {
+        let id = &prepared.words.row;
+        return Err(refuse(format!(
+            "the evidence records another row than {id}"
+        )));
+    }
+    if record.get("command") != Some(&prepared.plan.command()) {
+        return Err(refuse(
+            "the evidence records another command than the row's",
+        ));
+    }
+    Ok(())
 }
 
 fn live(
@@ -296,40 +396,64 @@ fn live(
     for (logical, (_, digest)) in &staged {
         ran.starts[logical.as_str()] = json!(digest);
     }
+    let evidence = prepared.target.evidence();
+    crate::phase::write(
+        &evidence.join("identity.json"),
+        &format!("{}\n", identity(prepared)),
+    )?;
     let copier = tree::Copier {
         context: Context {
-            dir: scratch.path(),
+            dir: &evidence,
             grace: lane.bounds.grace,
             stop,
         },
+        scratch: scratch.path(),
         probe: lane.bounds.probe,
         until: Instant::now() + Duration::from_secs(lane.bounds.copy),
     };
-    let copied = copier.copy(root, &|path| prepared.plan.covers(path))?;
+    let copied = match copier.copy(root) {
+        Ok(copied) => copied,
+        Err(verdict) => {
+            if let Some(code) = copier.stopped() {
+                phase::write(
+                    &phase::file(&evidence, "copy", "status"),
+                    &Status::Sent(code).line(),
+                )?;
+            }
+            return Err(verdict);
+        }
+    };
     ran.inputs = json!(copied.inputs);
     bound(&prepared.plan, &ran.inputs)?;
     let record = json!({
         "row": prepared.words.row,
         "mode": prepared.words.mode.name(),
         "command": prepared.plan.command(),
+        "copy": copy_env(),
         "inputs": ran.inputs,
         "starts": ran.starts,
     });
-    receipt::record(prepared.target.evidence(), &record)?;
+    receipt::record(&evidence, &record)?;
     if let (Mode::Mutant, Some(mutant)) = (&prepared.words.mode, &prepared.row.mutant) {
         tree::mutate(&copied.tree, mutant)?;
     }
     prepared.plan.check.prepare(&copied.tree)?;
     copier.index(&copied.tree)?;
+    if prepared.plan.binding.is_some() {
+        unshaped(&copied.tree, &cargo_home())?;
+    }
     let mut env = prepared.plan.env.clone();
-    let target = copied.tree.join("target").display().to_string();
-    env.push(("CARGO_TARGET_DIR".to_owned(), target));
+    let target = copied.tree.join("target");
+    let target = target
+        .to_str()
+        .ok_or_else(|| refuse(format!("{} is not UTF-8", target.display())))?;
+    env.push(("CARGO_TARGET_DIR".to_owned(), target.to_owned()));
     let context = Context {
-        dir: prepared.target.evidence(),
+        dir: &evidence,
         grace: lane.bounds.grace,
         stop,
     };
-    let dir = prepared.target.evidence();
+    let dir = evidence.as_path();
     let clock = &mut ran.clock;
     let mut run = |name: &str, argv: &[String], at: At, seconds: u64| -> Judged<()> {
         let cwd = match at {
@@ -416,18 +540,16 @@ fn stage(plan: &Plan, scratch: &Path) -> Judged<BTreeMap<String, (String, String
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
-    let record = ledger::json(&dir.join("record.json"))?;
-    if record.get("row").and_then(Value::as_str) != Some(prepared.words.row.as_str()) {
-        let id = &prepared.words.row;
-        return Err(refuse(format!(
-            "the evidence records another row than {id}"
-        )));
-    }
-    if record.get("command") != Some(&prepared.plan.command()) {
+    let recorded = dir.join("record.json");
+    if std::fs::symlink_metadata(&recorded).is_err() {
+        same(prepared, &ledger::json(&dir.join("identity.json"))?)?;
+        copy_stops(dir, &COPY)?;
         return Err(refuse(
-            "the evidence records another command than the row's",
+            "the evidence holds no record and no stop of its copy",
         ));
     }
+    let record = ledger::json(&recorded)?;
+    same(prepared, &record)?;
     let fields = (
         record.get("inputs"),
         record.get("starts"),
@@ -458,6 +580,7 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
         )));
     }
     ran.starts = starts.clone();
+    copy_stops(dir, &INDEX)?;
     let (starts, lines) = (&ran.starts, &mut ran.lines);
     let verdict = decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))?;
     let ended = ledger::json(&dir.join(ENDED))
@@ -551,7 +674,8 @@ pub fn judge(
         prepared.words.mode.name(),
         verdict.outcome,
     );
-    println!(
+    let _ = writeln!(
+        std::io::stdout(),
         "{name}: {row}: {mode}: {}: {}",
         outcome.name(),
         verdict.detail

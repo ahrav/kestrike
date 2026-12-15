@@ -16,6 +16,8 @@ pub const MODELS: &str = "quint/";
 
 pub const IMPORT: usize = 4096;
 
+pub const IMPORTS: usize = 1024;
+
 pub const LOCK: &str = "verification/quint/package-lock.json";
 
 pub const SELECTORS: [&str; 6] = [
@@ -96,6 +98,26 @@ struct Declared {
     value: bool,
     other: Option<&'static str>,
     imports: BTreeSet<String>,
+    modules: BTreeSet<String>,
+}
+
+fn int(word: &str) -> bool {
+    let grouped = |digits: &str, hex: bool| {
+        digits.split('_').all(|group| {
+            !group.is_empty()
+                && group.bytes().all(|b| {
+                    if hex {
+                        b.is_ascii_hexdigit()
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+        })
+    };
+    match word.strip_prefix("0x") {
+        Some(hex) => grouped(hex, true),
+        None => word == "0" || (!word.starts_with('0') && grouped(word, false)),
+    }
 }
 
 /// An import path is relative to the importing file's directory and must resolve to
@@ -136,6 +158,20 @@ fn resolve(file: &str, from: &str) -> Judged<String> {
 /// keyword declares `invariant`, keeps the first `OTHERS` keyword that does, and resolves the
 /// string after each `from` as an import.
 fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
+    if text.starts_with("#!") {
+        return Err(refuse(format!(
+            "{file} opens with a #! line, which Quint reads as one token"
+        )));
+    }
+    if text
+        .match_indices('\r')
+        .any(|(at, _)| !text[at + 1..].starts_with('\n'))
+    {
+        return Err(refuse(format!(
+            "{file} holds a carriage return outside a CRLF line end, which Quint reads as a \
+             line end"
+        )));
+    }
     let bytes = text.as_bytes();
     let mut declared = Declared::default();
     let mut last: Option<&str> = None;
@@ -150,16 +186,37 @@ fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
         } else if let Some(body) = rest.strip_prefix('"') {
             let end = body.find('"').ok_or_else(|| unclosed("string"))?;
             if last == Some("from") {
-                declared.imports.insert(resolve(file, &body[..end])?);
+                let resolved = resolve(file, &body[..end])?;
+                if !declared.imports.contains(&resolved) && declared.imports.len() >= IMPORTS {
+                    return Err(refuse(format!("{file} imports more than {IMPORTS} files")));
+                }
+                declared.imports.insert(resolved);
             }
             last = None;
             at += end + 2;
+        } else if byte.is_ascii_digit() {
+            let end = rest
+                .bytes()
+                .position(|b| !b.is_ascii_alphanumeric() && b != b'_')
+                .unwrap_or(rest.len());
+            if !int(&rest[..end]) {
+                return Err(refuse(format!(
+                    "{file} holds {}, which is no Quint number and which Quint reads as a \
+                     number and a name",
+                    &rest[..end]
+                )));
+            }
+            last = None;
+            at += end;
         } else if byte.is_ascii_alphabetic() || byte == b'_' {
             let end = rest
                 .bytes()
                 .position(|b| !b.is_ascii_alphanumeric() && b != b'_')
                 .unwrap_or(rest.len());
             let word = &rest[..end];
+            if last == Some("module") {
+                declared.modules.insert(word.to_owned());
+            }
             if word == invariant {
                 let kind = last.and_then(|key| OTHERS.iter().find(|other| **other == key));
                 declared.other = declared.other.or(kind.copied());
@@ -180,7 +237,12 @@ fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
 /// `declaration` checks the case module and its transitive imports. Each imported module must
 /// be a regular file at `quint/<name>.qnt`, one of the files must declare `invariant`, and
 /// every declaration of that name must use `val` or `def`.
-fn declaration(root: &Path, case: &str, invariant: &str) -> Judged<Vec<(String, String)>> {
+fn declaration(
+    root: &Path,
+    case: &str,
+    main: &str,
+    invariant: &str,
+) -> Judged<Vec<(String, String)>> {
     let mut pending = vec![case.to_owned()];
     let mut seen = BTreeSet::from([case.to_owned()]);
     let mut read = Vec::new();
@@ -190,6 +252,11 @@ fn declaration(root: &Path, case: &str, invariant: &str) -> Judged<Vec<(String, 
         let text =
             std::str::from_utf8(&bytes).map_err(|_| refuse(format!("{file} is not UTF-8")))?;
         let declared = scan(&file, text, invariant)?;
+        if file == case && !declared.modules.contains(main) {
+            return Err(refuse(format!(
+                "--main {main} is no module that {case} declares"
+            )));
+        }
         read.push((file.clone(), tree::sha256(&bytes)));
         if let Some(kind) = declared.other {
             return Err(refuse(format!(
@@ -266,7 +333,7 @@ impl Selectors {
         if samples == 0 {
             return Err(refuse("--max-samples 0 runs no sample"));
         }
-        let read = declaration(root, case, invariant)?;
+        let read = declaration(root, case, main, invariant)?;
         Ok(Selectors {
             case: case.to_owned(),
             main: main.to_owned(),
@@ -282,9 +349,10 @@ impl Selectors {
         &self.read
     }
 
-    pub fn run(&self, quint: &str) -> Vec<String> {
+    pub fn run(&self, quint: &str) -> Judged<Vec<String>> {
+        let quint = crate::tlc::program(quint)?;
         let samples = self.samples.to_string();
-        lanes::words(&[
+        Ok(lanes::words(&[
             quint,
             "run",
             &self.case,
@@ -302,7 +370,9 @@ impl Selectors {
             &self.invariant,
             "--witnesses",
             &self.invariant,
-        ])
+            "--verbosity",
+            "1",
+        ]))
     }
 }
 
@@ -367,14 +437,10 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
             first: LAUNCH,
         }],
         located: true,
+        binding: None,
         build: None,
-        run: selectors.run(&quint),
+        run: selectors.run(&quint)?,
         dir: "",
-        inputs: vec![
-            selectors.case.clone(),
-            "quint/*.qnt".to_owned(),
-            LOCK.to_owned(),
-        ],
         check: Check::Quint(selectors),
     })
 }
@@ -398,12 +464,19 @@ fn reported(line: &str) -> bool {
         .is_some_and(|(head, _)| name(head))
 }
 
+fn closed<'a>(line: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    line.strip_prefix(prefix)?
+        .strip_suffix(suffix)
+        .filter(|body| !body.is_empty())
+}
+
 fn witnessed(line: &str, invariant: &str) -> Option<(u64, u64)> {
     let rest = line
         .strip_prefix(invariant)?
         .strip_prefix(" was witnessed in ")?;
     let (hit, rest) = rest.split_once(" trace(s) out of ")?;
-    let (explored, _) = rest.split_once(" explored (")?;
+    let (explored, share) = rest.split_once(" explored (")?;
+    closed(share, "", "%)")?;
     let (hit, explored) = (decimal(hit)?, decimal(explored)?);
     (hit <= explored).then_some((hit, explored))
 }
@@ -416,6 +489,18 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
         .find(|line| line.trim_start().starts_with("Error [QNT"));
     if let Some(line) = typed {
         return refuse(format!("Quint reported an error: {}", line.trim()));
+    }
+    let banner = out
+        .lines()
+        .chain(err.lines())
+        .find(|line| line.starts_with("[error]"));
+    if let Some(line) = banner {
+        return refuse(format!("Quint printed an error result: {line}"));
+    }
+    if let Some(line) = err.lines().find(|line| reported(line)) {
+        return refuse(format!(
+            "Quint printed a witness line on standard error: {line}"
+        ));
     }
     let count = |text: &str, prefix: &str| {
         text.lines()
@@ -431,8 +516,15 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
             .collect()
     };
     let (out_errors, err_errors) = (errors(out), errors(err));
-    let passed = (count(out, PASSED), count(err, PASSED));
+    let whole = |tag: &str, prefix: &str| {
+        out.lines()
+            .chain(err.lines())
+            .filter(|line| line.starts_with(tag))
+            .all(|line| closed(line, prefix, ").").is_some())
+    };
+    let passed = (count(out, "[ok]"), count(err, "[ok]"));
     let flagged = (count(out, "[violation]"), count(err, "[violation]"));
+    let decided = whole("[ok]", PASSED) && whole("[violation]", FOUND);
     let witnesses: Vec<&str> = out.lines().filter(|line| reported(line)).take(2).collect();
     let counted = match witnesses[..] {
         [line] => witnessed(line, invariant),
@@ -441,6 +533,11 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
     let counted = counted.filter(|(_, explored)| *explored <= samples);
     let found = count(out, FOUND);
     let lines = (out_errors.as_slice(), err_errors.as_slice());
+    if !decided {
+        return refuse(format!(
+            "Quint exited {code} with a result line cut before its end"
+        ));
+    }
     match (code, passed, flagged, found, lines, counted) {
         (0, (1, 0), (0, 0), _, ([], []), Some((_, explored))) if explored != samples => {
             Verdict::new(

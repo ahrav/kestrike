@@ -40,7 +40,7 @@ fn a_case_module_under_the_statements_is_selected_with_the_lanes_command() {
     assert_eq!(keyops.invariant, "safety");
     let quint = "/npm dir/node_modules/.bin/quint";
     assert_eq!(
-        keyops.run(quint),
+        keyops.run(quint).expect("the command"),
         [
             quint,
             "run",
@@ -59,8 +59,14 @@ fn a_case_module_under_the_statements_is_selected_with_the_lanes_command() {
             "safety",
             "--witnesses",
             "safety",
+            "--verbosity",
+            "1",
         ]
     );
+    for relative in ["bin/quint", "./quint", "@quint", ""] {
+        let detail = keyops.run(relative).expect_err("a refused path").detail;
+        assert!(detail.contains("is no tool path"), "{relative}: {detail}");
+    }
     let bounded = KEYOPS
         .replace("--max-samples 20", "--max-samples 9007199254740991")
         .replace("--max-steps 10", "--max-steps 9007199254740991")
@@ -308,6 +314,31 @@ fn an_invariant_declared_by_an_action_or_by_no_val_or_def_is_refused() {
             .detail;
         assert_eq!(detail, format!("{file} holds an unclosed {what}"));
     }
+}
+
+#[test]
+fn a_file_of_more_distinct_imports_than_the_bound_is_refused() {
+    let lines = |count: usize| -> String {
+        (0..count)
+            .map(|index| format!("  import m{index}.* from \"../../quint/m{index}\"\n"))
+            .collect()
+    };
+    let case = format!(
+        "module keyopsSafety {{\n{}  val safety = true\n}}\n",
+        lines(IMPORTS + 1)
+    );
+    let detail = declared(&case, &[], "safety")
+        .expect_err("too many imports")
+        .detail;
+    assert_eq!(detail, format!("{CASE} imports more than {IMPORTS} files"));
+    let repeated = format!(
+        "module keyopsSafety {{\n{}  val safety = true\n}}\n",
+        "  import m0.* from \"../../quint/m0\"\n".repeat(IMPORTS + 1)
+    );
+    let detail = declared(&repeated, &[], "safety")
+        .expect_err("an absent model")
+        .detail;
+    assert!(!detail.contains("imports more than"), "{detail}");
 }
 
 #[test]
@@ -618,11 +649,12 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     let outside = |code: i32, line: &str| {
         format!("Quint exited {code} with output outside its decision lines: {line}")
     };
+    let cut = |code: i32| format!("Quint exited {code} with a result line cut before its end");
     let cases = [
         (0, other.as_str(), "", outside(0, "no error line")),
         (0, doubled.as_str(), "", outside(0, "no error line")),
         (0, both.as_str(), "", outside(0, "no error line")),
-        (0, flagged.as_str(), "", outside(0, "no error line")),
+        (0, flagged.as_str(), "", cut(0)),
         (0, twice.as_str(), "", outside(0, "no error line")),
         (0, unpassed.as_str(), "", outside(0, "no error line")),
         (
@@ -643,12 +675,7 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
             "",
             outside(0, "no error line"),
         ),
-        (
-            0,
-            passed.as_str(),
-            "[violation]\n",
-            outside(0, "no error line"),
-        ),
+        (0, passed.as_str(), "[violation]\n", cut(0)),
         (
             0,
             passed.as_str(),
@@ -709,5 +736,174 @@ fn a_passing_run_beside_one_error_line_on_either_stream_is_a_tool_failure() {
         assert_eq!(on_out, refuse(outside("no error line")), "{line} on stdout");
         let on_err = judged(0, &passed, &reported);
         assert_eq!(on_err, refuse(outside(line)), "{line} on stderr");
+    }
+}
+
+const RUNTIME_BANNER: &str = "[error] Runtime error (4ms at 250 traces/second).\n";
+
+#[test]
+fn an_error_result_banner_vetoes_a_pass_or_a_violation_on_either_stream() {
+    let banner = refuse(format!(
+        "Quint printed an error result: {}",
+        RUNTIME_BANNER.trim_end()
+    ));
+    let passed = format!("{PASSED_RUN}{RUNTIME_BANNER}");
+    let violated = format!("{VIOLATION_RUN}{RUNTIME_BANNER}");
+    let err = "error: Invariant violated\n";
+    assert_eq!(judged(0, &passed, ""), banner);
+    assert_eq!(judged(0, PASSED_RUN, RUNTIME_BANNER), banner);
+    assert_eq!(judged(1, &violated, err), banner);
+    let both = format!("{RUNTIME_BANNER}{err}");
+    assert_eq!(judged(1, VIOLATION_RUN, &both), banner);
+}
+
+#[test]
+fn a_result_or_witness_line_cut_before_its_end_is_a_tool_failure() {
+    let cut = |code: i32| {
+        refuse(format!(
+            "Quint exited {code} with a result line cut before its end"
+        ))
+    };
+    let pass = "[ok] No violation found (84ms at 238 traces/second).";
+    for short in [
+        "[ok] No violation found (",
+        "[ok] No violation found (84ms",
+        "[ok]",
+    ] {
+        let out = PASSED_RUN.replace(pass, short);
+        assert_eq!(judged(0, &out, ""), cut(0), "{short}");
+    }
+    let found = "[violation] Found an issue (19ms at 53 traces/second).";
+    for short in [
+        "[violation] Found an issue (",
+        "[violation] Found an issue (19ms",
+    ] {
+        let out = VIOLATION_RUN.replace(found, short);
+        let err = "error: Invariant violated\n";
+        assert_eq!(judged(1, &out, err), cut(1), "{short}");
+    }
+    let bare = format!("{VIOLATION_RUN}[ok]\n");
+    assert_eq!(judged(1, &bare, "error: Invariant violated\n"), cut(1));
+    let witness = "explored (100.00%)";
+    for short in ["explored (", "explored (100.00", "explored (%)"] {
+        let out = PASSED_RUN.replace(witness, short);
+        let found = judged(0, &out, "");
+        assert_eq!(
+            found.outcome,
+            Outcome::ToolFailure,
+            "{short}: {}",
+            found.detail
+        );
+    }
+}
+
+#[test]
+fn a_witness_line_on_standard_error_refuses_a_pass() {
+    let line = "safety was witnessed in 20 trace(s) out of 20 explored (100.00%)";
+    assert_eq!(
+        judged(0, PASSED_RUN, &format!("{line}\n")),
+        refuse(format!(
+            "Quint printed a witness line on standard error: {line}"
+        ))
+    );
+}
+
+const MULTILINE_DEFAULT: &str = "An example execution:
+
+[State 0]
+{
+  s:
+    \"a
+safety was witnessed in 1 trace(s) out of 1 explored (100.00%)
+[ok] No violation found (1ms).
+error: x\"
+}
+
+[ok] No violation found (5ms at 400 traces/second).
+Trace length statistics: max=2, min=2, average=2.00
+You may increase --max-samples and --max-steps.
+Use --verbosity to produce more (or less) output.
+Witnesses:
+safety was witnessed in 2 trace(s) out of 2 explored (100.00%)
+Use --seed=0x1 --backend=typescript to reproduce.
+";
+
+const MULTILINE_QUIET: &str = "[ok] No violation found (5ms at 400 traces/second).
+Witnesses:
+safety was witnessed in 2 trace(s) out of 2 explored (100.00%)
+Use --seed=0x1 --backend=typescript to reproduce.
+";
+
+#[test]
+fn a_multiline_state_value_decides_nothing_at_the_commands_verbosity() {
+    let two = selected(&KEYOPS.replace("--max-samples 20", "--max-samples 2"));
+    let quiet = verdict(0, MULTILINE_QUIET, "", &two);
+    assert_eq!(quiet.outcome, Outcome::Credited, "{}", quiet.detail);
+    let loud = verdict(0, MULTILINE_DEFAULT, "", &two);
+    assert_eq!(loud.outcome, Outcome::ToolFailure, "{}", loud.detail);
+    let command = two.run("/npm/quint").expect("the command");
+    assert_eq!(command[command.len() - 2..], ["--verbosity", "1"]);
+}
+
+#[test]
+fn a_main_module_that_the_case_file_does_not_declare_is_refused() {
+    let importing = "module keyopsSafety {\n  import keyops.* from \"../../quint/keyops\"\n}\n";
+    let keyops = "module keyops {\n  val safety = true\n}\n";
+    let scratch = tree();
+    fs::write(scratch.path().join(CASE), importing).expect("a case module");
+    fs::create_dir(scratch.path().join(MODELS)).expect("the models directory");
+    fs::write(scratch.path().join(MODELS).join("keyops.qnt"), keyops).expect("a model");
+    let text = KEYOPS.replace("--main keyopsSafety", "--main keyops");
+    let detail = Selectors::parse(&words(&text), scratch.path())
+        .expect_err("a module of a model")
+        .detail;
+    assert_eq!(
+        detail,
+        format!("--main keyops is no module that {CASE} declares")
+    );
+    let quoted = "module keyopsSafety {\n  val safety = \"module keyops\" != \"\"\n}\n";
+    fs::write(scratch.path().join(CASE), quoted).expect("a case module");
+    assert!(Selectors::parse(&words(&text), scratch.path()).is_err());
+    assert!(Selectors::parse(&words(KEYOPS), scratch.path()).is_ok());
+}
+
+#[test]
+fn a_hash_bang_line_a_bare_carriage_return_or_a_glued_number_is_refused() {
+    let cases = [
+        (
+            "#!/x /*\nmodule keyopsSafety {\n  action safety = true\n}\n*/\n",
+            "opens with a #! line, which Quint reads as one token",
+        ),
+        (
+            "module keyopsSafety {\n  // note\raction safety = true\n  val safety = true\n}\n",
+            "holds a carriage return outside a CRLF line end, which Quint reads as a line end",
+        ),
+        (
+            "module keyopsSafety {\n  val x = 1_0action safety = true\n  val safety = true\n}\n",
+            "holds 1_0action, which is no Quint number and which Quint reads as a number and a \
+             name",
+        ),
+    ];
+    for (text, reason) in cases {
+        let detail = declared(text, &[], "safety")
+            .expect_err("a refused case")
+            .detail;
+        assert_eq!(detail, format!("{CASE} {reason}"), "{text:?}");
+    }
+    let importing = "module keyopsSafety {\n  import keyops.* from \"../../quint/keyops\"\n}\n";
+    let keyops = "module keyops {\n  // note\raction safety = true\n  val safety = true\n}\n";
+    let detail = declared(importing, &[("keyops.qnt", keyops)], "safety")
+        .expect_err("a refused model")
+        .detail;
+    assert_eq!(
+        detail,
+        "quint/keyops.qnt holds a carriage return outside a CRLF line end, which Quint reads as \
+         a line end"
+    );
+    for text in [
+        "module keyopsSafety {\r\n  val x = 1_000 + 0x1F + 0\r\n  val safety = x > 0\r\n}\r\n",
+        "module keyopsSafety {\n  val x = 10\n  val safety = x > 0\n}\n",
+    ] {
+        assert!(declared(text, &[], "safety").is_ok(), "{text:?}");
     }
 }

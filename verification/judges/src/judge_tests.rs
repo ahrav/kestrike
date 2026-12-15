@@ -17,6 +17,7 @@ const CARGO: &str = "cargo 1.99.0 (5f94df478 2026-08-27)\n";
 const RUSTC: &str = "rustc 1.99.0 (b940084d7 2026-09-28)\n";
 const LOOM_TREE: &str = "loom v0.7.2\n[dev-dependencies]\n";
 const FINISHED: &str = "    Finished `test` profile [optimized + debuginfo] target(s) in 0.31s\n";
+const METADATA: &str = r#"{"packages": [{"name": "kestrike", "targets": [{"name": "kestrike", "kind": ["lib"]}, {"name": "storage_unit", "kind": ["test"]}]}, {"name": "kestrike-tools", "targets": [{"name": "kestrike_tools", "kind": ["lib"]}, {"name": "tools", "kind": ["test"]}]}], "version": 1}"#;
 
 fn split(words: &str) -> Vec<String> {
     words.split(' ').map(str::to_owned).collect()
@@ -42,6 +43,12 @@ fn unknown_words() -> Vec<String> {
 fn unit_words() -> Vec<String> {
     split(
         "sample-unit --package kestrike --target test:storage_unit --test storage::fill_tests::a_fill_holds",
+    )
+}
+
+fn elsewhere_words() -> Vec<String> {
+    split(
+        "unit-elsewhere --package kestrike-tools --target test:storage_unit --test storage::fill_tests::a_fill_holds",
     )
 }
 
@@ -78,6 +85,7 @@ impl Fixture {
             ledger_row("workspace", &with_id("twice", workspace_words())),
             ledger_row("workspace", &unknown_words()),
             ledger_row("workspace", &unit_words()),
+            ledger_row("workspace", &elsewhere_words()),
             {
                 "id": "other-launcher",
                 "judge": format!("verification/judges/workspace {}", with_id("other-launcher", workspace_words()).join(" ")),
@@ -180,6 +188,7 @@ fn probes<'a>(lane: &Lane) -> Vec<(&'a str, &'a str, &'a str, &'a str)> {
     if lane.name == "loom" {
         phases.push(("loom-tree", LOOM_TREE, "", "exit 0\n"));
     }
+    phases.push((BINDING, METADATA, "", "exit 0\n"));
     phases
 }
 
@@ -190,15 +199,10 @@ fn lane_cases(lane: &Lane, words: &[String], path: &str, ran: &str, stem: &str) 
     let fail = failed().replace(PATH, path);
     let pass = pass.replace(PATH, path);
     let zero = out(EMPTY);
-    let ignored = pass
-        .replace(
-            &format!("test {path} ... ok"),
-            &format!("test {path} ... ignored"),
-        )
-        .replace(
-            "ok. 1 passed; 0 failed; 0 ignored",
-            "ok. 0 passed; 0 failed; 1 ignored",
-        );
+    let ignored = out(&format!(
+        "\nrunning 1 test\ntest {path} ... ignored\n\nsuccesses:\n\nsuccesses:\n\ntest result: ok. \
+         0 passed; 0 failed; 1 ignored; 0 measured; 5849 filtered out; finished in 0.00s\n\n"
+    ));
     let not_run = passed("not run: root searches a directory of mode 0o000").replace(PATH, path);
     let single = |text: &str| -> String {
         if lane.name == "loom" {
@@ -279,6 +283,26 @@ fn lane_cases(lane: &Lane, words: &[String], path: &str, ran: &str, stem: &str) 
         key["detail"]
             .as_str()
             .is_some_and(|detail| detail.starts_with("drift: cargo"))
+    );
+    let mut other = probes(lane);
+    other[1] = (
+        "rustc-version",
+        "rustdoc 1.99.0 (b940084d7 2026-09-28)\n",
+        "",
+        "exit 0\n",
+    );
+    let (got, key) = replayed(lane, words, &other);
+    assert_eq!(
+        got, 2,
+        "{} another tool's line: {}",
+        lane.name, key["detail"]
+    );
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("unparsed rustc-version probe output")),
+        "{}",
+        key["detail"]
     );
     if lane.name == "loom" {
         let mut drift = probes(lane);
@@ -366,66 +390,62 @@ fn a_test_target_row_is_judged_in_that_targets_binary() {
             .as_str()
             .is_some_and(|detail| detail.contains("in storage_unit"))
     );
+    assert_eq!(
+        key["command"]["phases"][BINDING][2], "metadata",
+        "the key names the binding probe"
+    );
+    let fixture = Fixture::new();
+    let dir = fixture.evidence(&WORKSPACE, &unit_words(), &phases);
+    let kept = fs::read_to_string(dir.join("cargo-metadata.out")).expect("the probe's output");
+    assert_eq!(kept, METADATA);
+    let mut probe = phases.clone();
+    probe.retain(|(name, ..)| *name != BINDING);
+    let (got, key) = replayed(&WORKSPACE, &unit_words(), &probe);
+    assert_eq!(got, 2, "a run with no binding probe: {}", key["detail"]);
 }
 
 #[test]
-fn each_lane_runs_the_contracts_commands() {
-    let plan = |lane: &Lane, words: &[String]| {
-        let parsed = words::parse(lane.selectors, launched(words, &["--receipt", "r"]));
-        (lane.plan)(
-            &parsed.expect("the words parse").selected,
-            Path::new("/"),
-            &|_| None,
-        )
-        .expect("a plan")
-        .command()
-    };
-    let path = PATH;
-    let workspace = json!({
-        "env": {
-            "CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG": "line-tables-only",
-            "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
-            "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-            "KESTRIKE_REQUIRE_BODY": "1",
-        },
-        "phases": {
-            "cargo-version": ["cargo", "+1.99.0", "--version"],
-            "rustc-version": ["rustc", "+1.99.0", "--version"],
-            "build": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--no-run"],
-            "run": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--", "--exact", path,
-                "--test-threads=1", "--show-output"],
-        },
-    });
-    assert_eq!(plan(&WORKSPACE, &workspace_words()), workspace);
-    let unit = plan(&WORKSPACE, &unit_words());
-    assert_eq!(
-        unit["phases"]["build"],
-        json!([
-            "cargo",
-            "+1.99.0",
-            "test",
-            "--locked",
-            "--workspace",
-            "--test",
-            "storage_unit",
-            "--no-run"
-        ])
+fn a_test_target_of_another_package_or_of_two_members_is_refused() {
+    let path = "storage::fill_tests::a_fill_holds";
+    let ran =
+        "     Running src/storage_unit.rs (target/debug/deps/storage_unit-0123456789abcdef)\n";
+    let pass = passed("body ran").replace(PATH, path);
+    let pass = pass
+        .strip_prefix(EMPTY)
+        .and_then(|text| text.strip_suffix(EMPTY))
+        .expect("one block")
+        .to_owned();
+    let mut phases = probes(&WORKSPACE);
+    phases.push(("build", "", FINISHED, "exit 0\n"));
+    phases.push(("run", &pass, ran, "exit 0\n"));
+    let (got, key) = replayed(&WORKSPACE, &elsewhere_words(), &phases);
+    assert_eq!(got, 2, "{}", key["detail"]);
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("belongs to kestrike, not kestrike-tools")),
+        "{}",
+        key["detail"]
     );
-    let module = "durable_prefix_model";
-    let loom = json!({
-        "env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": "--cfg loom"},
-        "phases": {
-            "cargo-version": ["cargo", "+1.99.0", "--version"],
-            "rustc-version": ["rustc", "+1.99.0", "--version"],
-            "loom-tree": ["cargo", "+1.99.0", "tree", "--locked", "-p", "kestrike", "-i", "loom", "--target",
-                "all", "--depth", "0"],
-            "build": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module,
-                "--no-run"],
-            "run": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module, "--",
-                "--exact", LOOM_PATH, "--show-output"],
-        },
-    });
-    assert_eq!(plan(&LOOM, &loom_words()), loom);
+    let twice = METADATA.replace(
+        r#"{"name": "tools", "kind": ["test"]}"#,
+        r#"{"name": "storage_unit", "kind": ["test"]}"#,
+    );
+    let mut shared = phases.clone();
+    for phase in &mut shared {
+        if phase.0 == BINDING {
+            phase.1 = &twice;
+        }
+    }
+    let (got, key) = replayed(&WORKSPACE, &unit_words(), &shared);
+    assert_eq!(got, 2, "{}", key["detail"]);
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("2 targets answer")),
+        "{}",
+        key["detail"]
+    );
 }
 
 fn launched(words: &[String], tail: &[&str]) -> Vec<OsString> {
@@ -703,4 +723,478 @@ fn the_judges_digest_covers_every_source_it_builds() {
         );
     }
     assert_eq!(judge_digest().len(), 64);
+}
+
+fn shared(dir: &Path) -> bool {
+    dir.ancestors().any(|dir| scratch::private(dir).is_err())
+}
+
+#[test]
+fn a_cargo_configuration_above_the_copy_or_in_the_cargo_home_is_refused() {
+    let scratch = fresh();
+    if shared(scratch.path()) {
+        let detail = unshaped(scratch.path(), &scratch.path().join("home"))
+            .expect_err("a Cargo home under a shared TMPDIR")
+            .detail;
+        assert!(detail.contains("is writable by another user"), "{detail}");
+        return;
+    }
+    let tree = scratch.path().join("a/b/tree");
+    fs::create_dir_all(&tree).expect("a tree");
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a cargo home");
+    unshaped(&tree, &home).expect("no configuration outside the copy");
+    fs::create_dir_all(tree.join(".cargo")).expect("the copy's own configuration");
+    fs::write(tree.join(".cargo/config.toml"), "[build]\n").expect("a configuration");
+    unshaped(&tree, &home).expect("the copy's own configuration is the tree's");
+    fs::create_dir_all(scratch.path().join("a/.cargo")).expect("a directory");
+    fs::write(scratch.path().join("a/.cargo/config"), "[build]\n").expect("a configuration");
+    let detail = unshaped(&tree, &home)
+        .expect_err("an ancestor's configuration")
+        .detail;
+    assert!(
+        detail.contains("a/.cargo/config lies outside the copy"),
+        "{detail}"
+    );
+    fs::remove_file(scratch.path().join("a/.cargo/config")).expect("the file goes");
+    fs::write(home.join("config.toml"), "[build]\n").expect("a configuration");
+    let detail = unshaped(&tree, &home)
+        .expect_err("the cargo home's configuration")
+        .detail;
+    assert!(
+        detail.contains("home/config.toml lies outside the copy"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_tracked_link_is_refused_and_a_mutant_never_passes_through_one() {
+    let scratch = fresh();
+    let (root, tree) = (scratch.path().join("root"), scratch.path().join("tree"));
+    let outside = scratch.path().join("outside");
+    for dir in [&root, &tree, &outside] {
+        fs::create_dir(dir).expect("a directory");
+    }
+    fs::write(outside.join("lib.rs"), "let b = 2;\n").expect("a source");
+    std::os::unix::fs::symlink(outside.join("lib.rs"), root.join("link.rs")).expect("a link");
+    let detail = tree::copy_one(&root, &tree, "link.rs", &|| Ok(1))
+        .expect_err("a tracked link")
+        .detail;
+    assert!(detail.contains("tracked symbolic link"), "{detail}");
+    std::os::unix::fs::symlink(&outside, tree.join("dir")).expect("a directory link");
+    let mutant = ledger::Mutant {
+        path: "dir/lib.rs".to_owned(),
+        old: "let b = 2;".to_owned(),
+        new: "let b = 3;".to_owned(),
+    };
+    let detail = tree::mutate(&tree, &mutant)
+        .expect_err("a mutant through a link")
+        .detail;
+    assert!(
+        detail.contains("passes through a symbolic link"),
+        "{detail}"
+    );
+    let kept = fs::read_to_string(outside.join("lib.rs")).expect("the outside source");
+    assert_eq!(kept, "let b = 2;\n");
+}
+
+#[test]
+fn a_file_copy_checks_its_bound_between_chunks() {
+    let scratch = fresh();
+    let (root, tree) = (scratch.path().join("root"), scratch.path().join("tree"));
+    fs::create_dir(&root).expect("a root");
+    fs::create_dir(&tree).expect("a tree");
+    fs::write(root.join("large"), vec![7u8; (3 << 20) + 1]).expect("a large file");
+    let calls = std::cell::Cell::new(0);
+    let check = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 | 2 => Ok(1),
+            _ => Err(Verdict::new(
+                crate::Outcome::Incomplete,
+                "the tree copy reached its deadline (124)",
+            )),
+        }
+    };
+    let verdict = tree::copy_one(&root, &tree, "large", &check).expect_err("a copy stopped");
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::Incomplete,
+        "{}",
+        verdict.detail
+    );
+    assert_eq!(calls.get(), 3);
+    let written = fs::metadata(tree.join("large"))
+        .expect("the partial copy")
+        .len();
+    assert_eq!(written, 2 << 20);
+}
+
+#[test]
+fn a_git_step_stopped_before_its_output_is_incomplete() {
+    let scratch = fresh();
+    let stop = AtomicI32::new(libc::SIGINT);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let verdict = tree::git(&["status"], scratch.path(), &context, 60).expect_err("a stop");
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::Incomplete,
+        "{}",
+        verdict.detail
+    );
+}
+
+#[test]
+fn a_copy_stopped_before_its_record_replays_as_incomplete() {
+    let fixture = Fixture::new();
+    let stopped = [("git-ls-files", "", "", "sent 130\n")];
+    let replay = |words: &[String], dir: &Path, name: &str| {
+        let receipt = fixture.path(name);
+        let tail = [
+            "--evidence",
+            dir.to_str().expect("a UTF-8 path"),
+            "--receipt",
+            receipt.to_str().expect("a UTF-8 path"),
+        ];
+        let code = fixture.judge(&WORKSPACE, words, &tail);
+        let written = ledger::json(&receipt).expect("the receipt");
+        (
+            code,
+            written["key"]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+    let dir = fixture.evidence(&WORKSPACE, &workspace_words(), &stopped);
+    fs::rename(dir.join("record.json"), dir.join("identity.json")).expect("an early record");
+    let (code, detail) = replay(&workspace_words(), &dir, "stopped.json");
+    assert_eq!(code, 3, "{detail}");
+    assert!(detail.contains("(130)"), "{detail}");
+    let (code, detail) = replay(&unit_words(), &dir, "other.json");
+    assert_eq!(code, 2, "another row's early record: {detail}");
+    assert!(detail.contains("another row"), "{detail}");
+    let indexed = [
+        ("git-init", "", "", "exit 0\n"),
+        ("git-add", "", "", "sent 143\n"),
+    ];
+    let dir = fixture.evidence(&WORKSPACE, &workspace_words(), &indexed);
+    let (code, detail) = replay(&workspace_words(), &dir, "indexed.json");
+    assert_eq!(code, 3, "a stop of the copy's index: {detail}");
+    assert!(detail.contains("(143)"), "{detail}");
+    let written = ledger::json(&fixture.path("indexed.json")).expect("the receipt");
+    assert_eq!(
+        written["key"]["inputs"]["Cargo.toml"],
+        tree::sha256(b"[workspace]\n"),
+        "the replay keeps the recorded inputs"
+    );
+}
+
+#[test]
+fn a_build_process_killed_by_sigkill_is_incomplete() {
+    let mut phases = probes(&WORKSPACE);
+    let killed = "error: could not compile `kestrike`\n\nCaused by:\n  process didn't exit \
+                  successfully: `/usr/bin/rustc --crate-name kestrike` (signal: 9, SIGKILL: kill)\n";
+    phases.push(("build", "", killed, "exit 101\n"));
+    let (got, key) = replayed(&WORKSPACE, &workspace_words(), &phases);
+    assert_eq!(got, 3, "{}", key["detail"]);
+}
+
+#[test]
+fn a_tool_is_found_on_absolute_path_entries_alone() {
+    let scratch = fresh();
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a directory");
+    let tool = bin.join("tool");
+    fs::write(&tool, "#!/bin/true\n").expect("a tool");
+    let path = std::ffi::OsString::from(format!("relative:{}", bin.display()));
+    assert!(
+        tools::located("tool", Some(&path), true).is_err(),
+        "a tool that does not execute"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).expect("an executable");
+    let found = tools::located("tool", Some(&path), true).expect("the tool");
+    assert_eq!(found, tool);
+    let digest = tools::digest(&found).expect("the tool's digest");
+    assert_eq!(digest, tree::sha256(b"#!/bin/true\n"));
+    let relative = std::ffi::OsString::from("relative");
+    assert!(tools::located("tool", Some(&relative), true).is_err());
+}
+
+#[test]
+fn a_mutant_scan_stops_at_its_second_occurrence() {
+    let scratch = fresh();
+    let text = format!("{}b\n", "a".repeat(16 << 20));
+    fs::write(scratch.path().join("lib.rs"), &text).expect("a source");
+    let mutant = ledger::Mutant {
+        path: "lib.rs".to_owned(),
+        old: format!("{}b", "a".repeat(16 << 10)),
+        new: "c".to_owned(),
+    };
+    let began = std::time::Instant::now();
+    tree::mutate(scratch.path(), &mutant).expect("a mutant that occurs once");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    let overlapping = ledger::Mutant {
+        path: "lib.rs".to_owned(),
+        old: "aa".to_owned(),
+        new: "x".to_owned(),
+    };
+    let detail = tree::mutate(scratch.path(), &overlapping)
+        .expect_err("an old text that occurs twice")
+        .detail;
+    assert!(detail.contains("twice or more"), "{detail}");
+}
+
+#[test]
+fn a_tracked_path_in_the_target_directory_is_refused() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir_all(root.join("target/debug")).expect("a root");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    fs::write(root.join("target/debug/stale"), "x\n").expect("a tracked build file");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let evidence = scratch.path().join("evidence");
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: scratch.path(),
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    let detail = copier
+        .copy(&root)
+        .err()
+        .map(|verdict| verdict.detail)
+        .unwrap_or_default();
+    assert!(
+        detail.contains("target/debug/stale stands in the build's target"),
+        "{detail}"
+    );
+    assert!(
+        evidence.join("git-ls-files.status").is_file(),
+        "the step's record"
+    );
+}
+
+fn copied_inputs(scratch: &Scratch, name: &str, readme: &str) -> BTreeMap<String, String> {
+    let root = scratch.path().join(name);
+    fs::create_dir_all(root.join("verification")).expect("a root");
+    fs::create_dir_all(root.join("scripts")).expect("a scripts directory");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    fs::write(root.join("scripts/fixture.txt"), readme).expect("a file the lane reads");
+    fs::write(root.join("verification/ledger.json"), name).expect("the ledger");
+    fs::write(root.join("verification/CLAIM.md"), name).expect("the claim");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let evidence = scratch.path().join(format!("{name}.evidence"));
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: &evidence,
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    copier.copy(&root).expect("the copy").inputs
+}
+
+#[test]
+fn a_tracked_file_outside_crates_that_changes_makes_the_inputs_differ() {
+    let scratch = fresh();
+    let first = copied_inputs(&scratch, "first", "one\n");
+    let second = copied_inputs(&scratch, "second", "two\n");
+    assert_eq!(first["scripts/fixture.txt"], tree::sha256(b"one\n"));
+    assert_ne!(
+        first, second,
+        "a changed fixture makes a receipt's key stale"
+    );
+    assert_eq!(first["Cargo.toml"], second["Cargo.toml"]);
+    for rewritten in ["verification/ledger.json", "verification/CLAIM.md"] {
+        assert!(!first.contains_key(rewritten), "{rewritten}");
+    }
+    assert_eq!(first.len(), 2, "the manifest and the fixture: {first:?}");
+}
+
+const COPY_HELPER: &str = "KESTRIKE_JUDGES_COPY_HELPER";
+
+#[test]
+fn copy_helper() {
+    let Some(scratch) = std::env::var_os(COPY_HELPER) else {
+        return;
+    };
+    let scratch = PathBuf::from(scratch);
+    let evidence = scratch.join("evidence");
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: &evidence,
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    match copier.copy(&scratch.join("root")) {
+        Ok(copied) => println!("helper: copied {} inputs", copied.inputs.len()),
+        Err(verdict) => println!("helper: refused: {}", verdict.detail),
+    }
+}
+
+#[test]
+fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a home");
+    fs::write(home.join(".gitconfig"), "[core\n\tbroken = \n").expect("a broken configuration");
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", "judge::tests::copy_helper", "--nocapture"])
+        .env(COPY_HELPER, scratch.path())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("helper: copied 1 inputs"), "{printed}");
+}
+
+#[test]
+fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fresh();
+    let (root, base) = (scratch.path().join("root"), scratch.path().join("base"));
+    for dir in [&root, &base] {
+        fs::create_dir_all(dir).expect("a directory");
+    }
+    let refused = |base: &Path| {
+        let detail = scratch::scratch_in(&root, base)
+            .err()
+            .expect("a refused base")
+            .detail;
+        assert!(detail.contains("is writable by another user"), "{detail}");
+        assert!(
+            detail.ends_with("; set TMPDIR to a directory of the grader's own"),
+            "{detail}"
+        );
+    };
+    if shared(scratch.path()) {
+        refused(&base);
+        return;
+    }
+    let made = scratch::scratch_in(&root, &base).expect("a scratch directory");
+    assert!(
+        made.path()
+            .starts_with(base.canonicalize().expect("the base"))
+    );
+    drop(made);
+    for mode in [0o1777, 0o770, 0o702] {
+        let open = base.join(format!("open-{mode:o}"));
+        fs::create_dir(&open).expect("a directory");
+        fs::set_permissions(&open, fs::Permissions::from_mode(mode)).expect("its mode");
+        fs::create_dir(open.join("below")).expect("a directory below");
+        refused(&open.join("below"));
+    }
+    let cargo = base.join(".cargo");
+    fs::create_dir(&cargo).expect("a Cargo directory");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o777)).expect("its mode");
+    refused(&base);
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a Cargo home");
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o775)).expect("its mode");
+    let detail = unshaped(&root, &home)
+        .expect_err("a Cargo home a group may write")
+        .detail;
+    assert!(detail.contains("is writable by another user"), "{detail}");
+    assert!(
+        detail.ends_with("; set CARGO_HOME to a directory of the grader's own"),
+        "{detail}"
+    );
+    let open = base.join("open");
+    fs::create_dir(&open).expect("a directory");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("its mode");
+    fs::create_dir(open.join("home")).expect("a Cargo home");
+    for home in [open.join("home"), open.join("absent")] {
+        let detail = unshaped(&root, &home)
+            .expect_err("a Cargo home under a directory others may write")
+            .detail;
+        assert!(
+            detail.contains("open is writable by another user"),
+            "{detail}"
+        );
+    }
+    fs::remove_dir_all(&cargo).expect("the Cargo directory");
+    fs::create_dir(open.join("target")).expect("a link's target");
+    std::os::unix::fs::symlink(open.join("target"), &cargo).expect("a linked Cargo directory");
+    refused(&base);
+    fs::remove_file(&cargo).expect("the link");
+    std::os::unix::fs::symlink(open.join("none"), &cargo).expect("a dangling link");
+    let detail = scratch::scratch_in(&root, &base)
+        .err()
+        .expect("a dangling .cargo link")
+        .detail;
+    assert!(
+        detail.contains("is a link that does not resolve: No such file"),
+        "{detail}"
+    );
+    fs::remove_file(&cargo).expect("the link");
+    let dangling = base.join("dangling-home");
+    std::os::unix::fs::symlink(base.join("none"), &dangling).expect("a dangling link");
+    let detail = unshaped(&root, &dangling)
+        .expect_err("a dangling Cargo home")
+        .detail;
+    assert!(
+        detail.contains("is a link that does not resolve: No such file"),
+        "{detail}"
+    );
+    let detail = scratch::scratch_in(&root, &root.join("inner"))
+        .err()
+        .expect("a base that does not exist")
+        .detail;
+    assert!(detail.contains("the scratch base"), "{detail}");
 }

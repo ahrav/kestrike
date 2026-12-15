@@ -190,13 +190,13 @@ impl Selectors {
 
     pub fn sany(&self, java: &str, jar: &str) -> Judged<Vec<String>> {
         let module = format!("{}.tla", self.module());
-        let jar = class_path(jar)?;
+        let (java, jar) = (program(java)?, class_path(jar)?);
         Ok(lanes::words(&[java, "-cp", jar, "tla2sany.SANY", &module]))
     }
 
     pub fn tlc(&self, java: &str, jar: &str) -> Judged<Vec<String>> {
         let (checked, module) = (self.checked(), format!("{}.tla", self.module()));
-        let jar = class_path(jar)?;
+        let (java, jar) = (program(java)?, class_path(jar)?);
         Ok(lanes::words(&[
             java,
             "-Xmx4g",
@@ -266,20 +266,32 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         probes,
         installs: Vec::new(),
         located: true,
+        binding: None,
         build: Some(selectors.sany(&java, &jar)?),
         run: selectors.tlc(&java, &jar)?,
         dir: "tla",
-        inputs: vec!["tla/".to_owned(), DECLARATION.to_owned()],
         check: Check::Tlc(selectors),
     })
 }
 
 pub fn class_path(jar: &str) -> Judged<&str> {
-    let wildcard = Path::new(jar).file_name().is_none_or(|name| name == "*");
-    if jar.contains(':') || wildcard {
-        return Err(refuse(format!("{jar} is no single Java class path entry")));
+    let path = Path::new(jar);
+    let wildcard = path.file_name().is_none_or(|name| name == "*");
+    if !path.is_absolute() || jar.contains(':') || wildcard {
+        return Err(refuse(format!(
+            "{jar} is no single absolute Java class path entry"
+        )));
     }
     Ok(jar)
+}
+
+pub fn program(path: &str) -> Judged<&str> {
+    if path.is_empty() || path.starts_with('@') || (path.contains('/') && !path.starts_with('/')) {
+        return Err(refuse(format!(
+            "{path:?} is no tool path: a bare name or an absolute path"
+        )));
+    }
+    Ok(path)
 }
 
 struct Token<'a> {
@@ -483,7 +495,7 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
 /// `extract` returns arguments for a JDK `jar` invocation that writes `META-INF/MANIFEST.MF`
 /// relative to the process's working directory.
 pub fn extract(java: &str, jar: &str) -> Judged<Vec<String>> {
-    let jar = class_path(jar)?;
+    let (java, jar) = (program(java)?, class_path(jar)?);
     Ok(lanes::words(&[
         java,
         "-m",
@@ -596,21 +608,20 @@ pub fn sany(code: i32, out: &str, err: &str, module: &str) -> Judged<()> {
     }
 }
 
-/// `summary` recognizes a count line by its ` states generated, ` separator and its
-/// ` states left on queue.` suffix. It returns `Some(Some(D))` for a drained search, whose
-/// queue count is 0 and whose distinct count D is at most its generated count, and
-/// `Some(None)` for any other count line.
 fn summary(line: &str) -> Option<Option<u64>> {
-    let rest = line.strip_suffix(" states left on queue.")?;
-    let (generated, rest) = rest.split_once(" states generated, ")?;
+    let (generated, rest) = line.split_once(" states generated, ")?;
     let number = |digits: &str| {
         (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .then(|| digits.parse::<u64>().ok())
             .flatten()
     };
-    let drained = rest
-        .split_once(" distinct states found, ")
-        .and_then(|(distinct, left)| {
+    let (distinct, left) = rest.split_once(" distinct states found, ")?;
+    if generated.is_empty() || !generated.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let drained = left
+        .strip_suffix(" states left on queue.")
+        .and_then(|left| {
             let (generated, distinct) = (number(generated)?, number(distinct)?);
             (number(left)? == 0 && distinct <= generated).then_some(distinct)
         });
@@ -630,8 +641,22 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
     if starved(out, err) {
         return Verdict::new(Outcome::Incomplete, "TLC ran out of Java heap memory");
     }
+    let constant = out.lines().chain(err.lines()).find(|line| {
+        line.strip_prefix("Warning: The invariant ")
+            .is_some_and(|rest| rest.contains(" is a constant-level formula"))
+    });
+    if let Some(line) = constant {
+        return refuse(format!(
+            "TLC evaluated a listed invariant on no state: {line}"
+        ));
+    }
     if let Some(line) = err.lines().find(|line| line.starts_with("Error:")) {
         return refuse(format!("TLC printed an error on standard error: {line}"));
+    }
+    if let Some(line) = err.lines().find(|line| summary(line).is_some()) {
+        return refuse(format!(
+            "TLC printed a count line on standard error: {line}"
+        ));
     }
     let errors: Vec<&str> = out
         .lines()

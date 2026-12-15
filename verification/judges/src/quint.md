@@ -26,7 +26,13 @@ file `quint/<name>.qnt` of the tree, `quint` must be a directory of the tree, an
 elsewhere, such as a sibling file under `verification/statements/`, is refused. I must be
 declared by a `val` or a `def` in one of these files, and by no `action`, `temporal`, `run`,
 `var`, `const` or `nondet` in any of them; an action named as the invariant is refused,
-though Quint itself runs it and reports it witnessed. The check reads keywords and names
+though Quint itself runs it and reports it witnessed. M must be a module that the case file
+itself declares, outside its comments and strings; a module of a model the case imports is
+refused. A scanned file that opens with `#!`, which Quint reads as one token, a carriage return
+outside a CRLF line end, which Quint reads as a line end in an imported file, and a run of
+letters, digits and `_` that opens with a digit and is no Quint number (`0`, digits with no
+leading zero in groups parted by one `_`, or `0x` and hexadecimal digits in such groups),
+which Quint reads as a number and a name, are refused. The check reads keywords and names
 alone, across every module of each file read: it shows that I is declared as a value or an
 operator and by no other kind of declaration in those files. It reads neither I's body nor its
 arity, and it runs on the tree before a mutant applies, so a declaration that a mutant changes
@@ -38,10 +44,13 @@ action is refused, though `--main` names a module where it is a value.
 At the root of the copy the judge runs the Quint lane's form:
 
 ```text
-quint run <case> --main M --backend typescript --seed S --max-samples N --max-steps K --invariant I --witnesses I
+quint run <case> --main M --backend typescript --seed S --max-samples N --max-steps K --invariant I --witnesses I --verbosity 1
 ```
 
-`quint` is a Node.js script that runs under the first `node` on `PATH`; `search` puts the
+`--verbosity 1` keeps the example execution's states out of the output, so a state value that
+spans lines, such as a string with a line break, adds no line the verdict reads. `quint` is a
+bare name or an absolute path; a relative path or one that opens with `@` is refused. `quint`
+is a Node.js script that runs under the first `node` on `PATH`; `search` puts the
 directory of the probed `node`, an absolute path, first. The lane has no build phase.
 
 ## Decision lines
@@ -54,7 +63,10 @@ that divides by zero; the cases cut the paths of the `at` lines. The other cases
 | Lines | Outcome |
 | --- | --- |
 | a line of either stream that starts `Error [QNT` after its indent: a parse, type or runtime error, though Quint exits 1 for it as for a violation | tool failure (2), before every row below |
-| exit 0; on standard output `[ok] No violation found (` once, no line that starts `[violation]` or `error:` on either stream, no `[ok] No violation found (` line on standard error, and the one witness line `I was witnessed in W trace(s) out of E explored (` among the lines that open with a Quint name and ` was witnessed in `, with W and E equal to N | credited (0) |
+| a line of either stream that starts `[error]`, such as Quint's `[error] Runtime error (` result | tool failure (2) |
+| a witness line, one that opens with a Quint name and ` was witnessed in `, on standard error | tool failure (2) |
+| a line of either stream that starts `[ok]` or `[violation]` and is not the whole `[ok] No violation found (T).` or `[violation] Found an issue (T).` with a nonempty T, a line cut after its parenthesis included | tool failure (2) |
+| exit 0; on standard output one line that starts `[ok]`, no line that starts `[violation]` or `error:` on either stream, no line that starts `[ok]` on standard error, and the one witness line `I was witnessed in W trace(s) out of E explored (P%)`, with a nonempty P, among the lines that open with a Quint name and ` was witnessed in `, with W and E equal to N | credited (0) |
 | the same with E other than N | mismatch (1): an unmet witness, the run explored E traces of N |
 | the same with W other than N | mismatch (1): an unmet witness, the witness count is W of N |
 | exit 1; on standard output `[violation] Found an issue (` once, no other line that starts `[violation]` and no `[ok] No violation found (` line; on standard error the one line that starts `error:`, `error: Invariant violated`, and no `[violation]` or `[ok] No violation found (` line | mismatch (1) naming I from the row, since Quint's lines do not name it |
@@ -112,7 +124,7 @@ the Quint lane, as the crate's README states for every `Sink::File` phase.
 
 ## Receipt inputs
 
-The sha256 of the case module, of every tracked `.qnt` file under `quint/`, and of
-`verification/quint/package-lock.json`. Each file the declaration check reads, the case module
+The sha256 of every tracked file of the copy but the records that grading rewrites, as the
+crate's README states. Each file the declaration check reads, the case module
 and every model it imports, must stand among the copy's inputs with the sha256 of the bytes the
 check read, so an untracked or changed case module or model is refused.

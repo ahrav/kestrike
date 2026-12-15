@@ -84,7 +84,7 @@ fn a_listed_conjunct_of_the_named_model_is_selected_with_its_commands() {
 fn a_jar_java_reads_as_more_than_one_class_path_entry_is_refused() {
     let chosen = device("ServedWhereWritten");
     for jar in ["/tools/a:b/tla2tools.jar", "/tools/*", "/"] {
-        let detail = format!("{jar} is no single Java class path entry");
+        let detail = format!("{jar} is no single absolute Java class path entry");
         let sany = chosen
             .sany("/jdk/bin/java", jar)
             .expect_err("a refused jar");
@@ -473,6 +473,14 @@ fn a_configuration_that_prunes_the_search_or_binds_a_checked_operator_is_refused
         let refused = configuration(&text, "ServedWhereWritten").expect_err("a binding");
         assert_eq!(refused, refuse(reason), "{binding}");
     }
+    for name in ["TypeOK", "ServedWhereWritten"] {
+        for joint in ["/\\", "\\/", "/\\*", "\\/\\", "WF_", "SF_"] {
+            let binding = format!("    N = 1 {joint} {name} <- Safety\n");
+            let text = DEVICE_CFG.replace("CONSTANTS\n", &format!("CONSTANTS\n{binding}"));
+            let refused = configuration(&text, "ServedWhereWritten").expect_err("a binding");
+            assert_eq!(refused, refuse(binds(name)), "{binding}");
+        }
+    }
 }
 
 fn models_dir(root: &Path) -> PathBuf {
@@ -574,7 +582,7 @@ fn a_linked_models_directory_or_configuration_is_refused() {
     let refused = crate::tree::mutate(&linked, &mutant).expect_err("a linked parent");
     assert_eq!(
         refused,
-        refuse("the mutant's path tla/Device.cfg passes through a link or no directory")
+        refuse("the mutant's path tla/Device.cfg passes through a symbolic link")
     );
     assert_eq!(
         fs::read_to_string(sibling.join("Device.cfg")).expect("the sibling"),
@@ -766,6 +774,15 @@ fn sany_admits_a_processed_module_alone() {
         let starved = sany(1, out, err, "DeviceMC").expect_err("a starved parse");
         assert_eq!(starved, incomplete);
     }
+    let handler = "Exception: java.lang.OutOfMemoryError thrown from the \
+                   UncaughtExceptionHandler in thread \"main\"\n";
+    for (out, err) in [(handler, ""), ("", handler)] {
+        let starved = sany(1, out, err, "DeviceMC").expect_err("a starved parse");
+        assert_eq!(starved, incomplete, "{out:?} {err:?}");
+    }
+    let stub = handler.replace("Handler in", "HandlerStub in");
+    let refused = sany(1, &stub, "", "DeviceMC").expect_err("no heap exhaustion");
+    assert_eq!(refused.outcome, Outcome::ToolFailure, "{}", refused.detail);
 }
 
 #[test]
@@ -1123,4 +1140,79 @@ fn an_error_line_on_standard_error_refuses_a_decided_run() {
             )
         );
     }
+}
+
+const CONSTANT: &str = "Warning: The invariant TypeOK is a constant-level formula (i.e., it \
+contains no variables, primes, or temporal operators) and evaluates to TRUE. To assert \
+constant-level formulas in your spec, use ASSUME ConstInv. If you optionally want to give the \
+assumption a name, write ASSUME YourAssumption == ConstInv instead. See \
+https://explain.tlapl.us/assumptions-and-invariants for additional details.\n";
+
+#[test]
+fn a_warning_that_a_listed_invariant_is_constant_refuses_a_completed_search() {
+    let chosen = device("ServedWhereWritten");
+    let named = CONSTANT.replace("TypeOK", "ServedWhereWritten");
+    for warning in [CONSTANT, named.as_str()] {
+        let out = checked().replace(
+            "Computing initial states...\n",
+            &format!("{warning}Computing initial states...\n"),
+        );
+        for (out, err) in [(out.as_str(), ""), (checked().as_str(), warning)] {
+            let found = verdict(0, out, err, &chosen);
+            assert_eq!(found.outcome, Outcome::ToolFailure, "{warning}");
+            assert!(
+                found
+                    .detail
+                    .starts_with("TLC evaluated a listed invariant on no state: Warning:"),
+                "{}",
+                found.detail
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_count_line_or_one_on_standard_error_refuses_a_completed_search() {
+    let chosen = device("ServedWhereWritten");
+    let whole = "2410133 states generated, 514544 distinct states found, 0 states left on queue.\n";
+    for cut in [
+        "2410133 states generated, 514544 distinct states found, 0 states left\n",
+        "2410133 states generated, 514544 distinct states found, \n",
+    ] {
+        let out = format!("{}{cut}", checked());
+        let found = verdict(0, &out, "", &chosen);
+        assert_eq!(found.outcome, Outcome::ToolFailure, "{cut}");
+    }
+    assert_eq!(
+        verdict(0, &checked(), whole, &chosen),
+        refuse(format!(
+            "TLC printed a count line on standard error: {}",
+            whole.trim_end()
+        ))
+    );
+}
+
+#[test]
+fn a_relative_or_argument_file_tool_path_is_refused_by_each_builder() {
+    let chosen = device("ServedWhereWritten");
+    let (java, jar) = ("/jdk/bin/java", "/tools/tla2tools.jar");
+    for jar in ["lib/tla2tools.jar", "tla2tools.jar", "@cp"] {
+        let detail = refuse(format!("{jar} is no single absolute Java class path entry"));
+        assert_eq!(chosen.sany(java, jar).expect_err("a jar"), detail, "{jar}");
+        assert_eq!(chosen.tlc(java, jar).expect_err("a jar"), detail, "{jar}");
+        assert_eq!(extract(java, jar).expect_err("a jar"), detail, "{jar}");
+    }
+    for java in ["bin/java", "./java", "@java", ""] {
+        let detail = refuse(format!(
+            "{java:?} is no tool path: a bare name or an absolute path"
+        ));
+        assert_eq!(
+            chosen.sany(java, jar).expect_err("a java"),
+            detail,
+            "{java}"
+        );
+        assert_eq!(chosen.tlc(java, jar).expect_err("a java"), detail, "{java}");
+        assert_eq!(extract(java, jar).expect_err("a java"), detail, "{java}");
+    }
+    assert!(chosen.sany("java", jar).is_ok());
 }

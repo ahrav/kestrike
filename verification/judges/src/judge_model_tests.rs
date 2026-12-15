@@ -47,8 +47,8 @@ fn declaration() -> String {
     .to_string()
 }
 
-fn unset(_: &str) -> Option<OsString> {
-    None
+fn unset(key: &str) -> Option<OsString> {
+    (key == "JUDGE_TLA_TOOLS_JAR").then(|| OsString::from("/tools/tla2tools.jar"))
 }
 
 fn started(plan: &Plan, inherited: Option<OsString>) -> Judged<BTreeMap<String, String>> {
@@ -582,35 +582,6 @@ fn evidence_whose_inputs_differ_from_the_files_the_plan_read_is_refused() {
 }
 
 #[test]
-fn each_model_plan_covers_exactly_its_lanes_inputs() {
-    let fixture = Fixture::new();
-    let tlc = fixture
-        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
-        .expect("a plan");
-    let quint = fixture
-        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &unset)
-        .expect("a plan");
-    let paths = [
-        ("tla/Device.tla", true, false),
-        ("tla/README.md", true, false),
-        ("verification/tlc/expected.json", true, false),
-        ("verification/tlc/other.json", false, false),
-        ("tlax/Device.tla", false, false),
-        (quint::tests::CASE, false, true),
-        ("verification/statements/other.qnt", false, false),
-        ("quint/keyops.qnt", false, true),
-        ("quint/README.md", false, false),
-        ("verification/quint/package-lock.json", false, true),
-        ("verification/quint/package.json", false, false),
-        ("crates/kestrike/src/lib.rs", false, false),
-    ];
-    for (path, in_tlc, in_quint) in paths {
-        assert_eq!(tlc.covers(path), in_tlc, "tlc {path}");
-        assert_eq!(quint.covers(path), in_quint, "quint {path}");
-    }
-}
-
-#[test]
 fn each_model_lane_runs_the_tickets_commands() {
     let fixture = Fixture::new();
     let tools = |key: &str| match key {
@@ -645,7 +616,7 @@ fn each_model_lane_runs_the_tickets_commands() {
         "phases": {
             "node-version": ["/node/bin/node", "--version"],
             "quint-version": ["/npm/bin/quint", "--version"],
-            "run": ["/npm/bin/quint", "run", quint::tests::CASE, "--main", "keyopsSafety", "--backend", "typescript", "--seed", "1", "--max-samples", "20", "--max-steps", "10", "--invariant", "safety", "--witnesses", "safety"],
+            "run": ["/npm/bin/quint", "run", quint::tests::CASE, "--main", "keyopsSafety", "--backend", "typescript", "--seed", "1", "--max-samples", "20", "--max-steps", "10", "--invariant", "safety", "--witnesses", "safety", "--verbosity", "1"],
         },
     });
     assert_eq!(quint.command(), expected);
@@ -994,7 +965,7 @@ fn a_jar_path_java_splits_is_refused_before_any_phase_runs() {
         .unwrap_or_default();
     assert_eq!(
         refused,
-        format!("{shown} is no single Java class path entry")
+        format!("{shown} is no single absolute Java class path entry")
     );
     let receipt = fixture.scratch.path().join("receipt.json");
     let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
@@ -1119,7 +1090,7 @@ fn a_replay_whose_record_lacks_a_tool_or_install_digest_is_refused() {
             DEVICE_ROW,
             device("ServedWhereWritten"),
             &tlc_phases,
-            "tla2tools.jar",
+            "/tools/tla2tools.jar",
         ),
     ];
     for (lane, row, selectors, phases, key) in cases {
@@ -1389,7 +1360,7 @@ fn a_replay_with_a_malformed_input_digest_or_a_drifted_jar_is_refused_before_its
     let selectors = device("ServedWhereWritten");
     let (code, receipt) = replay_after(&fixture, &TLC, DEVICE_ROW, &selectors, &[], || {
         edited_record(&fixture, |record| {
-            record["starts"]["tla2tools.jar"] = json!(tree::sha256(b"another jar"))
+            record["starts"]["/tools/tla2tools.jar"] = json!(tree::sha256(b"another jar"))
         })
     });
     assert_eq!(code, 2, "{}", detail(&receipt));
@@ -1474,7 +1445,10 @@ fn a_live_tlc_run_over_a_tracked_nested_class_is_refused_before_any_phase() {
     let statuses = fs::read_dir(&evidence)
         .expect("the evidence")
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".status"))
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.ends_with(".status") && !name.starts_with("git-")
+        })
         .count();
     assert_eq!(statuses, 0, "no phase ran");
 }
