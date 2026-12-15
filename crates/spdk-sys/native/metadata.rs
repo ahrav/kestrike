@@ -69,11 +69,15 @@ pub struct Answers {
 /// root and the prefix are the two values the prefix rule compares, so they
 /// are kept as printed, the include root without its final line feeds and
 /// the prefix as bytes; a list of flags or libraries is read by its words,
-/// and the libdir without the white space around it.
+/// and the libdir without the white space around it. Every answer but the
+/// prefix names paths the build goes on to read, so it is taken as the text
+/// it is and refused where it is no UTF-8: a decoding that replaced a byte
+/// would name another path than the install's metadata does.
 ///
 /// # Errors
 ///
-/// The failure of the first query, in the order of [`QUERIES`], that failed.
+/// The failure of the first query, in the order of [`QUERIES`], that failed
+/// or whose answer, the prefix's apart, is no UTF-8.
 pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String> {
     let [
         libdir,
@@ -85,13 +89,19 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
         nvme_dirs,
         env_dirs,
     ] = printed;
-    let trimmed = |printed: Vec<u8>| String::from_utf8_lossy(&printed).trim().to_string();
-    let libdir = trimmed(libdir?);
-    let includedir = String::from_utf8_lossy(&includedir?)
-        .trim_end_matches('\n')
-        .to_string();
+    let text = |query: usize, printed: Vec<u8>| {
+        String::from_utf8(printed).map_err(|_| {
+            std::format!(
+                "pkg-config {} printed bytes that are no UTF-8",
+                QUERIES[query].join(" ")
+            )
+        })
+    };
+    let trimmed = |query, printed| Ok::<_, String>(text(query, printed)?.trim().to_string());
+    let libdir = trimmed(0, libdir?)?;
+    let includedir = text(1, includedir?)?.trim_end_matches('\n').to_string();
     let prefix = prefix?;
-    let cflags = String::from_utf8_lossy(&cflags?)
+    let cflags = text(3, cflags?)?
         .split_whitespace()
         .map(ToString::to_string)
         .collect();
@@ -100,9 +110,9 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
         includedir,
         prefix,
         cflags,
-        spdk_libs: trimmed(spdk_libs?),
-        dpdk_libs: trimmed(dpdk_libs?),
-        module_dirs: [trimmed(nvme_dirs?), trimmed(env_dirs?)],
+        spdk_libs: trimmed(4, spdk_libs?)?,
+        dpdk_libs: trimmed(5, dpdk_libs?)?,
+        module_dirs: [trimmed(6, nvme_dirs?)?, trimmed(7, env_dirs?)?],
     })
 }
 

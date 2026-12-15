@@ -6,9 +6,9 @@
 //! libdir it made, and a release test gives [`check_spdk_version`] a header
 //! as text; each compares the plan or the refusal. Two tests check the
 //! fixture itself: how it names a new libdir and what it refuses to write
-//! into. The case of the answers gives [`answers`] what each query printed,
-//! or its failure, and compares what the build keeps. The native link itself
-//! runs in the crate's build, from the same module.
+//! into. The cases of the answers give [`answers`] what each query printed,
+//! or its failure, and compare what the build keeps or refuses. The native
+//! link itself runs in the crate's build, from the same module.
 
 use std::fs;
 use std::io;
@@ -640,4 +640,46 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
             assert_eq!(answers(given), Err(std::format!("query {first} failed")));
         }
     }
+}
+
+/// An answer of `pkg-config` that is no UTF-8 fails the build by the name of
+/// its query, the prefix's apart. Read with a replacement character in the
+/// byte's place, an include root, a flag or a library path would name another
+/// directory than the metadata does, and where a directory of that name
+/// stands the build would go on against it. Each of the seven answers that
+/// name paths is given one byte that is no UTF-8 and is refused by its query,
+/// the include root's by the words of its query written out here. Where two
+/// such answers stand, the earlier in the order is the one named. A prefix
+/// that is no UTF-8 stays as the bytes printed and gives the words of the raw
+/// digest.
+#[test]
+fn an_answer_that_is_no_utf8_is_refused_by_its_query_and_such_a_prefix_gives_the_raw_digest() {
+    let refusal = |query: usize| {
+        std::format!(
+            "pkg-config {} printed bytes that are no UTF-8",
+            QUERIES[query].join(" ")
+        )
+    };
+    assert_eq!(
+        refusal(1),
+        "pkg-config --variable=includedir libdpdk printed bytes that are no UTF-8"
+    );
+    let plain = printed("/opt/spdk/include\n", "/opt/spdk\n");
+    for query in [0, 1, 3, 4, 5, 6, 7] {
+        let mut given = plain.clone();
+        let answer = given[query].as_mut().unwrap();
+        answer.insert(answer.len() / 2, 0xff);
+        assert_eq!(answers(given.clone()), Err(refusal(query)), "{query}");
+        given[7] = Ok(b"-L/opt/sp\xffdk/lib\n".to_vec());
+        assert_eq!(answers(given), Err(refusal(query)), "{query}");
+    }
+    let mut given = plain;
+    given[2] = Ok(b"/opt/sp\xffdk\n".to_vec());
+    let kept = answers(given).unwrap();
+    assert_eq!(kept.prefix, b"/opt/sp\xffdk\n");
+    let record = "Target: x. Flags: -I/usr/local/include -Inative";
+    assert_eq!(
+        digest_words(&kept.prefix, &kept.includedir, record),
+        ["/opt/spdk/include"]
+    );
 }
