@@ -1209,6 +1209,50 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
     });
 }
 
+/// A record that moves between the role read and the restart's own step 1 refuses `Fresh`. One client reads the role
+/// of an owned record at `E > 0`, which selects the restart. A writer outside this host then raises the generation
+/// at `E = 0` under the same owner and active volume, and the restart on that client refuses at its step 1 with no
+/// flip, no recovery hint, no device command and no write. The raised generation stands above the client's
+/// watermark, so the client stays in service.
+#[test]
+fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
+    let store = store(shard_record(4), volume_record());
+    let mut restarting = client(&store);
+    assert_eq!(
+        crate::host::recover::role(&mut restarting, shard(), &restart_holder()),
+        Ok(crate::host::Role::Restart),
+        "premise: the role read of the owned record at E > 0 selects the restart"
+    );
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(record.generation.get() + 1)
+            .unwrap(),
+        attempts: 0,
+        ..record
+    });
+    let raised = shard_now(&store);
+    assert_eq!(
+        (raised.owner, raised.active, raised.attempts),
+        (host(), volume_id(), 0),
+        "premise: the raised record keeps the owner and the active volume at E = 0"
+    );
+    let mut card = Card::new();
+    let run = restart().run(&mut restarting, &sample(), &mut card);
+    assert_eq!(
+        run.map(drop),
+        Err(Refused {
+            check: Check::Fresh,
+            flip: None,
+            recovery: None,
+        })
+    );
+    assert_eq!(card.log, Vec::<&str>::new(), "no device command");
+    assert!(
+        !restarting.withdrawn(),
+        "the raised generation stands above the client's watermark"
+    );
+    assert_eq!(shard_now(&store), raised, "no write");
+}
+
 /// Every `Check` falls in exactly one class: the flip on observed evidence or exhausted counters, the hold with a
 /// recovery hint (DEVICE-FAILURE-HOLD), or neither. The match names every variant, so a new one cannot compile
 /// without a class. A Report refusal flips exactly when its retirement trigger retires (ACTIONABLE-TRIGGER), the

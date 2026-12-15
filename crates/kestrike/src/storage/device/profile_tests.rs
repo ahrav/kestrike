@@ -4,11 +4,12 @@
 
 use super::geometry::DeviceRange;
 use super::identify::{IdentifyMalformed, TransferLimits};
-use super::identify_fixture::{EBS, Fields, SECTORS, SERIAL, facts};
+use super::identify_fixture::{EBS, Fields, PCIE_MAX_TRANSFER, SECTORS, SERIAL, facts};
 use super::profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource,
 };
+use super::spdk::MAX_COMMAND;
 
 fn derive(fields: Fields) -> Result<PersistenceProfile, DeriveRefusal> {
     PersistenceProfile::derive(&facts(fields))
@@ -313,6 +314,48 @@ fn inconsistent_geometry_refuses_by_name() {
         }),
         atomics(AtomicsRefusal::NoQualifyingRange),
         "an 8-block stripe splits every 32-block unit"
+    );
+}
+
+/// `fields` with MDTS `mdts` and the transfer limits the driver forms from it: the namespace's largest transfer is
+/// what MDTS admits in 4,096-byte pages under the transport's cap, and the command is that transfer under the
+/// driver's largest command.
+fn under_mdts(fields: Fields, mdts: u8) -> Fields {
+    let namespace_max = (4096 << mdts).min(PCIE_MAX_TRANSFER);
+    Fields {
+        mdts,
+        limits: TransferLimits {
+            namespace_max,
+            boundary: 0,
+            command: namespace_max.min(MAX_COMMAND),
+        },
+        ..fields
+    }
+}
+
+/// A unit above the command the driver forms from MDTS refuses `UnitExceedsCommand` with the unit's bytes and the
+/// command. MDTS 1 admits 8,192 bytes, below the EBS fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the
+/// command is the driver's 256 KiB, below a unit of 1,024 blocks that both sources report.
+#[test]
+fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
+    let wide = Fields {
+        nawupf: 1023,
+        nabspf: 1023,
+        vendor: Some((1023, 7, 1023)),
+        ..EBS
+    };
+    assert_eq!(
+        [derive(under_mdts(EBS, 1)), derive(under_mdts(wide, 9))],
+        [
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 16_384,
+                command: 8192
+            }),
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 524_288,
+                command: 262_144
+            })
+        ]
     );
 }
 

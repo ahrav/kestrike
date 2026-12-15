@@ -2115,26 +2115,48 @@ fn single_reach_check_persist_on_a_failed_local_write() {
     assert_eq!(shard_now(&store), record);
 }
 
+/// A volume record that pins another pair than the local record's for the live attach refuses
+/// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no enrollment write. The
+/// pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist` is the
+/// own key and a writer that checks the key passes as the key-blind [`Locals`] does.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
+    let host = fresh_fixture::holder().host;
+    let own = fresh_fixture::own();
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
-            host: fresh_fixture::holder().host,
-            pair: crate::storage::gate_fixture::foreign(),
+            host,
+            pair: Pair {
+                exhid: crate::storage::gate_fixture::foreign().exhid,
+                ..own
+            },
             attach: 0,
         }],
         ..fresh_fixture::volume_record()
     };
-    let store = created(record, |shared| fresh_fixture::store(shared, volume));
-    let mut script = fresh_script();
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(
-        refused.check,
-        SingleReachCheck::EnrollRefused(Enrollment::Altered)
+        volume.enrollment_key(host),
+        Some(own.key),
+        "premise: the enrollment key is the own key"
+    );
+    let store = created(record, |shared| {
+        fresh_fixture::store(shared, volume.clone())
+    });
+    let mut script = fresh_script();
+    let mut local = Locals::default();
+    let run = activated(&store, &mut local, &mut script);
+    assert_eq!(
+        run.map(drop).map_err(|refused| refused.check),
+        Err(SingleReachCheck::EnrollRefused(Enrollment::Altered))
     );
     assert!(script.calls().is_empty());
     assert_eq!(shard_now(&store), record);
+    assert_eq!(local.persists, 1, "the refusal follows the local record");
+    let stored = client(&store)
+        .read::<VolumeRecord>(Key::Volume(volume.volume))
+        .unwrap();
+    assert_eq!(*stored.value(), volume, "no enrollment write");
 }
 
 #[test]

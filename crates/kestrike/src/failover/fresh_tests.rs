@@ -2602,6 +2602,69 @@ fn an_altered_local_record_refuses_before_any_device_command() {
     }
 }
 
+/// The defensive check behind `persist`: a record that binds another instance than the holder's refuses
+/// `Local(Binding)` with the read target's flip, behind the local record's write and ahead of the enrollment write,
+/// the bump and every device command. Only a double reaches the check. [`Records`], which holds no record at the
+/// start, writes and returns its fixture's record whatever instance the holder names; the native writer, the
+/// `persist` of `bind::authority`'s `FreshRecords`, refuses a holder its binding does not name with
+/// `AdmissionError::Binding` before it returns a record.
+#[test]
+fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_the_enrollment() {
+    let other = InstanceId::new(FOREIGN).unwrap();
+    let holder = Holder {
+        instance: other,
+        ..holder()
+    };
+    assert!(
+        !holder.binds(local_record().binding()),
+        "premise: the fixture's record binds another instance than the holder's"
+    );
+    let mut listed = Plane {
+        listed: BTreeMap::from([(volume_id(), vec![other.as_str().to_owned()])]),
+        down: 0,
+    };
+    let store = store(shard_record(0), unactivated_record());
+    let log = Log::default();
+    let mut local = records(&log);
+    let requests = crate::storage::store::sim::Requests::default();
+    let mut counted = Client::open(
+        crate::storage::store::sim::Counting {
+            store: store.clone(),
+            requests: requests.clone(),
+        },
+        MemLog::default(),
+    )
+    .unwrap();
+    let run = fresh_of(shard(), holder).run(
+        &mut counted,
+        &mut listed,
+        &mut local,
+        &mut Card::new(&log),
+        &mut Refusals::default(),
+    );
+    assert_eq!(
+        run.map(drop)
+            .map_err(|refused| (refused.check, refused.flip)),
+        Err((
+            Check::Local(Local::Binding),
+            Some(Target::of(&shard_record(0)))
+        ))
+    );
+    assert_eq!(
+        *log.borrow(),
+        ["record"],
+        "the local record's write, and no device command behind it"
+    );
+    assert_eq!(local.record, Some(local_record()));
+    assert_eq!(
+        requests.seen().1,
+        0,
+        "no store write: neither the enrollment nor the bump"
+    );
+    assert_eq!(shard_now(&store).attempts, 0);
+    assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume_id())), 1);
+}
+
 /// A store that logs each committed write of the volume and shard records into the card's log.
 struct Ordered {
     inner: Shared,
