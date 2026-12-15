@@ -14498,6 +14498,142 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     );
 }
 
+struct Beside {
+    state: std::path::PathBuf,
+    record: Record,
+    unit: String,
+    at: u64,
+    frees: u64,
+    readings: u64,
+    cycle: Option<std::fs::File>,
+    bound: Option<Vec<u8>>,
+    stopped: Vec<String>,
+}
+
+impl Beside {
+    const STEP_US: u64 = 20_000_000;
+
+    fn read(&mut self) -> Option<u64> {
+        self.readings += 1;
+        if self.readings == self.at
+            && let Ok(cycle) = lifecycle(&self.state)
+        {
+            self.record.write(&self.state);
+            self.bound = std::fs::read(super::binding::mappings_path(&self.state)).ok();
+            self.cycle = Some(cycle);
+        }
+        if self.readings >= self.frees {
+            self.cycle = None;
+        }
+        Some(self.readings * Self::STEP_US)
+    }
+}
+
+struct Shown<'b>(&'b std::cell::RefCell<Beside>);
+
+impl Units for Shown<'_> {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        let start = self.0.borrow();
+        let live = start.bound.is_some() && start.stopped.is_empty();
+        assert!(start.unit.starts_with(prefix), "{prefix}");
+        Ok(Vec::from_iter(live.then(|| Live {
+            unit: start.unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        })))
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        let mut start = self.0.borrow_mut();
+        start.stopped.push(unit.to_owned());
+        std::fs::remove_file(super::binding::mappings_path(&start.state)).unwrap();
+        start.cycle = None;
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn a_stop_beside_a_start_of_another_kind_of_its_cycle_ends_no_unit_and_leaves_that_start_s_record()
+{
+    use super::commands::{ebs_stop, stop_by};
+    use super::inputs::Reader;
+    use super::measure_steps_tests::made_host;
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    let scratch = private_scratch();
+    let state = scratch.path().join("state");
+    super::owner_tests::private(&state);
+    let pair = Record::sample();
+    let (instance, boot) = pair.pair();
+    let rooted = made_host(scratch.path(), instance, boot);
+    let vars = vars(&state);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = Reader(&var).base().unwrap();
+    if let Err(why) = ruled(&base, euid(), (0, &host)) {
+        eprintln!("skipped: stop's rows need a caller the guard admits: {why}");
+        return;
+    }
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let other = Record::sample().of_another_kind();
+    assert_eq!(other.is_some(), head, "the head form's record holds a kind");
+    let unit = super::units::unit_name(&base, 1);
+    let kept = u64::MAX;
+    let timings = [
+        ("returned", 1),
+        ("waits and returns", 6),
+        ("keeps its lock", kept),
+    ];
+    let mut rows = Vec::new();
+    for (timing, frees) in timings {
+        if let Some(other) = &other {
+            let exit = if frees == kept { 1 } else { 2 };
+            rows.push(("another kind", other.clone(), timing, frees, exit, false));
+        }
+        let ended = frees != kept;
+        rows.push(("its own kind", Record::sample(), timing, frees, 1, ended));
+    }
+    for (kind, record, timing, frees, exit, ended) in rows {
+        let row = format!("a start of {kind} that {timing}");
+        for name in std::fs::read_dir(&state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        let start = std::cell::RefCell::new(Beside {
+            state: state.clone(),
+            record,
+            unit: unit.clone(),
+            at: 1,
+            frees,
+            readings: 0,
+            cycle: None,
+            bound: None,
+            stopped: Vec::new(),
+        });
+        let factory = |_: super::binding::Binder, word: Option<&str>| {
+            assert_eq!(word, None, "stop is given no kind word");
+            let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+            ebs_stop(&var, binder)
+        };
+        let caller = (euid(), (0, &host));
+        let mut units = Shown(&start);
+        let mut clock = || start.borrow_mut().read();
+        let got = stop_by(&base, caller, &factory, &mut units, &mut clock);
+        let start = start.into_inner();
+        let bound = start.bound.expect("the scripted start took the lock");
+        let standing = std::fs::read(super::binding::mappings_path(&state)).ok();
+        match ended {
+            true => {
+                let one = vec![unit.clone()];
+                assert_eq!((got, &start.stopped), (exit, &one), "{row}");
+                assert_eq!(standing, None, "{row}: the ended owner handed back");
+            }
+            false => {
+                assert_eq!((got, start.stopped.len()), (exit, 0), "{row}");
+                assert_eq!(standing, Some(bound), "{row}: the start's record");
+            }
+        }
+    }
+}
+
 /// `start` reads its kind word through the workload file that `admitted_workload` opened. A parent that changes
 /// between that open and the check of the standing entry ends start with exit 2 ahead of its binder and its units.
 #[test]
