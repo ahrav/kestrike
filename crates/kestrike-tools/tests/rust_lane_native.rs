@@ -706,6 +706,15 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     );
     assert!(absent(&applied), "the refused build applied a patch");
     assert!(absent(&rig.install), "the refused build installed");
+    let entry = patches.join("0003-entry.patch");
+    made(&entry);
+    let step = rig.build(&lane, &[("STUB_APPLIED", applied.as_os_str())]);
+    refused(
+        &step,
+        "install.sh: native/patches/0003-entry.patch is no regular file",
+    );
+    assert!(absent(&applied), "the refused build applied a patch");
+    fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
     let first = patches.join(names[0]);
     let step = rig.build(
         &lane,
@@ -1162,7 +1171,6 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     stand_in_install(&lane, &ARCHIVES);
     let krate = scratch_crate(&lane);
     let patches = krate.join("native/patches");
-    made(&patches);
     written(&patches.join("0002-readable.patch"), PATCH);
     let script = krate.join("native/install.sh");
     let step = measured(&lane, &script, &[]);
@@ -1173,6 +1181,10 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     );
     let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+    let step = measured(&lane, &script, &[("CDPATH", ".")]);
+    assert_eq!(step.code, Some(0), "an inherited CDPATH: {}", step.stderr);
+    let same = step.stdout.starts_with(&line);
+    assert!(same, "an inherited CDPATH: {}", step.stdout);
     for name in ["0001-entry.patch", "0003-entry.patch"] {
         let entry = patches.join(name);
         for fifo in [false, true] {
@@ -1196,13 +1208,10 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
             gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
         }
     }
-    let failing = lane.path("failing");
-    made(&failing);
     let listed = "#!/usr/bin/env bash\necho patches/0002-readable.patch\nexit 1\n";
-    executable(&failing.join("find"), listed);
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:{path}", failing.display());
-    let step = measured(&lane, &script, &[("PATH", &path)]);
+    let path = stand_in(&lane, "failing", "find", listed, &[]);
+    let path = path.to_str().expect("PATH is UTF-8");
+    let step = measured(&lane, &script, &[("PATH", path)]);
     assert_eq!(step.code, Some(1), "a failed listing: {}", step.stdout);
     assert_eq!(step.stdout, "", "a failed listing");
     let reason = "install.sh: listing native/patches";
@@ -1226,6 +1235,20 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     }
     let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+    let unhashed = concat!(
+        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
+        "[ \"${!#}\" != \"$STUB_UNHASHED\" ] || exit 1\nexec sha256sum \"$@\"\n",
+    );
+    let path = stand_in(&lane, "unhashed", "sha256sum", unhashed, &[]);
+    let path = path.to_str().expect("PATH is UTF-8");
+    for name in spaced {
+        let named = format!("patches/{name}");
+        let step = measured(&lane, &script, &[("PATH", path), ("STUB_UNHASHED", &named)]);
+        assert_eq!(step.code, Some(1), "{name} unhashed: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{name} unhashed");
+        let reason = "install.sh: hashing the patches under native/patches";
+        assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
+    }
     removed(&patches);
     for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
         if let Some(contents) = layout {

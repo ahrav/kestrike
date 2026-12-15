@@ -74,6 +74,7 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
@@ -342,7 +343,7 @@ build() (
     > "$prefix/share/spdk-sys/build-inputs.txt"
   measure "$prefix/lib" "$prefix/include" "$tree" > "$tree/lineage"
   grep -qxF "Patches: $applied" "$tree/lineage" \
-    || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; build again from a checkout that keeps its patches through the build"
+    || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; $prefix holds that build's install and no build.txt, so empty it and build again from a checkout that keeps its patches through the build"
   { echo "Source: SPDK $spdk DPDK $dpdk"
     cat "$tree/lineage"; } > "$prefix/share/spdk-sys/build.txt"
   record "$prefix"
