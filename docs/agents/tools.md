@@ -2883,7 +2883,9 @@ gate's module is built; on another system it exits 2 with `measure-pair: error: 
 The first line of the samples file names its form. An object whose `form` is 2 is a measuring driver's
 file: a header, the phases `load`, `steady` and `saturation`, each between its opening and its closing
 line, with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]`, and
-a closing line of four counts. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
+a closing line of four counts. Line 1 holds at most 65,536 bytes ahead of its line feed and every other
+line at most 4,096, and a longer line is refused ahead of its parse, line 1 ahead of the form's
+reading. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
 holds each line to the form, and that file's text states the rules. `held` of `schedule.rs` beside it
 then builds the tape of the workload file and the header's seed again with `measure::tape::write` and
 refuses a file that differs from it: a header of another kind, digest or seed; load rows other than
