@@ -29,6 +29,7 @@ const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
 const ENTRY: &str = "run";
 const HEAD_FORM: &str = "head_form";
+const INNER: &str = "head_form! with an inner attribute";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
@@ -317,16 +318,12 @@ fn dropped(stmt: &Stmt) -> Option<String> {
 /// its final path segment is [`HEAD_FORM`] and its tokens parse as a file, and `None` otherwise.
 /// `wrapped` interprets the call's tokens as the macro's expansion and matches the macro by its
 /// final path segment alone, so a call that resolves to another macro of that name reads the same.
-/// An outer attribute, as `cfg` or an attribute macro, can remove or rewrite the call's items, so
-/// an attributed call returns `None`. Rust rejects a leading inner attribute in an item-position
-/// macro expansion, so `wrapped` returns `None` when the parsed file has an inner attribute.
 fn wrapped(item: &syn::ItemMacro) -> Option<syn::File> {
     let last = item.mac.path.segments.last()?;
     let named = item.attrs.is_empty() && name(&last.ident) == HEAD_FORM;
-    let file: syn::File = named
+    named
         .then(|| syn::parse2(item.mac.tokens.clone()).ok())
-        .flatten()?;
-    file.attrs.is_empty().then_some(file)
+        .flatten()
 }
 
 #[derive(Default)]
@@ -605,12 +602,16 @@ impl Scan {
 }
 
 impl<'ast> Visit<'ast> for Scan {
-    /// When [`wrapped`] parses a file's sole item, `Scan` visits the parsed file. Its items retain
-    /// the call tokens' source positions.
     fn visit_file(&mut self, file: &'ast syn::File) {
-        if let [syn::Item::Macro(call)] = file.items.as_slice()
+        if let [syn::Item::Macro(call @ syn::ItemMacro { ident: None, .. })] = file.items.as_slice()
             && let Some(items) = wrapped(call)
         {
+            if !items.attrs.is_empty() {
+                if let Some(named) = call.mac.path.segments.last() {
+                    self.record(&named.ident, INNER.to_owned(), false);
+                }
+                return visit::visit_file(self, file);
+            }
             // The outer file's inner attributes apply to the module that holds the parsed items.
             for attr in &file.attrs {
                 self.visit_attribute(attr);

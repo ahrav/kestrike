@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 113] = [
+pub const KINDS: [(&str, &str); 115] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -808,11 +808,19 @@ pub const KINDS: [(&str, &str); 113] = [
     ),
     (
         "head_form! {\n//! The cases.\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
-        "4|spawn_quiet, 5|.status()",
+        "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
     ),
     (
         "head_form! {\n#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
-        "4|spawn_quiet, 5|.status()",
+        "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "1|head_form! with an inner attribute",
+    ),
+    (
+        "head_form! name {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "3|spawn_quiet, 4|.status()",
     ),
 ];
 
@@ -825,7 +833,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 13] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 14] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -886,6 +894,11 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 13] = [
         "pub(crate) use head_form;\n",
         "pub(crate) use head_form;\nmod inner {\n    use super::{first as head_form, second as r#head_form};\n}\n",
         Err("3 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "use super::other as head_form;\nother! head_form {\n",
+        Err("0 definitions of head_form"),
     ),
 ];
 

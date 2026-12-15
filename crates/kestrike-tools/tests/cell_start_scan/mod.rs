@@ -174,18 +174,16 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// `definition` returns the body tokens as a string when exactly one top-level macro item has the
-/// identifier `head_form` after unrawing, `defines` counts one match in the file's tokens, and
-/// every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
     let (tokens, file) = scan::parsed(text).map_err(|error| error.to_string())?;
     let all = defines(tokens);
     let defined = file.items.iter().filter_map(|item| match item {
         syn::Item::Macro(item)
-            if item
-                .ident
-                .as_ref()
-                .is_some_and(|ident| ident.unraw() == "head_form") =>
+            if item.mac.path.is_ident("macro_rules")
+                && item
+                    .ident
+                    .as_ref()
+                    .is_some_and(|ident| ident.unraw() == "head_form") =>
         {
             Some(item)
         }
