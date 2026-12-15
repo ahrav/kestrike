@@ -20,7 +20,7 @@ use super::envelope::{
 use super::evidence::read_once;
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::{READ_LIMIT, spelled};
+use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -210,10 +210,11 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-/// `bound` holds where `path` names a regular file, with no link at its last name, whose bytes
-/// `read_once` reads within [`READ_LIMIT`] and whose SHA-256 is the text `digest`.
-fn bound(path: &Path, digest: &Value) -> bool {
-    read_once(&spelled(path), READ_LIMIT)
+/// `bound` holds where `name` names a regular file below `holder`, with no link at a component of
+/// `name`, whose bytes `read_once` reads within [`READ_LIMIT`] and whose SHA-256 is the text
+/// `digest`. The caller keeps every other writer out of `holder`'s tree during the read.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> bool {
+    read_once(holder, name, READ_LIMIT)
         .is_ok_and(|bytes| is_text(digest, &python::hexdigest(&bytes)))
 }
 
@@ -221,7 +222,8 @@ fn bound(path: &Path, digest: &Value) -> bool {
 /// then each name of `inputs` that is no input of the lane or whose file differs from its
 /// digest. A name is no input of the lane where it is absolute, holds a `..` component, or
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
-/// with a `/` stand below the lane's `top`, and every other name in its evidence directory.
+/// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
+/// name with a symbolic link at one of its components is refused as a file that differs.
 fn input_refusals(lane: &Lane<'_>, inputs: &Object, required: &[&Text], refusals: &mut Refusals) {
     for name in required {
         if inputs.get_text(name).is_none() {
@@ -256,7 +258,7 @@ fn input_refusals(lane: &Lane<'_>, inputs: &Object, required: &[&Text], refusals
         };
         let held = name
             .to_os()
-            .is_some_and(|name| bound(&holder.join(name), digest));
+            .is_some_and(|name| bound(holder, &name, digest));
         if !held {
             refusals.refuse(
                 "unbound-input",
@@ -556,6 +558,11 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///
 /// `credit` refuses an input as changed if `read_once` cannot read its file within
 /// [`READ_LIMIT`].
+///
+/// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
+/// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
+/// a walk that holds each directory of the name open, and a directory that a writer renames
+/// during the read keeps resolving its entries at its new place.
 ///
 /// # Errors
 ///
