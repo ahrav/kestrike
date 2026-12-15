@@ -671,7 +671,7 @@ fn the_lane_reads_an_end_file_behind_a_137_as_the_command_s_end_the_supervisor_s
                    its supervisor SIGKILL ended is unknown";
     let unopened = "step ended with 137, and its end file does not open as a regular file: which \
                     of the command and its supervisor SIGKILL ended is unknown";
-    let rows: [(Option<&[u8]>, String); 15] = [
+    let rows: [(Option<&[u8]>, String); 18] = [
         (Some(b"signal 9\n"), command.to_owned()),
         (Some(b"exit 137\n"), own.to_owned()),
         (Some(b""), unstated.to_owned()),
@@ -687,6 +687,9 @@ fn the_lane_reads_an_end_file_behind_a_137_as_the_command_s_end_the_supervisor_s
         (Some(b"exit 1000\n"), unknown.to_owned()),
         (Some(b"signal  9\n"), unknown.to_owned()),
         (Some(b" signal 9\n"), unknown.to_owned()),
+        (Some(b"signal 999\n"), behind("signal 999")),
+        (Some(b"signal 9\nsignal 9\n"), unknown.to_owned()),
+        (Some(&[b'9'; 1 << 20]), unknown.to_owned()),
     ];
     let script = read_file(&checkout("scripts/rust-lane.sh"));
     let program = format!(
@@ -714,7 +717,15 @@ fn the_lane_reads_an_end_file_behind_a_137_as_the_command_s_end_the_supervisor_s
     }
     symlink("end-0", lane.path("link")).expect("the link is made");
     made(&lane.path("directory"));
-    for name in ["link", "directory"] {
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        lane.path("fifo"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("the FIFO is made");
+    for name in ["link", "directory", "fifo"] {
         assert_eq!(
             read(name),
             (Some(0), format!("{unopened}\n"), Vec::new()),

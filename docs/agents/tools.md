@@ -2785,6 +2785,11 @@ seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`
 for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
+With `--end FILE` two more steps stand outside those waits and have no bound: the exclusive create of
+the file ahead of the start and the write of its one line behind the reap, each a call to the file
+system on the tool's own thread. A file system that does not answer holds the tool there, and the
+shell's wait with it; the tool starts no worker for them, since a worker that is blocked in the kernel
+would hold the tool's exit all the same.
 
 Limits. A member of the group under another user ID, or one that left the group, gets no signal the
 tool can send. A pass reads a member under another user ID where `/proc` shows its record, so the

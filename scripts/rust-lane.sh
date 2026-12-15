@@ -248,6 +248,10 @@ trap on_signal TERM INT
 # line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
 # the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
 # grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
+# With `--end FILE` the tool creates FILE ahead of the command's start and writes one line to it behind its reap
+# of the command. Both are calls to the file system on the tool's own thread, outside every bound above: a file
+# system that does not answer holds the tool, and this shell's wait, for as long. The tool exits 125 for a file it
+# could not create, which starts no command, and for an end it read and could not write.
 deadline() {
   local code=0 started
   STARTING=1
@@ -276,8 +280,9 @@ killed() {
     echo "$name ended with 137, and its end file does not open as a regular file: which of the command and its supervisor SIGKILL ended is unknown"
     return 0
   fi
-  # `read` returns 0 where it met a NUL byte, which no end holds.
-  if [ ! -f "/proc/self/fd/$fd" ] || IFS= builtin read -r -d '' end <&"$fd"; then end=unread; fi
+  # The longest end, `signal 999` and its line feed, holds 11 characters. `read` takes 12 at most and returns 0
+  # where it got all 12 or met a NUL byte, which no end holds.
+  if [ ! -f "/proc/self/fd/$fd" ] || IFS= builtin read -r -d '' -n 12 end <&"$fd"; then end=unread; fi
   exec {fd}<&-
   if [ -z "$end" ]; then
     echo "$name ended with 137 and no end of its command stated: SIGKILL ended the supervisor, and the command may still run"
@@ -1801,9 +1806,10 @@ kani() {
     code=0 started=$SECONDS
     deadline --drain --end "$EVIDENCE/$stem.end" "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
-    [ "$code" -ne 137 ] || killed "$stem" "$EVIDENCE/$stem.end"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    # The exit file and the batch's record stand ahead of the reading of the end file.
+    [ "$code" -ne 137 ] || killed "$stem" "$EVIDENCE/$stem.end"
     if [ "$code" -eq 124 ]; then
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
@@ -1844,8 +1850,8 @@ kani_compare() {
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/compare-$arm.argv"
     code=0
     deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
-    [ "$code" -ne 137 ] || killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
+    [ "$code" -ne 137 ] || killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   code=0
