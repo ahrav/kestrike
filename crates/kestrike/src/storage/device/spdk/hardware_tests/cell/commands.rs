@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
-use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
+use super::device::{Spdk, arena, authorities, finished_when, no_iommu_allowed, reported, unbound};
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
@@ -1538,18 +1538,16 @@ fn tenure(
         .map_err(|cut| told(format_args!("{}", cut.what)))
         .is_ok()
     });
-    let idle = rig.registration.is_none() && !rig.unstopped;
+    let idle = rig.idle();
     drop(rig);
     drop(guard);
-    let stopped = match idle {
-        false => {
-            std::mem::forget((env, arena));
+    let stopped = match finished_when(idle, (env, arena)) {
+        Err(kept) => {
+            std::mem::forget(kept);
             Stopped::Unproven("a driver's stop is unproven".to_owned())
         }
-        true => match finish(env, arena) {
-            Ok(()) => Stopped::Clean,
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
+        Ok(Ok(())) => Stopped::Clean,
+        Ok(Err(unfinished)) => Stopped::Unfinished(unfinished),
     };
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));

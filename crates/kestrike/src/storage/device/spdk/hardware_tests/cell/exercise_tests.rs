@@ -1319,7 +1319,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.",
         "A shape has a warm guard where the bitmaps a warm load keeps take at most 2^26 bytes",
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.",
-        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.",
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and cell-owner-scope kept where it stands.",
         "A zeroing removes the owner file, and the measure command zeroes ahead of its serve stretch and its refill.",
         "No command here zeroes: such a file stands, and each later start is refused the same way, until the operator empties the state directory.",
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",

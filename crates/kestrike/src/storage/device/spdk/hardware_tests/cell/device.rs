@@ -601,7 +601,19 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
+/// When `idle` is false, the caller must keep `env` and `arena` alive because a driver may still access `arena`.
+pub(crate) fn finished_when(
+    idle: bool,
+    (env, arena): (Environment, BufferArena<TestPlatform>),
+) -> Result<Result<(), String>, (Environment, BufferArena<TestPlatform>)> {
+    match idle {
+        true => Ok(finish(env, arena)),
+        false => Err((env, arena)),
+    }
+}
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
+/// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) host: Host,
@@ -636,12 +648,18 @@ pub(super) enum Medium {
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
+    /// When `idle()` returns false, the caller must keep `env` and `arena` alive because a driver may still access `arena`.
+    pub(crate) fn idle(&self) -> bool {
+        self.registration.is_none() && !self.unstopped
+    }
+
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
     }
 
+    /// `start_under` passes the pair returned by `admitted` to `start_by`. `admitted` requires `binding::authority_pair(authority)` to equal `Some(self.pair)`; otherwise `admitted` returns `Err(Refused::new("pair"))`.
     pub(super) fn admitted(&self, authority: &ServingAuthority) -> Result<Pair, Refused> {
         let pair = self.pair;
         if super::binding::authority_pair(authority) != Some(pair) {
@@ -700,6 +718,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Gate), register, bind)
     }
 
+    /// If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
     pub(super) fn start_by(
         &mut self,
         (pair, medium): (Pair, Medium),
@@ -869,20 +888,25 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
+        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(ENGINE_BUDGET);
+        let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            self.depth,
-            TICK,
+            table_depth,
+            tick,
             &mut budget,
         ) {
             Ok(volume) => Ok(volume),

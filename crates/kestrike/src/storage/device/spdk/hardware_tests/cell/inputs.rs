@@ -125,7 +125,8 @@ the owner file, its scope line and the authorization stay as they stood. The sto
 For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
-or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and
+cell-owner-scope kept where it stands. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
 directory. A clean stop also publishes, ahead of cell-owner-scope,

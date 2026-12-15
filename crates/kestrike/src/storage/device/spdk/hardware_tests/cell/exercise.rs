@@ -156,7 +156,8 @@ is refused, ends with `warm-envelope` and the refusal named, writing and publish
 that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of
 it. An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical
 (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope),
-with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
+with nothing attached, the owner file kept and cell-owner-scope kept where it stands. A zeroing removes the owner
+file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in

@@ -4491,9 +4491,9 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     }
 }
 
-/// A rig attaches under the pair its sessions were drawn under: `Bound::over` and `tenure` take the fixture pair that
-/// `device::authorities` draws under, and `Spdk::start` passes the rig's `pair` field to `binding::attach`. Each of
-/// those three bodies names `pair` once, so a further spelling there fails the case. Across the non-test sources of
+/// A rig attaches under the pair its sessions were drawn under.
+/// `Bound::over` and `tenure` take the fixture pair that `device::authorities` uses to draw sessions.
+/// The test requires exactly one `pair` token in each body of `over`, `tenure`, and `start`. Across the non-test sources of
 /// `cell/`, the case requires exactly two rig constructors, one in `device.rs` and one in `commands.rs`, and an empty
 /// pair-write list from `rig_spellings` for each source, since a third constructor or a write can hand `attach` another
 /// pair.
@@ -5150,22 +5150,25 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
-    let authorities = authorities(&mut lock, 1);
-    let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
-    let authority = rig.authority().unwrap();
-    let accepted = rig.admitted(&authority);
-    assert_eq!(accepted, Ok(own));
-    rig.pair = foreign;
-    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
-    assert_eq!(
-        handed,
-        Some(own),
-        "the binding's pair, against the pair the admission accepted"
-    );
-    assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-    drop(rig);
+    for serial in ["", "vol0123456789abcdef0"] {
+        let authorities = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
+        rig.serial = serial.to_owned();
+        let authority = rig.authority().unwrap();
+        let accepted = rig.admitted(&authority);
+        assert_eq!(accepted, Ok(own), "{serial:?}");
+        rig.pair = foreign;
+        assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+        let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+        assert_eq!(
+            handed,
+            Some(own),
+            "the binding's pair, against the pair the admission accepted, serial {serial:?}"
+        );
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+        assert_eq!(rig.serial, serial, "the rig keeps its serial");
+    }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 }
@@ -5242,6 +5245,52 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
             "{row}"
         );
         assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
+    }
+}
+
+#[test]
+fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
+ {
+    use crate::storage::test_platform::Op;
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    for retained in [false, true] {
+        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        let arena = plan.shape.arena(platform);
+        let env = crate::native::Environment::detached();
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| Err(registration_refused(retained)),
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("registration"), "{retained}");
+        assert!(rig.registration.is_none(), "{retained}");
+        assert_eq!((rig.unstopped, rig.idle()), (retained, !retained));
+        let idle = rig.idle();
+        drop(rig);
+        let ended = super::device::finished_when(idle, (env, arena));
+        let unmapped = log.calls(Op::Unmap);
+        match ended {
+            Ok(finished) => {
+                assert!(!retained);
+                assert_eq!(finished, Ok(()), "the idle rig's stop finishes both");
+                assert!(!unmapped.is_empty(), "the released arena unmaps");
+            }
+            Err(kept) => {
+                assert!(retained);
+                assert!(unmapped.is_empty(), "the kept arena stays mapped");
+                std::mem::forget(kept);
+            }
+        }
+        super::measure::parted(Some(lock), retained);
+        let again = OwnerLock::acquire(scratch.path());
+        assert_eq!(again.is_err(), retained, "the lock stays held behind the latch");
     }
 }
 

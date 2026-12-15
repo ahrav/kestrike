@@ -294,8 +294,7 @@ impl Shape {
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
         let validated = self.pools()?;
-        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-            .map_err(|error| format!("arena: {error:?}"))
+        super::shape::heap_arena(&validated, platform)
     }
 
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
@@ -1215,7 +1214,7 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
 }
 
-/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused and the refused warm volume shuts, `open` attempts a cold open under the next session. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
+/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused and the refused warm volume shuts, `open` attempts a cold open under the next session. A refused warm attach, or a failed shut of the warm volume, ends `open` refused with the owner file and the scope line kept. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1421,7 +1420,7 @@ pub(super) fn enveloped<'a, R: CellRig<'a>>(
     (planned(rig, disk, (shape, layout), file, session).map(Some)).map_err(refused)
 }
 
-fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) -> Result<(), Cut> {
+fn bound<'a, R: CellRig<'a>>(rig: &R, (bytes, line): (u64, &str)) -> Result<String, Cut> {
     let (run, cycle) = rig.scope();
     let scope = OwnerScope {
         run: run.to_owned(),
@@ -1433,8 +1432,7 @@ fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) ->
     if scope.len() > state::SCOPE_LIMIT {
         return Err(Cut::new(format!("owner-scope {} bytes", scope.len())));
     }
-    state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))
+    Ok(scope)
 }
 
 fn checkpoint<'a, R: CellRig<'a>>(
@@ -1486,6 +1484,12 @@ fn checkpoint<'a, R: CellRig<'a>>(
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
     let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    // If the owner line exceeds `state::OWNER_LIMIT` or the scope line exceeds `state::SCOPE_LIMIT`, the function returns a `Cut` before retiring the owner file or writing checkpoint units.
+    let line = file.line();
+    if line.len() > state::OWNER_LIMIT {
+        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
+    }
+    let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
@@ -1524,12 +1528,9 @@ fn checkpoint<'a, R: CellRig<'a>>(
     }
     (storage.cut_intact((shard, session), counter))
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
-    let line = file.line();
-    if line.len() > state::OWNER_LIMIT {
-        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
-    }
     authorize(&device, rig.serial(), line.as_bytes())?;
-    bound(rig, dir, (shape.bytes, &line))?;
+    state::publish(dir, state::SCOPE, scope.as_bytes())
+        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }
