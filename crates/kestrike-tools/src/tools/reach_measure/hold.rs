@@ -310,24 +310,34 @@ fn launched(
     let cut = if requested { by_signal(signal) } else { UNREAD };
     let began = Instant::now();
     let (mut id, mut pin) = (None, None);
-    let mut killed = false;
+    let mut killed: Option<Instant> = None;
     loop {
         pin = pin.take().or_else(|| pinned(report, &mut id));
-        if let Some(child) = pin.as_ref().filter(|_| !killed) {
-            killed = !ready_now(child.as_raw_fd(), open) && process::killed_through(child).is_ok();
+        if let Some(child) = pin.as_ref().filter(|_| killed.is_none()) {
+            let running = !ready_now(child.as_raw_fd(), open);
+            if running
+                && group
+                && let Some(leader) = id
+            {
+                let _ = by_id(leader, true, libc::SIGKILL);
+            }
+            if running && process::killed_through(child).is_ok() {
+                killed = Some(Instant::now());
+            }
         }
         match returned(&taken) {
             Some(Ok(mut child)) => {
                 let pid = child.id();
-                let early = !killed && matches!(process::held(pid), Ok(Held::Ended(_)));
+                let early = killed.is_none() && matches!(process::held(pid), Ok(Held::Ended(_)));
                 if group {
                     let _ = by_id(pid, true, libc::SIGKILL);
                 }
-                if !killed && !early {
-                    killed = child.kill().is_ok();
+                if killed.is_none() && !early && child.kill().is_ok() {
+                    killed = Some(Instant::now());
                 }
-                if let Some(status) = reaped_within(&mut child, REAP) {
-                    let ours = killed && status.signal() == Some(libc::SIGKILL);
+                let bound = killed.map_or(REAP, |at| REAP.saturating_sub(at.elapsed()));
+                if let Some(status) = reaped_within(&mut child, bound) {
+                    let ours = killed.is_some() && status.signal() == Some(libc::SIGKILL);
                     return Launch::Cut(if ours { cut } else { code(status) });
                 }
                 say(&format!(
@@ -348,7 +358,10 @@ fn launched(
             ));
             return Launch::Cut(UNREAD);
         }
-        let _ = ready(&[done.as_raw_fd()], open, Some(&timespec(left.min(LOOK))));
+        let pause = left.min(LOOK);
+        if ready(&[done.as_raw_fd()], open, Some(&timespec(pause))).is_err() {
+            thread::sleep(pause);
+        }
     }
 }
 
@@ -383,7 +396,9 @@ fn reaped_within(child: &mut Child, bound: Duration) -> Option<ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if began.elapsed() < bound => thread::sleep(LOOK),
+            Ok(None) if began.elapsed() < bound => {
+                thread::sleep(LOOK.min(bound.saturating_sub(began.elapsed())));
+            }
             Ok(None) | Err(_) => return None,
         }
     }
