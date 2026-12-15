@@ -2204,7 +2204,8 @@ const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper
 /// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
 /// `#[path]` attribute and `line.paths` contains exactly one entry, `Some(path)`, with `path`
 /// resolving to `file` relative to `base`. Any `..` component disqualifies the mount even when
-/// `resolved(base, path)` yields `file`.
+/// `resolved(base, path)` yields `file`. So does a final component that is empty or `.`: such a
+/// path names `file` as a directory.
 fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&'static str> {
     let others: Vec<String> = line
         .attributes
@@ -2212,7 +2213,10 @@ fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&
         .filter(|attribute| !attribute.starts_with("path="))
         .cloned()
         .collect();
-    let plain = |path: &str| !path.split('/').any(|name| name == "..");
+    let plain = |path: &str| {
+        !path.split('/').any(|name| name == "..")
+            && !matches!(path.rsplit('/').next(), Some("" | "."))
+    };
     let mounts = others.len() + 1 == line.attributes.len()
         && matches!(&line.paths[..], [Some(path)] if plain(path) && resolved(base, path).as_deref() == Some(file));
     if mounts {

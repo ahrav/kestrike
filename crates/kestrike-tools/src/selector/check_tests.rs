@@ -2284,6 +2284,60 @@ fn a_failover_keeper_s_path_with_a_parent_step_is_a_problem() {
 }
 
 #[test]
+fn a_failover_keeper_s_path_whose_last_component_is_empty_or_a_dot_is_a_problem() {
+    const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+    let keepers = [
+        (
+            "reconcile_tests.rs",
+            "#[path = \"creation_replay_tests.rs\"]\npub(in crate::failover) mod creation_replay;\n",
+            "creation_replay_tests.rs",
+            "creation_replay_tests.rs",
+            "creation_replay",
+        ),
+        (
+            "planned/request.rs",
+            "#[cfg(test)]\n#[path = \"request_tests.rs\"]\nmod tests;\n",
+            "request_tests.rs",
+            "planned/request_tests.rs",
+            "tests",
+        ),
+    ];
+    let forms = [
+        ("{}/", false),
+        ("{}/.", false),
+        ("{}//", false),
+        ("{}/./", false),
+        ("{}/./.", false),
+        ("./{}/", false),
+        (".//{}", true),
+        ("././{}", true),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (parent, line, written, keeper, name) in keepers {
+        let link = format!("{parent} declares the keeper {name}{OTHER_FILE}");
+        for (form, mounts) in forms {
+            let path = form.replace("{}", written);
+            let to = line.replace(&format!("\"{written}\""), &format!("\"{path}\""));
+            assert_ne!(to, line);
+            found.push((
+                to.clone(),
+                failover_edit(&scratch, &failover, parent, line, &to),
+            ));
+            let problems = if mounts {
+                Vec::new()
+            } else {
+                vec![unmounted(keeper, &link)]
+            };
+            expected.push((to, problems));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_second_path_mount_of_a_failover_keeper_s_file_is_a_problem() {
     let rows = [
         (
