@@ -124,8 +124,8 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// `definition` returns the body tokens of `macro_rules! head_form` when it is the file's sole
-/// top-level macro item named `head_form` and has an empty attribute list.
+/// `definition` returns the body tokens as a string when exactly one top-level macro item has the
+/// identifier `head_form` and every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
     let file = syn::parse_file(text).map_err(|error| error.to_string())?;
     let defined = file.items.iter().filter_map(|item| match item {
@@ -143,10 +143,47 @@ fn definition(text: &str) -> Result<String, String> {
     let [item] = defined.as_slice() else {
         return Err(format!("{} definitions of head_form", defined.len()));
     };
-    if !item.attrs.is_empty() || !item.mac.path.is_ident("macro_rules") {
-        return Err("head_form is defined under an attribute or by another macro".to_owned());
+    if !item.attrs.iter().all(|attr| attr.path().is_ident("doc")) {
+        return Err("head_form is defined under an attribute other than a doc comment".to_owned());
     }
     Ok(item.mac.tokens.to_string())
+}
+
+/// `Defines` records whether a file holds a macro item with the identifier `head_form` at any
+/// depth of its items.
+#[derive(Default)]
+struct Defines(bool);
+
+impl<'ast> Visit<'ast> for Defines {
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        self.0 |= item
+            .ident
+            .as_ref()
+            .is_some_and(|ident| ident == "head_form");
+        visit::visit_item_macro(self, item);
+    }
+}
+
+/// `defining` appends the `.rs` paths under `directory` that [`Defines`] marks to `found` in path
+/// order. It strips the `top` prefix when present and otherwise keeps the entry path.
+fn defining(directory: &Path, top: &Path, found: &mut Vec<String>) -> std::io::Result<()> {
+    let mut entries = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(fs::DirEntry::path);
+    for entry in entries {
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            defining(&path, top, found)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let file = syn::parse_file(&fs::read_to_string(&path)?);
+            let mut defines = Defines::default();
+            defines.visit_file(&file.map_err(std::io::Error::other)?);
+            if defines.0 {
+                let named = path.strip_prefix(top).unwrap_or(&path);
+                found.push(named.display().to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -154,18 +191,26 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
     let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
     let read = |name: &str| fs::read_to_string(cell.join(name)).unwrap_or_else(|e| panic!("{e}"));
-    let tokens = |text: &str| text.parse::<TokenStream>().map(|tokens| tokens.to_string());
-    let arm = tokens("($($tokens:tt)*) => { $($tokens)* };").ok();
-    let start = tokens("($($tokens:tt)*) => {};").ok();
-    assert_eq!(definition(&read("binding.rs")).ok(), arm);
-    assert_eq!(definition(rows::HEAD_FORM).ok(), arm);
-    assert_eq!(definition(&read("binding_start.rs")).ok(), start);
+    let tokens = |text: &str| {
+        let tokens = text.parse::<TokenStream>();
+        tokens.unwrap_or_else(|error| panic!("{error}")).to_string()
+    };
+    let arm = tokens("($($tokens:tt)*) => { $($tokens)* };");
+    assert_eq!(definition(&read("binding.rs")), Ok(arm.clone()));
+    assert_eq!(definition(rows::HEAD_FORM), Ok(arm));
+    let start = tokens("($($tokens:tt)*) => {};");
+    assert_eq!(definition(&read("binding_start.rs")), Ok(start));
+    let mut defined = Vec::new();
+    defining(&cell, &cell, &mut defined).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
     let mut failed = Vec::new();
-    for (row, (held, planted)) in rows::HEAD_FORM_PLANTS.into_iter().enumerate() {
+    for (row, (held, planted, expected)) in rows::HEAD_FORM_PLANTS.into_iter().enumerate() {
         let planted = rows::HEAD_FORM.replacen(held, planted, 1);
+        let expected = expected.map(tokens).map_err(str::to_owned);
         let read = definition(&planted);
-        if planted == rows::HEAD_FORM || read.as_ref().ok() == arm.as_ref() {
-            failed.push(format!("plant {}: read {read:?}", row + 1));
+        if planted == rows::HEAD_FORM || read != expected {
+            let row = row + 1;
+            failed.push(format!("plant {row}: read {read:?}, expected {expected:?}"));
         }
     }
     assert_eq!(failed, Vec::<String>::new());

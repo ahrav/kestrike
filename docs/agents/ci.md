@@ -2789,10 +2789,11 @@ call, reads as a source of the items that the call's tokens parse to. The head
 form's `head_form!`, in the directory's `binding.rs`, expands to its tokens,
 and the start form's, in `binding_start.rs`, to nothing; the case
 `the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none`
-holds the head form's definition to that one arm, so the scan reads there the
-items the build compiles. A `head_form!` call in any other place, under an
-outer attribute or with tokens that parse to no items, reads as any macro's
-tokens. The spawner takes the spawn
+holds the head form's definition to that one arm and the start form's to its
+empty one, and finds the directory's definitions of a `head_form` macro in
+those two files alone, so the scan reads there the items the build compiles. A
+`head_form!` call in any other place, under an outer attribute or with tokens
+that fail to parse as a file's items, reads as any macro's tokens. The spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
 holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,

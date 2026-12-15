@@ -292,13 +292,14 @@ fn dropped(stmt: &Stmt) -> Option<String> {
     ends(called, &["drop"], false).then(|| name(named))
 }
 
-/// `wrapped` parses the tokens of a macro call whose path ends in [`HEAD_FORM`], in any delimiter
-/// and with no outer attribute on the call, as a file's items. It returns `None` for another final
-/// path segment, for a `macro_rules!` definition and for tokens that fail to parse as a file.
+/// `wrapped` accepts any delimiter. It returns `Some(file)` when the call has no outer attribute,
+/// its final path segment is [`HEAD_FORM`] and its tokens parse as a file, and `None` otherwise.
 fn wrapped(item: &syn::ItemMacro) -> Option<syn::File> {
     let last = item.mac.path.segments.last()?;
-    let named = item.attrs.is_empty() && item.ident.is_none() && name(&last.ident) == HEAD_FORM;
-    named.then(|| syn::parse2(item.mac.tokens.clone()).ok())?
+    let named = item.attrs.is_empty() && name(&last.ident) == HEAD_FORM;
+    named
+        .then(|| syn::parse2(item.mac.tokens.clone()).ok())
+        .flatten()
 }
 
 #[derive(Default)]
@@ -433,8 +434,6 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
-    /// `whole` marks a file's sole item until [`Scan::visit_item`] takes the flag.
-    whole: bool,
 }
 
 impl Scan {
@@ -561,8 +560,14 @@ impl Scan {
 }
 
 impl<'ast> Visit<'ast> for Scan {
+    /// When [`wrapped`] parses a file's sole item, `Scan` visits the parsed file. Its items retain
+    /// the call tokens' source positions.
     fn visit_file(&mut self, file: &'ast syn::File) {
-        self.whole = file.items.len() == 1;
+        if let [syn::Item::Macro(call)] = file.items.as_slice()
+            && let Some(items) = wrapped(call)
+        {
+            return self.visit_file(&items);
+        }
         visit::visit_file(self, file);
     }
 
@@ -803,16 +808,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        use syn::Item::{ExternCrate, ForeignMod, Impl, Macro, Type, Use, Verbatim};
-        let whole = std::mem::take(&mut self.whole);
-        // The parsed items keep the source positions of the call's tokens.
-        if let Macro(call) = item
-            && whole
-            && let Some(file) = wrapped(call)
-        {
-            self.visit_path(&call.mac.path);
-            return self.visit_file(&file);
-        }
+        use syn::Item::{ExternCrate, ForeignMod, Impl, Type, Use, Verbatim};
         let used = |tree: &TokenTree| matches!(tree, TokenTree::Ident(word) if *word == "use");
         if let Verbatim(tokens) = item
             && tokens.clone().into_iter().any(|tree| used(&tree))

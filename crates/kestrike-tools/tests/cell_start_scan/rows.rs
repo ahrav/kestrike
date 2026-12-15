@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 91] = [
+pub const KINDS: [(&str, &str); 94] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -698,6 +698,18 @@ pub const KINDS: [(&str, &str); 91] = [
         "head_formed! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
         "3|spawn_quiet, 4|.status()",
     ),
+    (
+        "head_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\nfn after() {}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
+    (
+        "head_form!(\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n);\n",
+        "4|.status()|g",
+    ),
+    (
+        "fn case() {\n    super::binding::head_form! {\n        fn inner() {\n            let g = spawn_quiet();\n            c.status();\n        }\n    }\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
 ];
 
 /// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
@@ -707,32 +719,44 @@ pub const HEAD_FORM: &str = concat!(
     "pub(crate) use head_form;\n",
 );
 
-/// Each plant holds the text it replaces in [`HEAD_FORM`] and its replacement.
-pub const HEAD_FORM_PLANTS: [(&str, &str); 7] = [
-    ("        $($tokens)*\n", ""),
+/// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
+/// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 8] = [
+    ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
         "        $($tokens)*\n        fn extra() {}\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* fn extra() {} };"),
     ),
     (
         "        $($tokens)*\n",
         "        mod held { $($tokens)* }\n",
+        Ok("($($tokens:tt)*) => { mod held { $($tokens)* } };"),
     ),
     (
         "        $($tokens)*\n",
         "        $($tokens)*\n        $($tokens)*\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* $($tokens)* };"),
     ),
     (
         "    ($($tokens:tt)*) => {\n",
         "    () => {};\n    ($($tokens:tt)*) => {\n",
+        Ok("() => {}; ($($tokens:tt)*) => { $($tokens)* };"),
     ),
     (
         "macro_rules! head_form {\n",
         "#[cfg(any())]\nmacro_rules! head_form {\n",
+        Err("head_form is defined under an attribute other than a doc comment"),
     ),
     (
         "pub(crate) use head_form;\n",
         "pub(crate) use head_form;\nmacro_rules! head_form {\n    ($($tokens:tt)*) => {};\n}\n",
+        Err("2 definitions of head_form"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "/// The head form.\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
     ),
 ];
 
