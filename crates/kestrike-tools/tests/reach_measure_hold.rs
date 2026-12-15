@@ -1,0 +1,526 @@
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::process_support::Pinned;
+use crate::restart::own_proc;
+use crate::rust_lane::scanned;
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+const ESCALATE: Duration = Duration::from_secs(60);
+
+const REAP: Duration = Duration::from_secs(10);
+
+const PROMPT: Duration = Duration::from_secs(5);
+
+const LOOK: Duration = Duration::from_millis(10);
+
+struct Case(PathBuf);
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let marker = self.0.as_os_str();
+        let carriers = marker.to_str().map(scanned).and_then(Result::ok);
+        for pid in carriers.unwrap_or_default() {
+            if let Ok(held) = Pinned::carrying(pid, "RUNNER_TRACKING_ID", marker) {
+                let _ = held.signal(libc::SIGKILL);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Case {
+    fn new() -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(make_temp_dir("reach-hold-", &root).expect("the scratch is made"))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn written(&self, name: &str) -> u32 {
+        let mut pid = None;
+        let read = within(PROMPT, || {
+            pid = fs::read_to_string(self.path(name))
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            pid.is_some()
+        });
+        assert!(read, "the command wrote no process ID to {name}");
+        pid.unwrap_or_default()
+    }
+}
+
+fn within(bound: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !done() {
+        if began.elapsed() >= bound {
+            return false;
+        }
+        thread::sleep(LOOK);
+    }
+    true
+}
+
+fn state(pid: u32) -> Option<u8> {
+    let record = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let close = record.iter().rposition(|&byte| byte == b')')?;
+    record.get(close + 2).copied()
+}
+
+fn pipe() -> (OwnedFd, OwnedFd) {
+    let (read, write) = io::pipe().expect("a pipe");
+    (OwnedFd::from(read), OwnedFd::from(write))
+}
+
+fn fill(end: &OwnedFd) {
+    // SAFETY: `F_GETPIPE_SZ` uses the live descriptor from `end` and ignores the third argument.
+    let size = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETPIPE_SZ, 0_i64) };
+    let size = usize::try_from(size).expect("the pipe's capacity");
+    let mut file = File::from(end.try_clone().expect("a copy of the end"));
+    file.write_all(&vec![b'x'; size])
+        .expect("the pipe takes its capacity");
+}
+
+struct Hold {
+    tool: Child,
+    stop: Option<File>,
+    status: File,
+}
+
+impl Hold {
+    fn started(case: &Case, words: &[&str], full: bool, err: Stdio) -> Self {
+        Self::started_with(case, words, full, err, |_| {})
+    }
+
+    fn started_with(
+        case: &Case,
+        words: &[&str],
+        full: bool,
+        err: Stdio,
+        prepare: impl FnOnce(&mut Command),
+    ) -> Self {
+        let (stop_read, stop_write) = pipe();
+        let (status_read, status_write) = pipe();
+        if full {
+            fill(&status_write);
+        }
+        let mut command = Command::new(BINARY);
+        command
+            .args([".", "reach-measure", "hold"])
+            .args(words)
+            .env("RUNNER_TRACKING_ID", &case.0)
+            .current_dir(&case.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(err);
+        placed(
+            &mut command,
+            [stop_read.as_raw_fd(), status_write.as_raw_fd()],
+        );
+        prepare(&mut command);
+        let tool = command.spawn().expect("the tool starts");
+        Self {
+            tool,
+            stop: Some(File::from(stop_write)),
+            status: File::from(status_read),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stop = None;
+    }
+
+    fn signal(&mut self, signal: libc::c_int) {
+        let running = self.tool.try_wait().expect("the tool is polled").is_none();
+        assert!(running, "the tool ended before its signal {signal}");
+        let pid = libc::pid_t::try_from(self.tool.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes the PID and signal number by value, and the poll above found the
+        // tool unreaped.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+
+    fn hung_up_within(&self, bound: Duration) -> bool {
+        within(bound, || {
+            let mut polled = libc::pollfd {
+                fd: self.status.as_raw_fd(),
+                events: 0,
+                revents: 0,
+            };
+            // SAFETY: `polled` is one initialized `pollfd` that outlives the call.
+            let answered = unsafe { libc::poll(&raw mut polled, 1, 0) };
+            answered == 1 && polled.revents & libc::POLLHUP != 0
+        })
+    }
+
+    fn read_within(&mut self, bound: Duration, done: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        let began = Instant::now();
+        let mut bytes = Vec::new();
+        while !done(&bytes) {
+            let left = bound.checked_sub(began.elapsed())?;
+            let mut polled = libc::pollfd {
+                fd: self.status.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: `polled` is one initialized `pollfd` that outlives the call.
+            if unsafe { libc::poll(&raw mut polled, 1, wait) } != 1 {
+                continue;
+            }
+            let mut chunk = [0_u8; 4096];
+            match self.status.read(&mut chunk) {
+                Ok(0) => return Some(bytes),
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error) => panic!("the status end cannot be read: {error}"),
+            }
+        }
+        Some(bytes)
+    }
+
+    fn line_within(&mut self, bound: Duration) -> Option<String> {
+        let bytes = self.read_within(bound, |bytes| bytes.contains(&b'\n'))?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn exit_within(&mut self, bound: Duration) -> Option<ExitStatus> {
+        let mut status = None;
+        within(bound, || {
+            status = self.tool.try_wait().expect("the tool is polled");
+            status.is_some()
+        });
+        status
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if matches!(self.tool.try_wait(), Ok(None)) {
+            let _ = self.tool.kill();
+            let _ = self.tool.wait();
+        }
+    }
+}
+
+fn placed(command: &mut Command, ends: [RawFd; 2]) {
+    // SAFETY: the hook runs in the forked child before `exec` and calls only the
+    // async-signal-safe `fcntl` and `dup2`.
+    unsafe {
+        command.pre_exec(move || {
+            let mut copies = [0; 2];
+            for (copy, end) in copies.iter_mut().zip(ends) {
+                *copy = libc::fcntl(end, libc::F_DUPFD_CLOEXEC, 10_i64);
+                if *copy < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            for (copy, target) in copies.into_iter().zip([3, 4]) {
+                if libc::dup2(copy, target) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+fn program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("a search path");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join(name))
+        .find(|program| program.is_file())
+        .unwrap_or_else(|| panic!("premise: the search path holds {name}"))
+}
+
+fn text(path: &std::path::Path) -> &str {
+    path.to_str().expect("a path of UTF-8")
+}
+
+struct Lease(File);
+
+impl Lease {
+    fn taken(path: &std::path::Path) -> Self {
+        let time = fs::read_to_string("/proc/sys/fs/lease-break-time").unwrap_or_default();
+        let time: u64 = time.trim().parse().unwrap_or_default();
+        assert!(
+            time >= 20,
+            "premise: a lease break waits 20 seconds or more: {time}"
+        );
+        let file = File::open(path).expect("the leased file opens");
+        let fd = file.as_raw_fd();
+        let mut taken = false;
+        within(PROMPT, || {
+            // SAFETY: `F_SETLEASE` and `F_SETOWN` take the live descriptor of `file` and an
+            // integer.
+            taken = unsafe {
+                libc::fcntl(fd, libc::F_SETLEASE, i64::from(libc::F_WRLCK)) == 0
+                    && libc::fcntl(fd, libc::F_SETOWN, 0_i64) == 0
+            };
+            taken
+        });
+        assert!(
+            taken,
+            "premise: a write lease: {}",
+            io::Error::last_os_error()
+        );
+        Self(file)
+    }
+
+    fn breaking(&self) -> bool {
+        // SAFETY: `F_GETLEASE` uses the live descriptor of the file and ignores the third argument.
+        let held = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE, 0_i64) };
+        held != libc::F_WRLCK
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // SAFETY: `F_SETLEASE` takes the live descriptor of the file and an integer.
+        unsafe {
+            libc::fcntl(
+                self.0.as_raw_fd(),
+                libc::F_SETLEASE,
+                i64::from(libc::F_UNLCK),
+            )
+        };
+    }
+}
+
+#[test]
+fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_line() {
+    for leg in ["close", "signal"] {
+        let case = Case::new();
+        let leased = case.path("leased");
+        fs::copy(program("sleep"), &leased).expect("a copy of sleep");
+        let lease = Lease::taken(&leased);
+        let err = File::create(case.path("err")).expect("the log");
+        let mut hold = Hold::started(&case, &["3", "4", text(&leased), "30"], false, err.into());
+        assert!(
+            within(PROMPT, || lease.breaking()),
+            "{leg}: premise: the launch waits in execve on the lease"
+        );
+        if leg == "close" {
+            hold.stop();
+        } else {
+            hold.signal(libc::SIGTERM);
+        }
+        let line = hold.line_within(PROMPT);
+        drop(lease);
+        let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+        assert_eq!(line.as_deref(), Some("143\n"), "{leg}: {log}");
+        hold.stop();
+        let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(code, Some(143), "{leg}: {log}");
+    }
+}
+
+#[test]
+fn a_child_that_job_control_stopped_takes_its_stop_signal() {
+    own_proc();
+    for group in [false, true] {
+        let case = Case::new();
+        let pid = case.path("pid");
+        let mut words = if group { vec!["--group"] } else { vec![] };
+        let lines = "echo $$ > \"$1\"; kill -STOP $$; exec sleep 30";
+        words.extend(["3", "4", "sh", "-c", lines, "sh", text(&pid)]);
+        let mut hold = Hold::started(&case, &words, false, Stdio::null());
+        let child = case.written("pid");
+        assert!(
+            within(PROMPT, || state(child) == Some(b'T')),
+            "group {group}: premise: the child stops itself"
+        );
+        hold.stop();
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line.as_deref(), Some("143\n"), "group {group}");
+        let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(code, Some(143), "group {group}");
+    }
+}
+
+#[test]
+fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
+    let case = Case::new();
+    let pid = case.path("pid");
+    let lines = "trap '' HUP INT TERM; echo $$ > \"$1\"; exec sleep 120";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    case.written("pid");
+    let began = Instant::now();
+    hold.stop();
+    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let took = began.elapsed();
+    assert_eq!(line.as_deref(), Some("137\n"), "{took:?}");
+    assert!(
+        took >= ESCALATE - LOOK,
+        "the SIGKILL came {took:?} after the stop"
+    );
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(137));
+}
+
+#[test]
+fn a_status_write_that_fails_closes_the_status_end_and_ends_the_tool_with_125() {
+    let case = Case::new();
+    let mut hold = Hold::started(&case, &["3", "4", "true"], true, Stdio::null());
+    assert!(
+        hold.hung_up_within(PROMPT),
+        "the tool holds the status end of a full pipe"
+    );
+    let read = hold.read_within(PROMPT, |_| false);
+    let unread = read
+        .as_ref()
+        .map(|bytes| bytes.iter().any(|&byte| byte != b'x'));
+    assert_eq!(
+        unread,
+        Some(false),
+        "the status end stays open or holds a status"
+    );
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125));
+}
+
+#[test]
+fn a_standard_error_that_takes_no_byte_holds_neither_the_status_nor_the_stop() {
+    let case = Case::new();
+    let (err_read, err_write) = pipe();
+    fill(&err_write);
+    let absent = case.path("absent");
+    let words = ["3", "4", text(&absent)];
+    let mut hold = Hold::started(&case, &words, false, Stdio::from(err_write));
+    let line = hold.line_within(PROMPT);
+    drop(err_read);
+    assert_eq!(line.as_deref(), Some("127\n"));
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(127));
+}
+
+#[test]
+fn the_stop_signal_is_the_first_of_term_hup_and_int_that_the_tool_did_not_inherit_as_ignored() {
+    for (ignored, code) in [
+        (&[][..], 143),
+        (&[libc::SIGTERM][..], 129),
+        (&[libc::SIGTERM, libc::SIGHUP][..], 130),
+    ] {
+        let case = Case::new();
+        let pid = case.path("pid");
+        let words = [
+            "3",
+            "4",
+            "sh",
+            "-c",
+            "echo $$ > \"$1\"; exec sleep 30",
+            "sh",
+            text(&pid),
+        ];
+        let ignored = ignored.to_vec();
+        let mut hold = Hold::started_with(&case, &words, false, Stdio::null(), |command| {
+            // SAFETY: the hook runs in the forked child before `exec` and calls only the
+            // async-signal-safe `signal`.
+            unsafe {
+                command.pre_exec(move || {
+                    for &signal in &ignored {
+                        if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR {
+                            return Err(io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        });
+        case.written("pid");
+        hold.stop();
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line, Some(format!("{code}\n")), "{code}");
+        let status = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(status, Some(code));
+    }
+}
+
+#[test]
+fn a_byte_on_the_stop_end_after_the_status_leaves_the_tool_waiting_for_the_close() {
+    let case = Case::new();
+    let mut hold = Hold::started(&case, &["3", "4", "true"], false, Stdio::null());
+    assert_eq!(hold.line_within(PROMPT).as_deref(), Some("0\n"));
+    let mut stop = hold.stop.take().expect("the stop end");
+    stop.write_all(b"x").expect("a byte on the stop end");
+    let early = hold.exit_within(Duration::from_millis(300));
+    assert_eq!(early, None, "the tool exits at a byte on the stop end");
+    drop(stop);
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(0));
+}
+
+fn refused(ends: [RawFd; 2]) -> (Option<ExitStatus>, String) {
+    let case = Case::new();
+    let err = File::create(case.path("err")).expect("the log");
+    let mut command = Command::new(BINARY);
+    command
+        .args([".", "reach-measure", "hold", "3", "4", "true"])
+        .env("RUNNER_TRACKING_ID", &case.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(err);
+    placed(&mut command, ends);
+    let mut tool = command.spawn().expect("the tool starts");
+    let mut status = None;
+    within(PROMPT, || {
+        status = tool.try_wait().expect("the tool is polled");
+        status.is_some()
+    });
+    if status.is_none() {
+        let _ = tool.kill();
+        let _ = tool.wait();
+    }
+    (
+        status,
+        fs::read_to_string(case.path("err")).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let case = Case::new();
+    let fifo = case.path("fifo");
+    let status = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success(), "premise: a FIFO");
+    let by_path = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(&fifo)
+        .expect("an O_PATH descriptor of the FIFO");
+    let (_, write) = pipe();
+    let (read, same) = pipe();
+    for (leg, ends) in [
+        ("O_PATH", [by_path.as_raw_fd(), write.as_raw_fd()]),
+        ("one pipe", [read.as_raw_fd(), same.as_raw_fd()]),
+    ] {
+        let (status, err) = refused(ends);
+        assert_eq!(
+            status.and_then(|status| status.code()),
+            Some(2),
+            "{leg}: {err}"
+        );
+        assert!(err.starts_with("reach-measure: descriptor"), "{leg}: {err}");
+    }
+}

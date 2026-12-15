@@ -98,7 +98,7 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
 
 /// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error. A pause
 /// that fails ends the wait.
-fn say(line: String) {
+pub(crate) fn say(line: String) {
     let written = thread::Builder::new().spawn(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
     });
@@ -517,7 +517,7 @@ pub(super) struct Request<'a> {
 /// the pipe's read end, which reads without blocking. The caller registers the hook behind the
 /// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
 /// `execve`.
-fn reporting(command: &mut Command) -> io::Result<File> {
+pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     let mut ends = [0; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -546,7 +546,7 @@ fn reporting(command: &mut Command) -> io::Result<File> {
 /// It keeps the descriptor where a state reading through it answers for a child of this process,
 /// so the descriptor names the launch's child whatever process the ID names later. `None` covers
 /// a report that has not arrived, an ID the start has reaped, and a refused open or reading.
-fn pinned(mut report: &File) -> Option<OwnedFd> {
+pub(crate) fn pinned(mut report: &File) -> Option<OwnedFd> {
     let mut id = [0; size_of::<libc::pid_t>()];
     if report.read(&mut id).ok()? != id.len() {
         return None;

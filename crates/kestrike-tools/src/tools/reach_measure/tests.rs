@@ -87,25 +87,22 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hold_over_descriptors_that_are_no_pipe_ends_of_their_side_ends_with_2() {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let mut ends = [0; 2];
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
-    assert_eq!(
-        made,
-        0,
-        "premise: a pipe: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: `pipe2` returned two open descriptors that nothing else owns.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    use std::os::fd::AsRawFd;
+    let (read, write) = std::io::pipe().expect("premise: a pipe");
+    let (other, _kept) = std::io::pipe().expect("premise: a second pipe");
     let file = std::fs::File::open("/dev/null").expect("premise: the null device opens");
-    let (read, write, file) = (
+    let sink = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("premise: the null device opens for writing");
+    let (read, write, other, file, sink) = (
         read.as_raw_fd().to_string(),
         write.as_raw_fd().to_string(),
+        other.as_raw_fd().to_string(),
         file.as_raw_fd().to_string(),
+        sink.as_raw_fd().to_string(),
     );
-    let legs: [&[&str]; 8] = [
+    let legs: [&[&str]; 9] = [
         &[],
         &["--group", &read, &write],
         &["0", &write, "true"],
@@ -113,7 +110,8 @@ fn a_hold_over_descriptors_that_are_no_pipe_ends_of_their_side_ends_with_2() {
         &[&format!("0{read}"), &write, "true"],
         &[&write, &read, "true"],
         &[&file, &write, "true"],
-        &[&read, &file, "true"],
+        &[&read, &sink, "true"],
+        &[&read, &other, "true"],
     ];
     for words in legs {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
