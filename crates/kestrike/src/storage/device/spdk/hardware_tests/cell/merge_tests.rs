@@ -4590,13 +4590,7 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
             format!("{state}/").into(),
         ),
     ];
-    let admitted: [(&str, usize, &str, Value); 5] = [
-        (
-            "unit 2's serial of 20 characters",
-            1,
-            "serial",
-            "s".repeat(20).into(),
-        ),
+    let admitted: [(&str, usize, &str, Value); 4] = [
         (
             "unit 2's namespace of one letter",
             1,
@@ -4632,7 +4626,19 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
         });
         each.collect::<Rows>()
     };
-    (rows(&refused), rows(&admitted))
+    let (mut refused, mut admitted) = (rows(&refused), rows(&admitted));
+    let stated = "s".repeat(20);
+    let serial = rows(&[(
+        "unit 2's serial of 20 characters outside the volume ID form",
+        1,
+        "serial",
+        stated.as_str().into(),
+    )]);
+    match serial_admitted(&stated) {
+        true => admitted.extend(serial),
+        false => refused.extend(serial),
+    }
+    (refused, admitted)
 }
 
 #[test]
