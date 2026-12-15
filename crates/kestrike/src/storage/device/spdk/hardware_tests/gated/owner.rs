@@ -400,7 +400,9 @@ struct Scope<'d> {
     cycle: u64,
     ordinal: u64,
     publish: &'d Publisher<'d>,
-    kept: [AtomicBool; 2],
+    /// `kept` latches when a start-record publish fails with an entry at the staging name. While that entry stands,
+    /// `written` returns `AlreadyExists` before calling the publisher on a later start-record attempt.
+    kept: AtomicBool,
     unsettled: AtomicBool,
     /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
     /// when `failed.foreign` is true.
@@ -414,15 +416,14 @@ struct Scope<'d> {
 impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8], form: Put) -> io::Result<()> {
         let start = name == self.start_name();
-        let kept = &self.kept[usize::from(start)];
-        if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
+        if start && self.kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let publish = || (self.publish)(&self.dir, name, bytes, form);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-        if written.is_err() && state::staged(&self.dir, name) {
-            kept.store(true, Ordering::Release);
+        if start && written.is_err() && state::staged(&self.dir, name) {
+            self.kept.store(true, Ordering::Release);
         }
         if start {
             self.unsettled.store(written.is_err(), Ordering::Release);
@@ -436,9 +437,7 @@ impl Scope<'_> {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
         };
-        match self.kept[usize::from(start)].load(Ordering::Acquire)
-            && state::staged(&self.dir, name)
-        {
+        match start && self.kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             true => {
                 format!("{why}; {name} left unwritten: another entry stands at its staging name")
             }
@@ -663,7 +662,7 @@ where
         cycle,
         ordinal: gated.ordinal,
         publish: gated.publish,
-        kept: [AtomicBool::new(false), AtomicBool::new(false)],
+        kept: AtomicBool::new(false),
         unsettled: AtomicBool::new(false),
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
@@ -1573,7 +1572,7 @@ where
         ended,
         stopped: self::stopped(released),
         installed,
-        record: Recorded::Written,
+        record: Recorded::Unresolved,
         start_unsettled: false,
     })
 }

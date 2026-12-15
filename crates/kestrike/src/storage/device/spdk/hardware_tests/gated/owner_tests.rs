@@ -3770,6 +3770,7 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
                 );
             }
             false => {
+                let noted = format!("{what} {kind:?}");
                 let noted = match how {
                     Staged::Refused => format!(
                         "{noted}, {name}'s staging name holds another writer's entry, which stays"
