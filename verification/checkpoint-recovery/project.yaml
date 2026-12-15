@@ -17,7 +17,7 @@ fault_model:
 tools:
   - rust 1.99.0
 trusted_base:
-  - the statement texts of verification/ledger.json
+  - the statement texts of verification/checkpoint-recovery/ledger.json
   - the Rust compiler the repository pins
   - the simulated device and the store double, which stand for the device and the store below their seams
   - the row judge and the tool launcher
@@ -32,6 +32,6 @@ frozen_paths:
   - Cargo.toml
   - crates/kestrike-tools/src/tools/judge_row/
   - scripts/tool.sh
-  - verification/findings-policy.md
-  - verification/project.yaml
+  - verification/checkpoint-recovery/findings-policy.md
+  - verification/checkpoint-recovery/project.yaml
 freeze: the full id of the commit of main that names the first freeze, once the first rows stand open
