@@ -246,13 +246,12 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     if !text.contains("OUT_DIR") {
         return Ok(text);
     }
-    let packages: Vec<(&Generated, PathBuf)> = GENERATED
+    let includer = GENERATED
         .iter()
-        .filter_map(|generated| Some((generated, generated.package(path)?)))
-        .collect();
-    if packages.is_empty() {
+        .find_map(|generated| Some((generated, generated.package(path)?)));
+    let Some((generated, package)) = includer else {
         return Ok(text);
-    }
+    };
     let masked = code(&text);
     let mut spliced = String::new();
     let mut kept = 0;
@@ -260,15 +259,12 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
         let whole = found.get_match();
         let in_code = masked[whole.range()].trim_start().starts_with("include!")
             && masked.as_bytes()[whole.end() - 1] == b';';
-        let Some((generated, package)) = packages
-            .iter()
-            .find(|(generated, _)| in_code && generated.file == &found[1])
-        else {
+        if !in_code || generated.file != &found[1] {
             continue;
-        };
+        }
         spliced.push_str(&text[kept..whole.start()]);
         // The include's own line feed ends the last declaration.
-        spliced.push_str(generated.declarations(package)?.trim_end_matches('\n'));
+        spliced.push_str(generated.declarations(&package)?.trim_end_matches('\n'));
         kept = whole.end();
     }
     spliced.push_str(&text[kept..]);
