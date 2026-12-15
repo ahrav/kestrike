@@ -36,10 +36,12 @@
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when [`assume_supplies`] selects the kind in a crate test; every
-//!   other build reads [`SupplyRefusal::NoMechanism`] for S4, so the
-//!   driver's attach of a single-reach kind ends unsupplied before Get
-//!   Features and the I/O queue.
+//!   only when [`assume_supplies`] or [`assume_label`] selects the kind in a
+//!   crate test. With no such selection S4 reads
+//!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
+//!   single-reach kind ends unsupplied before Get Features and the I/O
+//!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
+//!   mechanisms judge.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -317,13 +319,28 @@ impl LossState {
 }
 
 #[cfg(test)]
-thread_local! {
-    static ASSUMED: std::cell::Cell<Option<DeviceKind>> = const { std::cell::Cell::new(None) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Assumption {
+    /// `Supplies` accepts S1, S2 and S4 unjudged.
+    Supplies,
+    Label,
 }
 
 #[cfg(test)]
+thread_local! {
+    static ASSUMED: std::cell::Cell<Option<(DeviceKind, Assumption)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
+#[cfg(test)]
 fn assumed(kind: DeviceKind) -> bool {
-    ASSUMED.get() == Some(kind)
+    ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
+}
+
+#[cfg(test)]
+fn unjudged(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
 
 #[cfg(not(test))]
@@ -332,8 +349,18 @@ const fn assumed(_: DeviceKind) -> bool {
 }
 
 #[cfg(not(test))]
+const fn unjudged(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(test))]
 const _: () = assert!(
-    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    !assumed(DeviceKind::Ebs)
+        && !assumed(DeviceKind::Nvme)
+        && !assumed(DeviceKind::Hdd)
+        && !unjudged(DeviceKind::Ebs)
+        && !unjudged(DeviceKind::Nvme)
+        && !unjudged(DeviceKind::Hdd),
     "only the crate's tests select a kind whose supplies are assumed"
 );
 
@@ -341,12 +368,32 @@ const _: () = assert!(
 #[cfg(test)]
 #[must_use]
 pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
-    Assumed(ASSUMED.replace(Some(kind)), std::marker::PhantomData)
+    Assumed::selecting(kind, Assumption::Supplies)
+}
+
+/// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
+    Assumed::selecting(kind, Assumption::Label)
 }
 
 /// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
 #[cfg(test)]
-pub(crate) struct Assumed(Option<DeviceKind>, std::marker::PhantomData<*const ()>);
+pub(crate) struct Assumed(
+    Option<(DeviceKind, Assumption)>,
+    std::marker::PhantomData<*const ()>,
+);
+
+#[cfg(test)]
+impl Assumed {
+    fn selecting(kind: DeviceKind, assumption: Assumption) -> Self {
+        Self(
+            ASSUMED.replace(Some((kind, assumption))),
+            std::marker::PhantomData,
+        )
+    }
+}
 
 #[cfg(test)]
 impl Drop for Assumed {
@@ -510,7 +557,7 @@ impl DeviceAcceptance {
         let refusal = derived.err();
         let shared_namespace = shared_namespace(facts.identify.raw());
         let verdict = |supply: Supply| {
-            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let unjudged = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -520,7 +567,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
