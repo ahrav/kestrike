@@ -1604,6 +1604,7 @@ const FILTERS: [&str; 6] = [
     "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \\",
 ];
 const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
+const CONTINUED: &str = "  --message-format=json-render-diagnostics | bound)\"";
 const DEPENDS: [&str; 2] = [
     "depends unit-test-attribute ''",
     "depends kept-threads 'libc v0.2.191,loom v0.7.2'",
@@ -1812,14 +1813,20 @@ fn redefined(block: &str) -> Option<String> {
 }
 
 fn commands(block: &str) -> Vec<&str> {
+    let raw: Vec<&str> = block.split('\n').collect();
+    top_level(block).into_iter().map(|at| raw[at]).collect()
+}
+
+fn top_level(block: &str) -> Vec<usize> {
     let mut inside = false;
-    let outside = |line: &&str| {
+    let outside = |(_, line): &(usize, &str)| {
         let opens = opening(line).is_some();
         let kept = !inside && !opens;
         inside = (inside || opens) && *line != "}";
         kept
     };
-    block.lines().filter(outside).collect()
+    let lines = block.split('\n').enumerate();
+    lines.filter(outside).map(|(at, _)| at).collect()
 }
 
 fn probe_id() -> String {
@@ -1833,6 +1840,9 @@ fn probe_id() -> String {
 
 /// `sequenced` requires lines matching `keys` to reproduce `keys` in order and multiplicity. On mismatch, the error reports the observed sequence of matching lines.
 fn sequenced(block: &str, first: bool) -> Result<(), String> {
+    if block.contains('\r') {
+        return Err("the block holds a carriage return".to_owned());
+    }
     if let Some(refusal) = redefined(block) {
         return Err(refusal);
     }
@@ -1960,6 +1970,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         staged,
         digest,
         &binder,
+        CONTINUED,
     ];
     let binder_copy: &[&str] = &[
         r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
@@ -1987,6 +1998,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "  chmod 0644 /dev/fd/7 /dev/fd/8",
         "  exec 7<&- 8<&-",
         r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
+        r#"  mv -T "$seeded" "$kind/start-form.lock" || {"#,
+        UNSEEDED,
+        "    false; }",
+        "  trap - EXIT",
     ];
     let mut keys = vec!["(", "set -e -o pipefail", "hash -r", "shopt -u nocasematch"];
     keys.extend(CLEARED);
@@ -2045,15 +2060,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             SOWN,
         ]);
         keys.extend(seeding);
-        keys.extend([
-            r#"  mv -T "$seeded" "$kind/start-form.lock" || {"#,
-            UNSEEDED,
-            "    false; }",
-            "  trap - EXIT",
-            SEEDING,
-            HOLD_IN,
-            "fi",
-        ]);
+        keys.extend([SEEDING, HOLD_IN, "fi"]);
     } else {
         keys.extend([linked.as_str(), named_kind, read, "locked", held_tree]);
         keys.extend([r#"test ! -L "$kind""#, r#"test -d "$kind""#]);
@@ -2092,7 +2099,6 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "trap undo EXIT",
     ]);
     keys.extend(measure_copy);
-    keys.push("  --message-format=json-render-diagnostics | bound)\"");
     keys.extend(binder_copy);
     if first {
         keys.extend([
@@ -2181,6 +2187,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         ),
         (MEASURED_TAIL, measured.as_str()),
         (measured.as_str(), "compiler"),
+        (binder_copy[0], CONTINUED),
     ];
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
@@ -2188,9 +2195,14 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let windows = [measure_copy, binder_copy]
         .into_iter()
         .chain(first.then_some(seeding));
+    let raw: Vec<&str> = block.split('\n').collect();
+    let opened = top_level(block);
+    let run_at = |window: &[&str]| {
+        let from = opened.iter().copied().find(|at| raw[*at] == window[0]);
+        from.and_then(|from| raw.get(from..from + window.len())) == Some(window)
+    };
     for window in windows {
-        let from = lines.iter().position(|line| *line == window[0]);
-        if from.and_then(|from| lines.get(from..from + window.len())) != Some(window) {
+        if !run_at(window) {
             return Err(format!(
                 "a command stands between the {} lines of the run that opens with `{}`, or one of \
                  them differs or is missing",
@@ -2199,8 +2211,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             ));
         }
     }
-    let from = lines.iter().position(|line| *line == tail[0]);
-    if from.and_then(|from| lines.get(from..from + tail.len())) != Some(&tail[..]) {
+    if !run_at(&tail) {
         return Err("a command stands between the lines of the tail".to_owned());
     }
     let counting = |line: &&str| line.contains("codegen-units=1");
@@ -2642,13 +2653,25 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "exec 7< /dev/fd/7\nunarmed /dev/fd/7\n",
             "exec 7< /dev/fd/7\n\nunarmed /dev/fd/7\n",
             r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
-            11,
+            12,
         ),
         (
             "exec 8< /dev/fd/8\nsecond=",
             "exec 8< /dev/fd/8\n# a comment\nsecond=",
             r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
             9,
+        ),
+        (
+            "--bin kestrike-bind \\\n  --message-format",
+            "--bin kestrike-bind \\\n  --offline \\\n  --message-format",
+            r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+            12,
+        ),
+        (
+            "--bin kestrike-bind \\\n  --message-format",
+            "--bin kestrike-bind \\\n\n  --message-format",
+            r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+            12,
         ),
     ] {
         for (block, first) in [(first, true), (later, false)] {
@@ -2657,6 +2680,43 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             assert_eq!(sequenced(&changed, first), Err(run(opened, count)), "{old}");
         }
     }
+    let seeded = r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#;
+    for (old, planted) in [
+        (
+            "closure=\n  mv -T \"$seeded\"",
+            "closure=\n  sync\n  mv -T \"$seeded\"",
+        ),
+        (
+            "    false; }\n  trap - EXIT\n",
+            "    false; }\n  sync\n  trap - EXIT\n",
+        ),
+    ] {
+        let changed = first.replacen(old, planted, 1);
+        assert_ne!(changed, first, "{old}");
+        assert_eq!(sequenced(&changed, true), Err(run(seeded, 18)), "{old}");
+    }
+    for (block, first) in [(first, true), (later, false)] {
+        let line = "\nexec 8< /dev/fd/8\n";
+        let changed = block.replacen(line, "\nexec 8< /dev/fd/8\r\n", 1);
+        assert_ne!(changed, block);
+        assert_eq!(
+            sequenced(&changed, first),
+            Err("the block holds a carriage return".to_owned()),
+            "a carriage return ahead of a staging line's end"
+        );
+    }
+    let helper = function(first, "configured");
+    let moved = first.replacen(helper, "", 1).replacen(
+        "  fresh \"$seeded\" 7\n",
+        &format!("  fresh \"$seeded\" 7\n{helper}"),
+        1,
+    );
+    assert_ne!(moved, first);
+    assert_eq!(
+        sequenced(&moved, true),
+        Err(run(seeded, 18)),
+        "the last helper's definition moved inside the seeding's run"
+    );
     let early = first.replacen(
         "overlaid --ignored\n",
         "cargo fetch --locked \noverlaid --ignored\n",
