@@ -268,46 +268,6 @@ deadline() {
   return "$code"
 }
 
-# Prints, under a step's NAME, which of a command and its supervisor SIGKILL ended, for a `deadline --end FILE` that
-# returned 137. The tool `lane-supervise` creates FILE ahead of the command's start and writes one line to it behind
-# its reap of the command: `exit <code>`, or `signal <number>` for a command that a signal ended. `signal 9` is a
-# command that SIGKILL ended under a tool that stated it, and `exit 137` is the command's own exit. A tool that
-# SIGKILL ended ahead of its statement leaves FILE empty, or absent where it ended ahead of the create, and its
-# command may still run. Another stated end is the end of a command whose tool SIGKILL ended behind the statement.
-# A file that is no regular file, does not open or holds any other content reads as unknown.
-killed() {
-  local name=$1 file=$2 end='' line fd
-  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-    echo "$name ended with 137 and no end file: SIGKILL ended the supervisor ahead of its command's start"
-    return 0
-  fi
-  if [ -L "$file" ] || [ ! -f "$file" ] || ! { exec {fd}< "$file"; } 2> /dev/null; then
-    echo "$name ended with 137, and its end file does not open as a regular file: which of the command and its supervisor SIGKILL ended is unknown"
-    return 0
-  fi
-  # The longest end, `signal 999` and its line feed, holds 11 characters. `read` takes 12 at most and returns 0
-  # where it got all 12 or met a NUL byte, which no end holds.
-  if [ ! -f "/proc/self/fd/$fd" ] || IFS= builtin read -r -d '' -n 12 end <&"$fd"; then end=unread; fi
-  exec {fd}<&-
-  if [ -z "$end" ]; then
-    echo "$name ended with 137 and no end of its command stated: SIGKILL ended the supervisor, and the command may still run"
-    return 0
-  fi
-  line=${end%$'\n'}
-  [ "$end" != "$line" ] || line=unread
-  case $line in
-    'signal 9') echo "$name ended with 137: SIGKILL ended the command, and its supervisor stated that end" ;;
-    'exit 137') echo "$name ended with 137: the command exited 137, and its supervisor stated that end" ;;
-    *)
-      if [[ $line =~ ^(exit|signal)\ [0-9]{1,3}$ ]]; then
-        echo "$name ended with 137 behind the stated end $line of its command: SIGKILL ended the supervisor behind that statement"
-      else
-        echo "$name ended with 137, and its end file states no end: which of the command and its supervisor SIGKILL ended is unknown"
-      fi
-      ;;
-  esac
-}
-
 fail() {
   local unwritten
   echo "::error::$1"
@@ -1806,15 +1766,15 @@ kani() {
     done
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/$stem.argv"
-    # The tool states the batch's end in $stem.end, apart from the exit the wait returns, and `killed` reads the
-    # file behind a 137.
+    # `lane-supervise` records the command's termination in `$EVIDENCE/$stem.end`; `wait` returns the supervisor's
+    # status.
     code=0 started=$SECONDS
     deadline --drain --end "$EVIDENCE/$stem.end" "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
     # The exit file and the batch's record stand ahead of the reading of the end file.
-    [ "$code" -ne 137 ] || killed "$stem" "$EVIDENCE/$stem.end"
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "$stem" "$EVIDENCE/$stem.end"
     if [ "$code" -eq 124 ]; then
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
@@ -1835,8 +1795,9 @@ kani() {
 # Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
 # exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
 # compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end,
-# and `killed` reads the file behind a 137.
+# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
+# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
+# from SIGKILL of the command or supervisor.
 kani_compare() {
   local root jobs cbmc arm argv code name
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
@@ -1856,7 +1817,7 @@ kani_compare() {
     code=0
     deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
-    [ "$code" -ne 137 ] || killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   code=0

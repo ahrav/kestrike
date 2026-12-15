@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::end::Line;
 use super::limit::limit;
 use super::members::live;
 use super::poll::{paused, polled};
@@ -274,16 +275,9 @@ pub(super) fn cleared(
 /// `stated` propagates write errors and returns `io::ErrorKind::Other` if the status supplies
 /// neither an exit code nor a signal.
 fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
-    let line = match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exit {code}\n"),
-        (None, Some(signal)) => format!("signal {signal}\n"),
-        (None, None) => {
-            return Err(io::Error::other(
-                "the status holds no exit code and no signal",
-            ));
-        }
-    };
-    file.write_all(line.as_bytes())
+    let line = Line::of(status)
+        .ok_or_else(|| io::Error::other("the status holds no exit code and no signal"))?;
+    file.write_all(line.text().as_bytes())
 }
 
 /// A `call` that outlasts `bound` keeps its thread until it returns or the process exits.

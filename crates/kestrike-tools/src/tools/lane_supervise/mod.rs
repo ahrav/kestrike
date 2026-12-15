@@ -10,6 +10,7 @@
 
 pub const NAME: &str = "lane-supervise";
 
+pub mod end;
 #[cfg(target_os = "linux")]
 mod limit;
 #[cfg(target_os = "linux")]
