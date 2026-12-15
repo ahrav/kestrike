@@ -4,7 +4,7 @@
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
 //! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory.
+//! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
 //! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
@@ -562,7 +562,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         spellings,
         BTreeMap::from([
             ("+%s", 2),
-            ("NIGHTLY", 8),
+            ("NIGHTLY", 9),
             ("STABLE_CARGO", 24),
             ("cargo", 1)
         ]),
@@ -616,13 +616,18 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
     }
 }
 
-fn sources(directory: &Path) -> Vec<PathBuf> {
+/// The entries under `directory` whose names end in one of `suffixes`, in the order of their paths.
+fn sources(directory: &Path, suffixes: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = genmc::walk(directory)
         .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()))
         .into_iter()
         .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+            path.file_name().is_some_and(|name| {
+                let name = name.as_encoded_bytes();
+                suffixes
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix.as_bytes()))
+            })
         })
         .collect();
     found.sort_by_cached_key(|path| {
@@ -642,6 +647,40 @@ fn file_name(path: &Path) -> OsString {
     path.file_name()
         .unwrap_or_else(|| panic!("{} has a file name", path.display()))
         .to_owned()
+}
+
+/// The pinned nightly's rustdoc is the one check of the error code a `compile_fail` block states,
+/// and the step `doctests` of the fuzz lanes runs the doctests of the packages it names. A package
+/// whose documentation holds such a block and that the step leaves out states its codes unchecked,
+/// so the step's `-p` words are exactly the packages under `crates/` with a fence that names
+/// `compile_fail` in a Rust or Markdown file under `src/`, the files rustdoc takes doc text from.
+#[test]
+fn the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block() {
+    let script = read(LANE_SCRIPT);
+    let step = matched(
+        r#"(?m)^  step doctests deadline \d+m cargo "\+\$NIGHTLY" test --locked --doc((?: -p [a-z0-9_-]+)+)$"#,
+        function(&script, "fuzz"),
+    );
+    let named: BTreeSet<String> = step[1].split(" -p ").skip(1).map(str::to_owned).collect();
+    let fence = compiled(r"(?:```|~~~)[^\n]*compile_fail");
+    let fenced = |path: &PathBuf| fence.is_match(&read_source(path));
+    let crates = top().join("crates");
+    let mut holding = BTreeSet::new();
+    for entry in std::fs::read_dir(&crates)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", crates.display()))
+    {
+        let package = entry
+            .unwrap_or_else(|error| panic!("{} lists: {error}", crates.display()))
+            .path();
+        if sources(&package.join("src"), &[".rs", ".md"])
+            .iter()
+            .any(fenced)
+        {
+            let manifest = read_source(&package.join("Cargo.toml"));
+            holding.insert(matched(r#"(?m)^name = "([^"]+)"$"#, &manifest)[1].to_owned());
+        }
+    }
+    assert_eq!(named, holding);
 }
 
 /// The deepest nesting of `all`, `any` and `not` that [`holds`] judges; a deeper predicate fails the case
@@ -771,7 +810,7 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
-    let paths = sources(&source);
+    let paths = sources(&source, &[".rs"]);
     let relative = |path: &Path| {
         path.strip_prefix(&source)
             .expect("a source lies under the crate's src")

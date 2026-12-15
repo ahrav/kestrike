@@ -69,7 +69,10 @@ struct Answers {
     worker_exit: u8,
     fuzz_exit: u8,
     frame_exit: u8,
+    doctests_exit: u8,
     seeds_only: bool,
+    /// The lane is `fuzz-smoke` in place of `fuzz`.
+    smoke: bool,
     /// A supplied worker sets its own statuses; `worker_exit` and `fuzz_exit` configure the default.
     worker: Option<&'static str>,
 }
@@ -108,10 +111,11 @@ case " $* " in
     echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
   *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
+  *" --doc "*) [ -z "${{STUB_DOCTESTS:-}}" ] || echo "$*" > "$STUB_DOCTESTS"; exit {} ;;
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
 "#,
-        answers.build_exit, answers.frame_exit
+        answers.build_exit, answers.frame_exit, answers.doctests_exit
     );
     executable(&lane.bin().join("cargo"), &cargo);
     executable(
@@ -119,7 +123,8 @@ esac
         "#!/usr/bin/env bash\nprintf '0000 T __asan_init\\n0000 T LLVMFuzzerRunDriver\\n'\n",
     );
     let record = lane.path("campaign-build-env.txt");
-    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &["fuzz"]);
+    let word = if answers.smoke { "fuzz-smoke" } else { "fuzz" };
+    let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &[word]);
     command
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
@@ -133,12 +138,19 @@ esac
     (step, recorded)
 }
 
+/// The stop reaches each fuzz lane in its frame run, the lane's first long command, under a bare
+/// `deadline`: the frame run's redirect makes `run.txt`, and the doctest step ahead of it has
+/// passed.
 #[test]
 fn cancelled_fuzz_step_leaves_no_process() {
     for job in ["fuzz", "fuzz-smoke"] {
         let lane = Lane::new();
         let pins = cancelled_workflow_pins(&lane, job);
         assert!(pins.contains("cargo-fuzz 0.13.2"), "{job}: {pins}");
+        assert!(
+            lane.path("evidence/run.txt").exists(),
+            "{job}: the lane was stopped ahead of its frame run"
+        );
     }
 }
 
@@ -189,6 +201,69 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
                 )
             );
         }
+    }
+}
+
+/// The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler
+/// does not give, and the pinned stable's checks only that the block fails. Each fuzz lane
+/// therefore hands the doctests of the crates that hold such blocks to the Cargo of its
+/// `NIGHTLY` pin, under the step's 6-minute deadline, and a failing run ends the lane ahead of the
+/// frame run. A pull request runs `fuzz-smoke` and the schedule runs `fuzz`, so the case holds the
+/// step in both.
+#[test]
+fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
+    for smoke in [false, true] {
+        let doctests = |lane: &Lane, doctests_exit| {
+            campaign(
+                lane,
+                Answers {
+                    doctests_exit,
+                    smoke,
+                    ..Default::default()
+                },
+                &[
+                    ("STUB_DOCTESTS", lane.path("doctests-call.txt").as_os_str()),
+                    ("STUB_FRAME_ARGS", lane.path("frame-args.txt").as_os_str()),
+                ],
+            )
+        };
+        let lane = Lane::new();
+        let (step, recorded) = doctests(&lane, 101);
+        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
+        let took = step
+            .stdout
+            .lines()
+            .find(|line| line.starts_with("doctests took "))
+            .unwrap_or_else(|| panic!("smoke={smoke}: the step states no seconds: {step:?}"));
+        assert!(
+            took.ends_with(" s of its 6m deadline"),
+            "smoke={smoke}: {took:?}"
+        );
+        assert_eq!(
+            newlines(lane.read("doctests-call.txt")),
+            "+nightly-2026-07-27 test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler\n",
+            "smoke={smoke}"
+        );
+        assert_eq!(
+            newlines(lane.read("evidence/failure.txt")),
+            "doctests failed; see doctests.txt in the evidence\n",
+            "smoke={smoke}"
+        );
+        assert!(
+            !lane.path("frame-args.txt").exists(),
+            "smoke={smoke}: the frame run started behind the failed doctests: {step:?}"
+        );
+        assert_eq!(recorded, "", "smoke={smoke}");
+        let control = Lane::new();
+        let (step, recorded) = doctests(&control, 0);
+        assert!(
+            control.path("frame-args.txt").exists(),
+            "smoke={smoke}, doctests_exit=0: {step:?}"
+        );
+        assert!(
+            !recorded.is_empty(),
+            "smoke={smoke}, doctests_exit=0: {step:?}"
+        );
     }
 }
 
