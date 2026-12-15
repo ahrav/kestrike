@@ -33,7 +33,7 @@ use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put};
 use super::super::cell::device::Spdk;
-use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
+use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, record_name};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
@@ -52,7 +52,7 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Lineage, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
@@ -119,6 +119,14 @@ thread_local! {
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
+    /// The serving window of the tenures this thread runs, in microseconds of the turn clock, in the place of
+    /// [`WINDOW_US`]. A case sets it to hold a tenure for longer than one window inside its own time.
+    pub(super) static WINDOW: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// The serving window of a tenure the calling thread runs: [`WINDOW`] where a case set it, else [`WINDOW_US`].
+fn window_us() -> u64 {
+    WINDOW.get().unwrap_or(WINDOW_US)
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -492,6 +500,18 @@ impl Scope<'_> {
 
     fn name(&self) -> String {
         format!("cell-open.{}", self.ordinal)
+    }
+
+    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint the tenure's recovery loaded, null for an open
+    /// that loaded none.
+    fn loaded(&self, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let named = checkpoint.map(super::instants::Checkpoint::from);
+        let record = super::instants::Loaded::of(of, named);
+        let name = record_name("loaded", self.ordinal);
+        let line = super::instants::line(&record);
+        (self.written(&name, line.as_bytes(), Put::Replacing))
+            .map_err(|error| format!("{name}: {:?}", error.kind()))
     }
 
     fn line(
@@ -982,9 +1002,10 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    if preempt > WINDOW_US {
+    if preempt > window_us() {
         let why = format!(
-            "the limits' preempt timeout of {preempt} us passes the window of {WINDOW_US} us"
+            "the limits' preempt timeout of {preempt} us passes the window of {} us",
+            window_us()
         );
         return Err(Ending::named("bounds")(why));
     }
@@ -1092,7 +1113,7 @@ where
     let bounds = Bounds::new(
         limits.registrants(),
         1,
-        WINDOW_US,
+        window_us(),
         limits.report_timeout(),
         REPORT_PERIOD_US,
         0,
@@ -1263,6 +1284,8 @@ where
         receive: &receive,
     };
     let warm = tenure.warm().is_some();
+    // The checkpoint the warm source names is the one the tenure's warm load restores.
+    let loaded = tenure.warm().map(crate::storage::warm_sim::named_by);
     let link = crate::host::link::Link::default();
     let mut discarded = std::io::sink();
     let handover = Handover {
@@ -1407,6 +1430,7 @@ where
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
+                    .and_then(|()| scope.loaded(loaded))
                     .and_then(|()| scope.accepted(open, code_here, session))
             });
             let panicked = || "open record writer panicked".to_owned();
@@ -1488,25 +1512,34 @@ where
                     return Some(Exit::Fault(why.clone()));
                 }
                 let exit = duties.turn(owner, now);
+                let (owner, duties) = (&*owner, &*duties);
+                let checkpoint = || {
+                    let entry = owner.report_entry(now, &duties.observed());
+                    entry.and_then(|entry| entry.checkpoint)
+                };
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
-                super::instants::turned(|| super::instants::Turn {
-                    now_us: now,
-                    acts: serving.wire.acts(),
-                    report: owner.volume_report(),
-                    table_commands: u64::from(owner.report().retained.commands),
-                    storage,
-                    session: session.1,
-                    dir: &scope.dir,
-                    publish: &published,
+                super::instants::turned(|| {
+                    let captures = duties.captures();
+                    let unpublished = (captures.refused.unwrap_or(0))
+                        .saturating_add(captures.abandoned.unwrap_or(0));
+                    super::instants::Turn {
+                        now_us: now,
+                        acts: serving.wire.acts(),
+                        report: owner.volume_report(),
+                        table_commands: u64::from(owner.report().retained.commands),
+                        unpublished,
+                        named: &checkpoint,
+                        storage,
+                        session: session.1,
+                        dir: &scope.dir,
+                        publish: &published,
+                    }
                 });
                 match write {
                     Write::Idle => {
-                        let checkpoint = (duties.open() == Open::Opened)
-                            .then(|| owner.report_entry(now, &duties.observed()))
-                            .flatten()
-                            .and_then(|entry| entry.checkpoint);
+                        let checkpoint = (duties.open() == Open::Opened).then(checkpoint).flatten();
                         let named = checkpoint.is_some_and(|named| named.session == session.1);
                         if named && !turns.failed() && serving.wire.ready() {
                             observed = Some(now);
@@ -1562,6 +1595,7 @@ where
                     ends();
                 }
             });
+            super::instants::ended();
             duties.end()
         });
         if let Write::Running = write {

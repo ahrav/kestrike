@@ -8,6 +8,8 @@ mod ops;
 mod ops_tests;
 pub(super) mod owner;
 mod owner_tests;
+mod passes;
+mod passes_tests;
 mod relay;
 mod relay_tests;
 pub(super) mod sizing;

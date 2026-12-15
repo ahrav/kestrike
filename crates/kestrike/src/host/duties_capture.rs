@@ -149,6 +149,33 @@ pub(super) enum Unit {
     Reading(u32),
 }
 
+/// The seam of a test build's hold of the pass, read at the head of a turn of [`Duties::capture`]: it shows the
+/// thread's hook the stage `pass` stands at and returns whether the hook holds the pass there for this turn. With no
+/// hook installed it reads the thread-local and returns `false`. A pass between two of the hook's stages is shown
+/// to no hook.
+#[cfg(test)]
+fn held(pass: &Pass) -> bool {
+    use super::super::lane::hold::{PASS, Stage};
+    PASS.with_borrow_mut(|hook| {
+        let Some(hook) = hook else {
+            return false;
+        };
+        let stage = match pass {
+            Pass::Idle => Stage::Idle,
+            Pass::Walked { .. } => Stage::WalkDone,
+            // The first turn on unit `next`: every unit below it read back equal, and it was never staged.
+            Pass::Writing {
+                unit: Unit::Write(next @ 1..),
+                retries: 0,
+                ..
+            } => Stage::UnitWritten(next - 1),
+            Pass::Proving { .. } => Stage::UnitsVerified,
+            _ => return false,
+        };
+        hook(stage)
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
@@ -285,6 +312,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Option<Exit> {
         let capture = self.capture.as_mut()?;
         if std::mem::take(&mut capture.landed) {
+            return None;
+        }
+        #[cfg(test)]
+        if held(&capture.pass) {
             return None;
         }
         if matches!(capture.pass, Pass::Idle) {

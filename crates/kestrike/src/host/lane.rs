@@ -313,6 +313,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             } = *publish;
             // The tenure knows the checkpoints its set holds: a read naming a slot outside it is refused `Known`.
             let known = (read.value().checkpoint).filter(|named| possible.contains(named.slot));
+            #[cfg(test)]
+            hold::at(hold::Point::Submitted);
             let published = checkpoint::publish(
                 client,
                 &mut possible,
@@ -321,6 +323,10 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 (&cut, epoch),
                 &mut staged,
             );
+            #[cfg(test)]
+            if let Ok(read) = &published {
+                hold::at(hold::Point::Committed(read.value().checkpoint));
+            }
             Done::Publish {
                 possible,
                 staged,
@@ -401,6 +407,57 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+}
+
+/// The hooks by which a test build holds a capture pass or the lane thread. Each thread-local holds nothing unless
+/// a test installs a hook on its thread, so each seam then costs one read of a thread-local.
+#[cfg(test)]
+pub(crate) mod hold {
+    use std::cell::RefCell;
+
+    use crate::failover::records::NamedCheckpoint;
+
+    /// What the capture seam shows the pass's hook at the head of a turn: the idle pass; the walk ended and the
+    /// encode not dispatched; the unit of this index written and read back, with units behind it and the next not
+    /// submitted; every unit read back and the Publish not submitted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Stage {
+        Idle,
+        WalkDone,
+        UnitWritten(u32),
+        UnitsVerified,
+    }
+
+    /// A point of a lane job's run: ahead of a Publish's store write, and behind one that returned `Ok`, with the
+    /// checkpoint the returned read names.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        Submitted,
+        Committed(Option<NamedCheckpoint>),
+    }
+
+    /// A capture pass's hook. A `true` makes no transition of the pass in the turn that shows the stage.
+    pub(crate) type PassHook = Box<dyn FnMut(Stage) -> bool>;
+
+    /// A lane's hook, which holds the lane thread at a point for as long as a call of it lasts.
+    pub(crate) type LaneHook = Box<dyn FnMut(Point) + Send>;
+
+    thread_local! {
+        /// The hook of the capture pass that runs on this thread.
+        pub(crate) static PASS: RefCell<Option<PassHook>> = const { RefCell::new(None) };
+        /// The lane's hook. [`Lane::start`](super::Lane::start) takes it from the starting thread: a threaded lane
+        /// installs it on the lane thread, and an inline lane drops it.
+        pub(crate) static LANE: RefCell<Option<LaneHook>> = const { RefCell::new(None) };
+    }
+
+    /// Shows `point` to the hook of the calling thread.
+    pub(super) fn at(point: Point) {
+        LANE.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(point);
+            }
+        });
+    }
 }
 
 /// [`Job::Listing`] calls [`ControlPlane::attachments`] for its volume. The call blocks the lane thread, delaying a
@@ -578,6 +635,8 @@ where
         cpus: CpuSet,
     ) -> std::io::Result<Self> {
         #[cfg(test)]
+        let hook = hold::LANE.take();
+        #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
             return Ok(Self::inline(client, storage));
         }
@@ -594,6 +653,8 @@ where
         )]
         let handle = builder.spawn_scoped(scope, move || {
             let _closed = Closed(&queue);
+            #[cfg(test)]
+            hold::LANE.set(hook);
             // The sender drops before `_closed` marks the thread gone, so a poll that reads the mark finds the
             // channel disconnected once it is empty.
             let sender = sender;

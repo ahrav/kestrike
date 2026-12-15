@@ -207,6 +207,9 @@ pub(super) struct Run<'r> {
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
     pub(super) intake: &'r dyn Fn() -> bool,
+    /// The tenure runs a threaded lane and recovers on helper threads, as a cell's owner does. Every other run
+    /// sets `INLINE_RECOVERY`, under which the lane and the helpers run on the tenure's thread.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -235,6 +238,7 @@ impl Run<'_> {
             stops_at_open: true,
             launch: None,
             intake: &|| true,
+            threaded: false,
         }
     }
 }
@@ -260,7 +264,7 @@ where
         }
     };
     let shape = run.shape.clone();
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
             let started = Instant::now();
