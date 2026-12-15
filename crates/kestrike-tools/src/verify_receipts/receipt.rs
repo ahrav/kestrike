@@ -7,11 +7,11 @@
 //! For a file whose content the judgment reads through [`Held`], the receipt binds the digest of
 //! the bytes that read returned: `exit.txt`, `failure.txt`, `pins.txt`, the `list.txt` and
 //! `ignored.txt` of a selection judgment, and the `run.txt` that a selection judgment or the
-//! names of a lane outside the fuzz lanes read. Every other digest is of the file as it stands
-//! after the judgment's reads: `report.json`, `fuzz.json`, `qualified.json`, `guest.json`, a
-//! fuzz lane's logs with the `run.txt` its completion reads, the Miri control logs and the
-//! committed files. The caller keeps every other writer out of the evidence directory and the
-//! checkout during the call.
+//! names of a lane outside the fuzz lanes read. Every other digest is of a read of its own:
+//! behind the read that gives the judgment the content for `report.json`, `fuzz.json`, a fuzz
+//! lane's logs with the `run.txt` its completion reads, and the committed files, and ahead of
+//! that read for `qualified.json`, `guest.json` and the Miri control logs. The caller keeps
+//! every other writer out of the evidence directory and the checkout during the call.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -561,7 +561,8 @@ fn parsed_run(run: &Selected) -> Result<Result<Names, Text>, Fault> {
 }
 
 /// `digests` returns the SHA-256 of each evidence file and committed file the receipt binds, by
-/// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane and a fuzz lane each
+/// name: each of [`INPUTS`] that stands in the evidence directory of `held`, from the record of
+/// `held` for a name it has read; for the Miri lane and a fuzz lane each
 /// further regular file of [`lane_evidence`]; and each of [`COMMITTED`] below the checkout, by
 /// its path there.
 fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object, Fault> {

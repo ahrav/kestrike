@@ -360,11 +360,14 @@ pub(super) fn judge(
         _ => return Err(fault("the declared inventory holds no baseline")),
     };
     state.baseline = Some(baseline);
-    let listed = inputs(&args.list)?;
-    let listing = parse_listing(&listed, "--list")?;
-    drop(listed);
-    let ignored = inputs(&args.ignored)?;
-    let ignored = parse_listing(&ignored, "--ignored")?;
+    let listing = {
+        let text = inputs(&args.list)?;
+        parse_listing(&text, "--list")?
+    };
+    let ignored = {
+        let text = inputs(&args.ignored)?;
+        parse_listing(&text, "--ignored")?
+    };
     let cfg = args.cfg.to_str().unwrap_or_default();
     let module = args.module.as_ref();
     let has = |entry: &str, name: Option<&Text>| match (member(inventory, entry), name) {
