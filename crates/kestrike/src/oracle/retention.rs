@@ -38,13 +38,11 @@
 //! that cut captured, which may be nothing. A cut record is no capture: it
 //! names no entry, so a cold start after cut records alone replaces no
 //! retained cut.
-//! [`behind_drop`] admits a cold start naming no cut when the latest earlier activation naming a cut dropped that cut during its tenure.
-//! [`dropped_by`] counts a `Dropped` event for the matching tenure and cut only when `load_cause` is `LoadCause::Saved` or `LoadCause::Limit`.
-//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and `activation.at`.
-//! An activation that names no cut, or a cut that neither a capture nor a
-//! cut record before the activation names, after a capture and without
-//! whole-volume damage before its first lookup replaced the retained cut
-//! with a cold start, even when every later lookup misses. Each judged
+//! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
+//! [`dropped_by`] counts a `Dropped` row that records its event and carries the earlier activation's tenure and cut only when `load_cause` is `LoadCause::Saved` or `LoadCause::Limit`.
+//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
+//! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage before the first lookup the activation answers admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
+//! Each judged
 //! required entry activates the restart obligation. A row whose outcome
 //! carries no information records no removal, restore, capture, cut, damage
 //! or activation. A damage row naming one of an entry's units stops
@@ -57,11 +55,11 @@
 //! entry, so a restore retires row-unit damage only when that cut captured
 //! the entry on the damaged unit.
 //!
-//! [`dropped_by`] counts a `Dropped` event as the drop of an activation's cut when the event carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation.
+//! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
-//! [`behind_drop`] admits a cold start naming no cut when the latest earlier activation naming a cut dropped that cut during its tenure.
-//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and `activation.at`.
+//! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
+//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
 //! [`revived`] fails a live hit in a later activation's tenure with [`EXCLUSION_REVIVED`] when the cut that [`dropped_by`] counts as dropped captured the hit's acquired key and label before the drop, unless [`Member::held`] finds that the hit's tenure holds that key and label behind the drop before the hit.
 
@@ -881,13 +879,7 @@ pub(crate) fn judge_retention(
     Ok(())
 }
 
-/// Judges an activation that recovers no recorded cut, naming no cut or a
-/// cut that neither a capture nor a cut record names before it: after a
-/// capture with no whole-volume damage before its first lookup, it
-/// replaced the retained cut with a cold start.
-/// Whole-volume damage can explain a miss.
-/// For `activation.cut == None`, [`behind_drop`] admits the cold start when the latest earlier activation naming a cut dropped that cut during its tenure.
-/// A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and `activation.at`.
+/// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage before the first lookup the activation answers admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.
 fn judge_cold_start(
     rows: &[&Row],
     log: &ActivationLog,
