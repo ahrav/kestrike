@@ -4927,7 +4927,9 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         let (_, outcomes) = cell.tick();
         let requested = Some(Replaced::Requested(reply));
         assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
-        attachments_of(&mut cell, first).clear();
+        cell.fixture
+            .world
+            .detach(first, super::directory::instance(owner.get()));
         assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
         let host = if stands { None } else { Some(owner) };
         let behind = replace_host_of(&cell.survey(), 3);

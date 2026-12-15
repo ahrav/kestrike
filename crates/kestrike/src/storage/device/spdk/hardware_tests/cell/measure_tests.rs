@@ -1,7 +1,7 @@
 //! `measure`'s steps that need no device: its variables, the workload's plan, the two tool steps and the run's end.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -9,8 +9,8 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    SHIPPED_INSTALL_RUN, checked, finished, guarded, load_figures, published, sealed, sealed_by,
-    shed,
+    Checked, SHIPPED_INSTALL_RUN, checked, clock_us, finished, guarded, load_figures, published,
+    sealed, sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
@@ -183,11 +183,78 @@ pub(crate) fn sh() -> Tools {
 }
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
-    let script = format!(
-        "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
-        inputs.state.display()
-    );
+    let words = shell_word(&inputs.state.join("words"));
+    let script = format!("#!/bin/sh\nprintf '%s\\000' \"$#\" \"$@\" >> {words}\n{body}\n");
     std::fs::write(&inputs.top, script).unwrap();
+}
+
+/// `invocations` decodes the words log that [`stand_in`] writes: for each call, its argument count and then that many arguments, each ended by a NUL.
+pub(crate) fn invocations(log: &Path) -> Vec<Vec<String>> {
+    let bytes = std::fs::read(log).unwrap();
+    let fields = bytes
+        .strip_suffix(b"\0")
+        .expect("a log that ends with a NUL");
+    let mut fields = fields.split(|&byte| byte == 0);
+    let text = |field: &[u8]| String::from_utf8(field.to_vec()).unwrap();
+    let mut calls = Vec::new();
+    while let Some(count) = fields.next() {
+        let count: usize = text(count).parse().unwrap();
+        let call: Vec<_> = (0..count).map(|_| text(fields.next().unwrap())).collect();
+        calls.push(call);
+    }
+    calls
+}
+
+pub(crate) fn logged(log: &Path) -> String {
+    let lines = invocations(log).into_iter();
+    lines.map(|call| call.join(" ") + "\n").collect()
+}
+
+/// `shell_word` quotes `path` as one shell word, preserving spaces and single quotes.
+///
+/// # Panics
+///
+/// `shell_word` panics where `path` is not UTF-8.
+pub(crate) fn shell_word(path: &Path) -> String {
+    let text = path.to_str().expect("a stand-in's script is UTF-8");
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+const SENTINEL: &[u8] = b"the sentinel";
+
+/// `Quoted` exercises shell quoting in stand-in scripts: its scratch directory stands under the parent `a b'c`, whose space puts the sentinel file `a` at the path's prefix and whose single quote tests literal quote handling.
+pub(crate) struct Quoted {
+    inner: Scratch,
+    outer: Scratch,
+}
+
+impl Quoted {
+    pub(crate) fn new() -> Self {
+        let outer = Scratch::new();
+        std::fs::write(outer.path().join("a"), SENTINEL).unwrap();
+        let parent = outer.path().join("a b'c");
+        std::fs::create_dir(&parent).unwrap();
+        let inner = Scratch::under(&parent);
+        Self { inner, outer }
+    }
+
+    /// `held` verifies through the held descriptor that the outer directory contains exactly `a` and `a b'c` and that `a` still contains `SENTINEL`.
+    pub(crate) fn held(&self) {
+        let outer = self.outer.anchored();
+        let listed = std::fs::read_dir(&outer).unwrap().take(3);
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "a b'c"]);
+        assert_eq!(std::fs::read(outer.join("a")).unwrap(), SENTINEL);
+    }
+}
+
+impl std::ops::Deref for Quoted {
+    type Target = Scratch;
+
+    fn deref(&self) -> &Scratch {
+        &self.inner
+    }
 }
 
 pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
@@ -196,6 +263,12 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
         now += 1;
         Some(now)
     }
+}
+
+/// Fixture judge runs use `deadline` as their absolute cutoff in monotonic microseconds.
+fn deadline(inputs: &Inputs) -> u64 {
+    let now = clock_us().expect("the monotonic clock");
+    now.saturating_add(inputs.limit_s.saturating_mul(1_000_000))
 }
 
 const ROWS: ([u64; 3], u64) = ([8, 9, 8], 1 << 20);
@@ -513,10 +586,11 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
 /// The tape step passes the generator its words and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no file of its own in the state directory.
 #[test]
 fn a_tape_of_another_workload_kind_or_seed_is_refused() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
-    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let digest = digest();
     let tape = taped(
         (&inputs, &sh()),
@@ -526,7 +600,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     )
     .unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let words = logged(&scratch.path().join("words"));
     let expected = format!(
         "measure-tape tape --workload {} --seed 6\n",
         inputs.workload.display()
@@ -563,10 +637,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         .is_err()
     );
     inputs.seed = 6;
-    stand_in(
-        &inputs,
-        &format!("cat {}/golden; exit 1", scratch.path().display()),
-    );
+    stand_in(&inputs, &format!("cat {}; exit 1", shell_word(&golden)));
     let refused = taped(
         (&inputs, &sh()),
         ("made", &digest),
@@ -577,7 +648,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let pid = scratch.path().join("pid");
     stand_in(
         &inputs,
-        &format!("echo $$ > {}; exec sleep 600", pid.display()),
+        &format!("echo $$ > {}; exec sleep 600", shell_word(&pid)),
     );
     let mut polls = 0;
     let mut started = || {
@@ -605,6 +676,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         .collect();
     left.sort();
     assert_eq!(left, ["golden", "pid", "script", "words"]);
+    scratch.held();
 }
 
 #[test]
@@ -632,6 +704,7 @@ pub(crate) fn provenance() -> Provenance {
         workload_sha256: digest(),
         wc_manifest_sha256: Some("c".repeat(64)),
         samples_sha256: Some("a".repeat(64)),
+        targets_sha256: Some("b".repeat(64)),
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),
         limit_reached: false,
@@ -673,21 +746,29 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let seen = scratch.path().join("seen");
     let copied = format!(
         "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
-        seen.display()
+        shell_word(&seen)
     );
     stand_in(
         &inputs,
         &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
     );
     let samples = scratch.path().join("cell-samples");
-    let judge =
-        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let judge = || {
+        judged(
+            (&inputs, &sh()),
+            "made",
+            &samples,
+            (&mut clock_us, deadline(&inputs)),
+        )
+        .map_err(unjudged)
+    };
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
     let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
     let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
     let run = Provenance {
         samples_sha256: stored,
         wc_manifest_sha256: Some(sha256_of(manifest)),
+        targets_sha256: None,
         generator: made.clone(),
         hugepages: Some(shared.clone()),
         ..provenance()
@@ -736,6 +817,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         (&6.into(), &2.into(), &0.into())
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
+    assert_eq!(record.get("targets_sha256"), Some(&serde_json::Value::Null));
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     let shares = (record.get("generator"), record.get("hugepages"));
     assert_eq!(shares, (Some(&made), Some(&shared)));
@@ -800,7 +882,11 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&command.replacen(read, lined, 1)));
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let keyed =
+        "\n        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),\n";
+    assert_eq!(command.matches(keyed).count(), 1);
+    assert_eq!(command.matches("targets_sha256").count(), 1);
+    let words = logged(&scratch.path().join("words"));
     let handed = format!(
         "measure-judge samples --workload {} --samples {}",
         inputs.workload.display(),
@@ -826,29 +912,24 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
             (&candidate, &sh()),
             "made",
             &samples,
-            (&mut clock(), u64::MAX),
+            (&mut clock_us, deadline(&candidate)),
         )
         .map_err(unjudged)
     };
     let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let words = logged(&scratch.path().join("words"));
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
-#[test]
-fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
-    use std::io::Write;
-    let scratch = Scratch::new();
+fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
     let mut candidate = variables(&state);
     let at = |name: &str| scratch.path().join(name);
     let (workload, targets) = (at("workload.json"), at("targets.json"));
     std::fs::write(&workload, WORKLOAD).unwrap();
-    let first = br#"{"the targets": "of the preflight"}"#;
     std::fs::write(&targets, first).unwrap();
     let given = [
         ("WORKLOAD", &workload),
@@ -862,6 +943,17 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    (read, targets, state)
+}
+
+/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
+#[test]
+fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let at = |name: &str| scratch.path().join(name);
+    let first = br#"{"the targets": "of the preflight"}"#;
+    let (read, targets, state) = preflighted(&scratch, first);
     let handed = read.inputs.targets.clone().expect("a candidate's targets");
     std::fs::write(&targets, b"written in place behind the preflight").unwrap();
     assert_eq!(std::fs::read(&handed).unwrap(), first);
@@ -877,14 +969,107 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     let seen = at("seen");
     let copied = format!(
         "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && cat \"$2\" > {}; shift; done",
-        seen.display()
+        shell_word(&seen)
     );
     stand_in(&read.inputs, &copied);
     let samples = state.join("cell-samples");
-    let judging = (&read.inputs, &sh());
-    let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
+    let image = read.tools.as_ref().expect("the preflight's tools image");
+    let lines = judged(
+        (&read.inputs, image),
+        "made",
+        &samples,
+        (&mut clock_us, read.plan.limit_us),
+    );
     assert_eq!(lines, Ok(Vec::new()));
     assert_eq!(std::fs::read(&seen).unwrap(), first);
+}
+
+/// The judge reads the bytes hashed by `targets_sha256` through this process's `/proc/<pid>/fd/<n>` path. Those bytes stay fixed whether the child leaves the operator's targets file rewritten or restores it after the read. `shell_word` preserves the space and single quote in scratch paths embedded in the shell script.
+#[test]
+fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_preflight_s_bytes() {
+    let scratch = Quoted::new();
+    let at = |name: &str| scratch.path().join(name);
+    let first = r#"{"the targets": "of the preflight"}"#;
+    let rewrite = r#"{"the targets": "of the judge's child"}"#;
+    let (read, targets, state) = preflighted(&scratch, first.as_bytes());
+    let digest = sha256_of(first.as_bytes());
+    assert_eq!(read.targets_sha256(), Some(digest.as_str()));
+
+    std::fs::create_dir(&state).unwrap();
+    let samples = state.join("cell-samples");
+    let (kept, rewritten) = (at("kept"), at("rewrite"));
+    std::fs::write(&kept, first).unwrap();
+    std::fs::write(&rewritten, rewrite).unwrap();
+    for (restored, after) in [(false, rewrite), (true, first)] {
+        std::fs::write(&targets, first).unwrap();
+        let (seen, there) = (
+            at(&format!("seen-{restored}")),
+            at(&format!("there-{restored}")),
+        );
+        let restore = match restored {
+            true => format!("; cat {} > {}", shell_word(&kept), shell_word(&targets)),
+            false => String::new(),
+        };
+        let body = format!(
+            "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && word=\"$2\"; shift; done; \
+             cat {rewritten} > {targets}; cat \"$word\" > {seen}; cat {targets} > {there}{restore}",
+            rewritten = shell_word(&rewritten),
+            targets = shell_word(&targets),
+            seen = shell_word(&seen),
+            there = shell_word(&there),
+        );
+        stand_in(&read.inputs, &body);
+        let image = read.tools.as_ref().expect("the preflight's tools image");
+        let lines = judged(
+            (&read.inputs, image),
+            "made",
+            &samples,
+            (&mut clock_us, read.plan.limit_us),
+        );
+        scratch.held();
+        let read_back = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let reads = (read_back(&there), read_back(&seen), read_back(&targets));
+        let wanted = (rewrite.to_owned(), first.to_owned(), after.to_owned());
+        assert_eq!(
+            (lines, reads),
+            (Ok(Vec::new()), wanted),
+            "restored: {restored}"
+        );
+    }
+    let handed = read.inputs.targets.clone().expect("a candidate's targets");
+    let named = handed.strip_prefix(format!("/proc/{}/fd", std::process::id()));
+    let descriptor = named
+        .ok()
+        .and_then(|name| name.to_str()?.parse::<i32>().ok());
+    assert!(descriptor.is_some(), "{}", handed.display());
+    let calls = invocations(&state.join("words"));
+    let word = ["--targets".to_owned(), handed.to_str().unwrap().to_owned()];
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.ends_with(&word)), "{calls:?}");
+    scratch.held();
+}
+
+#[test]
+fn the_words_log_holds_each_argument_of_each_call_and_a_path_that_is_not_utf_8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Quoted::new();
+    let inputs = inputs(scratch.path());
+    stand_in(&inputs, "exit 0");
+    let odd = ["a\nb", r"c\nd\\e", "", "f g"];
+    let limit = std::time::Duration::from_secs(inputs.limit_s);
+    for args in [&odd[..], &[]] {
+        let mut call = std::process::Command::new("/bin/sh");
+        call.arg(&inputs.top).args(args);
+        let ran = super::units_tests::ran_within("the stand-in", call, false, limit);
+        let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+        assert!(status.success(), "{status:?}");
+    }
+    let calls = invocations(&scratch.path().join("words"));
+    assert_eq!(calls, [odd.map(str::to_owned).to_vec(), Vec::new()]);
+    scratch.held();
+    let unnamed = std::ffi::OsStr::from_bytes(b"/a\xff");
+    let refused = std::panic::catch_unwind(|| shell_word(Path::new(unnamed)));
+    assert!(refused.is_err());
 }
 
 #[test]
@@ -1066,6 +1251,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], "refill-cap");
+    assert_eq!(end.record["targets_sha256"], "b".repeat(64));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&1.into(), &0.into())
@@ -1111,6 +1297,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["release"], "release: VfioInUse");
     assert_eq!(end.record["exit"], 1);
+    assert_eq!(end.record["targets_sha256"], "b".repeat(64));
     assert!(end.record["kernel_read"].is_null());
     let note = end.record["limit"].as_str().unwrap();
     assert!(note.contains("a run the controller ends at its limit"));
@@ -1178,7 +1365,13 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     ] {
         stand_in(&inputs, &body);
         let judge = || {
-            judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged)
+            judged(
+                (&inputs, &sh()),
+                "made",
+                &samples,
+                (&mut clock_us, deadline(&inputs)),
+            )
+            .map_err(unjudged)
         };
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
@@ -2081,8 +2274,15 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
         &inputs,
         &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
     );
-    let judge =
-        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let judge = || {
+        judged(
+            (&inputs, &sh()),
+            "made",
+            &samples,
+            (&mut clock_us, deadline(&inputs)),
+        )
+        .map_err(unjudged)
+    };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
@@ -2895,10 +3095,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let ran = whole(&scratch);
     let judge = || Ok::<_, Unjudged>(Vec::new());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
-    let (e, f, a, c) = (
+    let (e, f, a, b, c) = (
         "e".repeat(64),
         "f".repeat(64),
         "a".repeat(64),
+        "b".repeat(64),
         "c".repeat(64),
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
@@ -2908,7 +3109,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
