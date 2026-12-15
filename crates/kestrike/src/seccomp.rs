@@ -242,20 +242,45 @@ fn closed(status: File) {
 }
 
 pub(crate) fn counted(status: &File) -> io::Result<u64> {
+    filter_count(&status_bytes(|block| Read::read(&mut &*status, block))?)
+}
+
+/// The most interrupted reads in a row that [`status_bytes`] retries.
+const INTERRUPTS: usize = 16;
+
+/// `status_bytes` zeroes the offered slice before each `read`, so bytes
+/// under a count within that slice are ones `read` wrote or zeroes. It
+/// returns `InvalidData` for a count past the slice and for more than
+/// [`STATUS_BYTES`] bytes, and the error of the interrupted read that
+/// follows [`INTERRUPTS`] interrupted reads in a row.
+pub(crate) fn status_bytes(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
     let most = usize::try_from(STATUS_BYTES.saturating_add(1)).map_err(io::Error::other)?;
     let mut bytes = Vec::new();
     let mut block = [0_u8; 4096];
+    let mut interrupted = 0;
     while bytes.len() < most {
         let room = block.len().min(most - bytes.len());
         let offered = &mut block[..room];
-        let read = Read::read(&mut &*status, offered)?;
-        if read == 0 {
+        offered.fill(0);
+        let count = match read(offered) {
+            Err(error)
+                if error.kind() == io::ErrorKind::Interrupted && interrupted < INTERRUPTS =>
+            {
+                interrupted += 1;
+                continue;
+            }
+            other => other?,
+        };
+        interrupted = 0;
+        if count == 0 {
             break;
         }
-        let taken = offered.get(..read).ok_or_else(|| {
+        let taken = offered.get(..count).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("a status read of {room} bytes returned {read}"),
+                format!("a status read of {room} bytes returned {count}"),
             )
         })?;
         bytes.extend_from_slice(taken);
@@ -266,7 +291,7 @@ pub(crate) fn counted(status: &File) -> io::Result<u64> {
             format!("the status holds more than {STATUS_BYTES} bytes"),
         ));
     }
-    filter_count(&bytes)
+    Ok(bytes)
 }
 
 /// The link of a seccomp listener's descriptor, `anon_inode:seccomp

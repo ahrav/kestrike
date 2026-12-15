@@ -261,10 +261,19 @@ fn filters() -> std::io::Result<u64> {
     let most = usize::try_from(STATUS_BYTES + 1).map_err(std::io::Error::other)?;
     let mut status = Vec::new();
     let mut block = [0_u8; 4096];
+    let mut interrupted = 0;
     while status.len() < most {
         let room = block.len().min(most - status.len());
         let offered = &mut block[..room];
-        let read = Read::read(&mut &file, offered)?;
+        offered.fill(0);
+        let read = match Read::read(&mut &file, offered) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted && interrupted < 16 => {
+                interrupted += 1;
+                continue;
+            }
+            other => other?,
+        };
+        interrupted = 0;
         if read == 0 {
             break;
         }
@@ -564,6 +573,8 @@ fn a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descrip
             };
             assert_eq!(placed, (4, 0, 0, 0), "descriptor 0 holds the pipe");
             answer_with_0(libc::SYS_openat);
+            #[cfg(target_arch = "x86_64")]
+            answer_with_0(libc::SYS_open);
             let refused = panic::catch_unwind(watched)
                 .expect_err("the watch refuses a status that names no procfs file");
             let text = refused
@@ -644,9 +655,14 @@ fn listening_on_reads() -> OwnedFd {
     unprivileged();
     let installed = seccomp(&program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
     let number = i32::try_from(installed).expect("a listener number fits an i32");
-    assert!(number > 0, "premise: the filter installs with a listener");
-    // SAFETY: a `seccomp` call that installs a filter with a listener
-    // returns the listener's new descriptor.
+    let link = link_of(number);
+    let notifies = matches!(&link, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
+    assert!(
+        number >= 0 && notifies,
+        "premise: the filter installs with a listener: {number} names {link:?}"
+    );
+    // SAFETY: `seccomp` returned `number` as a newly owned listener
+    // descriptor.
     unsafe { OwnedFd::from_raw_fd(number) }
 }
 
@@ -713,8 +729,9 @@ fn answer_reads(take: &Receiver<OwnedFd>) -> Result<Option<u64>, String> {
         if offered.is_none() {
             let room = report.data.args[2];
             let line = b"Seccomp_filters:\t0\n";
+            let written = usize::try_from(room).map_or(line.len(), |room| room.min(line.len()));
             memory
-                .write_at(line, report.data.args[1])
+                .write_at(&line[..written], report.data.args[1])
                 .map_err(|error| format!("the reported buffer takes no line: {error}"))?;
             reply.flags = 0;
             reply.val = i64::try_from(room + 1).map_err(|error| error.to_string())?;
