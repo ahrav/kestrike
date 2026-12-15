@@ -250,6 +250,33 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
 }
 
 #[test]
+fn a_recording_of_the_damaged_fallback_under_the_earlier_tag_is_refused_and_its_own_replays() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let earlier =
+        config.identity_tagged(b"fleet-v105-recorded-drops-and-captures-ahead-of-their-publish");
+    for tape in [recording.tape.clone(), vec![0xff; 3]] {
+        let recorded = Recording {
+            identity: earlier.clone(),
+            tape,
+        };
+        assert_eq!(
+            replay(&config, &recorded),
+            Err(Stopped::Identity {
+                recorded: earlier.clone(),
+                replayed: config.identity(),
+            })
+        );
+    }
+    let before = replays();
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
+#[test]
 fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses_its_witness() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
