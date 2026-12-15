@@ -3,12 +3,26 @@
 //! property's control.
 
 use super::super::driven;
-use super::super::fixtures::{Desk, WORKLOAD, counted, driver, member, rows, text, with, workload};
+use super::super::fixtures::{
+    Desk, SEED, WORKLOAD, counted, driver, member, rows, text, with, workload,
+};
 use super::super::rows::lines;
 use super::super::run::in_flight;
-use super::{OFF_TIME, SHORT, UNANSWERED, UNFILLED, held};
+use super::held;
 use crate::heap;
+use crate::measure::tape;
 use crate::measure::workload::Workload;
+
+/// The refusals of the steady phase's rows as the command prints them, a row's behind its line
+/// number: a GET intended off its tape row's offset, a fill that answers no miss, a miss with no
+/// fill, a phase short of its GET rows and the first GET past them.
+const OFF_TIME: &str = "is intended off its tape row's offset";
+const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
+const UNFILLED: &str = "is a miss with no fill directly behind it";
+const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives it";
+const OVER: &str = "is a GET behind the last open row the tape gives the steady phase";
+const SPAN: &str = "the saturation phase spans less than the workload file's saturation_s";
+const COUNTS: &str = "the closing line holds other counts than the rows give";
 
 /// The place of the first steady hit of `lines` that was first tried behind its intended send,
 /// so its intended send moves a microsecond and its four times stay in order.
@@ -175,10 +189,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
                 edited(&base, |lines| lines.insert(steady.end, base[hit].clone())),
                 &[("hits", 1), ("compared_bytes", compared(hit))],
             ),
-            row(
-                steady.end,
-                "is a GET behind the last open row the tape gives the steady phase",
-            ),
+            row(steady.end, OVER),
         ),
         (
             edited(&base, |lines| lines.swap(fill, fill + 1)),
@@ -233,7 +244,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             edited(&base, |lines| {
                 lines[saturation.end] = counted(&base[saturation.end], "end_us", |end| end - 1)
             }),
-            whole("the saturation phase spans less than the workload file's saturation_s"),
+            whole(SPAN),
         ),
         (
             closed(raised(&base, hit, 7, 1), &[("compared_bytes", 1)]),
@@ -254,10 +265,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     for count in ["hits", "compared_bytes", "fills", "read_back"] {
         let closing = counted(&base[base.len() - 1], count, |count| count + 1);
         let lines = edited(&base, |lines| *lines.last_mut().expect("a line") = closing);
-        cases.push((
-            lines,
-            whole("the closing line holds other counts than the rows give"),
-        ));
+        cases.push((lines, whole(COUNTS)));
     }
     let desk = Desk::new();
     for (lines, reason) in cases {
@@ -282,41 +290,124 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     assert_eq!(most(&[(10, 10), (10, 10)]), 1);
 }
 
-/// A count that the workload file alone fixes is refused ahead of the tape's build. Against a
-/// workload of 1,048,576 keys, and against one of 800,000 steady GETs, the tape holds more than
-/// 800,000 rows and its text more than 16 MiB. A file with no load row, and one with its load
-/// rows and no steady row, is refused by its count while the judgment asks the allocator for
-/// less than 4 KiB.
+/// A point that reads no tape row is refused ahead of the tape's build. Against a workload of
+/// 1,048,576 keys, one of 800,000 steady GETs and one whose `restart_span_s` gives the open
+/// section 800,000 rows, the tape's text holds more than 16 MiB. A file with no load row and one
+/// with its load rows and no steady row are refused by their counts. The third workload's counts
+/// are the fixture's, and against it the fixture with one steady GET over, with a fifth request
+/// in flight in the load phase, with a saturation phase a microsecond short, and with one more
+/// hit in its closing line is refused by that point. The command exits 1 with no line for each,
+/// and the judgment asks the allocator for less than 4 KiB up to the count of the steady GETs,
+/// and for less than 64 KiB behind the sweeps of the requests in flight, which hold two edges a
+/// row of the fixture's closed loops.
+///
+/// The control is the fixture unchanged against the third workload: every such point matches,
+/// the judgment builds the tape and passes, and the same measurement reads at least the bytes
+/// of the tape's text.
 #[test]
-fn a_count_the_workload_file_fixes_is_refused_ahead_of_the_tape() {
+fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     let base = driver();
-    let [load, steady] = ["load", "steady"].map(|name| rows(&base, name));
-    let keys = (
+    let [load, steady, saturation] = ["load", "steady", "saturation"].map(|name| rows(&base, name));
+    let wide = |from: &str, to: &str| {
+        assert!(WORKLOAD.contains(from), "the workload holds {from}");
+        WORKLOAD.replace(from, to)
+    };
+    let keys = wide(
         "\"population_objects\": 64",
         "\"population_objects\": 1048576",
     );
-    let rate = (
+    let rate = wide(
         "\"requests_per_second\": 400",
         "\"requests_per_second\": 100000",
     );
-    for ((from, to), emptied, refusal) in [
+    let span = wide("\"restart_span_s\": 8", "\"restart_span_s\": 2000");
+    let hit = late_hit(&base);
+    let compared: i64 = member(&base[hit], 7).parse().expect("a hit's compared");
+    let over = closed(
+        edited(&base, |lines| lines.insert(steady.end, base[hit].clone())),
+        &[("hits", 1), ("compared_bytes", compared)],
+    );
+    let ended = saturation.end;
+    let brief = edited(&base, |lines| {
+        lines[ended] = counted(&base[ended], "end_us", |end| end - 1)
+    });
+    let cases = [
         (
-            keys,
-            load,
-            "the load phase holds 0 rows, the tape's load section 1048576",
+            &keys,
+            edited(&base, |lines| drop(lines.drain(load.clone()))),
+            "the load phase holds 0 rows, the tape's load section 1048576".to_owned(),
+            1 << 12,
         ),
-        (rate, steady, SHORT),
-    ] {
-        assert!(WORKLOAD.contains(from), "the workload holds {from}");
-        let wide = Workload::read(WORKLOAD.replace(from, to).as_bytes()).expect("a workload");
-        let mut lines = base.clone();
-        lines[0] = lines[0].replace(workload().sha256(), wide.sha256());
-        lines.drain(emptied);
-        let driven = driven::read(text(&lines).as_bytes()).expect("the file is in form 2");
+        (
+            &rate,
+            edited(&base, |lines| drop(lines.drain(steady.clone()))),
+            SHORT.to_owned(),
+            1 << 12,
+        ),
+        (
+            &span,
+            over,
+            format!("line {}: {OVER}", steady.end + 1),
+            1 << 12,
+        ),
+        (
+            &span,
+            raised(&base, load.start + 5, 2, 10),
+            "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
+                .to_owned(),
+            1 << 16,
+        ),
+        (&span, brief, SPAN.to_owned(), 1 << 16),
+        (
+            &span,
+            closed(base.clone(), &[("hits", 1)]),
+            COUNTS.to_owned(),
+            1 << 16,
+        ),
+    ];
+    let desk = Desk::new();
+    let fixture = workload();
+    let against = |wide: &str, lines: &mut [String]| {
+        let wide = Workload::read(wide.as_bytes()).expect("a workload");
+        lines[0] = lines[0].replace(fixture.sha256(), wide.sha256());
+        let driven = driven::read(text(lines).as_bytes()).expect("the file is in form 2");
+        (wide, driven)
+    };
+    for (wide, mut lines, refusal, limit) in cases {
+        desk.put("workload.json", wide);
+        let (wide, driven) = against(wide, &mut lines);
         let (refused, bytes) = heap::asked(|| held(&wide, &driven));
-        assert_eq!(refused, Err(refusal.to_owned()));
-        assert!(bytes < 4096, "{refusal}: {bytes} bytes asked");
+        assert_eq!(refused, Err(refusal.clone()));
+        assert!(bytes < limit, "{refusal}: {bytes} bytes asked");
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        assert!(
+            ended.err[0].ends_with(&refusal),
+            "{refusal}: {:?}",
+            ended.err
+        );
     }
+
+    let mut lines = base;
+    desk.put("workload.json", &span);
+    let (wide, driven) = against(&span, &mut lines);
+    let mut built = Vec::new();
+    tape::write(&wide, SEED, &mut built).expect("the tape is written");
+    assert!(
+        built.len() > 16 << 20,
+        "the tape holds {} bytes",
+        built.len()
+    );
+    let (passed, bytes) = heap::asked(|| held(&wide, &driven));
+    assert_eq!(passed, Ok(()));
+    assert!(
+        bytes >= built.len(),
+        "{bytes} bytes asked for a tape of {}",
+        built.len()
+    );
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert!(ended.out.starts_with("MEASURE "), "{}", ended.out);
 }
 
 /// Fails unless `judged` gives no line for the fixture with one steady GET intended a
