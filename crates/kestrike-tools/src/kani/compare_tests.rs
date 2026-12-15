@@ -1,11 +1,11 @@
 use std::fmt::Debug;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{compare, compared_runs, exported};
+use super::{ARGV_BOUND, EXIT_BOUND, compare, compared_runs, exported};
 use crate::genmc::case::tests::{in_time, socket_at};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Value, parse};
@@ -1069,13 +1069,71 @@ fn a_directory_or_a_socket_at_an_arm_file_is_refused_with_the_files_name() {
 }
 
 #[test]
-fn an_arm_file_above_the_read_bound_is_refused_with_the_files_name() {
+fn an_arm_file_above_the_bound_of_its_kind_is_refused_with_the_files_name() {
     for (arm, kind) in ARM_FILES {
         let (comparison, name, path) = equal_runs(arm, kind);
+        let bound = match kind {
+            "argv" => ARGV_BOUND,
+            "exit" => EXIT_BOUND,
+            _ => READ_BOUND,
+        };
         let file = fs::File::create(&path).expect("the arm file is emptied");
-        file.set_len(READ_BOUND + 1).expect("the arm file is sized");
+        file.set_len(bound + 1).expect("the arm file is sized");
         let found = refused(comparison.compared());
         let head: String = found.chars().take(200).collect();
-        assert_eq!(head, format!("{name} is larger than {READ_BOUND} bytes"));
+        assert_eq!(head, format!("{name} is larger than {bound} bytes"));
+    }
+}
+
+#[test]
+fn an_exit_code_or_an_argv_at_its_own_bound_is_read_and_one_byte_above_it_is_refused() {
+    let room = |length: u64| usize::try_from(length).expect("the bound is a length");
+    assert_eq!((ARGV_BOUND, EXIT_BOUND), (6 << 20, 64));
+    for arm in ["without", "with"] {
+        let (comparison, name, path) = equal_runs(arm, "exit");
+        fs::write(&path, format!("0{}", " ".repeat(room(EXIT_BOUND) - 1))).expect("the exit");
+        assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+        fs::write(&path, format!("0{}", " ".repeat(room(EXIT_BOUND)))).expect("the exit");
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is larger than {EXIT_BOUND} bytes")
+        );
+
+        let (comparison, name, path) = equal_runs(arm, "argv");
+        let sized = |length: u64| {
+            let mut argv = comparison.argv(&["m::a"], arm);
+            let lines = format!("{}\n", argv.join("\n"));
+            let padded = room(length) - lines.len() + "target".len();
+            let at = argv.iter().position(|word| word == "target");
+            argv[at.expect("the argv names its target directory")] = "t".repeat(padded);
+            let lines = format!("{}\n", argv.join("\n"));
+            assert_eq!(lines.len(), room(length));
+            fs::write(&path, lines).expect("the argv is written");
+        };
+        sized(ARGV_BOUND);
+        assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+        sized(ARGV_BOUND + 1);
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is larger than {ARGV_BOUND} bytes")
+        );
+    }
+}
+
+#[test]
+fn an_arm_file_the_judge_may_not_open_is_refused_in_its_readers_own_line() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, _, path) = equal_runs(arm, kind);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+        if fs::File::open(&path).is_ok() {
+            return;
+        }
+        let denied = "Permission denied (os error 13)";
+        let expected = match kind {
+            "argv" => format!("{}: {denied}", path.display()),
+            "exit" => format!("the run {arm} the cbmc arguments records no exit code: {denied}"),
+            _ => format!("unreadable {}: {denied}", path.display()),
+        };
+        assert_eq!(refused(comparison.compared()), expected);
     }
 }

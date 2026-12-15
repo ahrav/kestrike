@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::compared;
 use super::declaration::{Declaration, declaration_with_unlisted};
-use super::evidence::{Entry, Evidence};
+use super::evidence::{Found, READ_BOUND, read_file};
 use crate::genmc::input::parse_json;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Integer, Object, Value};
@@ -220,7 +220,7 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
 pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, Run>, Error> {
     let unreadable =
         |error: &dyn Display| tool_failure(format!("unreadable {}: {error}", path.display()));
-    let bytes = arm_file(path, |error| unreadable(&error))?;
+    let bytes = arm_file(path, READ_BOUND, |error| unreadable(&error))?;
     let text = String::from_utf8(bytes).map_err(|error| unreadable(&error.utf8_error()))?;
     let data = match parse_json(&newlines(text)) {
         Err(Error::Value(error)) => return Err(unreadable(&error)),
@@ -359,22 +359,28 @@ fn in_evidence(evidence: &Path, name: &str) -> PathBuf {
     )))
 }
 
-fn arm_file(path: &Path, unread: impl FnOnce(io::Error) -> Error) -> Result<Vec<u8>, Error> {
+/// The 6 MiB cap reflects Linux's upper bound on the combined arguments and environment of one
+/// command.
+const ARGV_BOUND: u64 = 6 << 20;
+
+const EXIT_BOUND: u64 = 64;
+
+fn arm_file(
+    path: &Path,
+    bound: u64,
+    unread: impl FnOnce(io::Error) -> Error,
+) -> Result<Vec<u8>, Error> {
     let (Some(name), Some(directory)) = (path.file_name(), path.parent()) else {
         return Err(tool_failure(format!(
             "{} names no file of an evidence directory",
             path.display()
         )));
     };
-    match Evidence::new(directory).take(name) {
-        Ok(Entry::File { bytes, .. }) => Ok(bytes),
-        Ok(Entry::Absent) => Err(unread(io::Error::from_raw_os_error(libc::ENOENT))),
-        Ok(Entry::Irregular) => Err(tool_failure(format!(
+    match read_file(directory, name, bound) {
+        Ok(Found::Bytes(bytes)) => Ok(bytes),
+        Ok(Found::Absent) => Err(unread(io::Error::from_raw_os_error(libc::ENOENT))),
+        Ok(Found::Irregular) => Err(tool_failure(format!(
             "{} is no regular file",
-            Text::from_os(name)
-        ))),
-        Ok(Entry::Digest { .. }) => Err(Error::Runtime(format!(
-            "the bytes of {} were taken",
             Text::from_os(name)
         ))),
         Err(Error::Os(error)) => Err(unread(error)),
@@ -413,7 +419,7 @@ fn compared_run(
     arm: &str,
 ) -> Result<(Vec<String>, PathBuf), Error> {
     let named = in_evidence(evidence, &format!("compare-{arm}.argv"));
-    let bytes = arm_file(&named, |error| {
+    let bytes = arm_file(&named, ARGV_BOUND, |error| {
         tool_failure(PathError::new(&named, error).to_string())
     })?;
     let text = utf8_decoded(&named, bytes).map_err(|error| tool_failure(error.to_string()))?;
@@ -495,7 +501,7 @@ fn compared_run(
             "the run {arm} the cbmc arguments records no exit code: {error}"
         ))
     };
-    let bytes = arm_file(&recorded, |error| no_code(&error))?;
+    let bytes = arm_file(&recorded, EXIT_BOUND, |error| no_code(&error))?;
     let code = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| int_text(&Text::from(text.as_str()).strip().to_string()))

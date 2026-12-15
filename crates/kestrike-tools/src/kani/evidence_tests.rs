@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
@@ -194,4 +195,84 @@ fn json_names_the_path_of_an_unreadable_file() {
         }
     }
     assert!(matches!(evidence.json("good.json"), Ok(Value::Object(_))));
+}
+
+struct Counting<'c, R> {
+    inner: R,
+    taken: &'c std::cell::Cell<u64>,
+}
+
+impl<R: Read> Read for Counting<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.taken.set(self.taken.get() + read as u64);
+        Ok(read)
+    }
+}
+
+#[test]
+fn a_stream_is_read_to_one_byte_past_the_bound_and_refused_there() {
+    let taken = std::cell::Cell::new(0);
+    let endless = || Counting {
+        inner: io::repeat(b'x'),
+        taken: &taken,
+    };
+    assert!(matches!(read_within(endless(), 0, 8), Ok(None)));
+    assert_eq!(taken.get(), 9, "a stream longer than its reported length");
+    taken.set(0);
+    assert!(matches!(read_within(endless(), 9, 8), Ok(None)));
+    assert_eq!(taken.get(), 0, "a reported length above the bound");
+    let at = read_within(&b"12345678"[..], 8, 8).expect("the stream reads");
+    assert_eq!(at.as_deref(), Some(&b"12345678"[..]));
+    let short = read_within(&b"123"[..], 3, 8).expect("the stream reads");
+    assert_eq!(short.as_deref(), Some(&b"123"[..]));
+}
+
+#[test]
+fn a_file_of_a_power_of_two_length_is_read_into_a_buffer_of_that_length() {
+    let scratch = Scratch::new("kani-evidence-exact");
+    fs::write(scratch.0.join("compare-with.json"), vec![b' '; 4096]).expect("the file is written");
+    match read_file(&scratch.0, OsStr::new("compare-with.json"), READ_BOUND) {
+        Ok(Found::Bytes(bytes)) => assert_eq!((bytes.len(), bytes.capacity()), (4096, 4096)),
+        other => panic!("a regular file reads as its bytes, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_close_behind_a_whole_read_is_the_error_of_the_read() {
+    let scratch = Scratch::new("kani-evidence-close");
+    fs::write(scratch.0.join("compare-with.argv"), b"cargo\nkani\n").expect("the file is written");
+    let closed = std::cell::Cell::new(0);
+    let failing = |file: File| {
+        closed.set(closed.get() + 1);
+        drop(file);
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let name = OsStr::new("compare-with.argv");
+    match read_file_closed(&scratch.0, name, READ_BOUND, failing) {
+        Err(Error::Os(error)) => assert_eq!(error.raw_os_error(), Some(libc::EIO)),
+        other => panic!("a failed close is the system's error, not {other:?}"),
+    }
+    assert_eq!(closed.get(), 1);
+    assert!(matches!(
+        read_file(&scratch.0, name, READ_BOUND),
+        Ok(Found::Bytes(bytes)) if bytes == b"cargo\nkani\n"
+    ));
+}
+
+#[test]
+fn a_file_above_the_bound_its_caller_gives_is_refused_with_that_bound() {
+    let scratch = Scratch::new("kani-evidence-own-bound");
+    fs::write(scratch.0.join("compare-with.exit"), b"0   \n").expect("the file is written");
+    let name = OsStr::new("compare-with.exit");
+    match read_file(&scratch.0, name, 4) {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.reason(), "compare-with.exit is larger than 4 bytes")
+        }
+        other => panic!("a file above its bound is refused, not {other:?}"),
+    }
+    assert!(matches!(
+        read_file(&scratch.0, name, 5),
+        Ok(Found::Bytes(bytes)) if bytes == b"0   \n"
+    ));
 }

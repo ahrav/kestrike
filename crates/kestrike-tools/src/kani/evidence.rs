@@ -10,8 +10,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -180,6 +180,33 @@ fn gone(error: &io::Error) -> bool {
 }
 
 fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
+    Ok(match read_file(directory, name, READ_BOUND)? {
+        Found::Absent => Entry::Absent,
+        Found::Irregular => Entry::Irregular,
+        Found::Bytes(bytes) => {
+            let sha256 = hexdigest(&bytes);
+            Entry::File { bytes, sha256 }
+        }
+    })
+}
+
+#[derive(Debug)]
+pub(super) enum Found {
+    Absent,
+    Irregular,
+    Bytes(Vec<u8>),
+}
+
+pub(super) fn read_file(directory: &Path, name: &OsStr, bound: u64) -> Result<Found, Error> {
+    read_file_closed(directory, name, bound, crate::fixtures::close)
+}
+
+fn read_file_closed(
+    directory: &Path,
+    name: &OsStr,
+    bound: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Found, Error> {
     let shown = Text::from_os(name);
     let link = || {
         tool_failure(format!(
@@ -189,9 +216,9 @@ fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
     let path = directory.join(name);
     match fs::symlink_metadata(&path) {
         Ok(found) if found.file_type().is_symlink() => return Err(link()),
-        Ok(found) if !found.is_file() => return Ok(Entry::Irregular),
+        Ok(found) if !found.is_file() => return Ok(Found::Irregular),
         Ok(_) => {}
-        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) if gone(&error) => return Ok(Found::Absent),
         Err(error) => return Err(Error::Os(error)),
     }
     let opened = OpenOptions::new()
@@ -201,26 +228,39 @@ fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
     let file = match opened {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link()),
-        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) if gone(&error) => return Ok(Found::Absent),
         Err(error) => return Err(Error::Os(error)),
     };
     let metadata = file.metadata().map_err(Error::Os)?;
     if !metadata.is_file() {
-        return Ok(Entry::Irregular);
+        return Ok(Found::Irregular);
     }
-    let too_large = || tool_failure(format!("{shown} is larger than {READ_BOUND} bytes"));
-    if metadata.len() > READ_BOUND {
-        return Err(too_large());
+    let read = read_within(&file, metadata.len(), bound);
+    close(file).map_err(Error::Os)?;
+    match read.map_err(Error::Os)? {
+        Some(bytes) => Ok(Found::Bytes(bytes)),
+        None => Err(tool_failure(format!(
+            "{shown} is larger than {bound} bytes"
+        ))),
     }
+}
+
+fn read_within(reader: impl Read, length: u64, bound: u64) -> io::Result<Option<Vec<u8>>> {
+    if length > bound {
+        return Ok(None);
+    }
+    let memory = |error: &dyn std::fmt::Display| {
+        io::Error::new(io::ErrorKind::OutOfMemory, error.to_string())
+    };
+    let room = usize::try_from(length).map_err(|error| memory(&error))?;
     let mut bytes = Vec::new();
-    file.take(READ_BOUND + 1)
-        .read_to_end(&mut bytes)
-        .map_err(Error::Os)?;
-    if bytes.len() as u64 > READ_BOUND {
-        return Err(too_large());
-    }
-    let sha256 = hexdigest(&bytes);
-    Ok(Entry::File { bytes, sha256 })
+    bytes
+        .try_reserve_exact(room)
+        .map_err(|error| memory(&error))?;
+    reader
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= bound).then_some(bytes))
 }
 
 #[cfg(test)]
