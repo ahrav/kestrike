@@ -21,6 +21,7 @@ use regex::Regex;
 
 use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
 use super::input::read_plain;
+use super::inventory::check_catalog;
 use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
@@ -128,6 +129,7 @@ fn problem_of(error: &Error) -> Text {
 /// each file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
     let loaded = load_documents(top, read_plain)?;
+    check_catalog(&loaded.committed, &loaded.catalog)?;
     Ok(Loaded {
         top,
         declared: loaded.declared,
