@@ -4832,9 +4832,29 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
-  on standard error, ahead of their cleanup and of every write, at an
-  `EVIDENCE` that is a symbolic link or holds a `..` step.
+  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
+  `rust-lane.sh sweep`, `rust-lane.sh toolchains`, which a job runs ahead
+  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  word or none behind it end with exit 2 and one line on
+  standard error, ahead of their cleanup, of the default summary path inside
+  `EVIDENCE`, of `mkdir -p` and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
+  path as `printf %q` quotes it, and a summary's line names the word behind
+  `summary` where that word holds lowercase letters, digits and hyphens
+  alone.
+  `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
+  published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
+  on a filesystem that supports hard links. Each is created at a staging name
+  that `mktemp -u` gives, by an `O_EXCL` open under the umask 077, so each
+  has the mode 0600; the lane refuses an entry that stands at the staging
+  name ahead of the open, and removes the staging name only while it names
+  the file the lane holds. Where the link of `unheld.txt`
+  or `miri-env.txt` fails, the lane ends with that record's refusal; where
+  the link of `failure.txt` fails, `fail` prints its `::error::` line, its
+  create line on standard error and its summary entry, and writes no
+  `failure.txt`. A `rust-lane.sh summary` whose command fails ends with that
+  command's line on standard error and its exit status, and leaves
+  `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds
