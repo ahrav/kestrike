@@ -96,8 +96,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !kind.is_file() {
         return Err(FileError::Kind);
     }
-    // The held descriptor's entry under `/proc/self/fd` opens the regular file the look judged and no other.
-    let held = PathBuf::from(format!("/proc/self/fd/{}", named.as_raw_fd()));
+    // The held descriptor's entry under the calling thread's `/proc/thread-self/fd` opens the regular file the
+    // look judged and no other: `/proc/self/fd` reads the thread-group leader's table, which is another table
+    // for a thread that does not share its descriptors.
+    let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));
     // `read_opened` asks `accept` about a regular file and no other, so `Kind` stands until it asks.
     let mut admitted = Err(FileError::Kind);
     let read = File::open(held).and_then(|file| {
@@ -114,12 +116,15 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
 }
 
 /// The lines of `bytes`, as `str::lines` cuts a text: at each line feed, without the carriage return ahead of
-/// it, and with no empty line behind a final line feed.
+/// that line feed, and with no empty line behind a final line feed. A carriage return that no line feed follows
+/// stays in its line, the file's last line among them.
 pub(super) fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    body.split(|byte| *byte == b'\n')
-        .filter(move |_| !bytes.is_empty())
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| match line.strip_suffix(b"\n") {
+            Some(line) => line.strip_suffix(b"\r").unwrap_or(line),
+            None => line,
+        })
 }
 
 /// The file rules over an opened regular file's owner, mode and length, for a process of `user`.

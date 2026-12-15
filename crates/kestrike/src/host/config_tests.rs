@@ -7,11 +7,12 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{
-    AGREED, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit, agreed, read,
+    AGREED, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit, agreed,
+    lines_of, read,
 };
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -710,6 +711,45 @@ fn a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_li
     }
     // A carriage return ahead of a line feed is no part of a line, as in a text's lines.
     assert_eq!(parse(&VALID.replace('\n', "\r\n")), parse(VALID));
+    // A carriage return that ends the file with no line feed behind it stays in the last line's value.
+    let cut = VALID.strip_suffix('\n').unwrap();
+    assert_eq!(parse(cut), parse(VALID));
+    assert_eq!(
+        parse(&format!("{cut}\r")),
+        Err(ConfigError::Value(Key::Field("attachment")))
+    );
+}
+
+/// The loaders cut a file's bytes into the lines `str::lines` cuts its text into: a carriage return is dropped
+/// ahead of a line feed alone, and no empty line stands behind a final line feed.
+#[test]
+fn the_bytes_are_cut_into_the_lines_of_their_text() {
+    let texts = [
+        "", "\n", "a", "a\n", "a\r", "a\r\n", "a\n\r", "\r", "\r\n", "a\r\nb\r", "a\n\nb",
+        "a\r\r\n", "\n\n",
+    ];
+    for text in texts {
+        let cut: Vec<&[u8]> = lines_of(text.as_bytes()).collect();
+        let lines: Vec<&[u8]> = text.lines().map(str::as_bytes).collect();
+        assert_eq!(cut, lines, "{text:?}");
+    }
+}
+
+/// A thread that does not share its descriptors holds the file it named in a table of its own, and the read
+/// goes through that table. The thread-group leader's table holds no descriptor of that number, or another
+/// file's.
+#[test]
+fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
+    let scratch = Scratch::new("owner-config");
+    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    // SAFETY: `unshare` takes no pointer; it gives the calling thread a copy of the descriptor table.
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0);
+    // Descriptors the copy alone holds, so that the next one stands at a number the shared table has free.
+    let held: Vec<fs::File> = (0..256)
+        .map(|_| fs::File::open("/dev/null").unwrap())
+        .collect();
+    assert_eq!(Config::load(&valid).map(drop), Ok(()));
+    drop(held);
 }
 
 /// The directories above a file decide which file its name leads to, so the file's parent passes the crate's
@@ -720,7 +760,8 @@ fn a_file_under_a_directory_another_user_can_write_is_refused_with_that_path() {
     let scratch = Scratch::new("owner-config");
     for (name, mode) in [("group", 0o770), ("other", 0o707)] {
         let open = scratch.path(name);
-        fs::create_dir(&open).unwrap();
+        // The mode is the case's and not the umask's: a parent the group can write fails the premise.
+        fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
         let file = open.join("owner.conf");
         fs::write(&file, VALID).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();

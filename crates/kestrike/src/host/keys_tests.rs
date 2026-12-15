@@ -4,7 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::{KeysError, PrincipalKeys};
@@ -102,6 +102,11 @@ fn rows() -> Vec<Row> {
         ),
         malformed("a key behind a sign", format!("+{}", &digits(12)[1..])),
         malformed("no key", String::new()),
+        row(
+            "a key behind which a carriage return ends the file",
+            format!("{}12={}\r", line(11), digits(12)),
+            KeysError::Malformed { principal: 12 },
+        ),
         row(
             "a malformed key of a principal outside the configuration",
             valid() + &format!("13={}\n", &digits(13)[1..]),
@@ -288,7 +293,8 @@ fn a_key_file_is_read_under_the_configuration_files_rules() {
         "{linked:?}"
     );
     let open = scratch.path("open");
-    fs::create_dir(&open).unwrap();
+    // The mode is the case's and not the umask's: a parent the group can write fails the premise.
+    fs::DirBuilder::new().mode(0o700).create(&open).unwrap();
     let under = open.join("owner.keys");
     fs::copy(&path, &under).unwrap();
     assert!(load(&under).is_ok(), "the premise");
