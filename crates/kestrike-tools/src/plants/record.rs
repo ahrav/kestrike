@@ -56,6 +56,12 @@ fn field<'a>(record: &'a Object, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a checked record holds {name}"))
 }
 
+fn fields(record: &Object) -> bool {
+    let held = record.get(TARGET).map(|_| TARGET);
+    let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
+    keys(record, &wanted)
+}
+
 fn string<'a>(record: &'a Object, name: &str) -> &'a Text {
     match field(record, name) {
         Value::String(text) => text,
@@ -401,11 +407,6 @@ pub(super) fn load_plant(
     let name = Text::from_os(directory.file_name().unwrap_or_default());
     let (record_path, patch_path) = (directory.join("plant.json"), directory.join("plant.patch"));
     let (data, patch, value) = files_and_record(&name, &record_path, &patch_path)?;
-    let fields = |record: &Object| {
-        let held = record.get(TARGET).map(|_| TARGET);
-        let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
-        keys(record, &wanted)
-    };
     let record = match value {
         Value::Object(record) if fields(&record) => record,
         _ => {
@@ -431,4 +432,43 @@ pub(super) fn load_plant(
         committed(env, top, head, &format!("{STORE}/{id}/{file}"), held)?;
     }
     Ok(Plant { record, patch })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{field, fields, files_and_record, rules};
+    use crate::json::{self, Value};
+    use crate::text::Text;
+
+    const ID: &str = "i6-later-tenure-epoch";
+
+    fn miss_cause(document: &str) -> Value {
+        let Ok(Value::Object(record)) = json::parse_unique(document) else {
+            panic!("a plant record is one JSON object with no repeated member");
+        };
+        assert!(fields(&record), "the record holds exactly its fields");
+        for (holds, rule) in rules(&Text::from(ID), &record) {
+            assert!(holds, "{rule}");
+        }
+        field(&record, "miss_cause").clone()
+    }
+
+    #[test]
+    fn the_stored_record_of_the_later_tenure_plant_holds_a_null_miss_cause() {
+        let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants");
+        let plant = store.join(ID);
+        let (record, patch) = (plant.join("plant.json"), plant.join("plant.patch"));
+        let Ok((stored, _, _)) = files_and_record(&Text::from(ID), &record, &patch) else {
+            panic!("the store's loader reads the stored record");
+        };
+        let stored = String::from_utf8(stored).expect("the loader read UTF-8");
+        assert_eq!(miss_cause(&stored), Value::Null);
+        let member = r#""miss_cause": null"#;
+        assert_eq!(stored.matches(member).count(), 1);
+        let property = r#""miss_cause": {"cause": "property", "evidence": "a sentence"}"#;
+        let changed = miss_cause(&stored.replace(member, property));
+        assert!(matches!(changed, Value::Object(_)), "{changed:?}");
+    }
 }

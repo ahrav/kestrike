@@ -100,7 +100,7 @@ pub fn decoded(path: &OsStr, bytes: io::Result<Vec<u8>>) -> Result<String, Stop>
     })
 }
 
-fn read_error(shown: &impl std::fmt::Display, error: &io::Error) -> String {
+pub fn read_error(shown: &impl std::fmt::Display, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(code) => format!("{shown}: [Errno {code}] {}", strerror(code)),
         None => format!("{shown}: {error}"),

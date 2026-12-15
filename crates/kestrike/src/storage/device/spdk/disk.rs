@@ -1556,16 +1556,15 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Detaches the stopped controller after the registration that leased it
-    /// was undone. A nonzero `N::detach` result keeps the driver stopped and
-    /// its address reserved for a retry. On success, `detach` removes the
-    /// address from the attached set and releases the device lock.
+    /// was undone. When `N::detach` returns zero, `detach` removes the driver's
+    /// address from the process's attached set, releases the device lock and
+    /// drops the driver, and that drop frees the staging slots and any
+    /// log-page request.
     ///
     /// # Errors
     ///
     /// Calling `N::detach` requires a [`quiesce`](Disk::quiesce) result of [`QuiesceStatus::Stopped`] for the driver and a matching registration in `undone`. If either prerequisite fails, `detach` returns the driver in `Err`.
-    /// `Err` also holds the driver when `N::detach` returns
-    /// nonzero. Dropping the returned driver keeps the controller attached and
-    /// its device lock held until the process exits.
+    /// `Err` also holds the driver when `N::detach` returns a nonzero result. The returned driver is still stopped, its address stays in the attached set and it keeps the device lock.
     #[expect(
         clippy::result_large_err,
         reason = "a refused detach hands the driver back by value for a retry; boxing it would allocate on the teardown path"
