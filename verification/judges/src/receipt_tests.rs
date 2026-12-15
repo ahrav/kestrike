@@ -501,3 +501,30 @@ fn a_link_at_the_receipt_or_its_evidence_name_is_refused() {
     let detail = failed(reserve(&stood).expect_err("a link at the evidence name"));
     assert!(detail.contains("File exists"), "{detail}");
 }
+
+#[test]
+fn a_rollback_that_cannot_make_its_directory_names_the_error() {
+    fn never(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("taken.json");
+    let stood = target(&root, &file).expect("a target");
+    let hold = scratch
+        .path()
+        .join(format!(".taken.json.rollback.{}", std::process::id()));
+    fs::write(&hold, "").expect("a file at the rollback name");
+    let syncs = Syncs {
+        dir: never,
+        ..SYNCS
+    };
+    let detail = failed(published(&stood, &json!({"key": 1}), syncs).expect_err("no sync"));
+    assert!(
+        detail.contains("it stands, since the judge could not make")
+            && detail.ends_with("File exists (os error 17)"),
+        "{detail}"
+    );
+    assert!(file.exists());
+}
