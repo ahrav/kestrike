@@ -4062,11 +4062,11 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
     let ours = "let lock = OwnerLock::acquire(self.state_dir())";
     assert_eq!(between(kinds, ours, "\n    }\n"), locked);
     let release = replaced(
-        between(binding, "pub(crate) fn release_under(", "\n    }\n"),
+        between(binding, "pub(crate) fn released_within(", "\n    }\n"),
         &[
-            ("pub(crate)fnrelease_under(", "fnreleased_within("),
+            ("pub(crate)fnreleased_within(", "fnreleased_within("),
             (
-                "whole:Option<&Recorded>,)->Result<Recorded,String>{",
+                "whole:Option<&Recorded>,within:Duration,)->Result<Recorded,String>{",
                 "whole:Option<&Recorded>,(kernel,left,ahead):(implKernel,Left<'_>,Ahead<'_>),)->Result<Recorded,String>{",
             ),
             (
@@ -4084,7 +4084,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "!Resolved(live).sits_at(&admitted)",
             ),
             (
-                "Restoring::of(&self.host,&admitted)",
+                "Restoring::of(&self.host,&admitted).within(within)",
                 "Restoring::of(self,&admitted,kernel,left).ending(ahead)",
             ),
             (

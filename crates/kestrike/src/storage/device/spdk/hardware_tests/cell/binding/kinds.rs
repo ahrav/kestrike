@@ -14,14 +14,13 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute,
-    shown_directory,
+    Ahead, Left, NO_END, Reads, Steps, Untenured, command, marked, shown_attribute, shown_directory,
 };
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
-    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
-    handed, handoff_cleared, held_state, state_held,
+    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
+    discarded, handed, handoff_cleared, held_state, shown_by, state_held,
 };
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
@@ -670,29 +669,23 @@ impl<K: Kernel> Restoring<'_, K> {
     /// The refusal's words: `UNLINKED` where the link left the kernel driver, else `UNSHOWN` with the last read's answer, and with the window's length where it passed.
     fn shown(&self) -> Result<(), String> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        loop {
-            let sighted = self.local.sighted(self.record);
-            if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
-                return Err(UNLINKED.to_owned());
-            }
-            let (answer, listing) = match sighted {
-                Ok(()) => return Ok(()),
-                Err(unsighted) => unsighted,
-            };
-            if !(self.bound.get() && listing) {
-                return Err(format!("{UNSHOWN}: the read answered {answer}"));
-            }
+        let left = || {
             let (opened, within) = self.window();
-            let waited = self.kernel.now().saturating_duration_since(opened);
-            let left = within.saturating_sub(waited);
-            if left.is_zero() {
-                let ms = within.as_millis();
-                return Err(format!(
+            within.saturating_sub(self.kernel.now().saturating_duration_since(opened))
+        };
+        let linked = || host.0.driver_link(bdf).flatten().as_deref() == Some(KERNEL_DRIVER);
+        let sighted = || self.local.sighted(self.record);
+        let refused = |unshown: Unshown| match unshown {
+            Unshown::Unlinked => UNLINKED.to_owned(),
+            Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
+            Unshown::Ended(answer) => {
+                let ms = self.window().1.as_millis();
+                format!(
                     "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind: the last read answered {answer}"
-                ));
+                )
             }
-            self.kernel.settle(left.min(NODE_POLL));
-        }
+        };
+        shown_by(&self.kernel, self.bound.get(), left, sighted, linked).map_err(refused)
     }
 
     /// `restored` forwards one of the guard's own writes behind a refused override, and names the write where the kernel refuses it.

@@ -10337,7 +10337,8 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
-    let found = Restoring::of(&bound.host, &bound.recorded);
+    let wait = std::time::Duration::from_millis(100);
+    let found = Restoring::of(&bound.host, &bound.recorded).within(wait);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
     let address = "the write names another address than the record's";
@@ -10363,19 +10364,26 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     assert_eq!(std::fs::read_to_string(&unbind).unwrap(), bdf);
     found.written(&bind, bdf).unwrap();
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
-    for value in ["nvme", "pci-stub", UNRESTORED] {
-        std::fs::write(&bound.restored, UNRESTORED).unwrap();
+    let record = bound.record();
+    let unfit = "the override does not fit the driver link of the recorded address";
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms of the wait behind the release's own bind: the last read answered no controller of the admitted serial";
+    let unwritten = format!("{unfit}; {unshown}, and the saved override stays unwritten");
+    for (value, why) in [
+        ("nvme", unwritten.as_str()),
+        ("pci-stub", unwritten.as_str()),
+        (UNRESTORED, unwritten.as_str()),
+        (RESTORED, unshown),
+    ] {
         let refused = found.written(&bound.restored, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
+        assert_eq!(refused.to_string(), why, "{value:?}");
         assert_eq!(
             bound.overrides(),
-            overrides(RESTORED, UNRESTORED),
+            overrides(UNRESTORED, UNRESTORED),
             "{value:?}"
         );
     }
-    std::fs::write(&bound.restored, UNRESTORED).unwrap();
-    found.written(&bound.restored, RESTORED).unwrap();
-    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert!(record.is_some() && bound.record() == record);
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Link {
@@ -10383,7 +10391,6 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
         On(&'static str),
         Unreadable,
     }
-    let unfit = "the override does not fit the driver link of the recorded address";
     let driver = bound.restored.with_file_name("driver");
     let states = [
         Link::On("vfio-pci"),
@@ -10464,6 +10471,141 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let found = Restoring::of(&bound.host, &bound.recorded);
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+}
+
+fn released_from_unbound<T>(bound: &Bound, release: impl FnOnce() -> T) -> (T, Option<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let _quiet = spawn_quiet();
+    let (restored, link) = (&bound.restored, bound.restored.with_file_name("driver"));
+    let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+    std::fs::remove_file(&link).unwrap();
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    let made = mkfifo.arg(&bind).output().unwrap();
+    assert!(made.status.success());
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let kernel = scope.spawn(|| {
+            let began = Instant::now();
+            while !std::fs::read_to_string(restored).is_ok_and(|held| held == "nvme") {
+                if returned.load(Ordering::SeqCst) || began.elapsed() > Duration::from_secs(60) {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+            std::fs::read_to_string(&bind).ok()
+        });
+        let released = release();
+        returned.store(true, Ordering::SeqCst);
+        (released, kernel.join().unwrap())
+    })
+}
+
+/// After the guard's own bind, the guard accepts the saved override if the first read or a later read within the wait finds the admitted serial at the recorded address.
+#[test]
+fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_shows_at_the_recorded_address()
+ {
+    let moved = Bound::on("vfio-pci");
+    through_a_release_from_vfio(&moved, RESTORED).unwrap();
+    assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
+
+    let late = Bound::on("vfio-pci");
+    stated(&late.host, "nvme1", THIRD_SERIAL);
+    let (guard, link, bind) = unbound_by_its_guard(&late);
+    guard.written(&late.restored, "nvme").unwrap();
+    guard.written(&bind, late.recorded.bdf()).unwrap();
+    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+    let serial = late.host.sys().join("class/nvme/nvme1/serial");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::fs::write(&serial, format!("{SERIAL:<20}\n")).unwrap();
+        });
+        guard.written(&late.restored, RESTORED).unwrap();
+    });
+    assert_eq!(late.overrides(), overrides(RESTORED, UNRESTORED));
+
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    let (released, taken) = released_from_unbound(&bound, || binder.release(SERIAL, None));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert_eq!(bound.record(), None);
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_override_and_keeps_the_record()
+ {
+    let bound = Bound::on("nvme");
+    stated(&bound.host, "nvme1", THIRD_SERIAL);
+    let (binder, record) = (bound.binder(), bound.record());
+    let wait = std::time::Duration::from_millis(100);
+    let (refused, taken) = released_from_unbound(&bound, || {
+        binder.released_within(locked(&bound.state), SERIAL, None, wait)
+    });
+    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms of the wait behind the release's own bind: the last read answered no controller of the admitted serial; device now";
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with(named), "{refused}");
+    assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
+    assert_eq!(bound.overrides(), overrides("nvme", UNRESTORED));
+    assert!(record.is_some() && bound.record() == record);
+    assert!(!bound.state.join(HANDOFF).exists());
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
+ {
+    use std::time::Duration;
+    fn bound_by(moved: &Bound, within: Option<Duration>) -> (Restoring<'_>, PathBuf) {
+        let (guard, link, bind) = unbound_by_its_guard(moved);
+        let guard = match within {
+            Some(within) => guard.within(within),
+            None => guard,
+        };
+        guard.written(&moved.restored, "nvme").unwrap();
+        guard.written(&bind, moved.recorded.bdf()).unwrap();
+        symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+        (guard, link)
+    }
+    let refused = |moved: &Bound, guard: &Restoring<'_>, why: &str| {
+        let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
+        assert_eq!(refused.to_string(), why);
+        assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED), "{why}");
+    };
+
+    let ended = "the wait's end has passed behind the read that showed the admitted volume";
+    for within in [Duration::ZERO, Duration::MAX] {
+        let moved = Bound::on("vfio-pci");
+        let (guard, _) = bound_by(&moved, Some(within));
+        assert!(moved.host.resolved(SERIAL).is_ok(), "{within:?}");
+        refused(&moved, &guard, ended);
+    }
+
+    let moved = Bound::on("vfio-pci");
+    let (guard, _) = bound_by(&moved, None);
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
+    planted(&moved.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
+    let elsewhere =
+        "the recorded address does not show the admitted volume: the read answered another address";
+    refused(&moved, &guard, elsewhere);
+
+    let moved = Bound::on("vfio-pci");
+    let (guard, link) = bound_by(&moved, None);
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
+    let unlinked =
+        "the driver link of the recorded address shows no kernel driver behind the identity's read";
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(120));
+            std::fs::remove_file(&link).unwrap();
+        });
+        refused(&moved, &guard, unlinked);
+    });
 }
 
 #[test]
