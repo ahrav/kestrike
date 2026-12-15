@@ -1,4 +1,4 @@
-{"recorded": {"commit": "b4cc59015e212b1780ea62b8957b7d68709314f6", "blob": "8747df080ea10438b2836b802fe1524cc37038d0", "python": "3.9.25", "command": "LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\" quint/check.py"},
+{"recorded": {"commit": "b4cc59015e212b1780ea62b8957b7d68709314f6", "blob": "8747df080ea10438b2836b802fe1524cc37038d0", "python": "3.9.25", "command": "LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\" quint/check.py", "note": "The rows are the record of the Python runner quint/check.py at this commit. One row was added since: the guarded search of the loss family, loss-guard-flip-refuses-foreign-spare, reaches two refusals, each by a case of its own, and the row of loss-guard-flip-refuses-unnamed-spare-reached names the second, a case this commit does not declare. With the two refusals entered by hand into a copy of this commit's quint/loss_check.py, as crates/kestrike-tools/src/quint_check/loss.rs declares them, the same runner, under Python 3.9.25 on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb, listed its cases again: the list holds that row behind the row of loss-guard-flip-refuses-foreign-spare-reached and every other row as this commit recorded it."},
  "names": [
 ["session", "typecheck"],
 ["session", "connect-replay"],
@@ -1800,6 +1800,7 @@
 ["loss", "loss-mutant-token-omits-shard"],
 ["loss", "loss-guard-flip-refuses-foreign-spare"],
 ["loss", "loss-guard-flip-refuses-foreign-spare-reached"],
+["loss", "loss-guard-flip-refuses-unnamed-spare-reached"],
 ["loss", "loss-block-nameable-refuses-own-shard"],
 ["loss", "loss-block-nameable-refuses-unnamed"],
 ["loss", "loss-guard-record-name-refuses-colliding-token"],

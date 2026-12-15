@@ -13,7 +13,7 @@ use crate::quint_check::{Case, DISPATCH, End, LoadedCases};
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("loss_run_recorded.json");
-const CASES: usize = 158;
+const CASES: usize = 159;
 const ROWS: usize = CASES + CONTROL_LABELS.len();
 const CONTROL_LABELS: &[&str] = &[
     "self-test-76-loss-replay",
@@ -309,7 +309,7 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     }
     assert_eq!(
         replay(&omitted, unstarted),
-        Err("expected 195 rows, got 194".into())
+        Err("expected 196 rows, got 195".into())
     );
     assert_eq!(
         replay(&substituted, unstarted),
@@ -333,7 +333,7 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     );
     assert_eq!(
         replay(DOCUMENT, |_, _| None),
-        Err("executed 0 of 195 loss rows".into())
+        Err("executed 0 of 196 loss rows".into())
     );
 }
 
@@ -490,6 +490,6 @@ fn loss_native_cases_match_frozen_python_verdicts_and_files() {
     }
     assert_eq!(
         replay(DOCUMENT, |_, start| Some(start())),
-        Ok((ROWS, 159, 36))
+        Ok((ROWS, 160, 36))
     );
 }

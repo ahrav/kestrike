@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,607 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,608 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -6098,14 +6098,21 @@ shard. `displace-keeps-state` names the shard on the displaced volume and
 leaves its state, so shard 1's flip leaves its first volume reading
 provisioned, an unused record, behind the generation it moved.
 
-Six more cases run under mutations. Four must complete with no violation and
-pin their distinct-state counts as passing cases do; the other two must
-reach the refusal or the ending that keeps the statement.
+Seven more cases run under mutations. Four must complete with no violation
+and pin their distinct-state counts as passing cases do; the other three
+must reach the refusal or the ending that keeps the statement.
 `loss-guard-flip-refuses-foreign-spare` searches the `created` root with the
-spare naming's judgment taken out and keeps `madeKeepsShard`: the flip
-refuses the foreign spare at its read of the spare's record, which
-`loss-guard-flip-refuses-foreign-spare-reached` reaches, and it refuses
-there the other shard's first volume too, whose record names none. With the
+spare naming's judgment taken out and keeps `madeKeepsShard`. At its read of
+the spare's record the flip there refuses two records, and each refusal has
+a case that reaches it: `loss-guard-flip-refuses-foreign-spare-reached` the
+refusal of a spare whose record names the other shard, that shard's
+replacement, and `loss-guard-flip-refuses-unnamed-spare-reached` the refusal
+of a spare whose record names none, the other shard's first volume. The
+second case holds the clause of `activates` that a record names a shard:
+with `activates` put back to `nameable`, its search of the root completes
+with the refusal unreached and the case fails, while the first case and the
+statement of the guarded search hold, since the fence write names no shard.
+With the
 flip's judgment of the spare taken out as well and its fence write naming
 the flip's shard, `flip-renames-foreign-spare`, the
 flip writes its shard over the name of the other shard. The flip's judgment
