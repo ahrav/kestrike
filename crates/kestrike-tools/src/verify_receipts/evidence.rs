@@ -8,7 +8,7 @@
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::FromRawFd;
 use std::path::{Component, Path, PathBuf};
 
 use super::fault::Fault;
@@ -28,9 +28,6 @@ pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
 const FOLDER: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const FOLDER: libc::c_int = libc::O_DIRECTORY;
-
-// Masking off `O_ACCMODE` must preserve every `FOLDER` bit used to open the root.
-const _: () = assert!(FOLDER & libc::O_ACCMODE == 0);
 
 enum Unopened {
     /// The symbolic link's path below the root.
@@ -79,6 +76,24 @@ fn entry(
     })
 }
 
+fn rooted(root: &Path) -> io::Result<File> {
+    let path = c_name(spelled(root).as_os_str())?;
+    loop {
+        // SAFETY: `path` is a NUL-terminated string live for the call. The flags open an existing
+        // entry, so `open` reads no mode argument.
+        let descriptor =
+            unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | FOLDER) };
+        if descriptor >= 0 {
+            // SAFETY: `descriptor` is a new open descriptor that this call alone owns.
+            return Ok(unsafe { File::from_raw_fd(descriptor) });
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// `open` opens the file that `name` names below the directory `root`. It opens `root` in the
 /// form of [`spelled`], links followed, and then each component of `name` through [`entry`]: a
 /// directory with [`FOLDER`], and the file with `O_NONBLOCK`, which makes the open of a FIFO
@@ -100,11 +115,7 @@ fn open(root: &Path, name: &Path, status: Status) -> Result<File, Unopened> {
     let Some((last, folders)) = parts.split_last() else {
         return Err(Unopened::Unnamed);
     };
-    let mut folder = File::options()
-        .read(true)
-        .custom_flags(FOLDER)
-        .open(spelled(root))
-        .map_err(Unopened::System)?;
+    let mut folder = rooted(root).map_err(Unopened::System)?;
     let mut reached = PathBuf::new();
     for part in folders {
         reached.push(part);

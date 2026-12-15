@@ -415,8 +415,14 @@ pub(super) fn lineage_gaps_with(
     let resolved = |path: &Path| paths::resolve(path).map_err(|error| Fault::system(path, &error));
     let root = resolved(top)?;
     if ahead.is_absolute() && ahead != root {
-        let here = std::env::current_dir().map_err(|error| Fault::system(top, &error))?;
-        if ahead != spelled(&here.join(top)) {
+        let spelled_top = if top.is_absolute() {
+            spelled(top)
+        } else {
+            let here = Path::new(".");
+            let here = std::env::current_dir().map_err(|error| Fault::system(here, &error))?;
+            spelled(&here.join(top))
+        };
+        if ahead != spelled_top {
             return Ok(gap());
         }
     }
