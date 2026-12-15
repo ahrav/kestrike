@@ -865,6 +865,31 @@ fn send_buffer() -> usize {
     usize::try_from(size).unwrap()
 }
 
+fn past_three_buffers(buffer: usize) -> usize {
+    let thrice = buffer.checked_mul(3);
+    let past = thrice.and_then(|thrice| thrice.checked_add(1));
+    past.expect("three send buffers have a length").max(4 << 20)
+}
+
+#[test]
+fn a_full_socket_request_is_longer_than_three_send_buffers_of_any_size() {
+    assert_eq!(past_three_buffers(212_992), 4 << 20);
+    for buffer in [
+        0,
+        212_992,
+        (4 << 20) / 3,
+        (4 << 20) / 3 + 1,
+        2 << 20,
+        1 << 30,
+    ] {
+        let line = past_three_buffers(buffer);
+        assert!(
+            buffer.checked_mul(3).is_some_and(|thrice| thrice < line),
+            "a send buffer of {buffer} bytes gets a request of {line}"
+        );
+    }
+}
+
 /// After answering the probe, the peer waits for drain requests. Each reply reports the cumulative byte count. Dropping the last `hold` sender lets the peer read to EOF and return all bytes after the probe.
 fn unread_behind_the_probe<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
@@ -955,7 +980,7 @@ fn a_send_that_ends_part_written_ends_the_remote() {
     let (begin, begun) = std::sync::mpsc::channel();
     let (started, readings, later, line, rest) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(4 << 20);
+            let run = "r".repeat(past_three_buffers(send_buffer()));
             let (hold, peer, _) = unread_behind_the_probe(scope, &dir, run.len());
             let (clock, shift) = shifted();
             let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
@@ -997,7 +1022,7 @@ fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading
     let (begin, begun) = std::sync::mpsc::channel();
     let (sent, readings, behind, all, line) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(4 << 20);
+            let run = "r".repeat(past_three_buffers(send_buffer()));
             let (hold, peer, until) = unread_behind_the_probe(scope, &dir, run.len());
             let limit = u64::try_from(LIMIT.as_micros()).unwrap();
             let read = Arc::new(AtomicU64::new(0));
@@ -1052,7 +1077,7 @@ fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_tim
     let (begin, begun) = std::sync::mpsc::channel();
     let (started, counts, whole, line) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(4 << 20);
+            let run = "r".repeat(past_three_buffers(send_buffer()));
             let (hold, peer, until) = unread_behind_the_probe(scope, &dir, run.len());
             let limit = u64::try_from(LIMIT.as_micros()).unwrap();
             let read = Arc::new(AtomicU64::new(0));

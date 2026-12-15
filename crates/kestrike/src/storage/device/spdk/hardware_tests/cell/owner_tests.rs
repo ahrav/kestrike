@@ -5526,33 +5526,69 @@ fn a_fill_whose_body_cannot_be_reserved_keeps_the_owner_file_of_a_warm_tenure() 
     stop(&mut rig, tenure).unwrap();
 }
 
+const CLEANUP_ALONE: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::owner_tests::",
+    "a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
+);
+const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
+const REMOVED: &str = "the store is removed";
+const NOT_RUN: &str = "not run: the thread has no descriptor table of its own";
+
+fn cleaned_alone(env: &[(&str, &str)]) -> bool {
+    let reports = super::tools_tests::told_by_a_child_this_process_reaps(CLEANUP_ALONE, env);
+    let ends = reports.iter().map(String::as_str);
+    let ends: Vec<&str> = ends
+        .filter(|line| [REMOVED, NOT_RUN].contains(line))
+        .collect();
+    match ends[..] {
+        [REMOVED] => true,
+        [NOT_RUN] => false,
+        _ => panic!("the child reports one end of its cleanup: {reports:?}"),
+    }
+}
+
 #[test]
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::cell::owner_tests::a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
-        std::time::Duration::from_secs(60),
-        removed_on_a_thread_with_a_descriptor_table_of_its_own,
+    if crate::exact_child::is_child(CLEANUP_ALONE) {
+        return removed_on_a_thread_with_a_descriptor_table_of_its_own();
+    }
+    if !cleaned_alone(&[]) {
+        eprintln!("{NOT_RUN}: this host refuses `unshare(CLONE_FILES)`");
+    }
+}
+
+#[test]
+fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
+    assert!(
+        !cleaned_alone(&[(TABLE_REFUSED, "1")]),
+        "a child whose thread removed nothing counts as a cleanup"
     );
 }
 
 fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
+    use crate::exact_child::{entered, report};
+    report(&entered(CLEANUP_ALONE));
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
+    let refused = std::env::var_os(TABLE_REFUSED).is_some();
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
         // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
+        let alone = !refused && unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
         alone.then(|| owner::remove_store(&dir))
     };
     match std::thread::spawn(unshared).join().unwrap() {
-        None => eprintln!("not run: this host refuses `unshare(CLONE_FILES)`"),
+        None => {
+            assert!(store.exists(), "a thread refused its table removes nothing");
+            report(NOT_RUN);
+        }
         Some(removed) => {
             assert_eq!(removed, Ok(()));
             assert!(!store.exists());
+            report(REMOVED);
         }
     }
 }
