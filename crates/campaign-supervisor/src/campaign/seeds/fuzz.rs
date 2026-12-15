@@ -587,16 +587,18 @@ fn written(root: &crate::store::HeldDir, record: Swap) -> io::Result<()> {
     root.replace(&entry(PENDING), record.text().as_bytes())
 }
 
+fn failed_as_well(first: &io::Error, failed: &str, later: &io::Error) -> io::Error {
+    let reason = format!("{first}; {failed} failed as well: {later}");
+    io::Error::new(first.kind(), reason)
+}
+
 /// `beside` returns `first` when the record write `pin` succeeded. If the
 /// write failed, `beside` preserves `first.kind()` and reports both
 /// errors.
 fn beside(first: io::Error, pin: io::Result<()>) -> io::Error {
     match pin {
         Ok(()) => first,
-        Err(unwritten) => {
-            let reason = format!("{first}; the write of {PENDING} failed as well: {unwritten}");
-            io::Error::new(first.kind(), reason)
-        }
+        Err(unwritten) => failed_as_well(&first, &format!("the write of {PENDING}"), &unwritten),
     }
 }
 
@@ -605,9 +607,7 @@ fn rolled(first: io::Error, pin: io::Result<()>, later: io::Result<()>) -> io::E
         (Ok(()), Err(late)) => late,
         (pin, Ok(())) => beside(first, pin),
         (pin, Err(late)) => {
-            let first = beside(first, pin);
-            let reason = format!("{first}; a later step of the rollback failed as well: {late}");
-            io::Error::new(first.kind(), reason)
+            failed_as_well(&beside(first, pin), "a later step of the rollback", &late)
         }
     }
 }
@@ -650,7 +650,9 @@ fn unbacked(
 /// # Errors
 ///
 /// Recovery returns `InvalidData` and keeps every directory and the
-/// record when the observed directories differ from the recorded ones.
+/// record when the observed directories differ from the recorded ones,
+/// and when the record is `Merged` or `Earlier` and a directory stands
+/// at `corpus.new`.
 /// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
 fn recovered(root: &Path) -> io::Result<()> {
     let held = crate::store::HeldDir::open(root)?;
@@ -691,6 +693,15 @@ fn recovered(root: &Path) -> io::Result<()> {
             (None, None) => "the root holds no corpus",
             _ => "the corpus directories are other directories than the recorded ones",
         }));
+    }
+    // The names check confirms that `corpus` names the recorded merged
+    // directory.
+    if let Some(Swap::Merged(_) | Swap::Earlier(_)) = recorded
+        && spare.is_some()
+    {
+        return Err(unresolved(
+            "corpus.new holds a directory beside the recorded merged directory",
+        ));
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
         if let Some(spare) = spare {
@@ -753,41 +764,94 @@ fn recovered(root: &Path) -> io::Result<()> {
     held.clear_staged(&entry(PENDING))
 }
 
+/// Returns the directory at `corpus`, held open, when `corpus.new` gives
+/// `merged` and `corpus` another directory. Only a refused swap can cause
+/// `replaced` to write `corpus.swap`.
+///
+/// # Errors
+///
+/// - If `corpus.new` is absent or names a directory other than `merged`:
+///   `InvalidData` naming `corpus.new`. If the `corpus.new` lookup fails,
+///   `replaced` uses the lookup error as the refusal. `replaced` then
+///   reads `corpus` and attempts to record the merge if `corpus` names
+///   `merged`.
+/// - If both `corpus.new` and `corpus` name `merged`: `InvalidData`, and
+///   `replaced` attempts to record the merge.
+/// - If `corpus.new` names `merged` and `corpus` holds a non-directory
+///   entry, `replaced` refuses the swap and attempts to record the merge.
+/// - If `corpus.new` names `merged` and the read of `corpus` fails,
+///   `replaced` returns the read error.
+/// - If `corpus.new` names `merged` and `corpus` is absent: `NotFound`,
+///   and `replaced` attempts to record the merge.
+///
+/// Recording writes `merged <inode>` only where `corpus.swap` holds no
+/// record, and preserves existing records, including malformed records.
+/// A failed read of `corpus` at the first refusal, or of `corpus.swap`,
+/// leaves `corpus.swap` unchanged; the refusal retains its kind and
+/// includes the read error. If a write fails where `corpus` is absent,
+/// `replaced` returns the write error; at every other refusal, the
+/// refusal retains its kind and includes the write error.
+fn replaced(
+    held: &crate::store::HeldDir,
+    merged: &crate::store::NewDir,
+) -> io::Result<crate::store::SubDir> {
+    let (current, candidate) = (entry("corpus"), entry("corpus.new"));
+    let install = Some(merged.identity());
+    let named = |name| Ok::<_, io::Error>(held.directory(name)?.map(|dir| dir.identity()));
+    let unrecorded = |refused: &io::Error| match pending(held) {
+        Ok(standing) => Ok(standing.is_none()),
+        Err(unread) => Err(failed_as_well(
+            refused,
+            &format!("the read of {PENDING}"),
+            &unread,
+        )),
+    };
+    let merged_alone = Swap::Merged(merged.identity().1);
+    let with_record = |refused: io::Error| match unrecorded(&refused) {
+        Ok(true) => beside(refused, written(held, merged_alone)),
+        Ok(false) => refused,
+        Err(combined) => combined,
+    };
+    let offered = named(&candidate);
+    if !offered.as_ref().is_ok_and(|found| *found == install) {
+        let refused = offered.err().unwrap_or_else(|| foreign("corpus.new"));
+        return Err(match named(&current) {
+            Ok(found) if found == install => with_record(refused),
+            Ok(_) => refused,
+            Err(unread) => failed_as_well(&refused, "the read of corpus", &unread),
+        });
+    }
+    let original = match held.found(&current)? {
+        crate::store::Found::Vacant => None,
+        crate::store::Found::Directory(dir) => Some(dir),
+        crate::store::Found::Other => {
+            let refused = io::Error::new(io::ErrorKind::InvalidData, "corpus is no directory");
+            return Err(with_record(refused));
+        }
+    };
+    if original.as_ref().map(|dir| dir.identity()) == install {
+        let reason = "corpus gives the directory the run made for its merge";
+        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
+        return Err(with_record(refused));
+    }
+    let Some(original) = original else {
+        let reason = "the root holds no corpus for the swap to replace";
+        let refused = io::Error::new(io::ErrorKind::NotFound, reason);
+        if unrecorded(&refused)? {
+            written(held, merged_alone)?;
+        }
+        return Err(refused);
+    };
+    Ok(original)
+}
+
 fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let (current, old, candidate) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
     merged.sync_filesystem()?;
     let held = crate::store::HeldDir::open(root)?;
     let install = Some(merged.identity());
     let named = |name| Ok::<_, io::Error>(held.directory(name)?.map(|dir| dir.identity()));
-    if named(&candidate)? != install {
-        return Err(foreign("corpus.new"));
-    }
-    let original = held.directory(&current)?;
-    let unrecorded = |refused: &io::Error| match pending(&held) {
-        Ok(standing) => Ok(standing.is_none()),
-        Err(unread) => {
-            let reason = format!("{refused}; the read of {PENDING} failed as well: {unread}");
-            Err(io::Error::new(refused.kind(), reason))
-        }
-    };
-    let merged_alone = Swap::Merged(merged.identity().1);
-    if original.as_ref().map(|dir| dir.identity()) == install {
-        let reason = "corpus gives the directory the run made for its merge";
-        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
-        let pin = match unrecorded(&refused)? {
-            true => written(&held, merged_alone),
-            false => Ok(()),
-        };
-        return Err(beside(refused, pin));
-    }
-    let Some(original) = original else {
-        let reason = "the root holds no corpus for the swap to replace";
-        let refused = io::Error::new(io::ErrorKind::NotFound, reason);
-        if unrecorded(&refused)? {
-            written(&held, merged_alone)?;
-        }
-        return Err(refused);
-    };
+    let original = replaced(&held, merged)?;
     let record = Swap::Full {
         merged: merged.identity().1,
         original: original.identity().1,

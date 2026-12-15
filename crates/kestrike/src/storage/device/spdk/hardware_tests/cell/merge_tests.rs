@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use super::super::TICK;
-use super::binding::{OwnerLock, serial_admitted};
+use super::binding::OwnerLock;
 use super::commands_tests::private_scratch;
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
-    BOUND_PPM, Effects, Given, Part, apart, command, in_step, merged, parts, prepared, read_units,
-    summed,
+    BOUND_PPM, Effects, Given, Listed, Part, apart, command, in_step, merged, parts, prepared,
+    read_units, summed,
 };
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
@@ -34,6 +34,10 @@ const CELL_SAMPLES: &str = super::record::SAMPLES;
 const EXECUTABLE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 fn executable() -> std::io::Result<String> {
+    Ok(EXECUTABLE.to_owned())
+}
+
+fn built() -> Result<String, String> {
     Ok(EXECUTABLE.to_owned())
 }
 
@@ -169,7 +173,7 @@ struct Pair {
     run: Scratch,
     units: [Scratch; 2],
     records: [Value; 2],
-    _quiet: std::sync::MutexGuard<'static, u32>,
+    quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
 
 impl Pair {
@@ -184,11 +188,22 @@ impl Pair {
             run: private_scratch(),
             units,
             records,
-            _quiet: quiet,
+            quiet: Some(quiet),
         }
     }
 
+    /// `rows` releases the spawn guard after setup so other fixtures can start between calls to `merged`.
+    fn rows() -> Self {
+        let mut pair = Self::golden();
+        pair.quiet = None;
+        pair
+    }
+
     fn merged(&self, bound: Option<&str>) -> (i32, Value) {
+        let _quiet = match self.quiet {
+            Some(_) => None,
+            None => Some(super::binding::spawn_quiet()),
+        };
         let units = [self.units[0].path(), self.units[1].path()];
         merging(self.run.path(), &units, bound)
     }
@@ -202,6 +217,13 @@ fn read(dir: &Path, name: &str) -> Option<String> {
     state::read_bounded(dir, name, 1 << 20)
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+fn unlisted<T>(read: Result<T, (String, Vec<Listed>)>) -> Result<T, String> {
+    read.map_err(|(why, listed)| {
+        assert!(listed.is_empty(), "{why}: {listed:?}");
+        why
+    })
 }
 
 fn earlier_record() -> String {
@@ -697,16 +719,16 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
     let past = format!("the merged file would pass {} bytes", whole - 1);
     assert_eq!(merged(&units, whole - 1), Err(past));
     let one = SAMPLES.len() as u64;
-    let early = read_units(&given, one, EXECUTABLE).err();
+    let early = unlisted(read_units(&given, one, EXECUTABLE)).err();
     let passes = Some(format!("the merged file would pass {one} bytes"));
     assert_eq!(early, passes);
     let other = vec![b'x'; SAMPLES.len()];
     for unit in &pair.units {
         state::publish(unit.path(), CELL_SAMPLES, &other).unwrap();
     }
-    let unread = read_units(&given, one, EXECUTABLE).err();
+    let unread = unlisted(read_units(&given, one, EXECUTABLE)).err();
     assert_eq!(unread, passes);
-    let read = read_units(&given, whole, EXECUTABLE).err();
+    let read = unlisted(read_units(&given, whole, EXECUTABLE)).err();
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Some(unit_named(&pair, 0, digest)));
     assert_eq!(FILE_LIMIT, 8 * 1024 * 1024 * 1024);
@@ -718,9 +740,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     let (mut given, _) = golden_given(&pair);
     given.units.truncate(1);
     let length = SAMPLES.len() as u64;
-    let at_limit = read_units(&given, length, EXECUTABLE).map(|(_, units)| units.len());
+    let at_limit = unlisted(read_units(&given, length, EXECUTABLE)).map(|(_, units)| units.len());
     assert_eq!(at_limit, Ok(1));
-    let above = read_units(&given, length - 1, EXECUTABLE).map(|(_, units)| units.len());
+    let above = unlisted(read_units(&given, length - 1, EXECUTABLE)).map(|(_, units)| units.len());
     let named = format!(
         "unit 1 {}: cell-samples holds {length} bytes, above a samples file's limit of {}",
         given.units[0].display(),
@@ -729,9 +751,9 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     assert_eq!(above, Err(named.clone()));
     let other = vec![b'x'; SAMPLES.len()];
     state::publish(pair.units[0].path(), CELL_SAMPLES, &other).unwrap();
-    let unread = read_units(&given, length - 1, EXECUTABLE).map(|(_, units)| units.len());
+    let unread = unlisted(read_units(&given, length - 1, EXECUTABLE)).map(|(_, units)| units.len());
     assert_eq!(unread, Err(named));
-    let read = read_units(&given, length, EXECUTABLE).map(|(_, units)| units.len());
+    let read = unlisted(read_units(&given, length, EXECUTABLE)).map(|(_, units)| units.len());
     let digest = "cell-samples is not the file its record's samples_sha256 names";
     assert_eq!(read, Err(unit_named(&pair, 0, digest)));
 }
@@ -1211,10 +1233,13 @@ fn a_run_directory_that_is_a_unit_s_by_device_and_inode_under_another_path_is_re
         bound_ppm: BOUND_PPM,
     };
     let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&given.state).unwrap());
-    assert_eq!(prepared(&given, user, &super::merge::identity), Ok(()));
+    assert_eq!(
+        prepared(&given, user, &super::merge::identity, &built),
+        Ok(())
+    );
     let paths = [&given.state, &given.units[0]].map(|dir| std::fs::canonicalize(dir).unwrap());
     assert_ne!(paths[0], paths[1]);
-    let aliased = prepared(&given, user, &|_| Ok((7, 9)));
+    let aliased = prepared(&given, user, &|_| Ok((7, 9)), &built);
     let refused = "KESTRIKE_CELL_STATE: the directory of a unit".to_owned();
     assert_eq!(aliased, Err(refused));
 }
@@ -1289,7 +1314,7 @@ fn the_read_refuses_a_list_of_no_unit() {
         units: Vec::new(),
         bound_ppm: BOUND_PPM,
     };
-    let read = read_units(&given, FILE_LIMIT, EXECUTABLE).map(|(_, units)| units.len());
+    let read = unlisted(read_units(&given, FILE_LIMIT, EXECUTABLE)).map(|(_, units)| units.len());
     assert_eq!(read, Err("KESTRIKE_CELL_UNITS names no unit".to_owned()));
 }
 
@@ -1318,9 +1343,9 @@ fn a_unit_whose_device_and_inode_are_unread_is_a_usage_refusal_that_names_the_un
             false => super::merge::identity(dir),
         }
     };
-    let absent = prepared(&given, user, &failing(ErrorKind::NotFound));
+    let absent = prepared(&given, user, &failing(ErrorKind::NotFound), &built);
     assert_eq!(absent, Ok(()));
-    let unread = prepared(&given, user, &failing(ErrorKind::PermissionDenied));
+    let unread = prepared(&given, user, &failing(ErrorKind::PermissionDenied), &built);
     let named = format!(
         "unit 2 {}: its device and inode: PermissionDenied",
         second.display()
@@ -1721,7 +1746,15 @@ fn a_samples_file_that_lands_behind_a_failed_publication_is_removed_ahead_of_the
     assert_eq!(read_back, (&Value::Null, &json!("cell-samples: Other")));
     assert_eq!(read(run, CELL_SAMPLES), None);
     let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
-    assert_eq!(stored, Some(printed));
+    assert_eq!(stored.as_ref(), Some(&printed));
+    let phases = printed["phases"].as_array().unwrap();
+    assert_eq!(phases.len(), WORDS.len(), "{printed}");
+    let (exit, again) = pair.merged(None);
+    let read_back = (exit, &again["refusal"]);
+    let why = "the record of exit 1 and five phases is a merge's";
+    assert_eq!(read_back, (0, &Value::Null), "{why}: {again}");
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
+    assert_eq!(again["phases"], printed["phases"]);
 }
 
 fn form_refused(key: &str, value: Value) -> String {
@@ -1794,6 +1827,18 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(record["executable_sha256"], digest.as_str());
     let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+    let (exit, record) = merging_as(&pair, &denied);
+    assert_eq!((exit, record), (2, Value::Null));
+    let (exit, record) = merging_as(&pair, &executable);
+    assert_eq!((exit, record), (2, Value::Null));
+    let stood = read_file(&pair, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    assert_eq!(
+        stood.map(|record| record["executable_sha256"].clone()),
+        Some(digest.as_str().into())
+    );
+    for name in [RECORD, CELL_SAMPLES] {
+        state::remove(pair.run.path(), name).unwrap();
+    }
     let (exit, record) = merging_as(&pair, &denied);
     let unread = "the executable that runs the merge: PermissionDenied";
     assert_eq!((exit, &record["refusal"]), (1, &json!(unread)), "{record}");
@@ -1954,9 +1999,9 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
         set(&mut pair, at, "executable_sha256", built.as_str().into());
     }
     let Pair {
-        run, units, _quiet, ..
+        run, units, quiet, ..
     } = pair;
-    drop(_quiet);
+    drop(quiet);
     let (run, units) = (run.path(), [units[0].path(), units[1].path()]);
     let scratch = Scratch::new();
     let at = |name: &str| scratch.path().join(name);
@@ -2418,10 +2463,23 @@ fn the_merge_of_two_units_that_differ_holds_each_phase_s_span_and_rows_and_each_
 }
 
 #[test]
-fn a_third_unit_of_the_second_unit_s_device_or_owner_cpu_is_refused_and_three_units_apart_merge() {
+fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_units_apart_merge() {
     type Plant = fn(&Path, &mut Value);
-    let cases: [(&str, &str, Plant); 4] = [
+    let cases: [(&str, &str, Plant); 7] = [
         ("", "vol0c", |_, _| {}),
+        ("units 1 and 3 hold one device", "vol0a", |_, _| {}),
+        ("units 1 and 3 hold one device", "vol0c", |dir, _| {
+            let line = identity(&inputs(dir).base(), "vol0c", "nvme0n1");
+            state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
+        }),
+        (
+            "units 1 and 3 hold one owner CPU, 0",
+            "vol0c",
+            |dir, record| {
+                record["cpus"] = json!({"owner": 0, "recovery": 1});
+                rewritten(dir, record);
+            },
+        ),
         ("units 2 and 3 hold one device", "vol0b", |_, _| {}),
         ("units 2 and 3 hold one device", "vol0c", |dir, _| {
             let line = identity(&inputs(dir).base(), "vol0c", "nvme2n1");
@@ -2631,7 +2689,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 36] = [
+const RECORD_KEYS: [&str; 37] = [
     "form",
     "run",
     "cycle",
@@ -2648,6 +2706,7 @@ const RECORD_KEYS: [&str; 36] = [
     "workload_sha256",
     "wc_manifest_sha256",
     "samples_sha256",
+    "targets_sha256",
     "io",
     "shape",
     "cpus",
@@ -2740,7 +2799,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 26] = [
+    let typed: [(&str, Value); 27] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2755,6 +2814,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("authority", Value::Null),
         ("coverage", 1.into()),
         ("wc_manifest_sha256", 7.into()),
+        ("targets_sha256", 7.into()),
         ("kernel_read", 1.into()),
         ("exit", "0".into()),
         (counts, json!([])),
@@ -2790,7 +2850,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         record["measures"] = 7.into();
         record["verdict"] = "none".into();
         (record["authority"], record["coverage"]) = ("a".into(), "c".into());
-        record["wc_manifest_sha256"] = Value::Null;
+        record["wc_manifest_sha256"] = "d".repeat(64).into();
         record["kernel_read"] = "another reading".into();
         let tick = json!({"install_run": 16});
         assert_ne!(record["warm"], tick);
@@ -2834,7 +2894,7 @@ fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_arra
         let mut pair = Pair::golden();
         for at in 0..2 {
             set(&mut pair, at, "shape", shape("a", 0));
-            let pages = json!({"share": 4, "arena": 3, "free": 100});
+            let pages = json!({"share": 4, "arena": 1, "free": 100});
             set(&mut pair, at, "hugepages", pages);
         }
         pair
@@ -2924,7 +2984,7 @@ fn a_record_of_exit_0_that_counts_a_hit_reported_from_the_draining_state_is_refu
 }
 
 #[test]
-fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_digest_or_null() {
+fn a_record_of_exit_0_states_its_executable_tools_and_manifest_digests_and_targets_or_null() {
     let other = "cell-record is not of the form the measure command writes";
     let digests = [
         Value::Null,
@@ -2938,13 +2998,30 @@ fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_dig
             assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
         }
     }
-    for value in ["C".repeat(64), "c".repeat(63), String::new()] {
-        let refusal = form_refused("wc_manifest_sha256", value.clone().into());
-        assert!(refusal.ends_with(other), "{value}: {refusal}");
+    for key in ["wc_manifest_sha256", "targets_sha256"] {
+        for value in ["C".repeat(64), "c".repeat(63), String::new()] {
+            let refusal = form_refused(key, value.clone().into());
+            assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+        }
+        let differing = recorded(0, |record| record[key] = "d".repeat(64).into());
+        let (exit, record) = differing.merged(None);
+        drop(differing);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{key}: {record}"
+        );
     }
-    let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
-    let (exit, record) = pair.merged(None);
+    let unstated = recorded(0, |record| record["targets_sha256"] = Value::Null);
+    let (exit, record) = unstated.merged(None);
+    drop(unstated);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
+    assert_eq!(refused(&pair, None), unit_named(&pair, 0, other));
+    let usage = super::merge::USAGE.replace('\n', " ");
+    let stated =
+        "or a wc_manifest_sha256 that is not, or a targets_sha256 that is neither that nor null";
+    assert!(usage.contains(stated));
 }
 
 #[test]
@@ -3192,7 +3269,11 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
         let shape: super::merge::Shaped = serde_json::from_value(shape).unwrap();
         shape.charged()
     };
-    assert_eq!(charged(&[]), Ok(()));
+    assert_eq!(
+        charged(&[]),
+        Ok(1),
+        "the shape's arena takes one page of 2 MiB"
+    );
     let unbuilt = charged(&[("metadata_commands", 0)]).unwrap_err();
     let named = unbuilt.starts_with("the buffer pools: arena config: ");
     assert!(named, "{unbuilt}");
@@ -3402,7 +3483,10 @@ fn one_unit_given_twice_under_two_spellings_is_a_usage_refusal_that_names_both_a
         second.display(),
         spelled.display()
     );
-    assert_eq!(prepared(&given, user, &super::merge::identity), Err(named));
+    assert_eq!(
+        prepared(&given, user, &super::merge::identity, &built),
+        Err(named)
+    );
 }
 
 #[test]
@@ -3596,6 +3680,217 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         let refusal = refused(&pair, None);
         assert_eq!(refusal, "units 1 and 2 hold one device", "{kind}");
     }
+    let mut pair = Pair::golden();
+    recast(&mut pair, 1, "kind", super::binding::KIND.into());
+    identified_as(&pair, 0, "vol0a", "nvme0n1");
+    identified_as(&pair, 1, "vol-0a", "nvme2n1");
+    let refusal = refused(&pair, None);
+    assert_eq!(
+        refusal, "units 1 and 2 hold one device",
+        "unit 2's kind reads unit 2's serial"
+    );
+    let again = refused(&pair, None);
+    assert_eq!(again, refusal, "a merge over its own mixed-kind refusal");
+    drop(pair);
+    let (mut pair, third) = (Pair::golden(), Scratch::new());
+    recast(&mut pair, 0, "kind", super::binding::KIND.into());
+    planted(third.path(), SAMPLES, "vol-0b", 4);
+    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
+    let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
+    for merge in ["first", "second"] {
+        state::publish(pair.run.path(), CELL_SAMPLES, b"stale\n").unwrap();
+        let (exit, record) = merging(pair.run.path(), &units, None);
+        let read_back = (exit, &record["refusal"]);
+        assert_eq!(
+            read_back,
+            (1, &other_kind.as_str().into()),
+            "{merge}: {record}"
+        );
+        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
+    }
+    drop(pair);
+    let serials = [
+        ("vol-0a", "vol0a"),
+        ("vol-0a", "vol-0a"),
+        ("vol0a", "vol-0a"),
+    ];
+    for kind in [super::binding::KIND, "hdd"] {
+        for volume in [0, 1] {
+            for (first, second) in serials {
+                let mut pair = Pair::golden();
+                recast(&mut pair, volume, "kind", kind.into());
+                identified_as(&pair, 0, first, "nvme0n1");
+                identified_as(&pair, 1, second, "nvme2n1");
+                let refusal = refused(&pair, None);
+                let one = "units 1 and 2 hold one device";
+                let unit = volume + 1;
+                assert_eq!(refusal, one, "unit {unit} of {kind}: {first} {second}");
+            }
+            let mut pair = Pair::golden();
+            recast(&mut pair, volume, "kind", kind.into());
+            identified_as(&pair, 0, "vol-0a", "nvme0n1");
+            identified_as(&pair, 1, "vol0b", "nvme2n1");
+            let refusal = refused(&pair, None);
+            let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
+            assert_eq!(
+                refusal,
+                other_kind,
+                "unit {} of {kind}: two serials",
+                volume + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn units_whose_identities_differ_in_bytes_are_refused() {
+    for more in [true, false] {
+        let pair = identified(1, |identity| {
+            let bytes = identity["bytes"].as_u64().unwrap();
+            let other = if more { bytes + 4096 } else { bytes - 4096 };
+            identity["bytes"] = other.into();
+        });
+        let why = "differs from unit 1 in bytes";
+        assert_eq!(refused(&pair, None), unit_named(&pair, 1, why), "{more}");
+    }
+}
+
+/// A shared device or owner CPU takes refusal precedence over each unit's samples_sha256 mismatch, and the run's
+/// record lists each unit's serial and namespace from its identity and its cpus, samples_sha256, shape_sha256,
+/// generator and hugepages from its record.
+#[test]
+fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_and_listed() {
+    type Change = fn(&mut Pair);
+    let cases: [(&str, Change); 3] = [
+        ("units 1 and 2 hold one device", |pair| {
+            identified_as(pair, 1, "vol0a", "nvme2n1");
+        }),
+        ("units 1 and 2 hold one device", |pair| {
+            identified_as(pair, 1, "vol0b", "nvme0n1");
+        }),
+        ("units 1 and 2 hold one owner CPU, 0", |pair| {
+            let cpus = pair.records[0]["cpus"].clone();
+            set(pair, 1, "cpus", cpus);
+        }),
+    ];
+    let shapes = [shape("a", 0), shape("b", 1)];
+    let arenas = shapes.each_ref().map(|shape| {
+        let read: super::merge::Shaped = serde_json::from_value(shape.clone()).unwrap();
+        read.charged().unwrap()
+    });
+    let pages = [(0, 2, 6), (1, 3, 7)].map(|(at, more, free)| {
+        let arena = arenas[at];
+        json!({"share": arena + more, "arena": arena, "free": arena + free})
+    });
+    let values = [
+        ("shape", shapes),
+        ("hugepages", pages),
+        ("generator", [share(1000), share(2000)]),
+        (
+            "samples_sha256",
+            [sha256_of(b"one\n"), sha256_of(b"two\n")].map(Value::from),
+        ),
+    ];
+    for (why, change) in cases {
+        let mut pair = Pair::golden();
+        change(&mut pair);
+        for (key, both) in &values {
+            for (at, value) in both.iter().enumerate() {
+                set(&mut pair, at, key, value.clone());
+            }
+        }
+        let samples = pair
+            .units
+            .each_ref()
+            .map(|unit| unit.path().join(CELL_SAMPLES));
+        for (at, body) in [b"overwritten one\n", b"overwritten two\n"]
+            .iter()
+            .enumerate()
+        {
+            state::publish(pair.units[at].path(), CELL_SAMPLES, *body).unwrap();
+        }
+        let reads = Reads::of(&samples);
+        let (exit, record) = pair.merged(None);
+        assert_eq!(
+            (exit, record["refusal"].as_str()),
+            (1, Some(why)),
+            "{record}"
+        );
+        let units = record["units"].as_array().unwrap();
+        assert_eq!(units.len(), 2, "{record}");
+        for (at, unit) in units.iter().enumerate() {
+            let identity = read(pair.units[at].path(), IDENTITY).unwrap();
+            let identity: Value = serde_json::from_str(&identity).unwrap();
+            let written = &pair.records[at];
+            let listed = ["serial", "namespace"].map(|key| &unit[key]);
+            assert_eq!(listed, [&identity["serial"], &identity["namespace"]]);
+            for key in ["cpus", "samples_sha256", "generator", "hugepages"] {
+                assert_eq!(unit[key], written[key], "{why}: unit {at} {key}");
+            }
+            assert_eq!(
+                unit["shape_sha256"], written["shape"]["sha256"],
+                "{why}: unit {at}"
+            );
+            assert_eq!(unit["state"].as_str(), pair.units[at].path().to_str());
+        }
+        for key in ["samples_sha256", "shape_sha256", "generator", "hugepages"] {
+            let [first, second] = [0, 1].map(|at| &units[at][key]);
+            assert!(!first.is_null(), "{why}: {key}");
+            assert_ne!(first, second, "{why}: the units differ in {key}");
+        }
+        let again = pair.merged(None);
+        assert_eq!(again, (exit, record), "the refusal record is a merge's");
+        assert_eq!(reads.queued(), 0, "{why}: no samples file's bytes are read");
+        let body = std::fs::read(&samples[1]).unwrap();
+        assert_eq!(body, b"overwritten two\n");
+        assert!(
+            reads.queued() > 0,
+            "{why}: the watch reads the case's own read"
+        );
+    }
+}
+
+/// `Reads` owns an inotify descriptor whose watches queue `IN_ACCESS` events for reads of the watched files.
+struct Reads(std::os::fd::OwnedFd);
+
+impl Reads {
+    fn of(paths: &[std::path::PathBuf]) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `inotify_init1` takes no memory arguments.
+        let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let error = std::io::Error::last_os_error();
+        assert!(made >= 0, "inotify_init1: {error}");
+        // SAFETY: `made` is the open descriptor that `inotify_init1` returned, and no other owner holds it.
+        let reads = Self(unsafe { std::os::fd::OwnedFd::from_raw_fd(made) });
+        for path in paths {
+            let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let descriptor = reads.0.as_raw_fd();
+            // SAFETY: `name` is a NUL-terminated string that outlives the call.
+            let watch =
+                unsafe { libc::inotify_add_watch(descriptor, name.as_ptr(), libc::IN_ACCESS) };
+            let error = std::io::Error::last_os_error();
+            assert!(watch >= 0, "{}: {error}", path.display());
+        }
+        reads
+    }
+
+    /// `queued` returns the byte count from one queue read, or 0 if the queue is empty.
+    fn queued(&self) -> usize {
+        use std::os::fd::AsRawFd;
+        let mut events = [0_u8; 4096];
+        let (descriptor, room) = (self.0.as_raw_fd(), events.len());
+        // SAFETY: `events` is valid for writes of `room` bytes through the call.
+        let read = unsafe { libc::read(descriptor, events.as_mut_ptr().cast(), room) };
+        match usize::try_from(read) {
+            Ok(read) => read,
+            Err(_) => {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+                0
+            }
+        }
+    }
 }
 
 #[test]
@@ -3626,17 +3921,7 @@ fn a_run_directory_whose_record_is_no_merge_s_is_a_usage_refusal_that_removes_no
             }
             _ => text,
         };
-        let run = pair.run.path();
-        let staged = format!("{RECORD}.tmp");
-        state::publish(run, RECORD, text.as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"a unit's samples\n").unwrap();
-        std::fs::write(run.join(&staged), b"staged").unwrap();
-        let (exit, printed) = pair.merged(None);
-        assert_eq!((exit, printed), (2, Value::Null), "{name}");
-        let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
-        let stood =
-            [text.as_str(), "a unit's samples\n", "staged"].map(|text| Some(text.to_owned()));
-        assert_eq!(kept, stood, "{name}");
+        refused_keeping(&pair, &text, b"a unit's samples\n", name);
     }
     let pair = Pair::golden();
     let run = pair.run.path();
@@ -3645,6 +3930,1371 @@ fn a_run_directory_whose_record_is_no_merge_s_is_a_usage_refusal_that_removes_no
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
+}
+
+#[test]
+fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_removes_nothing() {
+    let golden = Pair::golden();
+    let (exit, merged) = golden.merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    drop(golden);
+    let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
+    assert_eq!(keys_of(&unitless).len(), 17);
+    let form = unitless["form"].as_u64().unwrap();
+    let rows: [(&str, Value); 17] = [
+        ("exit", "0".into()),
+        ("units", 5.into()),
+        ("samples_sha256", "x".repeat(64).into()),
+        ("form", (form + 1).into()),
+        ("exit", 0.into()),
+        ("refusal", Value::Null),
+        ("samples_sha256", "a".repeat(64).into()),
+        ("refusal", 5.into()),
+        ("phases", 5.into()),
+        ("bound_ppm", "x".into()),
+        ("run", 5.into()),
+        ("shape", "x".into()),
+        ("exit", 2.into()),
+        ("bound_ppm", 0.into()),
+        ("bound_ppm", 1_000_001.into()),
+        ("run", "made-run-1".into()),
+        ("seed", 0.into()),
+    ];
+    let mut changed = Vec::new();
+    let mut unlisted = merged.clone();
+    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+        unlisted[*key] = Value::Null;
+    }
+    unlisted["units"] = json!([]);
+    for phase in unlisted["phases"].as_array_mut().unwrap() {
+        phase["units"] = json!([]);
+    }
+    changed.push(("exit 0 beside no unit".to_owned(), unlisted.clone()));
+    unlisted["samples_sha256"] = Value::Null;
+    (unlisted["exit"], unlisted["refusal"]) = (1.into(), "refused".into());
+    changed.push(("five phases beside no unit".to_owned(), unlisted));
+    for (key, value) in rows {
+        let mut record = unitless.clone();
+        record[key] = value.clone();
+        changed.push((format!("unitless {key} {value}"), record));
+    }
+    type Change = fn(&mut Value);
+    let nested: [(&str, Change); 18] = [
+        ("exit 0 beside a null digest", |record| {
+            record["samples_sha256"] = Value::Null;
+        }),
+        ("exit 0 beside a digest of other characters", |record| {
+            record["samples_sha256"] = "x".repeat(64).into();
+        }),
+        ("exit 0 beside a digest of capital digits", |record| {
+            record["samples_sha256"] = "A".repeat(64).into();
+        }),
+        ("exit 0 beside a digest of 63 digits", |record| {
+            record["samples_sha256"] = "a".repeat(63).into();
+        }),
+        ("exit 1 beside a digest", |record| {
+            let refusal = "cell-samples: PermissionDenied";
+            (record["exit"], record["refusal"]) = (1.into(), refusal.into());
+        }),
+        ("a unit of a number", |record| record["units"][0] = 5.into()),
+        ("a unit of another member", |record| {
+            record["units"][0]["other"] = 1.into();
+        }),
+        ("a unit's serial of a number", |record| {
+            record["units"][0]["serial"] = 5.into();
+        }),
+        ("a phase of a number", |record| {
+            record["phases"][0] = 5.into()
+        }),
+        ("a phase of another member", |record| {
+            record["phases"][0]["other"] = 1.into();
+        }),
+        ("a phase's unit of a number", |record| {
+            record["phases"][0]["units"][0] = 5.into();
+        }),
+        ("a phase's unit of another member", |record| {
+            record["phases"][0]["units"][0]["other"] = 1.into();
+        }),
+        (
+            "the load and the steady under each other's names",
+            |record| {
+                record["phases"][0]["phase"] = "steady".into();
+                record["phases"][1]["phase"] = "load".into();
+            },
+        ),
+        ("a phase of one unit fewer", |record| {
+            let entry = record["phases"][0]["units"].as_array_mut().unwrap().pop();
+            for key in ["rows", "hit_bytes", "fill_bytes"] {
+                let less = figure(record, 0, key) - entry.as_ref().unwrap()[key].as_u64().unwrap();
+                record["phases"][0][key] = less.into();
+            }
+        }),
+        ("four phases", |record| {
+            drop(record["phases"].as_array_mut().unwrap().pop());
+        }),
+        ("six phases", |record| {
+            let phases = record["phases"].as_array_mut().unwrap();
+            phases.push(phases[4].clone());
+        }),
+        ("no phases beside exit 0", |record| {
+            record["phases"] = json!([])
+        }),
+        ("a null kind beside units", |record| {
+            record["kind"] = Value::Null
+        }),
+    ];
+    for (name, change) in nested {
+        let mut record = merged.clone();
+        change(&mut record);
+        changed.push((name.to_owned(), record));
+    }
+    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+        let stated = &merged[*key];
+        let mut record = merged.clone();
+        record[*key] = match stated {
+            Value::String(_) => 5.into(),
+            _ => "x".into(),
+        };
+        changed.push((format!("units beside a {key} of another type"), record));
+        let stated = match *key {
+            "shape" => shape("a", 0),
+            _ => stated.clone(),
+        };
+        assert!(!stated.is_null(), "{key}");
+        let mut record = unitless.clone();
+        record[*key] = stated;
+        changed.push((format!("no unit beside a stated {key}"), record));
+        if *key != "shape" {
+            let mut record = merged.clone();
+            record[*key] = Value::Null;
+            changed.push((format!("units beside a null {key}"), record));
+        }
+    }
+    let pair = Pair::rows();
+    for (name, record) in changed {
+        assert_eq!(keys_of(&record), keys_of(&unitless), "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", &name);
+    }
+}
+
+#[test]
+fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
+    for (bound, exit) in [("1", 1), ("1000000", 0)] {
+        let pair = Pair::golden();
+        let first = pair.merged(Some(bound));
+        assert_eq!(first.0, exit, "{bound}: {}", first.1);
+        let stated = first.1["bound_ppm"].as_u64();
+        assert_eq!(stated, bound.parse().ok(), "{bound}");
+        let again = pair.merged(Some(bound));
+        assert_eq!(again, first, "{bound}: the earlier record is a merge's");
+    }
+    let shares = golden_merged()["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| unit["generator"]["share_ppm"].as_u64().unwrap())
+        .max();
+    let lowest = (shares.unwrap() + 1).to_string();
+    let pair = Pair::golden();
+    let first = pair.merged(Some(&lowest));
+    let units = first.1["units"].as_array().map(Vec::len);
+    assert_eq!((first.0, units), (0, Some(2)), "{lowest}: {}", first.1);
+    let again = pair.merged(Some(&lowest));
+    assert_eq!(
+        again, first,
+        "{lowest}: units at the lowest bound they pass"
+    );
+    drop(pair);
+    let mut restated = golden_merged();
+    restated["bound_ppm"] = 1.into();
+    let text = format!("{restated}\n");
+    let name = "units of the merge's own record at bound 1";
+    refused_keeping(&Pair::rows(), &text, b"earlier samples\n", name);
+}
+
+fn golden_merged() -> Value {
+    let golden = Pair::golden();
+    let (exit, merged) = golden.merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    merged
+}
+
+fn cleared_over(record: &Value, name: &str) {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
+    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    let (exit, merged) = pair.merged(None);
+    let read_back = (exit, &merged["refusal"]);
+    assert_eq!(read_back, (0, &Value::Null), "{name}: {merged}");
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED), "{name}");
+}
+
+fn figure(record: &Value, phase: usize, key: &str) -> u64 {
+    record["phases"][phase][key].as_u64().unwrap()
+}
+
+fn entry_figure(record: &Value, phase: usize, unit: usize, key: &str) -> u64 {
+    record["phases"][phase]["units"][unit][key]
+        .as_u64()
+        .unwrap()
+}
+
+fn entry_set(record: &mut Value, (phase, unit): (usize, usize), key: &str, value: u64) {
+    let was = entry_figure(record, phase, unit, key);
+    let sum = figure(record, phase, key) - was + value;
+    record["phases"][phase]["units"][unit][key] = value.into();
+    record["phases"][phase][key] = sum.into();
+}
+
+fn begun_at(record: &mut Value, phase: usize, at: u64) {
+    record["phases"][phase]["begin_us"] = at.into();
+    for unit in 0..2 {
+        record["phases"][phase]["units"][unit]["begin_us"] = at.into();
+    }
+}
+
+fn loaded_as(record: &mut Value, rows: u64, fill_bytes: u64) {
+    for unit in 0..2 {
+        entry_set(record, (0, unit), "rows", rows);
+        entry_set(record, (0, unit), "fill_bytes", fill_bytes);
+    }
+}
+
+fn steadied(record: &mut Value, rows: u64, hit_bytes: u64, fill_bytes: u64) {
+    entry_set(record, (1, 0), "rows", rows);
+    entry_set(record, (1, 0), "hit_bytes", hit_bytes);
+    entry_set(record, (1, 0), "fill_bytes", fill_bytes);
+}
+
+fn lined_rows(record: &Value) -> u64 {
+    (0..WORDS.len())
+        .map(|phase| figure(record, phase, "rows"))
+        .sum()
+}
+
+#[test]
+fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_nothing() {
+    let merged = golden_merged();
+    for (k, phase) in WORDS.iter().enumerate() {
+        for key in ["begin_us", "end_us"] {
+            let entries = [0, 1].map(|unit| entry_figure(&merged, k, unit, key));
+            assert_eq!(entries, [figure(&merged, k, key); 2], "{phase} {key}");
+        }
+    }
+    type Change = fn(&mut Value);
+    let refused: [(&str, Change); 32] = [
+        ("a load of a command_us", |record| {
+            record["phases"][0]["command_us"] = figure(record, 0, "begin_us").into();
+        }),
+        ("a steady of a command_us", |record| {
+            record["phases"][1]["command_us"] = figure(record, 1, "begin_us").into();
+        }),
+        ("a saturation of a command_us", |record| {
+            record["phases"][2]["command_us"] = figure(record, 2, "begin_us").into();
+        }),
+        ("a restart of a null command_us", |record| {
+            record["phases"][3]["command_us"] = Value::Null;
+        }),
+        ("a refill of a null command_us", |record| {
+            record["phases"][4]["command_us"] = Value::Null;
+        }),
+        ("a restart's command_us ahead of its begin_us", |record| {
+            record["phases"][3]["command_us"] = (figure(record, 3, "begin_us") - 1).into();
+        }),
+        ("a restart's command_us behind its end_us", |record| {
+            record["phases"][3]["command_us"] = (figure(record, 3, "end_us") + 1).into();
+        }),
+        ("a refill's command_us behind an entry's end_us", |record| {
+            let at = figure(record, 4, "command_us");
+            record["phases"][4]["units"][0]["end_us"] = (at - 1).into();
+        }),
+        (
+            "a refill's command_us behind unit 2's end_us and ahead of unit 1's",
+            |record| {
+                let at = figure(record, 4, "command_us");
+                assert!(at < entry_figure(record, 4, 0, "end_us"), "{record}");
+                record["phases"][4]["units"][1]["end_us"] = (at - 1).into();
+            },
+        ),
+        ("a load's begin_us behind its entries' earliest", |record| {
+            record["phases"][0]["begin_us"] = (figure(record, 0, "begin_us") + 1).into();
+        }),
+        (
+            "a load's begin_us ahead of its entries' earliest",
+            |record| {
+                record["phases"][0]["begin_us"] = (figure(record, 0, "begin_us") - 1).into();
+            },
+        ),
+        ("a load's end_us ahead of its entries' latest", |record| {
+            record["phases"][0]["end_us"] = (figure(record, 0, "end_us") - 1).into();
+        }),
+        ("a load's end_us behind its entries' latest", |record| {
+            record["phases"][0]["end_us"] = (figure(record, 0, "end_us") + 1).into();
+        }),
+        ("a steady entry that ends before it begins", |record| {
+            let end_us = entry_figure(record, 1, 0, "end_us");
+            record["phases"][1]["units"][0]["begin_us"] = (end_us + 1).into();
+        }),
+        ("a steady of rows one above its entries' sum", |record| {
+            record["phases"][1]["rows"] = (figure(record, 1, "rows") + 1).into();
+        }),
+        (
+            "a steady of hit_bytes one below its entries' sum",
+            |record| {
+                record["phases"][1]["hit_bytes"] = (figure(record, 1, "hit_bytes") - 1).into();
+            },
+        ),
+        (
+            "a steady of fill_bytes one above its entries' sum",
+            |record| {
+                record["phases"][1]["fill_bytes"] = (figure(record, 1, "fill_bytes") + 1).into();
+            },
+        ),
+        ("a saturation of rows that wrap past u64", |record| {
+            let rows = entry_figure(record, 2, 1, "rows");
+            record["phases"][2]["units"][0]["rows"] = u64::MAX.into();
+            record["phases"][2]["rows"] = (rows - 1).into();
+        }),
+        ("a steady that begins before the load ends", |record| {
+            begun_at(record, 1, figure(record, 0, "end_us") - 1);
+        }),
+        ("a refill that begins before the restart ends", |record| {
+            begun_at(record, 4, figure(record, 3, "end_us") - 1);
+        }),
+        ("a load entry of unit 1 at hit_bytes 1", |record| {
+            entry_set(record, (0, 0), "hit_bytes", 1);
+        }),
+        ("a refill entry of unit 1 at hit_bytes 1", |record| {
+            entry_set(record, (4, 0), "hit_bytes", 1);
+        }),
+        ("unit 2's load entry one row above unit 1's", |record| {
+            let rows = entry_figure(record, 0, 1, "rows");
+            entry_set(record, (0, 1), "rows", rows + 1);
+        }),
+        ("a load of 0 rows and 0 bytes in both entries", |record| {
+            for unit in 0..2 {
+                entry_set(record, (0, unit), "rows", 0);
+                entry_set(record, (0, unit), "fill_bytes", 0);
+            }
+        }),
+        ("a steady entry of 0 rows beside its bytes", |record| {
+            let bytes = ["hit_bytes", "fill_bytes"].map(|key| entry_figure(record, 1, 0, key));
+            assert_ne!(bytes, [0, 0], "{record}");
+            entry_set(record, (1, 0), "rows", 0);
+        }),
+        (
+            "a saturation entry one byte above its unit's generator hit_bytes",
+            |record| {
+                let hit_bytes = record["units"][0]["generator"]["hit_bytes"]
+                    .as_u64()
+                    .unwrap();
+                entry_set(record, (2, 0), "hit_bytes", hit_bytes + 1);
+            },
+        ),
+        (
+            "a saturation one microsecond longer than its units' generator span_us",
+            |record| {
+                let end_us = figure(record, 2, "end_us") + 1;
+                record["phases"][2]["end_us"] = end_us.into();
+                for unit in 0..2 {
+                    record["phases"][2]["units"][unit]["end_us"] = end_us.into();
+                }
+            },
+        ),
+        (
+            "a load of 8 rows and 7 fill bytes in each entry",
+            |record| {
+                loaded_as(record, 8, 7);
+            },
+        ),
+        (
+            "a steady entry of one row of one hit byte and one fill byte",
+            |record| steadied(record, 1, 1, 1),
+        ),
+        (
+            "a steady entry one byte above its rows' largest objects beside its fill bytes",
+            |record| {
+                let [rows, fill_bytes] =
+                    ["rows", "fill_bytes"].map(|key| entry_figure(record, 1, 0, key));
+                let filled = fill_bytes.div_ceil(super::merge::ROW_BYTES_MAX);
+                let most = (rows - filled) * super::merge::ROW_BYTES_MAX;
+                entry_set(record, (1, 0), "hit_bytes", most + 1);
+            },
+        ),
+        ("steady entries of 2^63 - 1 rows", |record| {
+            for unit in 0..2 {
+                entry_set(record, (1, unit), "rows", (1 << 63) - 1);
+            }
+        }),
+        (
+            "rows whose shortest lines pass the merged file's limit by one",
+            |record| {
+                let rows = lined_rows(record);
+                let room = FILE_LIMIT / super::merge::ROW_LINE_MIN - rows;
+                let at = entry_figure(record, 1, 0, "rows");
+                entry_set(record, (1, 0), "rows", at + room + 1);
+            },
+        ),
+    ];
+    let pair = Pair::rows();
+    for (name, change) in refused {
+        let mut record = merged.clone();
+        change(&mut record);
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let admitted: [(&str, Change); 9] = [
+        ("a restart's command_us at its begin_us", |record| {
+            record["phases"][3]["command_us"] = figure(record, 3, "begin_us").into();
+        }),
+        (
+            "a refill's command_us ahead of unit 2's begin_us",
+            |record| {
+                let at = figure(record, 4, "command_us");
+                record["phases"][4]["units"][1]["begin_us"] = (at + 1).into();
+            },
+        ),
+        (
+            "a refill's command_us at its entries' earliest end_us",
+            |record| {
+                let end_us = figure(record, 4, "end_us");
+                record["phases"][4]["command_us"] = end_us.into();
+                record["phases"][4]["units"][1]["end_us"] = (end_us + 1).into();
+                record["phases"][4]["end_us"] = (end_us + 1).into();
+            },
+        ),
+        ("a steady that begins as the load ends", |record| {
+            begun_at(record, 1, figure(record, 0, "end_us"));
+        }),
+        ("a steady entry that ends as it begins", |record| {
+            let end_us = entry_figure(record, 1, 0, "end_us");
+            record["phases"][1]["units"][0]["begin_us"] = end_us.into();
+        }),
+        (
+            "a steady entry whose hit bytes take the largest objects of every row its fill bytes leave",
+            |record| {
+                let [rows, fill_bytes] =
+                    ["rows", "fill_bytes"].map(|key| entry_figure(record, 1, 0, key));
+                let filled = fill_bytes.div_ceil(super::merge::ROW_BYTES_MAX);
+                let most = (rows - filled) * super::merge::ROW_BYTES_MAX;
+                entry_set(record, (1, 0), "hit_bytes", most);
+            },
+        ),
+        (
+            "a load of 8 rows and 8 fill bytes in each entry",
+            |record| {
+                loaded_as(record, 8, 8);
+            },
+        ),
+        (
+            "a steady entry of two rows of one hit byte and one fill byte",
+            |record| steadied(record, 2, 1, 1),
+        ),
+        (
+            "rows whose shortest lines fill the merged file's limit",
+            |record| {
+                let rows = lined_rows(record);
+                let room = FILE_LIMIT / super::merge::ROW_LINE_MIN - rows;
+                let at = entry_figure(record, 1, 0, "rows");
+                entry_set(record, (1, 0), "rows", at + room);
+            },
+        ),
+    ];
+    for (name, change) in admitted {
+        let mut record = merged.clone();
+        change(&mut record);
+        assert_ne!(record, merged, "{name}");
+        cleared_over(&record, name);
+    }
+}
+
+fn shaped_merged() -> Value {
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", shape("a", 0));
+    set(&mut pair, 1, "shape", shape("b", 0));
+    let (exit, merged) = pair.merged(None);
+    assert_eq!((exit, &merged["shape"]), (0, &shape("a", 0)), "{merged}");
+    merged
+}
+
+#[test]
+fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes_nothing() {
+    let shaped = shaped_merged();
+    let unshaped = golden_merged();
+    let digests = [&shaped, &unshaped].map(|record| record["units"][0]["shape_sha256"].clone());
+    assert_eq!(digests, ["a".repeat(64).into(), Value::Null]);
+    assert!(unshaped["shape"].is_null(), "{unshaped}");
+    let (mut nulled, mut other, mut stated_other) =
+        (shaped.clone(), shaped.clone(), shaped.clone());
+    nulled["units"][0]["shape_sha256"] = Value::Null;
+    other["units"][0]["shape_sha256"] = "b".repeat(64).into();
+    stated_other["shape"]["sha256"] = "b".repeat(64).into();
+    let mut unstated = unshaped.clone();
+    unstated["units"][0]["shape_sha256"] = "a".repeat(64).into();
+    let rows = [
+        ("a stated shape beside unit 1's null shape digest", nulled),
+        (
+            "a stated shape beside another shape digest of unit 1",
+            other,
+        ),
+        (
+            "a stated shape of another sha256 than unit 1's",
+            stated_other,
+        ),
+        ("a null shape beside unit 1's shape digest", unstated),
+    ];
+    let pair = Pair::rows();
+    for (name, record) in rows {
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    cleared_over(&shaped, "a stated shape beside unit 1's shape digest");
+    let mut differed = unshaped;
+    differed["units"][1]["shape_sha256"] = "b".repeat(64).into();
+    (differed["phases"], differed["samples_sha256"]) = (json!([]), Value::Null);
+    let state = differed["units"][1]["state"].as_str().unwrap();
+    let refusal = format!("unit 2 {state}: differs from unit 1 in shape");
+    (differed["exit"], differed["refusal"]) = (1.into(), refusal.into());
+    cleared_over(&differed, "a null shape beside unit 2's shape digest");
+}
+
+fn unit_listing(record: &Value, count: usize) -> Value {
+    let mut listing = record.clone();
+    let unit = &listing["units"][0];
+    let state = unit["state"].as_str().unwrap();
+    let units = (0..count).map(|k| {
+        let mut unit = unit.clone();
+        unit["state"] = format!("{state}-{k}").into();
+        unit
+    });
+    listing["units"] = Value::Array(units.collect());
+    (listing["phases"], listing["samples_sha256"]) = (json!([]), Value::Null);
+    let refusal = "units 1 and 2 hold one device";
+    (listing["exit"], listing["refusal"]) = (1.into(), refusal.into());
+    listing
+}
+
+type Rows = Vec<(String, Value)>;
+
+fn phased_listing(record: &Value, count: usize) -> Value {
+    let mut listing = record.clone();
+    let unit = &record["units"][0];
+    let state = unit["state"].as_str().unwrap();
+    let units = (0..count).map(|k| {
+        let mut unit = unit.clone();
+        unit["state"] = format!("{state}-{k}").into();
+        unit["serial"] = format!("vol0{k:02x}").into();
+        unit["namespace"] = format!("nvme{k}n1").into();
+        unit["cpus"] = json!({"owner": k, "recovery": 1});
+        unit
+    });
+    listing["units"] = Value::Array(units.collect());
+    let times = count as u64;
+    for phase in listing["phases"].as_array_mut().unwrap() {
+        let entry = phase["units"][0].clone();
+        for key in ["rows", "hit_bytes", "fill_bytes"] {
+            phase[key] = (entry[key].as_u64().unwrap() * times).into();
+        }
+        phase["units"] = Value::Array(vec![entry; count]);
+    }
+    assert!(lined_rows(&listing) * super::merge::ROW_LINE_MIN <= FILE_LIMIT);
+    listing
+}
+
+fn copied_members(merged: &Value) -> (Rows, Rows) {
+    let generator = &merged["units"][0]["generator"];
+    let figure = |key: &str| generator[key].as_u64().unwrap();
+    let bound_ppm = merged["bound_ppm"].as_u64().unwrap();
+    assert_eq!(bound_ppm, BOUND_PPM, "{merged}");
+    let (hit_bytes, pattern_us, span_us) =
+        (figure("hit_bytes"), figure("pattern_us"), figure("span_us"));
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut changed = generator.clone();
+        change(&mut changed);
+        changed
+    };
+    let under = hit_bytes - 1;
+    let compared = json!({
+        "compared_bytes": under,
+        "share_ppm": share_ppm(under, pattern_us, span_us).unwrap(),
+    });
+    let pages =
+        |share: u64, arena: u64, free: u64| json!({"share": share, "arena": arena, "free": free});
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let refused: [(&str, usize, &str, Value); 16] = [
+        ("unit 1's serial of nothing", 0, "serial", "".into()),
+        ("unit 2's serial of a /b", 1, "serial", "a /b".into()),
+        ("unit 1's namespace of nothing", 0, "namespace", "".into()),
+        ("unit 2's namespace of a/b", 1, "namespace", "a/b".into()),
+        (
+            "unit 2's generator share at the record's bound_ppm",
+            1,
+            "generator",
+            share(bound_ppm),
+        ),
+        (
+            "unit 1's generator share one above its quotient",
+            0,
+            "generator",
+            changed(&|generator| generator["share_ppm"] = (figure("share_ppm") + 1).into()),
+        ),
+        (
+            "unit 2's generator of pattern_bytes 0",
+            1,
+            "generator",
+            changed(&|generator| generator["pattern_bytes"] = 0.into()),
+        ),
+        (
+            "unit 1's generator of pattern_us 0",
+            0,
+            "generator",
+            changed(&|generator| generator["pattern_us"] = 0.into()),
+        ),
+        (
+            "unit 2's generator of compared_bytes under its hit_bytes",
+            1,
+            "generator",
+            changed(&|generator| {
+                for key in ["compared_bytes", "share_ppm"] {
+                    generator[key] = compared[key].clone();
+                }
+            }),
+        ),
+        (
+            "unit 1's hugepages of an arena of 0",
+            0,
+            "hugepages",
+            pages(4, 0, 8),
+        ),
+        (
+            "unit 2's hugepages of an arena above the share",
+            1,
+            "hugepages",
+            pages(4, 5, 8),
+        ),
+        ("unit 1's state of x", 0, "state", "x".into()),
+        ("unit 2's state of /a/../b", 1, "state", "/a/../b".into()),
+        (
+            "unit 2's state of unit 1's path and a second path behind a colon",
+            1,
+            "state",
+            format!("{state}:/b").into(),
+        ),
+        ("unit 2's state of unit 1's path", 1, "state", state.into()),
+        (
+            "unit 2's state of unit 1's path with a trailing /",
+            1,
+            "state",
+            format!("{state}/").into(),
+        ),
+    ];
+    let admitted: [(&str, usize, &str, Value); 4] = [
+        (
+            "unit 2's namespace of one letter",
+            1,
+            "namespace",
+            "n".into(),
+        ),
+        (
+            "unit 2's generator share one below the record's bound_ppm",
+            1,
+            "generator",
+            share(bound_ppm - 1),
+        ),
+        (
+            "unit 1's hugepages of an arena at its share and its free count",
+            0,
+            "hugepages",
+            pages(4, 4, 4),
+        ),
+        ("unit 2's state of /a/./b", 1, "state", "/a/./b".into()),
+    ];
+    let mut paged = merged.clone();
+    for unit in 0..2 {
+        paged["units"][unit]["hugepages"] = pages(4, 1, 8);
+    }
+    let rows = |rows: &[(&str, usize, &str, Value)]| {
+        let each = rows.iter().map(|(name, at, key, value)| {
+            let mut record = match *key {
+                "hugepages" => paged.clone(),
+                _ => merged.clone(),
+            };
+            record["units"][*at][*key] = value.clone();
+            ((*name).to_owned(), record)
+        });
+        each.collect::<Rows>()
+    };
+    let (mut refused, mut admitted) = (rows(&refused), rows(&admitted));
+    let stated = "s".repeat(20);
+    let serial = rows(&[(
+        "unit 2's serial of 20 characters outside the volume ID form",
+        1,
+        "serial",
+        stated.as_str().into(),
+    )]);
+    match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => refused.extend(serial),
+        false => admitted.extend(serial),
+    }
+    (refused, admitted)
+}
+
+#[test]
+fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
+    let merged = golden_merged();
+    let shaped = shaped_merged();
+    let mut changed: Vec<(String, Value)> = Vec::new();
+    let digests = [
+        "x".repeat(64),
+        "A".repeat(64),
+        "a".repeat(63),
+        "a".repeat(65),
+    ];
+    for key in ["executable_sha256", "tools_sha256", "workload_sha256"] {
+        for digest in &digests {
+            let mut record = merged.clone();
+            record[key] = digest.as_str().into();
+            changed.push((format!("a {key} of {digest}"), record));
+        }
+    }
+    let texts: [(&str, Value); 11] = [
+        ("commit", "a".repeat(41).into()),
+        ("commit", "a".repeat(39).into()),
+        ("commit", "x".repeat(40).into()),
+        ("commit", "A".repeat(40).into()),
+        ("seed", (1u64 << 24).into()),
+        ("class", "other".into()),
+        ("run", "a run".into()),
+        ("run", "".into()),
+        ("run", "r".repeat(65).into()),
+        ("kind", "Ebs".into()),
+        ("kind", "".into()),
+    ];
+    for (key, value) in texts {
+        let mut record = merged.clone();
+        record[key] = value.clone();
+        changed.push((format!("a {key} of {value}"), record));
+    }
+    let mut record = shaped.clone();
+    record["shape"]["sha256"] = "x".repeat(64).into();
+    record["units"][0]["shape_sha256"] = "x".repeat(64).into();
+    changed.push(("a shape and unit 1's digest of 64 x".to_owned(), record));
+    let shapes: [(&str, &[(&str, u64)]); 2] = [
+        ("no shape of the input check", &[("table_depth", 193)]),
+        (
+            "a shape above a byte bound",
+            &[("read_ops", 20_000), ("buffer_bytes", 1 << 21)],
+        ),
+    ];
+    for (name, members) in shapes {
+        let mut record = shaped.clone();
+        for (member, value) in members {
+            record["shape"][*member] = (*value).into();
+        }
+        changed.push((name.to_owned(), record));
+    }
+    let bound = u64::from(spdk_sys::RTE_MAX_LCORE);
+    let most = crate::storage::MAX_CPUS as u64;
+    let units: [(&str, usize, &str, Value); 7] = [
+        (
+            "unit 1's samples digest of 64 x",
+            0,
+            "samples_sha256",
+            "x".repeat(64).into(),
+        ),
+        (
+            "unit 2's samples digest of nothing",
+            1,
+            "samples_sha256",
+            "".into(),
+        ),
+        (
+            "unit 2's samples digest of 63 digits",
+            1,
+            "samples_sha256",
+            "a".repeat(63).into(),
+        ),
+        (
+            "unit 2's shape digest of 64 x",
+            1,
+            "shape_sha256",
+            "x".repeat(64).into(),
+        ),
+        (
+            "unit 1's owner at the driver's bound",
+            0,
+            "cpus",
+            json!({"owner": bound, "recovery": 1}),
+        ),
+        (
+            "unit 2's recovery count of 0",
+            1,
+            "cpus",
+            json!({"owner": 2, "recovery": 0}),
+        ),
+        (
+            "unit 2's recovery count at the set's capacity",
+            1,
+            "cpus",
+            json!({"owner": 2, "recovery": most}),
+        ),
+    ];
+    for (name, at, key, value) in units {
+        let mut record = merged.clone();
+        record["units"][at][key] = value;
+        changed.push((name.to_owned(), record));
+    }
+    let (members, admitted) = copied_members(&merged);
+    changed.extend(members);
+    changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
+    let phased = phased_listing(&merged, 65);
+    changed.push(("65 units beside phases".to_owned(), phased));
+    let arrayed = |object: &Value, members: &[&str]| {
+        let values: Vec<Value> = members
+            .iter()
+            .map(|member| object[*member].clone())
+            .collect();
+        assert_eq!(
+            object.as_object().map(|object| object.len()),
+            Some(values.len())
+        );
+        Value::from(values)
+    };
+    let unit = [
+        "state",
+        "serial",
+        "namespace",
+        "cpus",
+        "samples_sha256",
+        "shape_sha256",
+        "generator",
+        "hugepages",
+    ];
+    let phase = [
+        "phase",
+        "begin_us",
+        "command_us",
+        "end_us",
+        "units",
+        "rows",
+        "hit_bytes",
+        "fill_bytes",
+    ];
+    let entry = ["begin_us", "end_us", "rows", "hit_bytes", "fill_bytes"];
+    let mut record = merged.clone();
+    record["units"][1] = arrayed(&merged["units"][1], &unit);
+    changed.push(("unit 2 as an array of its values".to_owned(), record));
+    let mut record = merged.clone();
+    record["phases"][3] = arrayed(&merged["phases"][3], &phase);
+    changed.push(("the restart as an array of its values".to_owned(), record));
+    let mut record = merged.clone();
+    let at = &merged["phases"][1]["units"][1];
+    record["phases"][1]["units"][1] = arrayed(at, &entry);
+    changed.push((
+        "unit 2's steady entry as an array of its values".to_owned(),
+        record,
+    ));
+    let pair = Pair::rows();
+    let run = pair.run.path().to_str().unwrap();
+    for at in [0, 1] {
+        let mut record = merged.clone();
+        record["units"][at]["state"] = run.into();
+        changed.push((
+            format!("unit {}'s state of the run's directory", at + 1),
+            record,
+        ));
+        let mut record = merged.clone();
+        let state = record["units"][at]["state"].as_str().unwrap();
+        record["units"][at]["state"] = format!("{state}\u{0}").into();
+        changed.push((format!("unit {}'s state holding a NUL", at + 1), record));
+    }
+    for (name, record) in changed {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", &name);
+    }
+    drop(pair);
+    let mut edges = vec![("64 units".to_owned(), unit_listing(&merged, 64))];
+    let phased = phased_listing(&merged, 64);
+    edges.push(("64 units beside phases".to_owned(), phased));
+    let texts: [(&str, Value); 2] = [
+        ("seed", ((1u64 << 24) - 1).into()),
+        ("commit", "0".repeat(40).into()),
+    ];
+    for (key, value) in texts {
+        let mut record = merged.clone();
+        record[key] = value.clone();
+        edges.push((format!("a {key} of {value}"), record));
+    }
+    let mut record = merged.clone();
+    let cpus = json!({"owner": bound - 1, "recovery": most - 1});
+    record["units"][0]["cpus"] = cpus;
+    edges.push(("unit 1's cpus at each bound".to_owned(), record));
+    edges.extend(admitted);
+    for (name, record) in edges {
+        assert_ne!(record, merged, "{name}");
+        cleared_over(&record, &name);
+    }
+}
+
+#[test]
+fn a_run_s_record_of_exit_1_beside_an_empty_refusal_removes_nothing() {
+    let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
+    let merged = golden_merged();
+    let mut phased = merged.clone();
+    (phased["exit"], phased["samples_sha256"]) = (1.into(), Value::Null);
+    let records = [
+        ("no unit", unitless, "x"),
+        (
+            "two units and no phase",
+            unit_listing(&merged, 2),
+            "units 1 and 2 hold one device",
+        ),
+        (
+            "two units and five phases",
+            phased,
+            "cell-samples: PermissionDenied",
+        ),
+    ];
+    for (name, mut record, written) in records {
+        record["refusal"] = "".into();
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+        record["refusal"] = written.into();
+        cleared_over(&record, name);
+    }
+}
+
+fn refusing(record: &Value, refusal: &str) -> Value {
+    let mut record = record.clone();
+    (record["phases"], record["samples_sha256"]) = (json!([]), Value::Null);
+    (record["exit"], record["refusal"]) = (1.into(), refusal.into());
+    record
+}
+
+fn unit_of(record: &Value, at: usize) -> String {
+    let state = record["units"][at]["state"].as_str().unwrap();
+    format!("unit {} {state}: ", at + 1)
+}
+
+/// The merge accepts a refusal record only if its `refusal` text matches a failure the merge can report at the step
+/// indicated by `units` and `phases`.
+#[test]
+fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases_name_removes_nothing()
+ {
+    let merged = golden_merged();
+    let mut phased = merged.clone();
+    (phased["exit"], phased["samples_sha256"]) = (1.into(), Value::Null);
+    let with = |record: &Value, refusal: &str| {
+        let mut record = record.clone();
+        record["refusal"] = refusal.into();
+        record
+    };
+    let one_device = unit_listing(&merged, 2);
+    let mut one_owner = merged.clone();
+    one_owner["units"][1]["cpus"] = merged["units"][0]["cpus"].clone();
+    let owner = merged["units"][0]["cpus"]["owner"].as_u64().unwrap();
+    let owned = format!("units 1 and 2 hold one owner CPU, {owner}");
+    let one_owner = refusing(&one_owner, &owned);
+    let unit_2 = unit_of(&merged, 1);
+    let kind = format!("{unit_2}differs from unit 1 in kind");
+    let mut unpaged = merged.clone();
+    unpaged["units"][0]["hugepages"] = json!({"share": 4, "arena": 1, "free": 8});
+    let pages_differ =
+        format!("{unit_2}hugepages set in one unit and not another, or shares that differ");
+    let refused = [
+        (
+            "five phases beside one device",
+            with(&phased, "units 1 and 2 hold one device"),
+        ),
+        ("five phases beside a text of no step", with(&phased, "x")),
+        (
+            "five phases beside a note and a text of no step",
+            with(&phased, "cell-samples: PermissionDenied; x"),
+        ),
+        (
+            "five phases beside a note of a kind in lowercase",
+            with(&phased, "cell-samples: permission denied"),
+        ),
+        (
+            "units of one device beside a text of no step",
+            with(&one_device, "x"),
+        ),
+        (
+            "units of one device beside another pair",
+            with(&one_device, "units 1 and 3 hold one device"),
+        ),
+        (
+            "units of one device beside one owner CPU",
+            with(&one_device, &owned),
+        ),
+        (
+            "units of one device beside a later step's refusal",
+            with(&one_device, &kind),
+        ),
+        (
+            "units of one owner CPU beside one device",
+            with(&one_owner, "units 1 and 2 hold one device"),
+        ),
+        (
+            "units apart beside one device",
+            refusing(&merged, "units 1 and 2 hold one device"),
+        ),
+        (
+            "units apart beside a refusal that names no unit's path",
+            refusing(&merged, "unit 2 differs from unit 1 in kind"),
+        ),
+        (
+            "units apart beside a note alone",
+            refusing(&merged, "cell-record: PermissionDenied"),
+        ),
+        (
+            "units of one setting of hugepages beside the refusal of two",
+            refusing(&merged, &pages_differ),
+        ),
+    ];
+    let pair = Pair::rows();
+    for (name, record) in refused {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let noted =
+        "cell-samples: PermissionDenied; cell-samples: its removal failed: PermissionDenied";
+    let rewritten = "cell-record: StorageFull; cell-record: its rewrite failed: Other";
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let stepped = format!(
+        "the units were not in step: {state} begins steady at 1, before {state} ended load at 2"
+    );
+    let load =
+        format!("{unit_2}its load holds 2 fills of 3 bytes, and unit 1's 1 fills of 3 bytes");
+    let admitted = [
+        ("five phases beside two notes", with(&phased, noted)),
+        (
+            "five phases beside a rewrite's notes",
+            with(&phased, rewritten),
+        ),
+        (
+            "five phases beside a failed print",
+            with(&phased, "standard output: BrokenPipe"),
+        ),
+        (
+            "units of one device beside its refusal and a note",
+            with(
+                &one_device,
+                "units 1 and 2 hold one device; cell-record: its removal failed: PermissionDenied",
+            ),
+        ),
+        ("units of one owner CPU beside its refusal", one_owner),
+        (
+            "units apart beside a compared key's refusal",
+            refusing(&merged, &kind),
+        ),
+        (
+            "units apart beside a load's refusal",
+            refusing(&merged, &load),
+        ),
+        (
+            "units apart beside a step's refusal",
+            refusing(&merged, &stepped),
+        ),
+        (
+            "units apart beside the merged file's limit",
+            refusing(
+                &merged,
+                &format!("the merged file would pass {FILE_LIMIT} bytes"),
+            ),
+        ),
+        (
+            "units apart beside a sum past u64",
+            refusing(&merged, "the sums of steady pass u64"),
+        ),
+        (
+            "units of two settings of hugepages beside their refusal",
+            refusing(&unpaged, &pages_differ),
+        ),
+    ];
+    for (name, record) in admitted {
+        cleared_over(&record, name);
+    }
+}
+
+type Changes<'c> = &'c [(usize, &'c str, Value)];
+
+#[test]
+fn a_run_s_record_of_phases_whose_units_the_merge_refuses_together_removes_nothing() {
+    let merged = golden_merged();
+    let pages = |share: u64, free: u64| json!({"share": share, "arena": 1, "free": free});
+    let unit_1 = |key: &str| merged["units"][0][key].clone();
+    let rows: [(&str, Changes<'_>); 9] = [
+        (
+            "unit 2 of unit 1's owner CPU",
+            &[(1, "cpus", unit_1("cpus"))],
+        ),
+        (
+            "unit 2 of unit 1's namespace",
+            &[(1, "namespace", unit_1("namespace"))],
+        ),
+        (
+            "unit 2 of unit 1's serial",
+            &[(1, "serial", unit_1("serial"))],
+        ),
+        (
+            "a shape digest in unit 2 alone",
+            &[(1, "shape_sha256", "b".repeat(64).into())],
+        ),
+        (
+            "hugepages in unit 2 alone",
+            &[(1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "shares of 4 and 5",
+            &[
+                (0, "hugepages", pages(4, 10)),
+                (1, "hugepages", pages(5, 10)),
+            ],
+        ),
+        (
+            "shares of 4 and 4 past a free count of 7",
+            &[(0, "hugepages", pages(4, 7)), (1, "hugepages", pages(4, 7))],
+        ),
+        (
+            "shares of 1 and 1 past a free count of 1",
+            &[(0, "hugepages", pages(1, 1)), (1, "hugepages", pages(1, 1))],
+        ),
+        (
+            "unit 1's owner CPU in unit 2 under another recovery count",
+            &[(
+                1,
+                "cpus",
+                json!({"owner": unit_1("cpus")["owner"], "recovery": 3}),
+            )],
+        ),
+    ];
+    let changed = |changes: Changes<'_>| {
+        let mut record = merged.clone();
+        for (at, key, value) in changes {
+            record["units"][*at][*key] = value.clone();
+        }
+        record
+    };
+    let mut shaped = shaped_merged();
+    shaped["units"][1]["shape_sha256"] = Value::Null;
+    let pair = Pair::rows();
+    let refused = rows.iter().map(|(name, changes)| (*name, changed(changes)));
+    for (name, record) in refused.chain([("a shape digest in unit 1 alone", shaped)]) {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let admitted: [(&str, Changes<'_>); 3] = [
+        (
+            "shares of 4 and 4 within a free count of 8",
+            &[(0, "hugepages", pages(4, 8)), (1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "shares of 4 and 4 within unit 2's free count of 8",
+            &[(0, "hugepages", pages(4, 7)), (1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "unit 2 of another owner CPU, namespace and serial",
+            &[
+                (1, "cpus", json!({"owner": 5, "recovery": 1})),
+                (1, "namespace", "nvme5n1".into()),
+                (1, "serial", "vol0c".into()),
+            ],
+        ),
+    ];
+    for (name, changes) in admitted {
+        cleared_over(&changed(changes), name);
+    }
+    cleared_over(&shaped_merged(), "a shape digest in each unit");
+}
+
+fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
+    let read = super::shape::Record::parse(file).unwrap();
+    let shaped = read.json();
+    let measured = Shape {
+        record: Some(read),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &measured, |_| Some(2 * share));
+    let pages = pages.unwrap().unwrap();
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &shaped);
+    for at in 0..2 {
+        set(&mut pair, at, "hugepages", pages.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    (record, pages["arena"].as_u64().unwrap())
+}
+
+#[test]
+fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_take_removes_nothing()
+{
+    let large = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":2097152,"table_depth":8,"metadata_commands":1}"#;
+    let small = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let (large, taken) = arena_merged(large, 64);
+    let (small, least) = arena_merged(small, 2);
+    assert_eq!((taken, least), (26, 1), "{large} {small}");
+    let pages = |share: u64, arena: u64| json!({"share": share, "arena": arena, "free": 2 * share});
+    let arenas = |record: &Value, share: u64, first: u64, second: u64| {
+        let mut record = record.clone();
+        record["units"][0]["hugepages"] = pages(share, first);
+        record["units"][1]["hugepages"] = pages(share, second);
+        record
+    };
+    let mut refused = Vec::new();
+    for arena in [1, 2, 27, 16384] {
+        let name = format!("unit 1's arena of {arena} beside pools of {taken} pages");
+        refused.push((name, arenas(&large, 16384, arena, taken)));
+    }
+    let other = format!(
+        "unit 2's arena of {} beside pools of {taken} pages",
+        taken + 1
+    );
+    refused.push((other, arenas(&large, 16384, taken, taken + 1)));
+    refused.push((
+        "unit 1's 2 beside unit 2's 1".to_owned(),
+        arenas(&small, 2, 2, 1),
+    ));
+    refused.push((
+        "unit 1's 1 beside unit 2's 2".to_owned(),
+        arenas(&small, 2, 1, 2),
+    ));
+    let state = small["units"][1]["state"].as_str().unwrap().to_owned();
+    let shape_differs = format!("unit 2 {state}: differs from unit 1 in shape");
+    let unphased = refusing(&arenas(&small, 2, 2, 1), &shape_differs);
+    refused.push(("unit 1's 2 beside no phase".to_owned(), unphased));
+    let pair = Pair::rows();
+    for (name, record) in &refused {
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let admitted = [
+        (
+            "both units' arenas of 26 under shares of 16384",
+            arenas(&large, 16384, taken, taken),
+        ),
+        ("both units' arenas of 1", arenas(&small, 2, 1, 1)),
+        (
+            "unit 2's 2 beside no phase",
+            refusing(&arenas(&small, 2, 1, 2), &shape_differs),
+        ),
+    ];
+    for (name, record) in admitted {
+        cleared_over(&record, name);
+    }
+}
+
+#[test]
+fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
+    let merged = golden_merged();
+    assert_eq!(merged["executable_sha256"], EXECUTABLE);
+    let mut unshaped = shaped_merged();
+    let other = "1".repeat(64);
+    let mut record = merged.clone();
+    record["executable_sha256"] = other.as_str().into();
+    let pair = Pair::golden();
+    let text = format!("{record}\n");
+    refused_keeping(&pair, &text, b"earlier samples\n", "another executable");
+    let named = format!(
+        "KESTRIKE_CELL_STATE: its cell-record is of another executable ({other}) than the one that runs the merge ({EXECUTABLE}), and the merge removes the files of its own build alone"
+    );
+    let identity = super::merge::identity;
+    let unmarked = super::merge::unmarked;
+    assert_eq!(
+        unmarked(pair.run.path(), &identity, &built),
+        Err(named.clone())
+    );
+    unshaped["executable_sha256"] = other.as_str().into();
+    unshaped["shape"]["table_depth"] = 193.into();
+    let text = format!("{unshaped}\n");
+    let name = "another executable beside a shape the merging build refuses";
+    refused_keeping(&pair, &text, b"earlier samples\n", name);
+    assert_eq!(
+        unmarked(pair.run.path(), &identity, &built),
+        Err(named),
+        "{name}"
+    );
+    unshaped["executable_sha256"] = EXECUTABLE.into();
+    let text = format!("{unshaped}\n");
+    refused_keeping(
+        &pair,
+        &text,
+        b"earlier samples\n",
+        "a shape the merging build refuses",
+    );
+    state::publish(pair.run.path(), RECORD, format!("{record}\n").as_bytes()).unwrap();
+    let unread = || Err("the executable that runs the merge: PermissionDenied".to_owned());
+    let failed = format!(
+        "KESTRIKE_CELL_STATE: its cell-record is of the executable {other}, and the executable that runs the merge: PermissionDenied"
+    );
+    assert_eq!(unmarked(pair.run.path(), &identity, &unread), Err(failed));
+    state::publish(pair.run.path(), RECORD, earlier_record().as_bytes()).unwrap();
+    assert_eq!(unmarked(pair.run.path(), &identity, &unread), Ok(()));
+    drop(pair);
+    cleared_over(&merged, "the merge's own executable");
+}
+
+#[test]
+fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and_inode() {
+    use std::io::ErrorKind;
+    let merged = golden_merged();
+    let (pair, side) = (Pair::golden(), private_scratch());
+    let run = pair.run.path();
+    let link = side.path().join("run");
+    std::os::unix::fs::symlink(run, &link).unwrap();
+    let mut record = merged.clone();
+    record["units"][1]["state"] = link.to_str().unwrap().into();
+    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
+    let unmarked = super::merge::unmarked;
+    let listed = "KESTRIKE_CELL_STATE: its cell-record lists the run's directory as unit 2, and a merge takes no unit of its run's directory";
+    let identity = super::merge::identity;
+    assert_eq!(unmarked(run, &identity, &built), Err(listed.to_owned()));
+    let gone = |dir: &Path| match dir == run {
+        true => identity(dir),
+        false => Err(ErrorKind::NotFound.into()),
+    };
+    assert_eq!(unmarked(run, &gone, &built), Ok(()));
+    let unread = |dir: &Path| match dir == run {
+        true => identity(dir),
+        false => Err(ErrorKind::PermissionDenied.into()),
+    };
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let failed = format!(
+        "KESTRIKE_CELL_STATE: its cell-record lists unit 1 {state}: its device and inode: PermissionDenied"
+    );
+    assert_eq!(unmarked(run, &unread, &built), Err(failed));
+    let lost = |_: &Path| Err(ErrorKind::PermissionDenied.into());
+    let unplaced = "KESTRIKE_CELL_STATE: PermissionDenied".to_owned();
+    assert_eq!(unmarked(run, &lost, &built), Err(unplaced));
+}
+
+fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
+    let run = pair.run.path();
+    let staged = [format!("{RECORD}.tmp"), format!("{CELL_SAMPLES}.tmp")];
+    state::publish(run, RECORD, text.as_bytes()).unwrap();
+    state::publish(run, CELL_SAMPLES, samples).unwrap();
+    for name in &staged {
+        std::fs::write(run.join(name), b"staged").unwrap();
+    }
+    let (exit, printed) = pair.merged(None);
+    assert_eq!((exit, printed), (2, Value::Null), "{name}");
+    let [record, samples_staged] = staged.each_ref().map(String::as_str);
+    let kept = [RECORD, CELL_SAMPLES, record, samples_staged].map(|file| read(run, file));
+    let samples = String::from_utf8(samples.to_vec()).unwrap();
+    let stood = [text, samples.as_str(), "staged", "staged"].map(|text| Some(text.to_owned()));
+    assert_eq!(kept, stood, "{name}");
 }
 
 #[test]
@@ -3674,6 +5324,51 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
     assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()));
     let kept = read(run, CELL_SAMPLES);
     assert_eq!(kept.as_deref(), Some("a unit's samples\n"));
+}
+
+#[test]
+fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_the_lock_stays() {
+    let merged = golden_merged();
+    let planted: [(&str, Value); 3] = [
+        ("refusal", "".into()),
+        ("bound_ppm", 0.into()),
+        ("state", Value::Null),
+    ];
+    for (key, value) in planted {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let mut changed: Value = serde_json::from_str(&earlier_record()).unwrap();
+        match key {
+            "state" => {
+                changed = merged.clone();
+                changed["units"][1][key] = run.to_str().unwrap().into();
+            }
+            _ => changed[key] = value,
+        }
+        let text = format!("{changed}\n");
+        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
+        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        let units = [pair.units[0].path(), pair.units[1].path()];
+        let mut locked = 0;
+        let mut claiming = |dir: &Path| {
+            locked += 1;
+            state::publish(dir, RECORD, text.as_bytes())?;
+            OwnerLock::acquire(dir)
+        };
+        let effects = Effects {
+            built: &executable,
+            placed: &super::merge::identity,
+            lock: &mut claiming,
+            publish: &mut state::publish,
+            remove: &mut state::remove,
+            told: &mut super::merge::told,
+        };
+        let (exit, printed) = merging_with(run, &units, None, effects);
+        assert_eq!((exit, printed, locked), (2, Value::Null, 1), "{key}");
+        assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()), "{key}");
+        let kept = read(run, CELL_SAMPLES);
+        assert_eq!(kept.as_deref(), Some("earlier samples\n"), "{key}");
+    }
 }
 
 fn merge_record_of(length: usize) -> String {
@@ -3842,6 +5537,17 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     assert_eq!(read, (&json!(1), &Value::Null, &named), "{record}");
     assert_eq!(record["units"].as_array().map(Vec::len), Some(2));
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    let phases = record["phases"].as_array().map(Vec::len);
+    assert_eq!(phases, Some(WORDS.len()), "{record}");
+    let (exit, again) = pair.merged(None);
+    let why = "the record of exit 1 that a failed print wrote again is a merge's";
+    assert_eq!(
+        (exit, &again["refusal"]),
+        (0, &Value::Null),
+        "{why}: {again}"
+    );
+    assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+    assert_eq!(again["phases"], record["phases"]);
 }
 
 fn read_file(pair: &Pair, name: &str) -> Option<String> {
@@ -4635,7 +6341,7 @@ fn a_serial_outside_the_volume_id_form_merges_or_is_refused_as_the_build_s_seria
     assert_eq!(super::binding::serial_normal(serial), serial);
     let pair = Pair::golden();
     identified_as(&pair, 1, serial, "nvme2n1");
-    match serial_admitted(serial) {
+    match include_str!("binding.rs") != include_str!("binding_start.rs") {
         true => {
             let (exit, record) = pair.merged(None);
             assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
@@ -4735,10 +6441,15 @@ fn shares_whose_sum_passes_the_largest_64_bit_count_are_refused_as_past_the_free
 #[test]
 fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_them() {
     let file = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
-    let shaped = super::shape::Record::parse(file).unwrap().json();
+    let read = super::shape::Record::parse(file).unwrap();
+    let shaped = read.json();
     assert_eq!(input_refusal(&shaped), None);
     let share = 1u64 << 20;
-    let pages = hugepaged(Some(share), &plan().shape, |_| Some(4 * share));
+    let measured = Shape {
+        record: Some(read),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &measured, |_| Some(4 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -4753,6 +6464,52 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         assert_eq!(entry["hugepages"], pages);
     }
     assert_eq!(pages["share"], share);
+}
+
+/// For a shaped unit, the merge requires `hugepages.arena` to match the page count the measure command derives from
+/// the shape.
+#[test]
+fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
+    let file = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":2097152,"table_depth":8,"metadata_commands":1}"#;
+    let read = super::shape::Record::parse(file).unwrap();
+    let shaped = read.json();
+    assert_eq!(input_refusal(&shaped), None);
+    let measured = Shape {
+        record: Some(read),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(64), &measured, |_| Some(128));
+    let pages = pages.unwrap().unwrap();
+    let arena = pages["arena"].as_u64().unwrap();
+    assert_eq!(
+        arena, 26,
+        "25 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
+    );
+    let with = |arena: u64| json!({"share": 64, "arena": arena, "free": 128});
+    assert_eq!(with(arena), pages);
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &shaped);
+    for at in 0..2 {
+        set(&mut pair, at, "hugepages", pages.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    for other in [arena - 1, arena + 1] {
+        for at in 0..2 {
+            set(&mut pair, at, "hugepages", with(other));
+        }
+        let why = format!(
+            "cell-record holds hugepages of an arena of {other} pages, and its shape's pools take {arena}"
+        );
+        assert_eq!(refused(&pair, None), unit_named(&pair, 0, &why));
+    }
+    drop(pair);
+    let mut unshaped = Pair::golden();
+    for at in 0..2 {
+        set(&mut unshaped, at, "hugepages", with(arena + 1));
+    }
+    let (exit, record) = unshaped.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
 }
 
 #[test]

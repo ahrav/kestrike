@@ -254,8 +254,11 @@ second, or each quarter of that timeout where that is shorter. While the manager
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
 nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
 timeout, which is a killed owner. The owner's queue holds each Rust
-line sent through `said` until the mark stands. A native library that writes to standard error itself
-bypasses the queue, and a stalled write there can hold the mark. The owner installs the mark by a
+line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
+and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
+of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
+so far. The hold takes the lines of SPDK's log and of DPDK's log stream alone: a native library's own write to
+standard error is not held, and a stalled write there can hold the mark. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
@@ -521,14 +524,17 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 }
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
-/// name `cell-<kind>.<ordinal>.tmp` and each regular file at a `ready` removal name `cell-ready.<ordinal>.<pid>.aside`. On success it has
-/// visited every entry of `dir`.
+/// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// the budget.
 ///
 /// # Errors
 ///
-/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
-/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
-/// with `QuotaExceeded`, whose text names the budget.
+/// `ordinals` returns `InvalidData` for any other name under the prefix, and for an entry named
+/// `cell-<kind>.<ordinal>` that is not a regular file.
+/// An entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`,
+/// whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -567,7 +573,12 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    if matches!(kind, "ready" | "took") && taken_aside(rest) && entry.file_type()?.is_file() {
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -585,6 +596,8 @@ fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io:
     ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
 }
 
+/// `rest` is the filename suffix after the record prefix. A removal name's pid must fit `u32`, the return type of
+/// `std::process::id`.
 fn taken_aside(rest: &[u8]) -> bool {
     let Some(taken) = rest.strip_suffix(b".aside") else {
         return false;
