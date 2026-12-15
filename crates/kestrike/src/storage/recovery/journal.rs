@@ -1,5 +1,7 @@
 //! Each slot's position word and the words service shares without the pool gate: the durable prefix it judges a retired slot's position against, the retirement-epoch word, the applied feed position and the volume's halt.
 //!
+//! The words also carry what an attach publishes for the volume and for the storage's suffix opening on the lane's thread: the attached shard and session and, for a warm source, its layout. The attach stores those relaxed and then stores the block-write verdict with release, and each reader acquires the verdict before it reads them. [`JournalWords::admits`] is the one rule for the layout a checkpoint unit or a suffix block takes its address from: after a warm attach the recorded layout, equal in every field, and after a cold attach each layout of the storage's metadata units.
+//!
 //! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

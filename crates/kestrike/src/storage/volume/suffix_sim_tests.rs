@@ -3150,7 +3150,9 @@ fn a_change_another_check_refuses_records_nothing_in_the_open_suffix() {
 }
 
 /// A sealed block whose prefix unit lies outside the metadata area ends the metadata `MetadataFailed` at once, whatever
-/// `metadata_retries` allows, with nothing submitted and the journal cell empty, which closes admission.
+/// `metadata_retries` allows, with nothing submitted and the journal cell empty, which closes admission. The cold
+/// volume admits a layout over its own metadata units alone, so the delta writer refuses the log's layout before it
+/// takes the block: the recovery I/O share takes no charge.
 #[test]
 fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     let storage = storage(1);
@@ -3164,6 +3166,10 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
         slot_units: 1000,
         ..layout()
     };
+    assert!(
+        !dev.volume.admits_layout(&beyond),
+        "premise: the layout's units pass the volume's metadata units"
+    );
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -3173,6 +3179,11 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     let open = (SUFFIX_LIMITS, &beyond);
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
     assert_eq!(opened, Ok(true));
+    let unspent = dev.volume.recovery_io_peak();
+    assert_eq!(
+        unspent.0, 0,
+        "premise: no window of the share holds a charge, so a block's take raises its peak"
+    );
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     for _ in 0..8 {
         if dev.volume.metadata_outcome() != MetadataOutcome::Open {
@@ -3184,8 +3195,15 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
         dev.volume.metadata_outcome(),
         MetadataOutcome::MetadataFailed
     );
+    assert_eq!(
+        dev.volume.recovery_io_peak(),
+        unspent,
+        "the layout's refusal precedes the block's take"
+    );
+    let region = beyond.units - crate::storage::recovery::delta::blocks(&beyond)..beyond.units;
+    assert_eq!(region, 1009..1013, "premise: the layout's delta units");
     let beyond_units = (submitted(&dev.control, Operation::Write).into_iter())
-        .filter(|&(_, start)| (1001..1005).contains(&(start / IO_UNIT as u64)))
+        .filter(|&(_, start)| region.contains(&(start / IO_UNIT as u64)))
         .count();
     assert_eq!(
         beyond_units, 0,

@@ -144,8 +144,8 @@ pub(crate) enum UnitRefused {
     Encoding,
     /// The stage and the volume's attached authority differ in shard, session, or both.
     Tenure,
-    /// The set's layout is not the layout the volume admits ([`Volume::admits_layout`]): after a warm attach, the
-    /// layout the load reads under.
+    /// The set's layout is not a layout the volume admits ([`Volume::admits_layout`]): after a warm attach, the
+    /// layout the load reads under, and after a cold attach, a layout of the volume's metadata units.
     Layout,
 }
 
@@ -486,6 +486,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);
                         }
+                        // The log's layout is one the volume admits, so the block's unit lies inside the metadata
+                        // area: the range is absent where the area's profile qualifies no write of one unit there.
                         None => {
                             log.failed(lsn);
                             fatal = true;
