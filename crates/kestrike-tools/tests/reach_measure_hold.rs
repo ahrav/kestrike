@@ -231,7 +231,7 @@ impl Drop for Hold {
     fn drop(&mut self) {
         if matches!(self.tool.try_wait(), Ok(None)) {
             let _ = self.tool.kill();
-            let _ = self.tool.wait();
+            let _ = within(REAP, || !matches!(self.tool.try_wait(), Ok(None)));
         }
     }
 }
@@ -529,7 +529,7 @@ fn refused(ends: [RawFd; 2]) -> (Option<ExitStatus>, String) {
     });
     if status.is_none() {
         let _ = tool.kill();
-        let _ = tool.wait();
+        let _ = within(REAP, || !matches!(tool.try_wait(), Ok(None)));
     }
     (
         status,

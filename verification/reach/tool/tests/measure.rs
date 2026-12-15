@@ -384,7 +384,7 @@ impl Drop for Host {
             if !sent {
                 let _ = script.kill();
             }
-            let _ = script.wait();
+            let _ = until(10, || !matches!(script.try_wait(), Ok(None)));
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -867,7 +867,7 @@ impl Sleeper {
 impl Drop for Sleeper {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = until(10, || !matches!(self.0.try_wait(), Ok(None)));
     }
 }
 
@@ -1400,7 +1400,7 @@ fn a_host_that_ends_signals_only_a_process_its_fixture_started() {
     let left = other.try_wait().expect("the other process").is_none();
     for process in [&mut own, &mut other] {
         let _ = process.kill();
-        let _ = process.wait();
+        let _ = until(10, || !matches!(process.try_wait(), Ok(None)));
     }
     assert!(ended, "the fixture's process outlives its host");
     assert!(left, "a process of another fixture was signalled");
@@ -2247,7 +2247,7 @@ fn a_stand_in_that_writes_no_held_name_ends_with_3() {
         });
         if !ended {
             let _ = stand_in.kill();
-            let _ = stand_in.wait();
+            let _ = until(10, || !matches!(stand_in.try_wait(), Ok(None)));
         }
         status.and_then(|status| status.code())
     });
