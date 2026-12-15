@@ -168,6 +168,9 @@ pub(crate) fn launch(
         }
     }
     let closed = streams.closed();
+    if status.is_err() {
+        sys::retain(child);
+    }
     let end = match (stopped, &status) {
         (Some(stopped), _) => stopped,
         (None, _) if streams.over() => End::Oversized,
@@ -258,6 +261,9 @@ fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<Ex
     if killed.is_err() {
         return (status, false);
     }
+    // The leader's reap ends its hold on the group's ID. The launcher
+    // starts one worker at a time from its first thread, so no child of
+    // this process takes that ID while the waits below name it.
     loop {
         loop {
             match sys::reap_group(group) {

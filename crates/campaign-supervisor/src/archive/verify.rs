@@ -428,14 +428,7 @@ impl Approved<'_> {
     /// If the process that called `command` calls `exec()` on the returned
     /// command, the hook returns `EINVAL`.
     pub fn command(&self) -> Command {
-        let libraries = self.archive.library_path();
-        let mut command = loader::command(
-            self.program.path(),
-            Some(libraries.as_os_str()),
-            std::env::vars_os(),
-        );
-        self.program.pass(&mut command);
-        command
+        self.carried().hooked()
     }
 
     /// The command of [`Approved::command`] for an armed spawn form: it

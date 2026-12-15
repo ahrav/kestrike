@@ -19,9 +19,9 @@ const POLL: Duration = Duration::from_millis(10);
 const UNRELEASED_FLOOR: Duration = Duration::from_secs(5);
 
 /// Reaps a gate whose go byte was withheld and whose standard input is
-/// closed. The gate has `bound` to end, then receives SIGKILL and has
-/// `bound` again. `None` is a gate still unreaped then, which the run
-/// records as held.
+/// closed. The gate has `bound` to end, then a SIGKILL attempt, whose
+/// result is not kept, and `bound` again. `None` is a gate still
+/// unreaped then, which the run records as held.
 fn unreleased(
     gate: &mut std::process::Child,
     bound: Duration,
@@ -281,9 +281,13 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
         record.stopped = interrupted;
         unreleased(&mut child, target.grace.max(UNRELEASED_FLOOR))?
     };
-    if let Some(status) = status {
-        record.exit = status.code().map(|code| code as u64);
-        record.signal = status.signal().map(|signal| signal as u64);
+    match status {
+        Some(status) => {
+            record.exit = status.code().map(|code| code as u64);
+            record.signal = status.signal().map(|signal| signal as u64);
+        }
+        None if !released => sys::retain(child),
+        None => {}
     }
     let (hold, marker, mut scan_reason) = match target
         .custody_pin

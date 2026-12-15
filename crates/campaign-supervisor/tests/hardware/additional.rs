@@ -97,14 +97,14 @@ fn a_released_gate_whose_parent_death_signal_is_unset_exits_125_ahead_of_its_pro
     );
 }
 
-/// The controller starts with SIGTERM pending, so it withholds the go
-/// byte, under a seccomp filter that answers each read of standard input
-/// with `EINTR`. The gate inherits the filter, so each `read` of its go
-/// byte returns `EINTR`.
-#[test]
-fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_held() {
+/// A controller command that starts with SIGTERM pending, so it withholds
+/// the go byte, under a seccomp filter that answers each read of standard
+/// input with `EINTR`. The gate inherits the filter, so each `read` of its
+/// go byte returns `EINTR`. With `unkillable`, the filter also answers
+/// each `kill` with `EPERM`; the hook sends the pending SIGTERM ahead of
+/// the filter.
+fn stuck_gate(case: &Case, unkillable: bool) -> Command {
     use std::os::unix::process::CommandExt;
-    let case = Case::new("stuck-gate");
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).unwrap(),
         jt,
@@ -115,16 +115,25 @@ fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_he
         libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
         libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
     );
-    let interrupted = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINTR).unwrap();
-    // The call's number is at offset 0 of the filter's data and the low
-    // word of its first argument at offset 16 on a little-endian target.
+    let answer = |errno: libc::c_int| libc::SECCOMP_RET_ERRNO | u32::try_from(errno).unwrap();
+    // The call's number is at offset 0 of the filter's data. The low word
+    // of its first argument is at offset 16 on a little-endian target and
+    // at offset 20 on a big-endian one.
+    let low = if cfg!(target_endian = "big") { 20 } else { 16 };
+    let refused = if unkillable {
+        u32::try_from(libc::SYS_kill).unwrap()
+    } else {
+        u32::MAX
+    };
     let filter = [
         statement(load, 0, 0, 0),
+        statement(equal, 5, 0, refused),
         statement(equal, 0, 3, u32::try_from(libc::SYS_read).unwrap()),
-        statement(load, 0, 0, 16),
+        statement(load, 0, 0, low),
         statement(equal, 0, 1, 0),
-        statement(libc::BPF_RET, 0, 0, interrupted),
+        statement(libc::BPF_RET, 0, 0, answer(libc::EINTR)),
         statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, 0, answer(libc::EPERM)),
     ];
     let mut command = case.options(&[("--grace", Some("0"))]);
     command
@@ -138,7 +147,7 @@ fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_he
         command.pre_exec(move || {
             let mut filter = filter;
             let program = libc::sock_fprog {
-                len: 6,
+                len: 8,
                 filter: filter.as_mut_ptr(),
             };
             let mut term: libc::sigset_t = std::mem::zeroed();
@@ -156,8 +165,15 @@ fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_he
             Ok(())
         });
     }
+    command
+}
+
+/// Runs `command` to its end and returns its output and the time it took.
+/// A controller still running at 60 s is killed and fails the case.
+fn bounded(mut command: Command) -> (Output, Duration) {
+    let began = Instant::now();
     let mut controller = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = began + Duration::from_secs(60);
     while controller.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             let killed = controller.kill().and_then(|()| controller.wait());
@@ -165,12 +181,39 @@ fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_he
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let row = result(&controller.wait_with_output().unwrap(), 4);
+    (controller.wait_with_output().unwrap(), began.elapsed())
+}
+
+#[test]
+fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_held() {
+    let case = Case::new("stuck-gate");
+    let (output, took) = bounded(stuck_gate(&case, false));
+    let row = result(&output, 4);
     assert_eq!(row["class"], "held");
     assert_eq!(row["signal"], 9);
     assert_eq!(row["exit"], Value::Null);
     assert_eq!(row["stopped"], true);
     assert!(!case.dir(1).join("ready").exists());
+    assert!(
+        took >= Duration::from_secs(5) && took < Duration::from_secs(25),
+        "one bound ahead of the kill: {took:?}"
+    );
+}
+
+#[test]
+fn an_unreleased_gate_that_outlives_its_kill_leaves_the_run_held_behind_two_bounds() {
+    let case = Case::new("unkillable-gate");
+    let (output, took) = bounded(stuck_gate(&case, true));
+    let row = result(&output, 4);
+    assert_eq!(row["class"], "held");
+    assert_eq!(row["signal"], Value::Null);
+    assert_eq!(row["exit"], Value::Null);
+    assert_eq!(row["stopped"], true);
+    assert!(!case.dir(1).join("ready").exists());
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(30),
+        "two bounds around the refused kill: {took:?}"
+    );
 }
 
 fn recorded(dir: &Path) -> Vec<std::ffi::OsString> {

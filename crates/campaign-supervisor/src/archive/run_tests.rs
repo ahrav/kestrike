@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::run::{Failure, OUTPUT_BOUND, Stderr, run};
+use super::run::{Failure, OUTPUT_BOUND, Stderr, execute_by, run};
 use crate::store::fixture::{Case, processes};
 
 fn shell(script: &str) -> Command {
@@ -130,16 +130,36 @@ fn inherited_stderr_overrides_a_preconfigured_pipe() {
 #[test]
 fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
     let _processes = processes();
-    let case = Case::new();
-    let pid = case.root.join("pid");
-    let refused = run(
-        shell(&format!("echo $$ > {pid:?}")),
+    let starts = std::cell::Cell::new(0);
+    let start = |command: crate::sys::Passed| {
+        starts.set(starts.get() + 1);
+        Ok(command.spawn()?)
+    };
+    let deadline = Some(Duration::MAX);
+    let refused = execute_by(
+        start,
+        shell("exit 0").into(),
         Stderr::Capture,
-        Some(Duration::MAX),
+        deadline,
+        None,
     );
     assert!(
         matches!(&refused, Err(Failure::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
         "{refused:?}"
     );
-    assert!(!pid.exists(), "the refusal starts no child");
+    assert_eq!(starts.get(), 0, "the refusal reaches no start");
+    let deadline = Some(Duration::from_secs(10));
+    let ran = execute_by(
+        start,
+        shell("exit 0").into(),
+        Stderr::Capture,
+        deadline,
+        None,
+    );
+    assert!(ran.is_ok_and(|ran| ran.status.success()));
+    assert_eq!(
+        starts.get(),
+        1,
+        "a deadline inside the range starts its child"
+    );
 }

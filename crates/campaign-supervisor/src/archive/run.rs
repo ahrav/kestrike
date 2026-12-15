@@ -146,7 +146,7 @@ pub(super) fn execute(
     execute_by(start, command, stderr, deadline, context)
 }
 
-fn execute_by(
+pub(super) fn execute_by(
     start: impl FnOnce(sys::Passed) -> Result<Child, sys::Unstarted>,
     mut command: sys::Passed,
     stderr: Stderr,
@@ -174,8 +174,8 @@ fn execute_by(
     let mut child = match start(command) {
         Ok(child) => child,
         Err(sys::Unstarted { error, unreaped }) => {
-            if let Some(mut child) = unreaped {
-                stop(&mut child);
+            if let Some(child) = unreaped {
+                stop(child);
             }
             return Err(Failure::Io(error));
         }
@@ -183,9 +183,9 @@ fn execute_by(
     let result = capture(&mut child, deadline, context);
     if result.is_err() {
         if context.is_some() {
-            stop_archiving(&mut child);
+            stop_archiving(child);
         } else {
-            stop(&mut child);
+            stop(child);
         }
     }
     result
@@ -269,30 +269,21 @@ fn drain(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> Result<bool, Fa
 }
 
 /// Kills `child`, with every process in its group when it leads one, and
-/// waits up to 10 s for its exit.
-fn stop(child: &mut Child) {
+/// waits up to 10 s for its exit. A child whose reap stays unconfirmed
+/// goes to [`sys::retain`].
+fn stop(mut child: Child) {
     // The caller has not reaped `child`, so its ID is its own. A child
     // that leads no group has no group of that ID, and the signal reaches
     // no process.
     let _ = sys::kill_group(child.id());
     let _ = child.kill();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
-        }
-        if Instant::now() >= deadline {
-            return;
-        }
-        thread::sleep(FIRST_POLL);
+    if !sys::reaped_within(&mut child, Duration::from_secs(10), FIRST_POLL) {
+        sys::retain(child);
     }
 }
 
-fn stop_archiving(child: &mut Child) {
-    let _ = sys::terminate_child(child);
+fn stop_archiving(mut child: Child) {
+    let _ = sys::terminate_child(&mut child);
     let deadline = Instant::now() + Duration::from_secs(1);
     while sys::exited(child.id()).is_ok_and(|exited| !exited) && Instant::now() < deadline {
         thread::sleep(FIRST_POLL);
