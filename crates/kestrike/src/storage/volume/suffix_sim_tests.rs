@@ -2290,6 +2290,27 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
 }
 
+/// Each arm's boolean gives the expected `inherited` flag: either a checkpoint or a suffix from another session makes the record inherited.
+fn committed_arms(session: u64) -> [(&'static str, Committed, bool); 3] {
+    let earlier = Suffix {
+        session: session - 2,
+        start: 3,
+        certified: 4,
+        end: 4,
+    };
+    let checkpoint = NamedCheckpoint {
+        session: session - 2,
+        ..named()
+    };
+    [
+        ("its own checkpoint and suffix", (named(), None), false),
+        ("an earlier checkpoint", (checkpoint, None), true),
+        ("an earlier suffix", (named(), Some(earlier)), true),
+    ]
+}
+
+type Committed = (NamedCheckpoint, Option<Suffix>);
+
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
@@ -2297,15 +2318,18 @@ fn open_below_the_cut(
         (crate::net::ownership::Shard, u64),
         (crate::net::ownership::Shard, u64),
     ),
+    (checkpoint, earlier): Committed,
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
     storage.set_attached_pair(attached).unwrap();
     storage.set_block_write(write).unwrap();
+    let chain = Vec::from_iter(earlier.into_iter().chain([mine]));
     let records = restart_tests::store(
         ShardRecord {
-            checkpoint: Some(named()),
-            cut: 4,
-            ancestry: Ancestry::new(&[mine]).unwrap(),
+            checkpoint: Some(checkpoint),
+            // A stored ancestry's first suffix ends above the record's cut.
+            cut: earlier.map_or(4, |earlier| earlier.start),
+            ancestry: Ancestry::new(&chain).unwrap(),
             ..restart_tests::shard_record(4)
         },
         restart_tests::volume_record(),
@@ -2359,13 +2383,17 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         generation,
         tenure,
     ];
-    for (write, logged, seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
-        .into_iter()
-        .flat_map(|write| logs.map(|logged| (write, logged)))
-        .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
+    for ((write, logged, seeded), (source, committed, derived)) in
+        [BlockWrite::Atomic, BlockWrite::Sealed]
+            .into_iter()
+            .flat_map(|write| logs.map(|logged| (write, logged)))
+            .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
+            .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
     {
-        let arm = format!("{write:?}: the log of {logged:?}, inherited {seeded}");
-        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged));
+        let arm = format!(
+            "{write:?}: the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
+        );
+        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged), committed);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
@@ -2401,8 +2429,8 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         assert_eq!(requests(), sent, "{arm}: no store request");
         assert_eq!(
             inherited(),
-            seeded && logged != tenure,
-            "{arm}: the flag stays for a log of another pair, and the control clears it"
+            if logged == tenure { derived } else { seeded },
+            "{arm}: the flag stays for a log of another pair, and the control takes the record's"
         );
     }
 }
@@ -2429,8 +2457,12 @@ fn a_held_store_step_over_an_unsettled_set_clears_the_flag_and_keeps_the_capacit
         .flat_map(|write| [(write, false), (write, true)])
     {
         let arm = format!("{write:?}, settled {settled}");
-        let (storage, records) =
-            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            mine,
+            ((shard(), session), (shard(), session)),
+            (named(), None),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         if !settled {
             let _ = possible.submit(Some(named().slot + 1));
@@ -2490,8 +2522,12 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     };
     let slots = layout().entries as usize + 1;
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let (storage, records) =
-            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            mine,
+            ((shard(), session), (shard(), session)),
+            (named(), None),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let shard_key = super::super::super::store::Key::Shard(shard());
@@ -2575,8 +2611,12 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             end: region,
             ..mine
         };
-        let (storage, records) =
-            open_below_the_cut(write, full, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            full,
+            ((shard(), session), (shard(), session)),
+            (named(), None),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(shard_key).unwrap();
@@ -2685,15 +2725,17 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    for (write, (attached, logged), seeded) in [BlockWrite::Atomic, BlockWrite::Sealed]
-        .into_iter()
-        .flat_map(|write| pairs.map(|pair| (write, pair)))
-        .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
+    for ((write, (attached, logged), seeded), (source, committed, derived)) in
+        [BlockWrite::Atomic, BlockWrite::Sealed]
+            .into_iter()
+            .flat_map(|write| pairs.map(|pair| (write, pair)))
+            .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
+            .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
     {
         let arm = format!(
-            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}"
+            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
         );
-        let (storage, records) = open_below_the_cut(write, mine, (attached, logged));
+        let (storage, records) = open_below_the_cut(write, mine, (attached, logged), committed);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
@@ -2757,22 +2799,25 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         );
         let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
         if (attached, logged) == (tenure, tenure) {
-            let committed = Suffix {
+            let committed_suffix = Suffix {
                 certified: 5,
                 end: 11,
                 ..mine
             };
-            assert_eq!(stepped.value().ancestry.as_slice(), [committed], "{arm}");
+            let (_, earlier) = committed;
+            let chain = Vec::from_iter(earlier.into_iter().chain([committed_suffix]));
+            assert_eq!(stepped.value().ancestry.as_slice(), chain, "{arm}");
             let signals = SuffixDue {
                 handoff: true,
                 publication: false,
             };
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
             assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
+            let floor = earlier.map_or(4, |earlier| earlier.start);
             let after = Flags {
-                inherited: false,
-                capacity: 26,
-                recorded: committed,
+                inherited: derived,
+                capacity: 22 + floor,
+                recorded: committed_suffix,
                 ..premise
             };
             assert_eq!(state(), after, "{arm}");
@@ -2847,14 +2892,16 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         let state = || {
             let capture = storage.pool().capture_lock().unwrap();
             let log = &capture.suffix;
-            (log.tenure(), log.capacity(), log.recorded())
+            let ends = (log.capacity(), log.recorded());
+            (log.tenure(), log.block_write(), log.required(), ends)
         };
         let requests = || records.0.borrow().requests(&record);
         let (before, sent) = (state(), requests());
+        let packer = verdict.unwrap_or(BlockWrite::Atomic);
         assert_eq!(
             before,
-            (None, 0, Suffix::default()),
-            "{arm}: premise: never opened"
+            (None, packer, false, (0, Suffix::default())),
+            "{arm}: premise: never opened, unrequired, packing under the verdict"
         );
         if matching {
             let other = Own {
@@ -2884,7 +2931,7 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             assert_eq!(
                 state(),
                 before,
-                "{arm}: the pair, the capacity and the ends stay"
+                "{arm}: the pair, the verdict, the required flag, the capacity and the ends stay"
             );
             assert_eq!(whole(), unchanged, "{arm}: the log and its flag stay");
             assert_eq!(format!("{possible:?}"), set, "{arm}: the set stays");
@@ -2903,7 +2950,11 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             "{arm}: the step returns its read"
         );
         assert_eq!(requests(), sent, "{arm}: no store request");
-        assert_eq!(state(), before, "{arm}: the capacity and the ends stay");
+        assert_eq!(
+            state(),
+            before,
+            "{arm}: the verdict, the required flag, the capacity and the ends stay"
+        );
         record_changes(&storage, session, &layout());
         let inherited = storage.with_suffix(|log| log.past_entry_cap(0, slots));
         let inherited = inherited.unwrap();
