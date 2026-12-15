@@ -611,6 +611,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
         let mut declared = BTreeSet::new();
+        let mut defined = BTreeSet::new();
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
@@ -630,24 +631,24 @@ impl<'ast> Visit<'ast> for Index {
                     self.block_functions.insert(offset, id);
                     self.bind(&item.sig.ident, Binding::Callable(id, Callee::Item));
                 }
-                Stmt::Item(Item::Macro(syn::ItemMacro { attrs, mac, .. }))
-                | Stmt::Macro(syn::StmtMacro { attrs, mac, .. })
-                    if self.active(attrs) =>
-                {
-                    declared.extend(
-                        token_names(&mac.tokens)
-                            .into_iter()
-                            .filter(|name| constant_shaped(name)),
-                    );
+                Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
+                    defined.extend(macro_constants(&node.mac.tokens));
+                }
+                Stmt::Macro(node) if self.active(&node.attrs) => {
+                    declared.extend(macro_constants(&node.mac.tokens));
                 }
                 _ => {}
             }
         }
+        let unknown = || Binding::item(Value::Unknown(MACRO_CONSTANT));
         if let Some(scope) = self.scopes.last_mut() {
+            // Rust reports E0428 when an invocation's expansion redeclares an item in the same block.
             for constant in declared {
-                scope
-                    .entry(constant)
-                    .or_insert_with(|| Binding::item(Value::Unknown(MACRO_CONSTANT)));
+                scope.entry(constant).or_insert_with(unknown);
+            }
+            // A definition's body expands at each call site, nested blocks and functions included.
+            for constant in defined {
+                scope.insert(constant, unknown());
             }
         }
         for stmt in &block.stmts {
@@ -744,7 +745,7 @@ impl<'ast> Visit<'ast> for Index {
         visit::visit_item_macro(self, node);
     }
 
-    /// A pattern macro can introduce a mutable binding such as `mut $name` during expansion.
+    /// A pattern macro or an unparsed pattern can introduce a binding such as `mut $name`.
     fn visit_pat(&mut self, pat: &'ast Pat) {
         match pat {
             Pat::Macro(node) => {
@@ -932,15 +933,12 @@ impl Index {
     fn mark_name(&mut self, name: &str) {
         match self.lookup(name) {
             Some(Binding::Rule(bound, _)) => bound.changed.store(true, Relaxed),
-            Some(Binding::Callable(id, Callee::Closure { .. })) => {
-                let id = *id;
-                self.reassigned(id);
-            }
+            Some(&Binding::Callable(id, Callee::Closure { .. })) => self.mark_reassigned(id),
             Some(Binding::Callable(_, Callee::Item)) | None => {}
         }
     }
 
-    fn reassigned(&mut self, id: usize) {
+    fn mark_reassigned(&mut self, id: usize) {
         self.file.functions[id].changed = true;
     }
 
@@ -965,10 +963,9 @@ impl Index {
         if let Expr::Path(path) = peel(receiver)
             && let Some(ident) = path.path.get_ident()
         {
-            let name = name(ident);
-            match self.lookup(&name) {
-                Some(Binding::Callable(_, Callee::Closure { mutable: true })) => {
-                    self.mark_name(&name)
+            match self.lookup(&name(ident)) {
+                Some(&Binding::Callable(id, Callee::Closure { mutable: true })) => {
+                    self.mark_reassigned(id)
                 }
                 Some(
                     Binding::Rule(..)
@@ -983,13 +980,9 @@ impl Index {
     fn mark_named(&mut self, stream: &TokenStream) {
         for name in token_names(stream) {
             match self.lookup(&name) {
-                Some(Binding::Rule(_, true)) => {}
-                Some(Binding::Callable(id, Callee::Item)) => {
-                    let id = *id;
-                    self.reassigned(id);
-                }
-                Some(Binding::Rule(_, false) | Binding::Callable(_, Callee::Closure { .. }))
-                | None => self.mark_name(&name),
+                Some(Binding::Rule(_, true)) | None => {}
+                Some(Binding::Rule(bound, false)) => bound.changed.store(true, Relaxed),
+                Some(&Binding::Callable(id, _)) => self.mark_reassigned(id),
             }
         }
     }
@@ -1066,6 +1059,13 @@ fn assigns(op: syn::BinOp) -> bool {
             | BinOp::ShlAssign(_)
             | BinOp::ShrAssign(_)
     )
+}
+
+fn macro_constants(tokens: &TokenStream) -> impl Iterator<Item = String> {
+    let names = token_names(tokens)
+        .into_iter()
+        .filter(|name| constant_shaped(name));
+    names.chain(const_names(tokens))
 }
 
 fn const_names(stream: &TokenStream) -> BTreeSet<String> {

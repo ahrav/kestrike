@@ -1554,9 +1554,9 @@ as no pair.
   Another version, path or feature of one of the six crates
   leaves a line that no filter takes, and so does a seventh crate's line, so the `cmp` ends the build there. A
   dependency one of the crates gains is held by the lock file: the listing holds a package once for each
-  feature set it is built with, so a dependency on a package it already names with a feature set it lists
-  leaves every line as
-  it stood. Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
+  feature set it is built with, so a dependency on a package it already names, asking for no feature beyond
+  those a line of the listing gives the package in the same build, leaves every line as it stood.
+  Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
   crates among the six, `unit-test-attribute` and `kept-threads`, as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.

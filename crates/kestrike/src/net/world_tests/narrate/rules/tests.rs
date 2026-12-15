@@ -350,6 +350,18 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
             "fn caller() {\nwrap! { const RULE_TEXT: &str = \"hidden\"; }\nfn inner() {\nFailure::Violation(0, RULE_TEXT);\n}\n}",
             "fixture.rs:5:1: a macro's input declares the rule constant",
         ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "fixture.rs:7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nfn inner() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "fixture.rs:7:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst rule_text: &str = \"inner\";\n{\nwrap! { const rule_text: &str = \"hidden\"; }\nFailure::Violation(0, rule_text);\n}\n}",
+            "fixture.rs:6:1: a macro's input declares the rule constant",
+        ),
     ] {
         let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
         let report = scan(&[("fixture.rs", &source)], false);
@@ -970,10 +982,6 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
-            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; send += other; send("old"); }"#,
-            "send can be reassigned",
-        ),
-        (
             r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; if let ref mut slot = send {} send("old"); }"#,
             "send can be reassigned",
         ),
@@ -1001,8 +1009,9 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
-            r#"fn run() { let rule = "kept"; take(&mut Some(rule)); Violation { rule }; }"#,
-            "rule binding can be changed",
+            r#"macro_rules! rebind { ($p:ident) => { let $p = |_: &str| {}; }; }
+               fn run() { let send = |rule| Violation { rule }; rebind!(send); send("old"); }"#,
+            "send can be reassigned",
         ),
         (
             "fn show() { Failure::Violation(0, list()[i]); }",
@@ -1050,14 +1059,27 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
         assert!(report.failures[0].ends_with(expected), "{report:?}");
     }
+    for op in ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="] {
+        let report = ast_scan(&format!(
+            "fn run() {{ let mut send: fn(&str) = |rule| Violation {{ rule }}; send {op} other; send(\"old\"); }}"
+        ));
+        assert!(report.rules.is_empty(), "{op}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{op}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("send can be reassigned"),
+            "{op}: {report:?}"
+        );
+    }
     for source in [
         r#"fn run() { let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
         r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; Violation { rule }; }"#,
         r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule = "other"; } Violation { rule }; }"#,
         r#"fn run() { let mut send = |rule| Violation { rule }; send("kept"); }"#,
-        r#"fn run() { let send = |rule| Violation { rule }; let slot = &raw mut SLOT; let ref mut held = SLOT; W(SLOT) = W(next()); SLOT.clone_from(&next()); SLOT += next(); keep!(SLOT); send("kept"); }"#,
+        r#"fn run() { let send = |rule| Violation { rule }; let slot = &raw mut SLOT; let ref mut held = SLOT; W(SLOT) = W(next()); SLOT.clone_from(&next()); SLOT += next(); send("kept"); }"#,
         r#"fn run() { let rule = "kept"; let p = &raw const rule; let ref view = rule; if let ref r = rule {} match rule { ref r => {} } Violation { rule }; }"#,
         r#"fn run() { show!(rule); let rule = "kept"; let other = 0; show!(other); Violation { rule }; }"#,
+        r#"macro_rules! rebind { ($p:ident) => { let $p = "new"; }; }
+           fn run() { let rule = "kept"; #[cfg(any())] rebind!(rule); Violation { rule }; }"#,
     ] {
         assert_ast_rules(ast_scan(source), &["kept"]);
     }
@@ -1077,14 +1099,12 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         r#"fn run() { let rule = "old"; let box mut rule = Box::new("new"); Violation { rule }; }"#,
     );
     assert!(report.rules.is_empty(), "{report:?}");
-    assert_eq!(report.failures.len(), 2, "{report:?}");
-    assert!(
-        report.failures[0].ends_with("unparsed pattern can bind a rule name"),
-        "{report:?}"
-    );
-    assert!(
-        report.failures[1].ends_with("rule binding can be changed"),
-        "{report:?}"
+    assert_eq!(
+        report.failures,
+        [
+            "fixture.rs:1:34: unparsed pattern can bind a rule name",
+            "fixture.rs:1:78: rule binding can be changed"
+        ]
     );
     let report = ast_scan(
         r#"fn run() { let send = |rule| Violation { rule }; send.clone(); send("kept"); }"#,

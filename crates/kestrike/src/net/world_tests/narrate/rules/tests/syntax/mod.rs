@@ -107,7 +107,8 @@ enum Event {
     },
     /// A call, whose arguments can reach a helper's rule parameter.
     Call(Call),
-    /// A path expression or a `use` rename, with the function id of a local callable it names.
+    /// A multi-segment path, an unbound name, a local callable or a `use` rename; the id names the
+    /// local callable where the reference names one.
     Reference(Vec<String>, Option<usize>),
     /// `HistoryName` records the final segment of a path.
     HistoryName(String),
