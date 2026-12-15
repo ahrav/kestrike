@@ -77,12 +77,24 @@ if [ "${1:-}" = tlc ]; then
   rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
+# The summary and toolchain steps of a lane's job share the lane's EVIDENCE and its guard against a linked or `..`
+# path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
+guarded=
+case ${1:-} in
+  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  summary)
+    case ${2:-} in
+      '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
+      *) guarded="summary $2" ;;
+    esac
+    ;;
+esac
+if [[ -n $guarded && ( $EVIDENCE/ == */../* || -L $EVIDENCE ) ]]; then
+  printf '%s: the evidence path is a symbolic link or holds a `..` step: %q\n' "$guarded" "$EVIDENCE" >&2
+  exit 2
+fi
 case ${1:-} in
   kani | genmc)
-    if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
-      printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
-      exit 2
-    fi
     # Cargo and rustup resolve a relative CARGO_HOME from their working directories. The lane anchors a nonempty
     # relative CARGO_HOME to its physical starting directory so Cargo and rustup resolve the same home in every
     # working directory.
@@ -182,6 +194,7 @@ MOUNT_CASE=(
 )
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+[ "${1:-}" != summary ] || trap - ERR
 
 CHILD=
 # The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
@@ -277,12 +290,37 @@ deadline() {
 fail() {
   local unwritten
   echo "::error::$1"
-  # Under `noclobber`, Bash can still open an existing FIFO for writing, and that open waits for a reader.
-  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
-  # The command substitution's subshell scopes `noclobber` to the write.
-  if unwritten=$(command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
-    unwritten=$({ set -o noclobber; printf '%s\n' "$1" > "$EVIDENCE/failure.txt"; } 2>&1) \
-      || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+  # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
+  # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  # Under `noclobber` Bash adds `O_EXCL` only where its `stat` of the name fails and opens an existing FIFO or
+  # device without it, so the step refuses an entry at the staging name ahead of the open. After the open, the
+  # step writes through `record` only if the descriptor checks identify an empty regular file.
+  # Bash opens under the umask 077 to restrict the new staging file to owner access.
+  # `ln -LT` hard-links the held file at `$EVIDENCE/failure.txt`. If that path already exists, `ln` fails and
+  # preserves the existing entry. The `-ef` test skips the cleanup where the staging name refers to another file
+  # than the held one at the test.
+  if unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+    unwritten=$(
+      exec 2>&1
+      set +h
+      opened='' linked=''
+      made=$(command -p mktemp -u "$EVIDENCE/failure.txt.XXXXXXXXXX") && {
+        if [[ -e $made || -L $made ]]; then
+          printf 'an entry stands at the staging name %s\n' "$made"
+        else
+          set -C
+          umask 077
+          if exec {record}> "$made"; then
+            [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] && opened=1 \
+              || printf 'the open of the staging name %s reached no new empty file\n' "$made"
+          fi
+        fi
+      }
+      [ -n "$opened" ] && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" && linked=1
+      [ -z "$linked" ] || printf '%s\n' "$1" >&"$record" || linked=''
+      [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || command -p rm -f -- "$made" || linked=''
+      [ -n "$linked" ]
+    ) || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
@@ -634,7 +672,7 @@ standing() {
 # left no regular file to list fails every line.
 unheld_case() {
   local -
-  local listed changed name gap code=0 began=$SECONDS log made= linked= shown=
+  local listed changed name gap code=0 began=$SECONDS log made= opened= linked= shown= mask
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -642,10 +680,14 @@ unheld_case() {
   done
   rm -f "$EVIDENCE/unheld.txt"
   set -o noclobber
-  made=$(mktemp "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && { exec {log}<> "$made"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
-    && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
-  [ -z "$made" ] || rm -f -- "$made"
+  mask=$(umask)
+  made=$(mktemp -u "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] && {
+    umask 077
+    { exec {log}> "$made"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] && opened=1
+    umask "$mask"
+  }
+  [ -n "$opened" ] && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
+  [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$log" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
@@ -1420,7 +1462,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors inputs
+  local version survivors inputs record unlinked made='' linked='' opened='' clobber=+C mask
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1436,12 +1478,42 @@ interpreter() {
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
+  # Unlinking a stale symlink, hard link, or FIFO lets the lane create a fresh regular file at `miri-env.txt`.
+  # Reading via `/proc/self/fd/$record` keeps the check bound to the file the lane created even if another
+  # process replaces `miri-env.txt`.
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`, and `set +h`
+  # keeps the lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
+  unlinked=$(set +h; command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
+    || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
+  # `mktemp -u` names the staging file without creating it. Under `noclobber` Bash adds `O_EXCL` only where its
+  # `stat` of the name fails and opens an existing FIFO or device without it, so the step refuses an entry at the
+  # staging name ahead of the open. After the open, the step writes through `record` only if the descriptor
+  # checks identify an empty regular file. Bash opens under the umask 077 to restrict the new staging file to
+  # owner access. The step restores the lane's umask and `noclobber` setting after the open. `ln -LT` hard-links
+  # the file held by `$record` at `$EVIDENCE/miri-env.txt`. If an entry occupies that path at link time, `ln`
+  # fails and leaves the entry intact. Cleanup runs `rm` only if `made` names the file held by `record` when
+  # `-ef` runs.
+  [[ $- != *C* ]] || clobber=-C
+  mask=$(umask)
+  made=$(mktemp -u "$EVIDENCE/miri-env.txt.XXXXXXXXXX" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] && {
+    set -C
+    umask 077
+    { exec {record}> "$made"; } 2> /dev/null && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
+      && opened=1
+    umask "$mask"
+    set "$clobber"
+  }
+  [ -n "$opened" ] && ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/miri-env.txt" 2> /dev/null && linked=1
+  [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || rm -f -- "$made"
+  [ -n "$linked" ] \
+    || fail "the lane could not create miri-env.txt in the evidence for the check of the variables that survive clearing"
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
   env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
-    | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt" \
+    | LC_ALL=C sort -z | tr '\0' '\n' >&"$record" \
     || fail "the lane could not read its environment into miri-env.txt for the check of the variables that survive clearing"
-  survivors=$(cat "$EVIDENCE/miri-env.txt") \
+  survivors=$(cat "/proc/self/fd/$record") \
     || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
+  exec {record}>&-
   [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
     || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
   # Cargo's merged configuration files can define a target runner, a `miri` alias and a forced `[env]` value
