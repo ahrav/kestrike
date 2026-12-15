@@ -479,6 +479,15 @@ the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded ou
 refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
+`control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
+families that hold one case row and one input row a case, `coverage_recorded.json` and
+`loss_recorded.json` among them, and plants a change of each kind of row in a copy that the comparison
+must refuse. An input row with no texts stands for a replay: where the replay's family binds traces, the
+comparison requires the dispatch to bind the committed traces and give the family's own input texts, and
+elsewhere it requires the refusal `<case>: the <family> replay requires committed traces`. The
+recordings of join, prefix and preserve keep their pinned models and are read by
+`recorded` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs`.
+
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
 list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
@@ -488,6 +497,68 @@ cases' texts (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases
 Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
 line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
 reference result that dropped both declarations; the Rust case checks the refusal.
+
+The pruner of `crates/kestrike-tools/src/quint_check/standbys/reduce.rs` keeps or drops whole items, so
+every nonblank line between a module's opening line and its closing `}` belongs to one item, and a line
+that belongs to none is a `Refusal`. An item opens on a line indented by two spaces that starts with
+`pure val`, `pure def`, `action`, `def`, `val`, `type`, `var` or `const` and a name. The `///` lines above
+that line and the lines indented by three spaces or more below it are the item's, and a line that starts
+with `  }` is the item's last while the item holds a brace open. A brace inside a string or a comment
+counts as none. Reachability is by word: an `action`, `def`, `val` or `pure def` item stays while one of
+the case's entries or the code of an item that stays holds its name as a word, so a field or a parameter
+that shares a definition's name keeps that definition. Items of the other kinds always stay. Each mutation
+changes a pruned instance by itself: leaving one mutation out gives another pruned text and leaves each
+later mutation's target present once, and a case that breaks either rule is a `Refusal`. `model` of the
+same file reads the pure form of `source/file` as strict UTF-8 with its line ends normalised. Its
+`Refusal` names that path where the open fails, where the opened entry is no regular file, where the bytes
+are no UTF-8 and where the close fails, and it reports a close error in preference to a check or read
+error when both occur.
+
+`cases` of `crates/kestrike-tools/src/quint_check/standbys/cases.rs` builds the standbys family's cases
+from the tables it is given, and `family_cases` appends the prefix roots' cases. Each turn that a run's
+check names lies inside the run's recipe; a check on another turn is a `Refusal`. `cases` of
+`crates/kestrike-tools/src/quint_check/tenure/cases.rs` builds the tenure family's cases from the checked
+runs, the runs' model edits and the model mutants it is given, and places the arm root's, the reclaim and
+the handoff cases among them. A row or an action that a case reads by name and its table or recipe lacks
+is a `Refusal` that names the case. In both files a `Refusal` discards all cases accumulated by the
+builder. Where a root's prefix length plus its turns overflows `usize`, `handoff_cases` of
+`crates/kestrike-tools/src/quint_check/tenure/handoff.rs` returns a `Refusal` naming the case; a sum of
+`usize::MAX` is a bound, and its case's depth is one more.
+
+`every_recorded_document_names_the_blob_of_the_script` of `crates/kestrike-tools/src/judge_quint/run_tests.rs`
+holds `view_recorded.json` field by field to its runner blob and its two commits, where each other
+recording of that directory names the blob of `scripts/judge-quint.py` under `blobs`.
+
+The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
+trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
+`crates/kestrike/src/failover/creation_replay_tests.rs`, and each trace that the `detect_witness_fixtures`
+tool declares for `generated_detect_witness_traces_replay` of
+`crates/kestrike/src/failover/detect_route_replay_tests/witness.rs`; the committed fixture must equal the
+model's states, so the workspace replay of the committed fixtures replays the model's traces. In
+`connect_replays_generated_q1_traces` of `crates/kestrike/src/net/q1_replay_tests.rs`, Quint Connect
+generates traces of `quint/replay.qnt` and replays each action against `Sessions`, comparing every projected
+state. The report line counts executions of each action; the judge of the tool `quint-check` reads the
+model's actions from `quint/session.qnt` and requires every action to be reached. Quint Connect requires
+`quint` on `PATH`, which the scheduled `quint` lane provides.
+
+Three histories of `crates/kestrike/src/net/world_tests/histories/` realize Quint schedules. Q2 of
+`copies.rs` realizes the schedule of the Q1 session model's reachability witnesses `witnessStaleHello`,
+`witnessChallengeStale`, `witnessConfirmStale` and `witnessReadyRepeat`, the `reach-` cases of those names
+in the session family of `quint-check`: a replacement boot opens while the link delivers a second copy of
+its HELLO, of the owner's CHALLENGE, of its CONFIRM and of the READY. The ends refuse the second HELLO,
+CHALLENGE and CONFIRM as stale, and the second READY repeats the active session. The sibling runs the same
+opening with single copies. Q1 of `handshakes.rs` realizes the schedule of the witnesses
+`witnessPendingDisplaced` and `witnessDisplacedRestart`, the cases `reach-witnessPendingDisplaced` and
+`reach-witnessDisplacedRestart` of the same family: a replacement boot sends its HELLO, the owner's
+CHALLENGE for it is delayed, and the older boot's HELLO reaches the owner in that delay and takes the
+pending handshake. The replacement's CONFIRM and each of its `CONFIRM_REPEATS` repeats then name a
+handshake the owner no longer holds, and the client restarts with a fresh HELLO. No frame is delayed or
+sent by the older boot after that HELLO, so the environment is stable from there on. The sibling runs the
+same steps without the older boot's HELLO, so the delayed CHALLENGE's CONFIRM activates. I24 in
+descending order, in `incidents/descending.rs`, realizes one schedule of `quint/settle.qnt`, its directed
+run `settle-run-refused-order` of the settle family: a higher and then a lower generation are answered
+under a held binding, the lower is ignored, and both are stale once the binding frees. The simulator runs
+that one schedule against the owner; it does not check the model.
 
 Pooled fixture writers stop claiming traces when a worker reports a failure. They start
 publication after all traces pass and their state sequences are distinct. In existing-output mode

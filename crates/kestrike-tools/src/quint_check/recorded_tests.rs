@@ -579,7 +579,7 @@ fn sixteen_fields(row: &Value) -> bool {
 
 /// Compares the recording with the family's cases, argv and input texts read under `top`. The
 /// returned notice lists the checks `compare` skips while the model blob differs.
-fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
+pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -667,6 +667,21 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         };
         let texts = member(input, "texts")?;
         if matches!(texts, Value::Null) {
+            if DISPATCH
+                .replay_traces(&probe)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                let bound = DISPATCH
+                    .inputs(&probe, &source)
+                    .map_err(|e| format!("{n}: the dispatch refuses the bound replay: {e}"))?;
+                if bound != (entry.inputs)(&probe, &source).map_err(|e| e.to_string())? {
+                    return Err(format!(
+                        "{n}: the bound replay's texts differ from the family's own"
+                    ));
+                }
+                continue;
+            }
             let wanted = format!("{n}: the {name} replay requires committed traces");
             match DISPATCH.inputs(&probe, &source) {
                 Err(refusal) if refusal.to_string() == wanted => continue,
