@@ -1,0 +1,167 @@
+//! The words of `measure-pair` and the one command `lines`.
+//!
+//! [`ended`] gives a run's exit status with the text of its two streams and writes neither, so
+//! a refused input holds no line by construction; [`run`] writes them.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+use super::run::object;
+use super::{NAME, driven, rows, schedule};
+use crate::measure::input;
+use crate::measure::reader::{self, Value};
+use crate::measure::targets::Targets;
+use crate::measure::workload::Workload;
+
+const FILE_MAX_BYTES: u64 = 1 << 20;
+const SAMPLES_MAX_BYTES: u64 = 1 << 33;
+
+const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [--targets FILE]
+Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
+standard error. The first line of the samples file names its form: an object whose form is 2 is a
+measuring driver's file, which gives seven lines. The file is refused where its header, its rows
+or its counts differ from the tape of the workload file and the header's seed, where it holds no
+closing line, and where it ends in a failed line, which the refusal names. A samples file of the
+open-loop hit gate's client cell, whose first line holds workload, records and rate, is a usage
+fault: the command reads the driver's form alone.
+--targets prints a line only for a row the targets file holds, with a note for each row left
+out.
+Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard
+output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64.
+Exit 3 where a write of the lines returns an error; standard output may then hold part of them.";
+
+#[derive(Debug)]
+struct Asked {
+    workload: PathBuf,
+    samples: PathBuf,
+    targets: Option<PathBuf>,
+}
+
+/// A run's exit status, the text for standard output and the lines for standard error.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Ended {
+    pub(super) code: u8,
+    pub(super) out: String,
+    pub(super) err: Vec<String>,
+}
+
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    let ended = ended(args);
+    let mut err = io::stderr();
+    for line in &ended.err {
+        let _ = writeln!(err, "{line}");
+    }
+    if ended.out.is_empty() {
+        return ended.code;
+    }
+    let out = io::stdout().as_fd().try_clone_to_owned();
+    match out.and_then(|out| File::from(out).write_all(ended.out.as_bytes())) {
+        Ok(()) => ended.code,
+        Err(error) => {
+            let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
+            3
+        }
+    }
+}
+
+pub(super) fn ended(args: &[OsString]) -> Ended {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let usage = |reason: String| (2, String::new(), vec![format!("{NAME}: {reason}\n{USAGE}")]);
+    let (code, out, err) = match input::admit(os, arch, args, arguments) {
+        Err(reason) => usage(reason),
+        Ok(asked) => match judged(&asked) {
+            Err((2, reason)) => usage(reason),
+            Err((code, reason)) => (code, String::new(), vec![format!("{NAME}: {reason}")]),
+            Ok((out, notes)) => (0, out, notes),
+        },
+    };
+    Ended { code, out, err }
+}
+
+fn arguments(args: &[OsString]) -> Result<Asked, String> {
+    let rest = match args.split_first() {
+        Some((word, rest)) if word == "lines" => rest,
+        Some((word, _)) => return Err(format!("unknown word {word:?}")),
+        None => return Err("the word is missing".to_owned()),
+    };
+    let [workload, samples, targets] =
+        input::flags(rest, ["--workload", "--samples", "--targets"])?;
+    Ok(Asked {
+        workload: PathBuf::from(workload.ok_or("--workload is missing")?),
+        samples: PathBuf::from(samples.ok_or("--samples is missing")?),
+        targets: targets.map(PathBuf::from),
+    })
+}
+
+/// The lines and the notes of `asked`.
+///
+/// # Errors
+///
+/// An exit status with its reason: 2 for a samples file in the hit gate's form, and 1 for every
+/// other input refused or unread.
+fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
+    let named = |path: &Path, reason: String| (1u8, format!("{path:?}: {reason}"));
+    let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
+    let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
+        .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
+    let targets = match &asked.targets {
+        Some(path) => Some(
+            Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind())
+                .map_err(|refusal| named(path, refusal.to_string()))?,
+        ),
+        None => None,
+    };
+    let refused = |reason: String| named(&asked.samples, reason);
+    let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
+    let first = bytes
+        .split(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let Ok(Value::Object(header)) = reader::parse(first) else {
+        return Err(refused("line 1 is no JSON object".to_owned()));
+    };
+    let holds = |key: &str| header.iter().find(|(name, _)| name == key);
+    if !matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
+        let gated = ["workload", "records", "rate"];
+        if gated.iter().all(|key| holds(key).is_some()) {
+            let unread = "the file is in the hit gate's form, and the command reads form 2 alone";
+            return Err((2, format!("{:?}: {unread}", asked.samples)));
+        }
+        return Err(refused("line 1 is no header of a samples form".to_owned()));
+    }
+    let driven = driven::read(&bytes).map_err(refused)?;
+    drop(bytes);
+    schedule::held(&workload, &driven).map_err(refused)?;
+    let run = driven.run();
+    let verdict = rows::lines(&workload, &run).map_err(refused)?;
+    let verdict = match (&targets, &asked.targets) {
+        (Some(targets), Some(path)) => verdict
+            .select(targets)
+            .map_err(|refusal| named(path, refusal.to_string()))?,
+        _ => verdict,
+    };
+    let notes = verdict.notes().iter();
+    let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
+    Ok((membered(&verdict.text(), &run.members), notes))
+}
+
+/// `text` with `members` as the last member of each line's object, where the run names any.
+fn membered(text: &str, members: &[(String, u64)]) -> String {
+    if members.is_empty() {
+        return text.to_owned();
+    }
+    let members = members.iter();
+    let members = object(members.map(|(name, number)| (name.clone(), number.to_string())));
+    let lines = text.lines().map(|line| {
+        let body = line.strip_suffix('}').unwrap_or(line);
+        format!("{body}, \"members\": {members}}}\n")
+    });
+    lines.collect()
+}
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

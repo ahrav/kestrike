@@ -1,0 +1,218 @@
+//! The fixtures of the tool's cases: a small workload file of the kind `io2` and a samples file
+//! in the driver's form made from the workload's tape, as the file's lines so that a case changes
+//! one point of it, and a scratch directory for a case's files.
+
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::fs;
+use std::ops::Range;
+use std::path::PathBuf;
+
+use super::command::{Ended, ended};
+use crate::measure::tape;
+use crate::measure::workload::Workload;
+use crate::paths::tests::Scratch;
+
+pub(crate) const SEED: u64 = 1;
+
+/// 400 requests a second for 8 seconds, a quarter of them misses, over 64 keys of the kind's
+/// four classes, with 4 requests in flight in a closed loop.
+pub(crate) const WORKLOAD: &str = r#"{
+ "kind": "io2",
+ "inputs": [],
+ "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
+  "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
+  "population_objects": 64, "keys": "uniform"},
+ "rates": {"concurrency": 4, "requests_per_second": 400, "miss_share": 0.25, "raw_flush": false},
+ "durations": {"steady_s": 8, "saturation_s": 1, "restart_span_s": 8, "refill_cap_s": 1},
+ "seeds": [1, 2]
+}
+"#;
+
+pub(crate) fn workload() -> Workload {
+    Workload::read(WORKLOAD.as_bytes()).expect("the fixture workload reads")
+}
+
+/// The text of a file whose lines are `lines`.
+pub(crate) fn text(lines: &[String]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// The member `at` of the row `line`.
+pub(crate) fn member(line: &str, at: usize) -> &str {
+    let members = line.trim_matches(['[', ']']).split(',');
+    members.clone().nth(at).expect("the row holds the member")
+}
+
+/// The row `line` with `value` as its member `at`.
+pub(crate) fn with(line: &str, at: usize, value: impl Display) -> String {
+    let mut members: Vec<String> = line
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    members[at] = value.to_string();
+    format!("[{}]", members.join(","))
+}
+
+/// The places of the rows of the phase `name` among the lines of a driver's file.
+pub(crate) fn rows(lines: &[String], name: &str) -> Range<usize> {
+    let edge = |edge: &str| {
+        let opening = format!("{{\"phase\":\"{name}\",\"{edge}_us\":");
+        let found = lines.iter().position(|line| line.starts_with(&opening));
+        found.expect("the phase line stands")
+    };
+    edge("begin") + 1..edge("end")
+}
+
+/// A scratch directory that holds [`WORKLOAD`] as `workload.json` beside a case's other files.
+pub(crate) struct Desk(Scratch);
+
+impl Desk {
+    pub(crate) fn new() -> Desk {
+        let desk = Desk(Scratch::new("measure-pair"));
+        desk.put("workload.json", WORKLOAD);
+        desk
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.0.0.join(name)
+    }
+
+    pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.path(name);
+        fs::write(&path, text).expect("the fixture file is written");
+        path
+    }
+
+    /// The tool's ending on `samples` as its samples file, with `more` as the words behind the
+    /// two files'.
+    pub(crate) fn lines(&self, samples: &[String], more: &[&str]) -> Ended {
+        let samples = self.put("samples.jsonl", &text(samples));
+        let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
+        args.extend([
+            self.path("workload.json").into(),
+            "--samples".into(),
+            samples.into(),
+        ]);
+        args.extend(more.iter().map(OsString::from));
+        ended(&args)
+    }
+}
+
+/// The lines of a driver's samples file for [`WORKLOAD`] and [`SEED`], made from the workload's
+/// tape: each load fill acknowledged, four in flight; each steady GET of a key of the population
+/// a hit and every other one a miss with its acknowledged fill behind it, no two steady GETs of
+/// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
+/// `saturation_s`.
+pub(crate) fn driver() -> Vec<String> {
+    let workload = workload();
+    let mut tape_text = Vec::new();
+    tape::write(&workload, SEED, &mut tape_text).expect("the tape is written");
+    let tape_text = String::from_utf8(tape_text).expect("the tape is UTF-8");
+    let mut sections: Vec<Vec<(u64, u64, usize)>> = Vec::new();
+    for line in tape_text.lines().skip(1) {
+        if line.starts_with('{') {
+            sections.push(Vec::new());
+            continue;
+        }
+        let number = |at: usize| member(line, at).parse::<u64>().unwrap_or(0);
+        let step = (number(0), number(2), number(3) as usize);
+        sections.last_mut().expect("a section opens").push(step);
+    }
+    let (body, metadata) = (workload.object_bytes(), workload.metadata_bytes());
+    let row = |times: [u64; 4], op: &str, key: u64, class: usize, outcome: &str| {
+        let [intended, attempted, start, end] = times;
+        let compared = match outcome {
+            "hit" => (body[class] + metadata[class]).to_string(),
+            _ => "null".to_owned(),
+        };
+        let bytes = body[class];
+        format!(
+            "[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\",{compared},{attempted},0]"
+        )
+    };
+    let phase =
+        |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
+    let digest = workload.sha256();
+    let mut lines = vec![format!(
+        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
+         \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000}}"
+    )];
+    let (mut hits, mut compared, mut fills, mut read_back) = (0u64, 0u64, 0u64, 0u64);
+
+    lines.push(phase("load", "begin", 0));
+    for (i, (_, key, class)) in (0u64..).zip(&sections[0]) {
+        let start = i * 10;
+        lines.push(row(
+            [start, start, start, start + 40],
+            "fill",
+            *key,
+            *class,
+            "acked",
+        ));
+        fills += 1;
+    }
+    lines.push(phase("load", "end", 1_000));
+
+    let begin = 10_000;
+    lines.push(phase("steady", "begin", begin));
+    let planned = (workload.requests_per_second() * workload.steady_s()) as usize;
+    for (i, (offset, key, class)) in (0u64..).zip(&sections[1][..planned]) {
+        let intended = begin + offset;
+        let (attempted, start) = (intended + i % 3, intended + i % 3 + i % 2);
+        let end = start + 200 + 4 * (i * 7919 % 4001);
+        if *key < workload.population_objects() {
+            lines.push(row(
+                [intended, attempted, start, end],
+                "get",
+                *key,
+                *class,
+                "hit",
+            ));
+            hits += 1;
+            compared += body[*class] + metadata[*class];
+            continue;
+        }
+        lines.push(row(
+            [intended, attempted, start, end],
+            "get",
+            *key,
+            *class,
+            "miss",
+        ));
+        let acked = end + 400 + i * 104_729 % 2003;
+        lines.push(row(
+            [intended, end, end, acked],
+            "fill",
+            *key,
+            *class,
+            "acked",
+        ));
+        fills += 1;
+        read_back += 1;
+    }
+    let begin = begin + workload.steady_s() * 1_000_000 + 50_000;
+    lines.push(phase("steady", "end", begin));
+
+    lines.push(phase("saturation", "begin", begin));
+    for (j, (_, key, class)) in (0u64..392).zip(sections[2].iter().cycle()) {
+        let start = begin + j * 2_500;
+        lines.push(row(
+            [start, start, start, start + 8_000],
+            "get",
+            *key,
+            *class,
+            "hit",
+        ));
+        hits += 1;
+        compared += body[*class] + metadata[*class];
+    }
+    let end = begin + workload.saturation_s() * 1_000_000;
+    lines.push(phase("saturation", "end", end));
+    lines.push(format!(
+        "{{\"closed\":{{\"hits\":{hits},\"compared_bytes\":{compared},\"fills\":{fills},\
+         \"read_back\":{read_back}}}}}"
+    ));
+    lines
+}

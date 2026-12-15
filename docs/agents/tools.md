@@ -2864,3 +2864,59 @@ host without the pinned toolchain, and the first of them starts the launcher onc
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.
+
+## The tool measure-pair
+
+```sh
+bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--targets FILE]
+```
+
+The tool reads one samples file of the host pair into the `MEASURE` lines of the workload file's kind,
+lines on standard output and notes on standard error. It is the judge of the end-to-end measure of the
+kind `io2`, which the entry of 2026-12-15 on the tool under "What is committed" in `docs/DECISIONS.md`
+records, and it takes no word for the class of a run. The workload file is read by `Workload::read`
+and a targets file by `Targets::read` of `crates/kestrike-tools/src/measure/`, each up to 1 MiB, and
+the samples file up to 8 GiB, each as a regular file read whole.
+
+The first line of the samples file names its form. An object whose `form` is 2 is a measuring driver's
+file: a header, the phases `load`, `steady` and `saturation`, each between its opening and its closing
+line, with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]`, and
+a closing line of four counts. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
+holds each line to the form, and that file's text states the rules. `held` of `schedule.rs` beside it
+then builds the tape of the workload file and the header's seed again with `measure::tape::write` and
+refuses a file that differs from it: a header of another kind, digest or seed; load rows other than
+the tape's load section; steady GET rows other than the first `requests_per_second * steady_s` rows of
+the open section, each intended at the phase's `begin_us` plus its offset; a fill with no miss of its
+key and intended send directly ahead of it; saturation rows that leave the saturation section's order,
+which starts again where the section ends; a row whose `bytes` is not the body size of its key's
+class; a hit whose `compared` is not the metadata and body size of its class; more than `concurrency`
+requests in flight in `load` or in `saturation`; a saturation phase shorter than `saturation_s`; and a
+closing line whose counts are not the rows': `hits` counts the hit rows, `compared_bytes` sums their
+`compared`, `fills` counts the acknowledged fill rows and `read_back` the acknowledged fills of
+`steady`. A file that holds no closing line is refused, and so is one that ends in a `failed` line,
+with that line's phase, key, cause and offset in the refusal. A first line of the open-loop hit gate's
+form, an object with `workload`, `records` and `rate`, is a usage fault: the command reads form 2
+alone. Any other first line is refused.
+
+A driver's file gives seven lines, `MEASURE {"target": "<kind>.<row>", "value": V, "low": L, "high": H}`:
+`hit-latency-p50`, `-p90` and `-p99` over the steady hits, `hit-latency-large-p99` over the steady hits
+of the object of `large_object_bytes`, `fill-latency-p99` over the acknowledged steady fills, each in
+ms; and `hit-throughput` over the saturation hits and `fill-throughput` over the acknowledged load
+fills, each in body bytes a second. A latency is a row's `end_us` less its `intended_us`. A latency
+row's value stands at the nearest rank `ceil(q * n)` and its `low` and `high` at the two ranks of
+`measure::bounds::ranks`; a throughput row's `low` and `high` are the least and the greatest rate among
+ten equal parts of its phase. A row with no counting sample, or with no rank on one side of the
+interval, gives a note and no line, and one note counts the samples that are neither a hit nor an
+acknowledged fill. Where the header's `members` holds names, every line carries them as
+`"members": {...}` ahead of its closing brace, in the header's order. With `--targets FILE` the tool
+prints a line only for a row the targets file holds and a note for each row left out.
+
+The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
+refused or unread, with standard output empty; 2 for a usage fault or a target other than 64-bit Linux
+on x86-64 or aarch64; and 3 where a write of the lines returns an error.
+
+The cases stand beside the tool's files and run in the library's test executable
+(`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
+of a small workload of the kind `io2`, in a scratch directory. `schedule_tests.rs` changes one point
+of that file for each refusal, `rows_tests.rs` holds each figure to the samples of the file, and each of
+the two files holds one control, a case that plants a fault and must fail by its named assertion.
