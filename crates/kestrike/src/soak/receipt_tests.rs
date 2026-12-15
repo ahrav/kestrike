@@ -1584,6 +1584,54 @@ fn a_receipt_whose_created_entry_is_replaced_behind_the_create_is_refused() {
 }
 
 #[test]
+fn a_fifo_receipt_whose_name_another_fifo_takes_behind_the_open_is_refused_by_the_opened_file_s_check()
+ {
+    let state = state("receipt-fifo-replaced");
+    let (fifo, aside) = (
+        state.with_extension("fifo"),
+        state.with_extension("fifo-aside"),
+    );
+    make_fifo(&fifo);
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (at, moved) = (fifo.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        make_fifo(&at);
+    })));
+    let refused = open_receipt(&fifo, &lock).err();
+    let replaced = BEHIND_OPEN.take().is_none();
+    let kinds = [&fifo, &aside].map(|path| {
+        fs::symlink_metadata(path)
+            .map(|named| named.file_type().is_fifo())
+            .ok()
+    });
+    drop(reader);
+    drop(lock);
+    fs::remove_file(&fifo).unwrap();
+    fs::remove_file(&aside).unwrap();
+    remove(&state);
+    assert!(
+        replaced,
+        "premise: another FIFO took the name behind the open"
+    );
+    assert_eq!(
+        refused,
+        Some(MOVED.to_owned()),
+        "the opened file's check refuses a path that reaches another FIFO"
+    );
+    assert_eq!(
+        kinds,
+        [Some(true); 2],
+        "both FIFOs stand behind the refusal"
+    );
+}
+
+#[test]
 fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     // SAFETY: `geteuid` has no caller-side safety preconditions.

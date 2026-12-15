@@ -3997,6 +3997,47 @@ fn a_report_basis_turn_behind_a_refused_write_records_the_fill_through_advance()
     assert!(names_failure(&line, fill), "{line}");
 }
 
+/// `AGE_FILL` supplies the open fill's age for the turn. `advance` records `SoakFailure::Fill` when the fill's age
+/// exceeds `patience`.
+#[test]
+fn a_turn_s_advance_fails_a_fill_aged_past_patience_and_keeps_a_fill_aged_inside_it() {
+    let (key, inside, past, failure, line) = report_basis(|mut soak, control| {
+        let (key, token) = staged_write(&mut soak, control, None);
+        control.hold(token);
+        let patience = soak.config.patience;
+        assert!(
+            std::time::Instant::now()
+                .checked_sub(2 * patience)
+                .is_some(),
+            "premise: the monotonic clock reads past twice the patience"
+        );
+        let turn = |soak: &mut SimSoak<'_, '_>, age| {
+            super::AGE_FILL.set(Some(age));
+            let _ = soak.step_with(None);
+            super::AGE_FILL.set(None);
+            (soak.failure(), soak.filling.is_some())
+        };
+        let inside = turn(&mut soak, patience / 2);
+        let past = turn(&mut soak, 2 * patience);
+        control.release(token);
+        let ended = soak.close();
+        (key, inside, past, ended.failure, lifecycle(&ended.receipt))
+    });
+    let fill = Some(SoakFailure::Fill { key });
+    assert_eq!(
+        inside,
+        (None, true),
+        "(the turn's failure, the fill still open) at half the patience: {line}"
+    );
+    assert_eq!(
+        past,
+        (fill, false),
+        "(the turn's failure, the fill still open) at twice the patience: {line}"
+    );
+    assert_eq!(failure, fill, "the close keeps it: {line}");
+    assert!(names_failure(&line, fill), "{line}");
+}
+
 /// `apply_write` stores the serving token's refusal on the write set, so `progress().failed` stays `true` while the
 /// renewed window admits the set's token again.
 #[test]
