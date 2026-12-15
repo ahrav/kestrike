@@ -2694,7 +2694,7 @@ fn a_placement_at_a_name_with_no_entry_is_refused_not_found_and_leaves_no_direct
 }
 
 #[test]
-fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
+fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
  {
     let setup = owner_setup();
     let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
@@ -2736,6 +2736,12 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuse
         let said = failed.downcast_ref::<String>().expect("the panic's text");
         let os = io::Error::from_raw_os_error(errno).to_string();
         assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
+        let refused = StandIn::placed(&state, Some(errno)).err();
+        assert_eq!(
+            refused.map(|refused| (refused.kind(), refused.to_string())),
+            Some((io::ErrorKind::Unsupported, said.clone())),
+            "errno {errno}: the refusal's kind and text"
+        );
         assert_eq!(
             listed(&setup.state),
             beside,
