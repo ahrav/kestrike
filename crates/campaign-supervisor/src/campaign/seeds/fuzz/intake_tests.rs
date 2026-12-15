@@ -1607,6 +1607,33 @@ fn a_workers_file_that_is_no_regular_file_holds_intake_with_the_files_kept() {
 }
 
 #[test]
+fn a_repeat_of_a_known_key_with_a_file_it_cannot_compare_is_held_uncounted() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let artifacts = left(&session, "w1", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(refused, Err(Error::Unreadable(Unreadable::NotRegular))),
+        "{refused:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+    std::fs::remove_dir(artifacts.join("crash-1")).unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
 fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
     session!(case, plan, worker, session);
     for number in 0..KEYS {
