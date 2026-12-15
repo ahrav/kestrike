@@ -49,7 +49,7 @@ impl Check {
 
     pub fn built(&self, code: i32, out: &str, err: &str) -> Judged<()> {
         match self {
-            Check::Tlc(selectors) => tlc::sany(code, out, &selectors.module()),
+            Check::Tlc(selectors) => tlc::sany(code, out, err, &selectors.module()),
             _ if code == 0 => Ok(()),
             _ => {
                 let error = verdict::first_error(err);
@@ -161,7 +161,7 @@ fn versions() -> Vec<Probe> {
     ]
 }
 
-fn selected<'a>(chosen: &'a BTreeMap<String, String>, flag: &str) -> &'a str {
+pub fn selected<'a>(chosen: &'a BTreeMap<String, String>, flag: &str) -> &'a str {
     chosen.get(flag).map(String::as_str).unwrap_or_default()
 }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::lanes::{Check, Plan, Probe, Stream};
+use crate::lanes::{self, Check, Plan, Probe, Stream};
 use crate::{Judged, Outcome, Verdict, ledger, phase, refuse, tools};
 
 pub const DECLARATION: &str = "verification/tlc/expected.json";
@@ -38,15 +38,11 @@ fn model_name<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
     (first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric())).then_some(name)
 }
 
-fn chosen<'a>(selected: &'a BTreeMap<String, String>, flag: &str) -> &'a str {
-    selected.get(flag).map(String::as_str).unwrap_or_default()
-}
-
 impl Selectors {
     pub fn parse(selected: &BTreeMap<String, String>, declaration: &Value) -> Judged<Selectors> {
-        let model = chosen(selected, "--model");
-        let config = chosen(selected, "--config");
-        let invariant = chosen(selected, "--invariant");
+        let model = lanes::selected(selected, "--model");
+        let config = lanes::selected(selected, "--config");
+        let invariant = lanes::selected(selected, "--invariant");
         let name = model_name(model, "MC.tla")
             .ok_or_else(|| refuse(format!("--model {model} is not tla/<Model>MC.tla")))?;
         let configured = model_name(config, ".cfg")
@@ -183,18 +179,51 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
     })
 }
 
+const KEYWORDS: [&str; 18] = [
+    "CONSTANT",
+    "CONSTANTS",
+    "INIT",
+    "NEXT",
+    "SPECIFICATION",
+    "INVARIANT",
+    "INVARIANTS",
+    "PROPERTY",
+    "PROPERTIES",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "ACTION_CONSTRAINT",
+    "ACTION_CONSTRAINTS",
+    "SYMMETRY",
+    "VIEW",
+    "CHECK_DEADLOCK",
+    "POSTCONDITION",
+    "ALIAS",
+];
+
 fn keyword(line: &str) -> Option<&str> {
     line.split_whitespace().next()
 }
 
-fn continues(line: &str) -> bool {
-    let body = line.trim_start();
-    line.starts_with(char::is_whitespace) && !body.is_empty() && !body.starts_with("\\*")
+fn quiet(line: &str) -> bool {
+    let body = line.trim();
+    body.is_empty() || body.starts_with("\\*")
+}
+
+fn ends(lines: &[&str], at: usize) -> bool {
+    match lines[at + 1..].iter().find(|line| !quiet(line)) {
+        None => true,
+        Some(next) => {
+            !next.starts_with(char::is_whitespace)
+                && keyword(next).is_some_and(|word| KEYWORDS.contains(&word))
+        }
+    }
 }
 
 /// `configuration` sets the one `INVARIANT` or `INVARIANTS` line of `text` to
 /// `INVARIANTS TypeOK <invariant>` and drops top-level `PROPERTY` and `PROPERTIES` sections.
-/// Each targeted section must fit on its unindented header line and include a value.
+/// Each targeted section must hold a value on its unindented header line. The next line,
+/// after any blank lines and `\*` comments, if present, must start with a keyword from
+/// `KEYWORDS` in column one.
 pub fn configuration(text: &str, invariant: &str) -> Judged<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut rewritten = String::new();
@@ -204,19 +233,16 @@ pub fn configuration(text: &str, invariant: &str) -> Judged<String> {
         let replaced = match section {
             Some("INVARIANT" | "INVARIANTS") => {
                 invariants += 1;
-                Some(format!("INVARIANTS TypeOK {invariant}\n"))
+                format!("INVARIANTS TypeOK {invariant}\n")
             }
-            Some("PROPERTY" | "PROPERTIES") => Some(String::new()),
-            _ => None,
+            Some("PROPERTY" | "PROPERTIES") => String::new(),
+            _ => {
+                rewritten.push_str(line);
+                rewritten.push('\n');
+                continue;
+            }
         };
-        let Some(replaced) = replaced else {
-            rewritten.push_str(line);
-            rewritten.push('\n');
-            continue;
-        };
-        if line.split_whitespace().count() < 2
-            || lines.get(at + 1).is_some_and(|next| continues(next))
-        {
+        if line.split_whitespace().count() < 2 || !ends(&lines, at) {
             return Err(refuse(format!(
                 "the configuration's section on line {} continues past its line",
                 at + 1
@@ -282,7 +308,13 @@ fn holds(text: &str, wanted: &str) -> bool {
 
 /// `sany` requires exit code 0 and an exact `Semantic processing of module {module}` line. Any
 /// output line containing `*** Errors:`, `***Parse Error***`, or `Fatal errors` rejects the run.
-pub fn sany(code: i32, out: &str, module: &str) -> Judged<()> {
+pub fn sany(code: i32, out: &str, err: &str, module: &str) -> Judged<()> {
+    if starved(out, err) {
+        return Err(Verdict::new(
+            Outcome::Incomplete,
+            "SANY ran out of Java heap memory",
+        ));
+    }
     let processed = format!("Semantic processing of module {module}");
     let errors = out.lines().find(|line| {
         line.contains("*** Errors:")
@@ -320,12 +352,16 @@ fn violated<'a>(line: &'a str, invariant: &str) -> Option<&'a str> {
     ["TypeOK", invariant].contains(&name).then_some(name)
 }
 
-pub fn verdict(code: i32, out: &str, err: &str, invariant: &str) -> Verdict {
-    let starved = out.lines().any(|line| line.starts_with(OUT_OF_MEMORY))
-        || err
+fn starved(out: &str, err: &str) -> bool {
+    out.lines().any(|line| line.starts_with(OUT_OF_MEMORY))
+        || out
             .lines()
-            .any(|line| line.contains("java.lang.OutOfMemoryError"));
-    if starved {
+            .chain(err.lines())
+            .any(|line| line.contains("java.lang.OutOfMemoryError"))
+}
+
+pub fn verdict(code: i32, out: &str, err: &str, invariant: &str) -> Verdict {
+    if starved(out, err) {
         return Verdict::new(Outcome::Incomplete, "TLC ran out of Java heap memory");
     }
     let errors: Vec<&str> = out
@@ -334,26 +370,27 @@ pub fn verdict(code: i32, out: &str, err: &str, invariant: &str) -> Verdict {
         .collect();
     let completed = out.lines().filter(|line| *line == COMPLETED).count();
     let totals: Vec<(u64, u64)> = out.lines().filter_map(counts).collect();
-    match (code, errors.as_slice(), completed, totals.as_slice()) {
-        (0, [], 1, [(_, 0)]) => Verdict::new(
+    let named = match errors.as_slice() {
+        [line] => violated(line, invariant),
+        _ => None,
+    };
+    match (code, errors.as_slice(), completed, totals.as_slice(), named) {
+        (0, [], 1, [(_, 0)], _) => Verdict::new(
             Outcome::Mismatch,
             format!("TLC checked TypeOK and {invariant} over 0 distinct states"),
         ),
-        (0, [], 1, [(_, distinct)]) => Verdict::new(
+        (0, [], 1, [(_, distinct)], _) => Verdict::new(
             Outcome::Credited,
             format!("TLC checked TypeOK and {invariant} over {distinct} distinct states"),
         ),
-        (SAFETY_VIOLATION, [line], 0, _) if violated(line, invariant).is_some() => {
-            let name = violated(line, invariant).unwrap_or_default();
-            Verdict::new(
-                Outcome::Mismatch,
-                format!("TLC: invariant {name} is violated"),
-            )
-        }
-        (DEADLOCK, ["Error: Deadlock reached."], 0, _) => {
+        (SAFETY_VIOLATION, [_], 0, _, Some(name)) => Verdict::new(
+            Outcome::Mismatch,
+            format!("TLC: invariant {name} is violated"),
+        ),
+        (DEADLOCK, ["Error: Deadlock reached."], 0, _, _) => {
             Verdict::new(Outcome::Mismatch, "TLC: deadlock reached")
         }
-        (code, errors, _, _) => refuse(format!(
+        (code, errors, _, _, _) => refuse(format!(
             "TLC exited {code} with no verdict line: {}",
             errors.first().unwrap_or(&"no error line")
         )),

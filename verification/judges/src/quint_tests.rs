@@ -134,6 +134,13 @@ fn the_probes_read_one_version_line() {
         search("/tools/node/bin/node", "").expect("a PATH"),
         "/tools/node/bin"
     );
+    let detail = search("/tools/node/bin/nodejs", "/bin")
+        .expect_err("another name")
+        .detail;
+    assert_eq!(
+        detail,
+        "/tools/node/bin/nodejs is not named node, the name quint's #! line starts"
+    );
     let detail = search("/a:b/node", "/bin").expect_err("a colon").detail;
     assert_eq!(detail, "/a:b/node has no directory to put on PATH");
 }
@@ -205,11 +212,16 @@ fn a_violation_is_a_mismatch_naming_the_rows_invariant() {
         judged(1, VIOLATION_RUN, "error: Invariant violated\n"),
         Verdict::new(Outcome::Mismatch, "Quint: invariant safety is violated")
     );
+    let bare = judged(1, "", "error: Invariant violated\n");
+    assert_eq!(bare.outcome, Outcome::ToolFailure, "{}", bare.detail);
 }
 
 #[test]
 fn a_run_short_of_its_samples_is_an_unmet_witness() {
-    let explored = PASSED_RUN.replace("out of 20 explored", "out of 19 explored");
+    let explored = PASSED_RUN.replace(
+        "in 20 trace(s) out of 20 explored",
+        "in 19 trace(s) out of 19 explored",
+    );
     assert_eq!(
         judged(0, &explored, ""),
         Verdict::new(Outcome::Mismatch, "Quint explored 19 traces of 20")
@@ -248,6 +260,7 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     let other = PASSED_RUN.replace("safety was witnessed", "broken was witnessed");
     let doubled =
         format!("{PASSED_RUN}safety was witnessed in 20 trace(s) out of 20 explored (100.00%)\n");
+    let unpassed = PASSED_RUN.replace("[ok] No violation found (84ms at 238 traces/second).\n", "");
     let both = format!("{PASSED_RUN}[violation] Found an issue (19ms at 53 traces/second).\n");
     let unknown = "error: [QNT404] Name 'safety' not found\nerror: Argument error\n";
     let cases = [
@@ -268,6 +281,18 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
             both.as_str(),
             "",
             "Quint exited 0 with no verdict line: no error line",
+        ),
+        (
+            0,
+            unpassed.as_str(),
+            "",
+            "Quint exited 0 with no verdict line: no error line",
+        ),
+        (
+            0,
+            PASSED_RUN,
+            "error: Invariant violated\n",
+            "Quint exited 0 with no verdict line: error: Invariant violated",
         ),
         (
             1,

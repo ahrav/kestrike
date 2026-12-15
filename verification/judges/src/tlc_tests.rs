@@ -156,6 +156,18 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
             "INVARIANTS TypeOK Safety\nPROPERTY\n    Live\n",
             "the configuration's section on line 2 continues past its line",
         ),
+        (
+            "INVARIANTS TypeOK\nSafety\n",
+            "the configuration's section on line 1 continues past its line",
+        ),
+        (
+            "PROPERTY Live\n    \\* a note\n    Other\nINVARIANTS TypeOK\n",
+            "the configuration's section on line 1 continues past its line",
+        ),
+        (
+            "INVARIANTS TypeOK\n(* a block *)\n",
+            "the configuration's section on line 1 continues past its line",
+        ),
     ];
     for (text, reason) in cases {
         let detail = configuration(text, "Safe")
@@ -176,6 +188,10 @@ fn the_copy_gets_the_rewritten_configuration_beside_the_models() {
         .prepare(scratch.path())
         .expect("the rewritten configuration");
     let written = std::fs::read_to_string(dir.join("Device.judge.cfg")).expect("its text");
+    assert_eq!(
+        written,
+        configuration(DEVICE_CFG, "ServedWhereWritten").expect("the rewrite")
+    );
     assert!(
         written.ends_with("INVARIANTS TypeOK ServedWhereWritten\n"),
         "{written}"
@@ -303,7 +319,7 @@ Could not parse module Bad from file Bad.tla
 
 #[test]
 fn sany_admits_a_processed_module_alone() {
-    sany(0, SANY_PASSED, "DeviceMC").expect("a parsed module");
+    sany(0, SANY_PASSED, "", "DeviceMC").expect("a parsed module");
     let cases = [
         (0, SANY_SEMANTIC, "SANY refused DeviceMC: *** Errors: 1"),
         (255, SANY_PARSE, "SANY refused DeviceMC: ***Parse Error***"),
@@ -315,10 +331,40 @@ fn sany_admits_a_processed_module_alone() {
         ),
     ];
     for (code, out, reason) in cases {
-        let detail = sany(code, out, "DeviceMC")
+        let detail = sany(code, out, "", "DeviceMC")
             .expect_err("a refused parse")
             .detail;
         assert_eq!(detail, reason);
+    }
+    let (out, err) = starved();
+    let starved = sany(1, &out, err, "DeviceMC").expect_err("a starved parse");
+    assert_eq!(
+        starved,
+        Verdict::new(Outcome::Incomplete, "SANY ran out of Java heap memory")
+    );
+}
+
+#[test]
+fn each_model_configuration_of_the_tree_rewrites_to_one_invariants_line() {
+    let tla = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tla");
+    let declared = declaration();
+    let models = declared["models"].as_object().expect("the models");
+    assert_eq!(models.len(), 4);
+    for (model, conjuncts) in models {
+        let stem = model.strip_suffix(".tla").expect("a module file");
+        let text = ledger::text(&tla.join(format!("{stem}.cfg"))).expect("the configuration");
+        let first = conjuncts[0].as_str().expect("a conjunct");
+        let rewritten = configuration(&text, first).expect("the rewrite");
+        let invariants: Vec<&str> = rewritten
+            .lines()
+            .filter(|line| line.starts_with("INVARIANT"))
+            .collect();
+        assert_eq!(
+            invariants,
+            [format!("INVARIANTS TypeOK {first}")],
+            "{model}"
+        );
+        assert!(!rewritten.contains("PROPERTY"), "{model}");
     }
 }
 
@@ -507,6 +553,7 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     );
     let undefined = "Error: The invariant Gone specified in the configuration file is not \
                      defined in the specification.\n";
+    let erred = format!("{CHECKED}Error: TLC threw an unexpected exception.\n");
     let no_line = "TLC exited 0 with no verdict line: no error line";
     let cases = [
         (
@@ -530,6 +577,11 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
             "TLC exited 0 with no verdict line: Error: Invariant ServedWhereWritten is violated.",
         ),
         (0, twice.as_str(), no_line),
+        (
+            0,
+            erred.as_str(),
+            "TLC exited 0 with no verdict line: Error: TLC threw an unexpected exception.",
+        ),
         (0, counted.as_str(), no_line),
         (0, "", no_line),
         (

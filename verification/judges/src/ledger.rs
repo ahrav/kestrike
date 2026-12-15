@@ -12,11 +12,10 @@ use crate::{Judged, refuse};
 
 const READ_LIMIT: u64 = 64 << 20;
 
-pub fn read(path: &Path) -> Judged<Vec<u8>> {
+pub fn regular(path: &Path) -> Judged<File> {
     let shown = path.display();
     let fail = |error: std::io::Error| refuse(format!("{shown}: {error}"));
-    let mut options = File::options();
-    let mut file = options
+    let file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
@@ -24,6 +23,13 @@ pub fn read(path: &Path) -> Judged<Vec<u8>> {
     if !file.metadata().map_err(fail)?.is_file() {
         return Err(refuse(format!("{shown} is no regular file")));
     }
+    Ok(file)
+}
+
+pub fn read(path: &Path) -> Judged<Vec<u8>> {
+    let shown = path.display();
+    let fail = |error: std::io::Error| refuse(format!("{shown}: {error}"));
+    let mut file = regular(path)?;
     let mut bytes = Vec::new();
     file.by_ref()
         .take(READ_LIMIT + 1)
@@ -106,8 +112,11 @@ impl<'de> Visitor<'de> for StrictVisitor {
 }
 
 pub fn json(path: &Path) -> Judged<Value> {
-    let bytes = read(path)?;
-    let mut reader = serde_json::Deserializer::from_slice(&bytes);
+    parse(&read(path)?, path)
+}
+
+pub fn parse(bytes: &[u8], path: &Path) -> Judged<Value> {
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
     let parsed = Strict::deserialize(&mut reader).and_then(|Strict(value)| {
         reader.end()?;
         Ok(value)
@@ -198,20 +207,21 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
             continue;
         }
         let words: Vec<&str> = content.split_whitespace().collect();
-        let [dash, name, version @ ..] = words.as_slice() else {
+        let [dash, name, _, ..] = words.as_slice() else {
             return Err(refuse(format!(
                 "{shown}:{number}: a tools item is not `- <name> <version>`"
             )));
         };
-        if version.is_empty() {
-            return Err(refuse(format!(
-                "{shown}:{number}: a tools item is not `- <name> <version>`"
-            )));
-        }
         if *dash != "-" {
             return Err(refuse(format!("{shown}:{number}: a malformed tools item")));
         }
-        if found.insert(name.to_string(), version.join(" ")).is_some() {
+        let version = words[2..].join(" ");
+        if !content.ends_with(&format!(" {version}")) {
+            return Err(refuse(format!(
+                "{shown}:{number}: a tools item's version holds other space than one between words"
+            )));
+        }
+        if found.insert(name.to_string(), version).is_some() {
             return Err(refuse(format!("{shown}:{number}: a repeated tools item")));
         }
     }
