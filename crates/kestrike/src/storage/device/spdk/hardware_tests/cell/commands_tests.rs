@@ -9321,8 +9321,10 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let lines: Vec<&str> = native.split_inclusive('\n').collect();
         if row == "openssl" {
             let (held, live) = lines.split_at(lines.len().saturating_sub(2));
-            let spdk =
-                |line: &str, told: &str| line.starts_with('[') && line.matches(told).count() == 1;
+            let spdk = |line: &str, told: &str| {
+                let one = |text: &str| line.matches(text).count() == 1;
+                line.starts_with('[') && one(told) && one("*ERROR*: ")
+            };
             let failed = ":spdk_env_init: *ERROR*: Failed to initialize OpenSSL\n";
             let (first, queue) = held.split_first().unwrap_or((&"", &[]));
             assert!(spdk(first, failed), "{row}: {held:?}");
@@ -9333,7 +9335,9 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             );
             let malformed = |line: &&str| line.contains("missing close square bracket");
             assert!(queue.iter().any(malformed), "{row}: {held:?}");
-            assert!(parsed(live) && live.len() == 2, "{row}: {live:?}");
+            let single = |line: &&str| line.matches("*ERROR*: ").count() == 1;
+            let whole = parsed(live) && live.iter().all(single);
+            assert!(whole && live.len() == 2, "{row}: {live:?}");
             continue;
         }
         let count = lines.iter().position(|line| line.starts_with("cell: "));
