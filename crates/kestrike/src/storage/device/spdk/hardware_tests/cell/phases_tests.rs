@@ -113,6 +113,7 @@ struct Watched<'a, 'c> {
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
     attached_at: Vec<u64>,
+    depths: Vec<u16>,
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
     stepped: Vec<(u64, usize)>,
@@ -131,6 +132,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             gone_from_us: None,
             unproven_from_us: None,
             attached_at: Vec::new(),
+            depths: Vec::new(),
             caps: Cell::new(0),
             other_cap_at: None,
             stepped: Vec::new(),
@@ -151,7 +153,9 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
         self.starts += 1;
-        self.sim.attach(storage, authority)
+        let volume = self.sim.attach(storage, authority);
+        self.depths.push(volume.table_report().depth);
+        volume
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
@@ -238,6 +242,7 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         }
         let volume = self.sim.try_attach(storage, authority)?;
         self.starts += 1;
+        self.depths.push(volume.table_report().depth);
         Ok(volume)
     }
 
@@ -280,6 +285,7 @@ pub(crate) struct Watch {
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
+    depths: Vec<u16>,
     attached: bool,
     log: Vec<u64>,
     writes: Vec<usize>,
@@ -355,6 +361,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         starts: rig.starts,
         stops: rig.sim.stops,
         attached_at: rig.attached_at,
+        depths: rig.depths,
         attached: rig.sim.attached(),
         log,
         writes: writes.take(),
@@ -3344,14 +3351,22 @@ fn drained_plan() -> (Plan, String) {
 /// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
 pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
     let (plan, tape) = drained_plan();
+    assert_eq!(plan.shape.values().table_depth, 12, "the planned depth");
     let whole = watched(&plan, &tape, scratch, Faults::default());
+    assert_eq!(whole.ran.cut, None, "the baseline run");
     let (_, _, phases) = form(whole.ran.samples.text());
+    assert_eq!(names(&phases), PHASES, "the baseline run's phases");
     let planted = Faults {
         exchange: Some((phases[2].begin_us, lends)),
         ..Faults::default()
     };
     let other = Scratch::new();
     let watch = watched(&plan, &tape, &other, planted);
+    for (run, attached) in [("baseline", &whole), ("planted", &watch)] {
+        let depths = &attached.depths;
+        let twelve = !depths.is_empty() && depths.iter().all(|&depth| depth == 12);
+        assert!(twelve, "the {run} run's attached table depths: {depths:?}");
+    }
     (whole, watch)
 }
 

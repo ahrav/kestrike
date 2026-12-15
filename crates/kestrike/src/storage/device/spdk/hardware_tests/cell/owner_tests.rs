@@ -5523,6 +5523,14 @@ fn a_fill_whose_body_cannot_be_reserved_keeps_the_owner_file_of_a_warm_tenure() 
 
 #[test]
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
+        std::time::Duration::from_secs(60),
+        removed_on_a_thread_with_a_descriptor_table_of_its_own,
+    );
+}
+
+fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let store = dir.join(crate::soak::STORE_DIR);

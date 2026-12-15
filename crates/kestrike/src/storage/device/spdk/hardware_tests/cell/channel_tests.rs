@@ -841,9 +841,9 @@ fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
-type Unread = (
+type Unread<'s> = (
     std::sync::mpsc::Sender<std::sync::mpsc::Sender<usize>>,
-    std::thread::JoinHandle<Vec<u8>>,
+    std::thread::ScopedJoinHandle<'s, Vec<u8>>,
 );
 
 fn send_buffer() -> usize {
@@ -864,17 +864,33 @@ fn send_buffer() -> usize {
     usize::try_from(size).unwrap()
 }
 
-/// After answering the probe, the peer waits for drain requests. Each reply reports the cumulative byte count. Dropping the last `hold` sender lets the peer read to EOF and return all bytes after the probe. The caller passes `run.len()` as `line`, so `buffer < line` guarantees the request exceeds the default send buffer.
-fn unread_behind_the_probe(dir: &Path, line: usize) -> Unread {
+/// After answering the probe, the peer waits for drain requests. Each reply reports the cumulative byte count. Dropping the last `hold` sender lets the peer read to EOF and return all bytes after the probe.
+fn unread_behind_the_probe<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    dir: &Path,
+    line: usize,
+) -> Unread<'s> {
     let buffer = send_buffer();
     assert!(
-        buffer < line,
-        "the case needs a request longer than the default send buffer of a UNIX stream socket: the request holds {line} bytes, the buffer {buffer}"
+        buffer.checked_mul(2).is_some_and(|twice| twice < line),
+        "the case needs a request longer than twice the default send buffer of a UNIX stream socket: the request holds {line} bytes, the buffer {buffer}"
     );
     let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let (hold, held) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<usize>>();
-    let peer = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+    let peer = scope.spawn(move || {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < until, "no client dialed");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("the accept: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         let bound = Some(Duration::from_secs(30));
         stream.set_read_timeout(bound).unwrap();
         let mut reader = BufReader::new(&stream);
@@ -901,24 +917,26 @@ fn a_send_that_ends_part_written_ends_the_remote() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let (tell, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let run = "r".repeat(4 << 20);
-        let (hold, peer) = unread_behind_the_probe(&dir, run.len());
-        let (clock, shift) = shifted();
-        let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
-        shift.stride(u64::try_from(LIMIT.as_micros()).unwrap() / 2);
-        let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
-        let before = shift.readings();
-        let started = remote.start(0, asked(Op::Fill, 1, 1));
-        let readings = shift.readings() - before;
-        let later = remote.call(asked(Op::Fill, 2, 1));
-        drop(remote);
-        drop(hold);
-        let rest = peer.join().unwrap();
-        let _ = tell.send((started, readings, later, line, rest));
+    let (started, readings, later, line, rest) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let run = "r".repeat(4 << 20);
+            let (hold, peer) = unread_behind_the_probe(scope, &dir, run.len());
+            let (clock, shift) = shifted();
+            let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
+            shift.stride(u64::try_from(LIMIT.as_micros()).unwrap() / 2);
+            let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
+            let before = shift.readings();
+            let started = remote.start(0, asked(Op::Fill, 1, 1));
+            let readings = shift.readings() - before;
+            let later = remote.call(asked(Op::Fill, 2, 1));
+            drop(remote);
+            drop(hold);
+            let rest = peer.join().unwrap();
+            let _ = tell.send((started, readings, later, line, rest));
+        });
+        told.recv_timeout(Duration::from_secs(30))
+            .expect("the worker's send ends inside 30 seconds")
     });
-    let (started, readings, later, line, rest) =
-        told.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(started, Some(Outcome::Error));
     assert_eq!(readings, 3, "the send's start, its one write and its end");
     assert!(
@@ -940,37 +958,41 @@ fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let (tell, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let run = "r".repeat(4 << 20);
-        let (hold, peer) = unread_behind_the_probe(&dir, run.len());
-        let limit = u64::try_from(LIMIT.as_micros()).unwrap();
-        let read = Arc::new(AtomicU64::new(0));
-        let drained = Arc::new(std::sync::Mutex::new((u64::MAX, 0)));
-        let (count, drain, asked_of) = (read.clone(), drained.clone(), hold.clone());
-        let made = move || {
-            let mut drain = drain.lock().unwrap();
-            if count.fetch_add(1, Ordering::SeqCst) == drain.0 {
-                let (tell, told) = std::sync::mpsc::channel();
-                asked_of.send(tell).unwrap();
-                drain.1 = told.recv().unwrap();
-            }
-            Some(0)
-        };
-        let (clock, shift) = shifted_over(made);
-        shift.stride(limit / 3000);
-        let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
-        shift.stride(limit / 4);
-        let before = shift.readings();
-        drained.lock().unwrap().0 = read.load(Ordering::SeqCst) + 3;
-        let sent = remote.call(asked(Op::Fill, 1, 1)).map(drop);
-        let readings = shift.readings() - before;
-        drop(remote);
-        drop(hold);
-        let all = peer.join().unwrap().len();
-        let behind = drained.lock().unwrap().1;
-        let _ = tell.send((sent, readings, behind, all));
+    let (sent, readings, behind, all, line) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let run = "r".repeat(4 << 20);
+            let (hold, peer) = unread_behind_the_probe(scope, &dir, run.len());
+            let limit = u64::try_from(LIMIT.as_micros()).unwrap();
+            let read = Arc::new(AtomicU64::new(0));
+            let drained = Arc::new(std::sync::Mutex::new((u64::MAX, 0)));
+            let (count, drain, asked_of) = (read.clone(), drained.clone(), hold.clone());
+            let made = move || {
+                let mut drain = drain.lock().unwrap();
+                if count.fetch_add(1, Ordering::SeqCst) == drain.0 {
+                    let (tell, told) = std::sync::mpsc::channel();
+                    asked_of.send(tell).unwrap();
+                    drain.1 = told.recv().unwrap();
+                }
+                Some(0)
+            };
+            let (clock, shift) = shifted_over(made);
+            shift.stride(limit / 3000);
+            let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
+            shift.stride(limit / 4);
+            let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1)).len();
+            let before = shift.readings();
+            drained.lock().unwrap().0 = read.load(Ordering::SeqCst) + 3;
+            let sent = remote.call(asked(Op::Fill, 1, 1)).map(drop);
+            let readings = shift.readings() - before;
+            drop(remote);
+            drop(hold);
+            let all = peer.join().unwrap().len();
+            let behind = drained.lock().unwrap().1;
+            let _ = tell.send((sent, readings, behind, all, line));
+        });
+        told.recv_timeout(Duration::from_secs(30))
+            .expect("the worker's send ends inside 30 seconds")
     });
-    let (sent, readings, behind, all) = told.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(
         sent,
         Err("the owner did not answer inside the limit".to_owned())
@@ -980,8 +1002,69 @@ fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading
         "the send's start, its three writes and the reading at its end"
     );
     assert!(
-        0 < behind && behind < all,
-        "the peer read {behind} bytes behind the second write's timeout and {all} in all"
+        0 < behind && behind < all && all < line,
+        "the peer read {behind} bytes behind the second write's timeout and {all} in all, of a line of {line}"
+    );
+}
+
+#[test]
+fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_timed_out_write() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (started, readings, behind, drains, whole, line) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let run = "r".repeat(4 << 20);
+            let (hold, peer) = unread_behind_the_probe(scope, &dir, run.len());
+            let limit = u64::try_from(LIMIT.as_micros()).unwrap();
+            let read = Arc::new(AtomicU64::new(0));
+            let drained = Arc::new(std::sync::Mutex::new((u64::MAX, 0, 0_u64)));
+            let (count, drain, asked_of) = (read.clone(), drained.clone(), hold.clone());
+            let made = move || {
+                let mut drain = drain.lock().unwrap();
+                let reading = count.fetch_add(1, Ordering::SeqCst);
+                if reading >= drain.0 {
+                    let (tell, told) = std::sync::mpsc::channel();
+                    asked_of.send(tell).unwrap();
+                    let peer_read = told.recv().unwrap();
+                    if reading == drain.0 {
+                        drain.1 = peer_read;
+                    }
+                    drain.2 += 1;
+                }
+                Some(0)
+            };
+            let (clock, shift) = shifted_over(made);
+            shift.stride(limit / 3000);
+            let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
+            let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
+            let before = shift.readings();
+            drained.lock().unwrap().0 = read.load(Ordering::SeqCst) + 3;
+            let started = remote.start(0, asked(Op::Fill, 1, 1));
+            let readings = shift.readings() - before;
+            drop(remote);
+            drop(hold);
+            let whole = peer.join().unwrap() == line.as_bytes();
+            let (_, behind, drains) = *drained.lock().unwrap();
+            let _ = tell.send((started, readings, behind, drains, whole, line.len()));
+        });
+        told.recv_timeout(Duration::from_secs(30))
+            .expect("the worker's send ends inside 30 seconds")
+    });
+    assert_eq!(
+        started, None,
+        "the request stands pending behind its whole line"
+    );
+    assert!(whole, "the peer read the request's whole line");
+    assert!(
+        0 < behind && behind < line,
+        "the peer read {behind} bytes behind the second write's timeout, of a line of {line}"
+    );
+    assert!(drains >= 1, "the peer drained behind the timed-out write");
+    assert_eq!(
+        readings,
+        drains + 3,
+        "the send's start, its two writes ahead of the first drain and one write behind each drain"
     );
 }
 
