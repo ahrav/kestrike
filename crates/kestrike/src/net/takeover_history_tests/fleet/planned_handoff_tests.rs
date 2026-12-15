@@ -42,9 +42,10 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
     assert_eq!(target.sweep, Some((8, 8)));
 }
 
-/// The readings of a planned handoff that lands, over `report`, a run of the planned handoff whose credit passed:
-/// every check the plain history states but its count of the target's membership, read from the report alone, so a
-/// prepared run of the same scenario is held to them too. Each history holds the target's sweep to its own count.
+/// The readings of a planned handoff that lands, over `report`, a run of the planned handoff whose credit passed,
+/// read from the report alone, so a prepared run of the same scenario is held to them too. Three readings stay with
+/// each history: the directory state its admission's row reads for the target, the verdict on the retained set,
+/// which this scenario's credit reads only where it fails, and its own count of the target's sweep.
 fn moved_to_its_named_standby(report: &Report) {
     let log = &report.waves;
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
