@@ -886,14 +886,14 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
-/// `traced` copies into `top` the committed traces that the replay cases of family `name` bind, each at
+/// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
 /// its declared directory, so a recording that holds such a case compares in a tree of models.
-fn traced(name: &str, top: &Path) {
+fn traced(name: &str, scratch: &Path) {
     let listed = DISPATCH.cases(&tree()).unwrap();
     let own = listed.iter().filter(|case| case.fields().family == name);
     for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
-        let from = self::top().join(declared.directory());
-        let to = top.join(declared.directory());
+        let from = top().join(declared.directory());
+        let to = scratch.join(declared.directory());
         fs::create_dir_all(&to).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());

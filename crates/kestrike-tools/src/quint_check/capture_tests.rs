@@ -45,7 +45,7 @@ fn replay() -> Case {
     replay
 }
 
-/// The declaration names the four committed traces in the order of `TRACES`, each with its recipe, its
+/// The declaration names the four committed traces in the order of `REPLAY_TRACES`, each with its recipe, its
 /// count of steps and the family's model, 43 steps together: the recipes of the three runs and the
 /// schedule of the cursor mutant.
 #[test]
@@ -60,8 +60,8 @@ fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
         (declared.directory(), declared.key()),
         (FIXTURES, "capture")
     );
-    assert_eq!(declared.traces().len(), TRACES.len());
-    for (trace, (name, recipe)) in declared.traces().iter().zip(TRACES) {
+    assert_eq!(declared.traces().len(), REPLAY_TRACES.len());
+    for (trace, (name, recipe)) in declared.traces().iter().zip(REPLAY_TRACES) {
         let actions = recipe.iter().map(|&action| Value::String(action.into()));
         let mut metadata = Object::new();
         metadata.insert("recipe", Value::Array(actions.collect()));
@@ -69,13 +69,13 @@ fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
         assert_eq!((trace.name(), trace.model()), (name, "capture.qnt"));
         assert_eq!(trace.metadata(), &metadata, "{name}");
     }
-    let names: Vec<&str> = TRACES.iter().map(|(name, _)| *name).collect();
+    let names: Vec<&str> = REPLAY_TRACES.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["reuse", "boundExcluded", "overflow", "visited"]);
     let cursor = MUTANTS
         .iter()
         .find(|(name, ..)| *name == "CaptureConsistent-cursor");
     let recipes = [RUNS[0].1, RUNS[1].1, RUNS[2].1, cursor.unwrap().1];
-    assert!(TRACES.iter().map(|(_, recipe)| *recipe).eq(recipes));
+    assert!(REPLAY_TRACES.iter().map(|(_, recipe)| *recipe).eq(recipes));
 }
 
 /// The replay's inputs stand only where the committed directory holds the declared traces and no other,

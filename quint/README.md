@@ -2209,32 +2209,50 @@ claim cursor at the slot and completes a reservation, `publish` publishes the
 bound owner, `start` starts a pass with a side list of two entries, `remove`
 is the exact removal, `release` certifies once and services until the slot
 returns, `scan` visits one slot, `complete` takes the side list and finishes
-the pass, `crash` drops the storage and keeps the checkpoint's entries through
-an encode and a decode, and `load` is the batch guard, `guarded_load`, over
-those entries. `remove`, `release` and `complete` are several calls where the
-model takes one step, and the comparison follows the last call.
+the pass, `crash` keeps the checkpoint's entries through an encode and a
+decode and drops the storage, and `load` is the batch guard, `guarded_load`,
+over those entries. `remove`, `release` and `complete` are several calls where
+the model takes one step: the replay makes them back to back, no trace places
+another step between them, and the comparison follows the last call. `crash`
+runs no cache code: the encoding is the test build's JSON of the entries, and
+the checkpoint image's own encoding lies outside the replay.
 
-After each step the replay compares the live, bound and retiring entries by
-slot, the free units through a map from each model unit to the extent its
-reservation took, the free and owned counts of the raw ledger, the insert
-clock, `t0`, the cursor, the entries emitted so far, the side list's length
-and at `complete` its entries, the abandonment and the checkpoint; from
-`crash` on it compares the decoded checkpoint, and at `load` the guard's
-verdict and the entries it admits. A mismatch names the trace, the state's
-index and the component. The replay reads `t0` from the insert clock at the
-`start`, since the pass has no reader of it once it is abandoned or finished.
+While the storage stands, at the initial state and after each of the 37 steps
+that are neither a `crash` nor a `load`, the replay compares the live, bound
+and retiring entries by slot, the free units through a map from each model
+unit to the extent its reservation took, the free and owned counts of the raw
+ledger, the insert clock, `t0`, the cursor, the entries emitted so far, the
+side list's length and at `complete` its entries, the abandonment and the
+checkpoint. The storage holds no checkpoint: the model's stands against the
+entries the scans emitted joined by the replay with the side list `complete`
+took, and the host's own join of a cut lies outside the replay. At the three
+`crash` and three `load` steps no storage stands: the replay compares the
+decoded checkpoint, and at `load` the guard's verdict and the entries it
+admits. A mismatch names the trace, the state's index and the component. The
+replay reads `t0` from the insert clock at the `start` and compares the
+pass's own while it is in flight, since the pass has no reader of it once it
+is abandoned or finished. The model's `phase` is read through the cursor
+alone, which no pass gives outside `capture`, its `alarm` at `load` alone,
+and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
 Two mappings stand between the model's sets and a slot's words: a completed
 owner's slot reads resident with a zero step word ahead of its publication,
 and a removal clears the step word where the model's retiring entry keeps its
-insertion step. No step of the four traces disagrees.
+insertion step. A slot's incarnation is compared with the one its reservation
+took, which the model does not name. No step of the four traces disagrees.
 
-Together the traces take each of the nine choices of `step`. They do not
-reach the install of a load, so the model's `bound`, `free` and ledger after
-`load` stand against no storage; a step after `load`; or a `remove` with no
-pass in flight, of a member published after the start, or after the
-abandonment. The publication proof, which refuses a cut across a change the
-suffix did not record, a stage's unit writes and the journal lie outside the
-model and the replay.
+Together the traces take each of the nine choices of `step`: `bind` 7 times,
+`publish` 7, `start` 4, `remove` 5, `release` 2, `scan` 9, `complete` 3,
+`crash` 3 and `load` 3. Of the removes three save, one overflows the side
+list and one is of a slot the cursor passed. They do not reach the install of
+a load, so the model's `bound`, `free` and ledger after `load` stand against
+no storage, as its sets, `free` and ledger after `crash` do; a step after
+`load`; or a `remove` with no pass in flight, of a member published after the
+start, or after the abandonment. One scan of the nine emits, from slot 0; no
+emitted set, no side list compared by its entries and no checkpoint holds two
+entries, so the guard judges no pair and its refusal is not reached; and no
+slot is bound twice. The publication proof, which refuses a cut across a
+change the suffix did not record, a stage's unit writes and the journal lie
+outside the model and the replay.
 
 A driver that drops a `scan` or a `release` fails at that state, a trace with
 one recorded value changed fails at the state it changes, a trace of another

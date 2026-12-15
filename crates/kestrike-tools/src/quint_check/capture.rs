@@ -1,6 +1,6 @@
 //! Capture cases check reach cases for two witnesses, three directed runs, each with a twin whose
 //! witness holds at any turn, and eight mutants across five invariants. The replay case comes last
-//! and binds the committed traces of [`TRACES`], which the storage replay drives.
+//! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
 
 use super::dispatch::Module;
 use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Trace, Traces, forms};
@@ -51,7 +51,7 @@ const RUNS: [(&str, &[&str], &str); 3] = [
 
 /// Each committed replay trace's name with its recipe: the recipes of the three runs and the schedule of
 /// the cursor mutant, each as the unchanged model takes it.
-pub(crate) const TRACES: [(&str, &[&str]); 4] = [
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 4] = [
     ("reuse", REUSE),
     ("boundExcluded", BOUND_EXCLUDED),
     ("overflow", OVERFLOW),
@@ -174,7 +174,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 
 /// Each committed trace binds by its recipe, its count of steps and the model's digest.
 fn declaration() -> Result<Declaration, Refusal> {
-    let traces = TRACES
+    let traces = REPLAY_TRACES
         .iter()
         .map(|&(name, recipe)| {
             let actions = recipe.iter().map(|&action| Value::String(action.into()));

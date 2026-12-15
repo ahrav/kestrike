@@ -16,31 +16,40 @@
 //! | `release(slot)` | one certification, then service until a retired slot returns, which must be `slot` |
 //! | `scan` | one slot through `capture_next` |
 //! | `complete` | `capture_saved`, then the pass's finish |
-//! | `crash` | the checkpoint's entries encoded, the storage dropped, the entries decoded |
+//! | `crash` | the checkpoint's entries through an encode and a decode, then the storage dropped |
 //! | `load` | `guarded_load` over the decoded entries under the dropped storage's limits |
 //!
-//! `remove`, `release` and `complete` are several calls where the model takes one step; the comparison follows
-//! the last call.
+//! `remove`, `release` and `complete` are several calls where the model takes one step; the replay makes them
+//! back to back, no trace places another step between them, and the comparison follows the last call. `crash`
+//! runs no cache code: the encoding is the test build's JSON of the entries, and the checkpoint image's own
+//! encoding lies outside the replay.
 //!
 //! # What is compared
 //!
 //! A model unit stands for the extent its `bind` reserved, and a model entry for the checkpoint entry of its
-//! reservation, which names the slot, the key, the incarnation and that extent. While the storage stands, each
-//! state is compared on: the live, bound and retiring entries by slot, as the slot's state, incarnation and
-//! step word; the free units, as the allocator's free set through the unit map and its total; the free and
-//! owned counts of the raw ledger; the insert clock; `t0`, which the replay reads from the insert clock at the
-//! start, since the pass has no reader of it once it is abandoned or finished; the cursor; the entries emitted so
-//! far; the side list's length, and its entries at `complete`; the abandonment; and the checkpoint. From `crash`
-//! on, the checkpoint is the decoded entries, and at `load` the guard's verdict stands against the model's alarm
-//! and the admitted entries against the entries the model's load binds.
+//! reservation, which names the slot, the key, the incarnation its reservation took and that extent. While
+//! the storage stands, through the 37 steps ahead of a `crash`, each state is compared on: the live, bound and
+//! retiring entries by slot, as the slot's state, incarnation and step word; the free units, as the allocator's
+//! free set through the unit map and its total; the free and owned counts of the raw ledger; the insert clock;
+//! `t0`, which the replay reads from the insert clock at the start and the pass itself gives while it is in
+//! flight, since the pass has no reader of it once it is abandoned or finished; the cursor, and that no pass
+//! stands where the model's phase is not `capture`; the entries emitted so far; the side list's length, and its
+//! entries at `complete`; the abandonment; and the checkpoint. The storage holds no checkpoint: the model's
+//! stands against the entries the scans emitted joined by the replay with the side list `complete` took, both
+//! compared in the same state, and the host's own join of a cut lies outside the replay. At the three `crash`
+//! and three `load` steps no storage stands: the checkpoint is the decoded entries, and at `load` the guard's
+//! verdict stands against the model's alarm and the admitted entries against the entries the model's load
+//! binds. The model's `snapshot`, `loaded`, `loadTurn` and the turn counter are compared nowhere.
 //!
 //! # What is not reached
 //!
-//! The replay installs nothing: behind `load` the model's `bound` stands against the entries the guard admits
-//! and its `free` and ledger against nothing, and no trace takes a step after `load`. No trace removes an entry
-//! with no pass in flight, an entry published after the start, or an entry after the abandonment. The
-//! publication proof, which refuses a cut across a change the suffix did not record, a stage's unit writes and
-//! the journal lie outside the model and the replay.
+//! The replay installs nothing: behind `crash` and `load` the model's sets, its `free` and its ledger stand
+//! against nothing but the checkpoint and the entries the guard admits, and no trace takes a step after
+//! `load`. No trace removes an entry with no pass in flight, an entry published after the start, or an entry
+//! after the abandonment. One scan of the nine emits, from slot 0; no emitted set, no side list compared by its
+//! entries and no checkpoint holds two entries, so the guard judges no pair and refuses nothing; no slot is
+//! bound twice. The publication proof, which refuses a cut across a change the suffix did not record, a stage's
+//! unit writes and the journal lie outside the model and the replay.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -224,7 +233,7 @@ fn declared(trace: &Value, i: usize) -> Result<Step, String> {
     let entry = trace["#meta"]["capture"]["recipe"][i - 1].as_str();
     let step = entry.and_then(Step::parse);
     step.filter(|step| trace["states"][i]["mbt::actionTaken"] == step.choice())
-        .ok_or_else(|| format!("state {i}: recipe"))
+        .ok_or_else(|| "recipe".into())
 }
 
 /// The storage key of model key `k`.
@@ -256,12 +265,13 @@ impl Names {
         named.then_some(entry)
     }
 
-    /// The checkpoint entries the model's set `name` stands for, in slot order.
-    fn set(&self, st: &Value, name: &str) -> Option<Vec<CaptureEntry>> {
+    /// Whether `held` is the set of checkpoint entries the model's set `name` stands for: both in slot order,
+    /// and a model entry that names no reservation stands for nothing.
+    fn stands(&self, st: &Value, name: &str, held: &[CaptureEntry]) -> bool {
         let named = entries(st, name);
-        let entries: Option<Vec<CaptureEntry>> =
+        let named: Option<Vec<CaptureEntry>> =
             named.iter().map(|e| self.entry(e).cloned()).collect();
-        entries.map(by_slot)
+        named.map(by_slot) == Some(by_slot(held.to_vec()))
     }
 }
 
@@ -417,13 +427,13 @@ impl<'s> Replay<'s> {
         Err("release returned no slot".into())
     }
 
-    /// Compares the storage with the model state `st`, state `i` of the trace, which `step` produced.
-    fn agree(&self, st: &Value, i: usize, step: Option<Step>) -> Result<(), String> {
-        let differs = |component: &str| Err(format!("state {i}: {component}"));
+    /// Compares the storage with the model state `st`, which `step` produced, and names the first component
+    /// that differs.
+    fn agree(&self, st: &Value, step: Option<Step>) -> Result<(), String> {
         let pool = self.storage.pool();
         let mut access = pool.lock().ok_or("the pool gate")?;
         let mut tables = access.tables();
-        let steps: Vec<u64> = (0..SLOTS).map(|slot| tables.step(slot)).collect();
+        let words: Vec<u64> = (0..SLOTS).map(|slot| tables.step(slot)).collect();
         let (free, raw) = (tables.extents().free_set(), tables.extents().ledger());
         access.release();
         // A completed owner's slot is resident ahead of its publication, with a zero step word.
@@ -432,86 +442,87 @@ impl<'s> Replay<'s> {
             ("bound", SlotState::Resident),
             ("retiring", SlotState::Retired),
         ];
-        for (slot, step) in steps.into_iter().enumerate() {
+        for (slot, word) in words.into_iter().enumerate() {
             let (state, incarnation) = self.storage.slot_state(SlotIndex(slot)).unwrap();
-            let held = SETS.iter().find_map(|(set, state)| {
+            let held = SETS.iter().find_map(|(set, held_as)| {
                 let e = entries(st, set).into_iter().find(|e| e.slot == slot)?;
-                Some((e, *state))
+                Some((e, *held_as))
             });
             let agrees = match held {
-                None => (state, step) == (SlotState::Free, 0),
-                Some((e, model)) => self.names.entry(&e).is_some_and(|entry| {
+                None => (state, word) == (SlotState::Free, 0),
+                Some((e, held_as)) => self.names.entry(&e).is_some_and(|entry| {
                     let id = AllocationId::of_record_tag(entry.allocation);
                     // The removal clears the step word, where the model's retiring entry keeps its step.
-                    let insert = if model == SlotState::Retired {
+                    let insert = if held_as == SlotState::Retired {
                         0
                     } else {
                         e.insert
                     };
-                    (state, incarnation, step) == (model, id.incarnation(), insert)
+                    (state, incarnation, word) == (held_as, id.incarnation(), insert)
                 }),
             };
             if !agrees {
-                return differs(&format!("slot {slot}"));
+                return Err(format!("slot {slot}"));
             }
         }
-        let model: BTreeSet<i64> = (st["free"].as_array().unwrap().iter())
+        let units: BTreeSet<i64> = (st["free"].as_array().unwrap().iter())
             .map(|unit| unit.as_i64().unwrap())
             .collect();
         let is_free = |words: &[u64]| {
             words.iter().all(|bits| {
                 let extent = ExtentLocator::from_bits(*bits);
                 let (start, len) = (extent.start_unit(), u64::from(extent.len_units()));
-                (free.iter()).any(|(run, units)| *run <= start && start + len <= run + units)
+                (free.iter()).any(|(run, held)| *run <= start && start + len <= run + held)
             })
         };
-        let units: u64 = free.iter().map(|(_, units)| units).sum();
+        let total: u64 = free.iter().map(|(_, held)| held).sum();
         let named = &self.names.units;
-        if units != model.len() as u64
-            || (named.iter()).any(|(unit, words)| is_free(words) != model.contains(unit))
+        if total != units.len() as u64
+            || (named.iter()).any(|(unit, words)| is_free(words) != units.contains(unit))
         {
-            return differs("free units");
+            return Err("free units".into());
         }
         let owned = raw.reserved + raw.resident + raw.retired + raw.waste;
         let ledger =
             [n(st, "ledgerFree"), n(st, "ledgerOwned")].map(|units| units as usize * IO_UNIT);
         if [raw.free, owned] != ledger {
-            return differs("ledger");
+            return Err("ledger".into());
         }
         if self.clock() != n(st, "clock") as u64 {
-            return differs("insert clock");
+            return Err("insert clock".into());
         }
-        if self.t0 != n(st, "t0") as u64 {
-            return differs("t0");
-        }
-        let capture = pool
-            .capture_lock()
-            .map_err(|error| format!("capture {error:?}"))?;
-        let cursor = capture.cursor();
+        let capture = pool.capture_lock();
+        let capture = capture.map_err(|error| format!("capture {error:?}"))?;
+        let (cursor, batch) = (capture.cursor(), capture.batch(1));
         drop(capture);
         let abandoned = st["abandoned"].as_bool().unwrap();
         if (cursor == Err(CaptureError::Abandoned)) != abandoned {
-            return differs("abandonment");
+            return Err("abandonment".into());
         }
         let passing = text(st, "phase") == "capture" && !abandoned;
+        // The pass gives its own `t0` while it is in flight; the start's reading of the insert clock stands for
+        // it in every state.
+        let t0 = n(st, "t0") as u64;
+        if self.t0 != t0 || passing && batch.map(|(t0, _)| t0) != Ok(t0) {
+            return Err("t0".into());
+        }
         // A pass that is abandoned, finished or not started has no cursor to read.
         if passing && cursor != Ok(n(st, "cursor") as usize)
             || text(st, "phase") != "capture" && cursor != Err(CaptureError::Idle)
         {
-            return differs("cursor");
+            return Err("cursor".into());
         }
-        if Some(by_slot(self.emitted.clone())) != self.names.set(st, "out") {
-            return differs("emitted entries");
+        if !self.names.stands(st, "out", &self.emitted) {
+            return Err("emitted entries".into());
         }
-        let side = self.names.set(st, "side");
         let length = (self.counter).map(|counter| self.storage.capture_side_len(counter));
         if passing && length != Some(Ok(entries(st, "side").len()))
-            || step == Some(Step::Complete) && Some(by_slot(self.saved.clone())) != side
+            || step == Some(Step::Complete) && !self.names.stands(st, "side", &self.saved)
         {
-            return differs("side list");
+            return Err("side list".into());
         }
-        if Some(by_slot(self.checkpoint.clone())) != self.names.set(st, "checkpoint") {
-            return differs("checkpoint");
+        if !self.names.stands(st, "checkpoint", &self.checkpoint) {
+            return Err("checkpoint".into());
         }
         Ok(())
     }
@@ -537,15 +548,15 @@ struct Kept {
 }
 
 impl Kept {
-    /// Takes `step`, a `crash` or a `load`, and compares what is kept with the model state `st`, state `i` of
-    /// the trace: the checkpoint, and at a `load` the guard's verdict and the entries it admits.
-    fn agree(&self, st: &Value, i: usize, step: Step) -> Result<(), String> {
-        let differs = |component: &str| Err(format!("state {i}: {component}"));
+    /// Takes `step`, a `crash` or a `load`, and compares what is kept with the model state `st`: the
+    /// checkpoint, and at a `load` the guard's verdict and the entries it admits. It names the first component
+    /// that differs.
+    fn agree(&self, st: &Value, step: Step) -> Result<(), String> {
         if !matches!(step, Step::Crash | Step::Load) {
-            return differs(&format!("no storage stands for {}", step.choice()));
+            return Err(format!("no storage stands for {}", step.choice()));
         }
-        if Some(by_slot(self.checkpoint.clone())) != self.names.set(st, "checkpoint") {
-            return differs("checkpoint");
+        if !self.names.stands(st, "checkpoint", &self.checkpoint) {
+            return Err("checkpoint".into());
         }
         if step == Step::Load {
             let engine = EngineBudget::unlimited();
@@ -555,10 +566,10 @@ impl Kept {
                     GuardedLoad::Cold { .. } => (true, Vec::new()),
                 };
             if st["alarm"] != alarm {
-                return differs("load verdict");
+                return Err("load verdict".into());
             }
-            if Some(by_slot(admitted)) != self.names.set(st, "bound") {
-                return differs("admitted entries");
+            if !self.names.stands(st, "bound", &admitted) {
+                return Err("admitted entries".into());
             }
         }
         Ok(())
@@ -566,39 +577,39 @@ impl Kept {
 }
 
 /// Replays `json` under `driver` and returns the choice of the model's `step` each of its steps took, or the
-/// first disagreement.
+/// first disagreement with the index of its state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
     let trace = parsed(json)?;
     let states = trace["states"].as_array().unwrap();
+    let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let storage = storage(SLOTS, &index_config(&[SLOTS], (1, 1), 2));
     let mut run = Replay::new(&storage, driver);
     let limits = run.limits();
     if (limits.payload_end, limits.reserve_units, limits.slot_count) != (UNITS as u64, 1, SLOTS) {
         return Err("the storage has another shape than the model".into());
     }
-    run.agree(var(&states[0], "st"), 0, None)?;
+    run.agree(var(&states[0], "st"), None).map_err(at(0))?;
     let mut taken = Vec::with_capacity(states.len() - 1);
     let mut crashed = None;
     for (i, state) in states.iter().enumerate().skip(1) {
-        let step = declared(&trace, i)?;
+        let step = declared(&trace, i).map_err(at(i))?;
         if step == Step::Crash {
             crashed = Some(i);
             break;
         }
         let st = var(state, "st");
-        run.act(step, st)
-            .map_err(|error| format!("state {i}: {error}"))?;
-        run.agree(st, i, Some(step))?;
+        run.act(step, st).map_err(at(i))?;
+        run.agree(st, Some(step)).map_err(at(i))?;
         taken.push(step.choice());
     }
     let Some(crashed) = crashed else {
         return Ok(taken);
     };
-    let kept = run.crash()?;
+    let kept = run.crash().map_err(at(crashed))?;
     drop(storage);
     for (i, state) in states.iter().enumerate().skip(crashed) {
-        let step = declared(&trace, i)?;
-        kept.agree(var(state, "st"), i, step)?;
+        let step = declared(&trace, i).map_err(at(i))?;
+        kept.agree(var(state, "st"), step).map_err(at(i))?;
         taken.push(step.choice());
     }
     Ok(taken)
@@ -680,9 +691,15 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 14] = [
+    let rows: [(&str, &str, Edit); 17] = [
+        ("reuse", "state 1: slot 0", |trace| {
+            st(trace, 1)["bound"]["#set"][0]["insert"] = int(1);
+        }),
         ("reuse", "state 2: slot 0", |trace| {
             st(trace, 2)["live"]["#set"][0]["insert"] = int(2);
+        }),
+        ("reuse", "state 1: free units", |trace| {
+            st(trace, 1)["free"] = serde_json::json!({ "#set": [int(1), int(2)] });
         }),
         ("reuse", "state 6: free units", |trace| {
             st(trace, 6)["free"] = serde_json::json!({ "#set": [int(0), int(2), int(3)] });
@@ -701,6 +718,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         }),
         ("visited", "state 7: cursor", |trace| {
             st(trace, 7)["cursor"] = int(1);
+        }),
+        ("reuse", "state 3: cursor", |trace| {
+            st(trace, 3)["phase"] = "idle".into();
         }),
         ("visited", "state 4: emitted entries", |trace| {
             st(trace, 4)["out"] = empty();

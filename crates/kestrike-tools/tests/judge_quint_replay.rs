@@ -1584,13 +1584,14 @@ fn each_retired_row_stands_in_the_document() {
     assert_eq!(words(RETIRED[4]), ["judge"]);
 }
 
-/// No row that left with the registry's cases stands in the document, under any word.
+/// No row that left with the registry's cases stands in the document, under any word, and no files of one.
 #[test]
 fn no_moved_row_stands_in_the_document() {
     let document = recorded();
     for name in MOVED {
         let held = document.rows.iter().filter(|row| row.name == name);
         assert_eq!(held.count(), 0, "{name}");
+        assert!(!document.files.contains_key(name), "{name}");
     }
     assert!(document.rows.iter().all(|row| row.word != "outcomes"));
 }

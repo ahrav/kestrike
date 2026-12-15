@@ -1,8 +1,8 @@
 //! The `capture_fixtures` command writes the capture model's directed traces for the storage replay.
 //!
-//! Each trace follows one recipe of `capture::TRACES` under [`RECIPE_SEED`] and records under `#meta.capture`
-//! its recipe, its seed, its number of steps and the model's digest. The model's actions pick from singleton
-//! sets alone under a recipe, so the seed selects nothing.
+//! Each trace follows one recipe of `capture::REPLAY_TRACES` under `RECIPE_SEED` and records under
+//! `#meta.capture` its recipe, its seed, its number of steps and the model's digest. The model's actions pick
+//! from singleton sets alone under a recipe, so the seed selects nothing.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -24,6 +24,6 @@ pub(crate) const MODEL: Model = Model {
 const RECIPE_SEED: u64 = 0xca00;
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let traces = fixtures::traces(&MODEL, &capture::TRACES, RECIPE_SEED, &[], 0);
+    let traces = fixtures::traces(&MODEL, &capture::REPLAY_TRACES, RECIPE_SEED, &[], 0);
     fixtures::write(&MODEL, top, args, &traces, fixtures::keep)
 }
