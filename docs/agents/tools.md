@@ -3037,12 +3037,15 @@ a name that stands, and enters it. From that working directory `build` requires 
 still holds no entry and that PREFIX as configured names it, copies the stage into it
 (`cp -a`), requires once more that PREFIX names it, and writes `build-inputs.txt` and, once
 `measure` has read the whole install through the same working directory, `build.txt`. A
-comparison that fails stops the build with the judged directory and every other directory as they
-stood, with one of
+comparison that fails ahead of the copy stops the build with every directory as it stood, but for
+the empty last name `build` made for a PREFIX that named no entry. The comparison behind the copy
+stops it with the install in the judged directory and neither file written. The refusals are
 `install.sh: PATH is no longer the directory the build judged before its clone`,
 `install.sh: PATH holds an entry made after the build judged it empty`,
 `install.sh: PATH named no entry before the clone, and the build cannot make it` and
-`install.sh: PREFIX no longer names PATH, the directory the build judged before its clone`.
+`install.sh: PREFIX no longer names PATH, the directory the build judged before its clone`,
+and, for a made last name that another entry replaced,
+`install.sh: PATH is no longer the directory the build made`.
 A link of PREFIX that changes during the build therefore moves no file of the install: the copy
 and the two files go to the directory the word judged or nowhere. `record`, the last step, reads
 the install by PREFIX as `pkg-config` names it and compares its measurement with `build.txt`.
