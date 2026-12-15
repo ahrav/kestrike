@@ -1051,6 +1051,16 @@ fn find(actions: &[Admitted], id: ExitOperation) -> Option<usize> {
     actions.iter().position(|admitted| admitted.action.id == id)
 }
 
+fn retargeted(actions: &[Admitted], release: u64, digest: [u8; 32]) -> bool {
+    actions.iter().any(|admitted| match admitted.action.kind {
+        ActionKind::Restart {
+            release: other,
+            digest: built,
+        } => other == release && built != digest,
+        ActionKind::Transfer { .. } => false,
+    })
+}
+
 /// The controller's owed members as a rebuild takes them, or the refusal: [`RebuildError::Length`] for more than
 /// [`MAX_KEPT`] members over every color, [`RebuildError::Members`] for a color listed twice or a shard listed
 /// twice under it, and [`RebuildError::Malformed`] for a canary that is no restart of the record's release or
@@ -1298,8 +1308,15 @@ impl Gate {
                         ..canary
                     }
                 });
-                match (differs, canary) {
-                    (true, Some(canary)) => Err(RebuildError::Conflict(canary.action.id)),
+                let rebound = (canary.filter(|_| !self.seeded)).and_then(|canary| {
+                    let ActionKind::Restart { release, digest } = canary.action.kind else {
+                        return None;
+                    };
+                    retargeted(&rows.0, release, digest).then_some(release)
+                });
+                match (differs, canary, rebound) {
+                    (true, Some(canary), _) => Err(RebuildError::Conflict(canary.action.id)),
+                    (_, _, Some(release)) => Err(RebuildError::Release(release)),
                     _ => Ok((rows, moves, kept, members)),
                 }
             });
@@ -1475,13 +1492,7 @@ impl Gate {
                 return Err(RebuildError::Predecessor(shard));
             }
             if let ActionKind::Restart { release, digest } = action.kind {
-                let rows = (actions.iter()).any(|admitted| match admitted.action.kind {
-                    ActionKind::Restart {
-                        release: other,
-                        digest: built,
-                    } => other == release && built != digest,
-                    ActionKind::Transfer { .. } => false,
-                });
+                let rows = retargeted(&actions, release, digest);
                 let installed = (self.wave.as_ref()).is_some_and(|started| {
                     started.release.id == release && started.release.target != digest
                 });
@@ -2556,14 +2567,10 @@ impl Gate {
         if !current || repeated {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         }
-        let rebound = (self.actions.iter()).any(|admitted| match admitted.action.kind {
-            ActionKind::Restart {
-                release: id,
-                digest,
-            } => id == release.id && digest != release.target,
-            ActionKind::Transfer { .. } => false,
-        }) || (self.wave.as_ref())
-            .is_some_and(|started| started.release.id == release.id && started.release != *release);
+        let rebound = retargeted(&self.actions, release.id, release.target)
+            || (self.wave.as_ref()).is_some_and(|started| {
+                started.release.id == release.id && started.release != *release
+            });
         if rebound {
             return Head::Decided(Decision::Refused(Reason::Authorization));
         }

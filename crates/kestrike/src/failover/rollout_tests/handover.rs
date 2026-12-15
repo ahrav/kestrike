@@ -371,6 +371,42 @@ fn a_successor_on_a_clock_below_its_canary_s_admission_grades_the_canary_from_th
     assert_eq!(taken.members(), None);
 }
 
+#[test]
+fn a_first_rebuild_refuses_a_canary_beside_a_logged_restart_of_its_release_under_another_digest() {
+    let (earlier, world, canary) = canary_on_basic();
+    let handed = earlier.members().unwrap();
+    let same = logged(&world, 9, 2);
+    assert_eq!((same.kind, same.release()), (canary.kind, Some(1)));
+    let other = Action {
+        kind: ActionKind::Restart {
+            release: 1,
+            digest: [0x33; 32],
+        },
+        ..same
+    };
+    let mut gate = Gate::new(bounds());
+    assert_eq!(
+        gate.rebuild([other], [], [], Some(handed.clone()), world.now_us),
+        Err(RebuildError::Release(1))
+    );
+    assert!(!gate.rebuilt());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(
+        gate.rebuild([same], [], [], Some(handed.clone()), world.now_us),
+        Ok(())
+    );
+    assert_eq!(gate.unreleased().copied().collect::<Vec<_>>(), [same]);
+    assert_eq!(gate.members().unwrap().canary, handed.canary);
+    let mut rebuilt = super::gate();
+    assert_eq!(
+        rebuilt.rebuild([other], [], [], Some(handed), world.now_us),
+        Ok(()),
+        "a gate that has rebuilt takes no canary"
+    );
+    assert_eq!(rebuilt.unreleased().copied().collect::<Vec<_>>(), [other]);
+    assert_eq!(rebuilt.members(), None);
+}
+
 /// Shard 1 holds a restart of release 1 with full evidence on host 1, of color A, and a handoff moved it to host
 /// 3, of color B. Color B is installed with the shard listed, and a second handoff moves it back to host 1 ahead
 /// of its restart on host 3. The wave holds `moved`: host 3 owes the member's restart, and the restart under
