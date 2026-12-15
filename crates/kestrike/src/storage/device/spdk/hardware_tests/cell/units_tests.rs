@@ -1926,6 +1926,13 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         Err("sh: unfinished at the limit".to_owned()),
         "a child on fixed readings is ended at the first reading of the enclosing limit it is handed"
     );
+    let mut readings = [0, 0, 0, 0].into_iter();
+    let mut fixed = || Some(readings.next().unwrap_or(1_000_000));
+    assert_eq!(
+        Systemd::new(1).ran_by("sh", &sleeping, (false, 2_000_000), &mut fixed),
+        Err("sh: unfinished at the limit".to_owned()),
+        "a child on fixed readings is ended at its own deadline where that deadline is the lesser limit"
+    );
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
     let words = ["-c".to_owned(), script];
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.

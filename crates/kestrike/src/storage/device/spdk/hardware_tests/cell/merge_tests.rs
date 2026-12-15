@@ -4062,6 +4062,25 @@ fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
         let again = pair.merged(Some(bound));
         assert_eq!(again, first, "{bound}: the earlier record is a merge's");
     }
+    let shares = golden_merged()["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| unit["generator"]["share_ppm"].as_u64().unwrap())
+        .max();
+    let lowest = (shares.unwrap() + 1).to_string();
+    let pair = Pair::golden();
+    let first = pair.merged(Some(&lowest));
+    let units = first.1["units"].as_array().map(Vec::len);
+    assert_eq!((first.0, units), (0, Some(2)), "{lowest}: {}", first.1);
+    let again = pair.merged(Some(&lowest));
+    assert_eq!(again, first, "{lowest}: units at the lowest bound they pass");
+    drop(pair);
+    let mut restated = golden_merged();
+    restated["bound_ppm"] = 1.into();
+    let text = format!("{restated}\n");
+    let name = "units of the merge's own record at bound 1";
+    refused_keeping(&Pair::rows(), &text, b"earlier samples\n", name);
 }
 
 fn golden_merged() -> Value {
@@ -4135,7 +4154,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
         }
     }
     type Change = fn(&mut Value);
-    let refused: [(&str, Change); 31] = [
+    let refused: [(&str, Change); 32] = [
         ("a load of a command_us", |record| {
             record["phases"][0]["command_us"] = figure(record, 0, "begin_us").into();
         }),
@@ -4161,6 +4180,14 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
             let at = figure(record, 4, "command_us");
             record["phases"][4]["units"][0]["end_us"] = (at - 1).into();
         }),
+        (
+            "a refill's command_us behind unit 2's end_us and ahead of unit 1's",
+            |record| {
+                let at = figure(record, 4, "command_us");
+                assert!(at < entry_figure(record, 4, 0, "end_us"), "{record}");
+                record["phases"][4]["units"][1]["end_us"] = (at - 1).into();
+            },
+        ),
         ("a load's begin_us behind its entries' earliest", |record| {
             record["phases"][0]["begin_us"] = (figure(record, 0, "begin_us") + 1).into();
         }),
@@ -4290,10 +4317,17 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
         refused_keeping(&pair, &text, b"earlier samples\n", name);
     }
     drop(pair);
-    let admitted: [(&str, Change); 8] = [
+    let admitted: [(&str, Change); 9] = [
         ("a restart's command_us at its begin_us", |record| {
             record["phases"][3]["command_us"] = figure(record, 3, "begin_us").into();
         }),
+        (
+            "a refill's command_us ahead of unit 2's begin_us",
+            |record| {
+                let at = figure(record, 4, "command_us");
+                record["phases"][4]["units"][1]["begin_us"] = (at + 1).into();
+            },
+        ),
         (
             "a refill's command_us at its entries' earliest end_us",
             |record| {
@@ -4416,6 +4450,31 @@ fn unit_listing(record: &Value, count: usize) -> Value {
 }
 
 type Rows = Vec<(String, Value)>;
+
+fn phased_listing(record: &Value, count: usize) -> Value {
+    let mut listing = record.clone();
+    let unit = &record["units"][0];
+    let state = unit["state"].as_str().unwrap();
+    let units = (0..count).map(|k| {
+        let mut unit = unit.clone();
+        unit["state"] = format!("{state}-{k}").into();
+        unit["serial"] = format!("vol0{k:02x}").into();
+        unit["namespace"] = format!("nvme{k}n1").into();
+        unit["cpus"] = json!({"owner": k, "recovery": 1});
+        unit
+    });
+    listing["units"] = Value::Array(units.collect());
+    let times = count as u64;
+    for phase in listing["phases"].as_array_mut().unwrap() {
+        let entry = phase["units"][0].clone();
+        for key in ["rows", "hit_bytes", "fill_bytes"] {
+            phase[key] = (entry[key].as_u64().unwrap() * times).into();
+        }
+        phase["units"] = Value::Array(vec![entry; count]);
+    }
+    assert!(lined_rows(&listing) * super::merge::ROW_LINE_MIN <= FILE_LIMIT);
+    listing
+}
 
 fn copied_members(merged: &Value) -> (Rows, Rows) {
     let generator = &merged["units"][0]["generator"];
@@ -4657,6 +4716,44 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let (members, admitted) = copied_members(&merged);
     changed.extend(members);
     changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
+    let phased = phased_listing(&merged, 65);
+    changed.push(("65 units beside phases".to_owned(), phased));
+    let arrayed = |object: &Value, members: &[&str]| {
+        let values: Vec<Value> = members.iter().map(|member| object[*member].clone()).collect();
+        assert_eq!(object.as_object().map(|object| object.len()), Some(values.len()));
+        Value::from(values)
+    };
+    let unit = [
+        "state",
+        "serial",
+        "namespace",
+        "cpus",
+        "samples_sha256",
+        "shape_sha256",
+        "generator",
+        "hugepages",
+    ];
+    let phase = [
+        "phase",
+        "begin_us",
+        "command_us",
+        "end_us",
+        "units",
+        "rows",
+        "hit_bytes",
+        "fill_bytes",
+    ];
+    let entry = ["begin_us", "end_us", "rows", "hit_bytes", "fill_bytes"];
+    let mut record = merged.clone();
+    record["units"][1] = arrayed(&merged["units"][1], &unit);
+    changed.push(("unit 2 as an array of its values".to_owned(), record));
+    let mut record = merged.clone();
+    record["phases"][3] = arrayed(&merged["phases"][3], &phase);
+    changed.push(("the restart as an array of its values".to_owned(), record));
+    let mut record = merged.clone();
+    let at = &merged["phases"][1]["units"][1];
+    record["phases"][1]["units"][1] = arrayed(at, &entry);
+    changed.push(("unit 2's steady entry as an array of its values".to_owned(), record));
     let pair = Pair::rows();
     let run = pair.run.path().to_str().unwrap();
     for at in [0, 1] {
@@ -4675,6 +4772,8 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     }
     drop(pair);
     let mut edges = vec![("64 units".to_owned(), unit_listing(&merged, 64))];
+    let phased = phased_listing(&merged, 64);
+    edges.push(("64 units beside phases".to_owned(), phased));
     let texts: [(&str, Value); 2] = [
         ("seed", ((1u64 << 24) - 1).into()),
         ("commit", "0".repeat(40).into()),
@@ -5123,15 +5222,18 @@ fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and
 
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
-    let staged = format!("{RECORD}.tmp");
+    let staged = [format!("{RECORD}.tmp"), format!("{CELL_SAMPLES}.tmp")];
     state::publish(run, RECORD, text.as_bytes()).unwrap();
     state::publish(run, CELL_SAMPLES, samples).unwrap();
-    std::fs::write(run.join(&staged), b"staged").unwrap();
+    for name in &staged {
+        std::fs::write(run.join(name), b"staged").unwrap();
+    }
     let (exit, printed) = pair.merged(None);
     assert_eq!((exit, printed), (2, Value::Null), "{name}");
-    let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
+    let [record, samples_staged] = staged.each_ref().map(String::as_str);
+    let kept = [RECORD, CELL_SAMPLES, record, samples_staged].map(|file| read(run, file));
     let samples = String::from_utf8(samples.to_vec()).unwrap();
-    let stood = [text, samples.as_str(), "staged"].map(|text| Some(text.to_owned()));
+    let stood = [text, samples.as_str(), "staged", "staged"].map(|text| Some(text.to_owned()));
     assert_eq!(kept, stood, "{name}");
 }
 
@@ -5184,6 +5286,7 @@ fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_
             _ => changed[key] = value,
         }
         let text = format!("{changed}\n");
+        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
         state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
         let units = [pair.units[0].path(), pair.units[1].path()];
         let mut locked = 0;
