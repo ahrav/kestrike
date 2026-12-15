@@ -61,10 +61,12 @@ fn inventory(kernel: &str, unit: &str, others: &str) -> String {
         .replace("OTHERS", others)
 }
 
+/// A record of the `workspace` job that cites `tests`, with each field the catalog's shape rule asks.
 fn record(id: &str, tests: &[&str]) -> String {
     let tests: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
     format!(
-        r#"{{"id": "{id}", "job": "workspace", "tests": [{}]}}"#,
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "workspace",
+            "tests": [{}], "controls": [], "reference": "r"}}"#,
         tests.join(", ")
     )
 }
@@ -130,9 +132,7 @@ pub(crate) fn checkout_with_tools_lists() -> (Value, Registry) {
     };
     assert!(tools.get("required").is_none());
     tools.insert("required", json::parse(&required).expect("JSON"));
-    let record = format!(
-        r#"{{"id": "checks-of-the-tools-crate", "job": "workspace", "tests": ["{TOOL_TEST}", "{WORD_CHECK}"]}}"#
-    );
+    let record = record("checks-of-the-tools-crate", &[TOOL_TEST, WORD_CHECK]);
     let Some(Value::Array(records)) = at_mut(&mut catalog, &["records"]) else {
         panic!("the catalog holds its records");
     };

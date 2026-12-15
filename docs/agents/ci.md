@@ -830,17 +830,26 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
-  writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
+  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
+  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
+  for batch N. The tool `lane-supervise` writes the end file, which states
+  the batch's end apart from the exit the lane's wait returned. Behind an
+  exit of 137 the lane starts `lane-read killed` on that file, which prints
+  what the file states: a file that holds `exit 137` or `signal 9` states
+  the batch's end, and an empty or cut file states none
+  ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
+  reads the other three files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
-  argument omitted and once under it, each with `--export-json`, records
-  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
-  runs. The
+  argument omitted and, where that run exits with a code outside 125, 129,
+  130, 137 and 143, once under it, each with `--export-json`, records the
+  command and exit code of each run it starts and has
+  `bash scripts/tool.sh judge-kani compare` compare the two runs; the judge
+  refuses a comparison whose first run exited nonzero by that run's code. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
@@ -1981,7 +1990,8 @@ receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `
 manifest's registry rows in its own process, through `registry_rows` of
 `crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
-manifest the check admits; behind a
+manifest the check admits. The loaders declare the inventory, so, where a required target names a
+catalog job, the check refuses a catalog that holds a record the catalog's shape rule fails. Behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
 The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
 reader bounds each read. A HELD episode verifies only when
@@ -4832,9 +4842,29 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
-  on standard error, ahead of their cleanup and of every write, at an
-  `EVIDENCE` that is a symbolic link or holds a `..` step.
+  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
+  `rust-lane.sh sweep`, `rust-lane.sh toolchains`, which a job runs ahead
+  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  word or none behind it end with exit 2 and one line on
+  standard error, ahead of their cleanup, of the default summary path inside
+  `EVIDENCE`, of `mkdir -p` and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
+  path as `printf %q` quotes it, and a summary's line names the word behind
+  `summary` where that word holds lowercase letters, digits and hyphens
+  alone.
+  `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
+  published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
+  on a filesystem that supports hard links. Each is created at a staging name
+  that `mktemp -u` gives, by an `O_EXCL` open under the umask 077, so each
+  has the mode 0600; the lane refuses an entry that stands at the staging
+  name ahead of the open, and removes the staging name only while it names
+  the file the lane holds. Where the link of `unheld.txt`
+  or `miri-env.txt` fails, the lane ends with that record's refusal; where
+  the link of `failure.txt` fails, `fail` prints its `::error::` line, its
+  create line on standard error and its summary entry, and writes no
+  `failure.txt`. A `rust-lane.sh summary` whose command fails ends with that
+  command's line on standard error and its exit status, and leaves
+  `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds
@@ -5161,7 +5191,41 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `contract-change`, a changed one that no `contract-change` row absent from
   the merge base names; the refusal names the record. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
-  none of the pull request's. The pre-push tool names the base, the pushed
+  none of the pull request's. The comparison holds each record to the
+  catalog's shape rule before it reads the record's `id` or `invariant`. A
+  record of the tree that fails the rule is refused under `malformed-record`
+  with the rule's sentence, beside the same refusal of the catalog's own
+  judgment, and its `invariant` is compared with no earlier text. A merge
+  base whose catalog holds such a record ends the command as a crash,
+  `unreadable verification/obligations.json at <commit>: record <name>: <sentence>`,
+  where the name is the record's `id` as Python's `repr` writes it,
+  `'unit-one'` for the text `unit-one`, `None` for a map without one, or its
+  place in the list, counted from 0, for an item that is no map. A
+  `records` map or text holds no record: each of its keys or code points is
+  an item the rule fails. The tree's judgment refuses each one under
+  `malformed-record` by its place, and a merge base with one ends as that
+  crash for `record 0`; an empty map, an empty text and an empty list hold
+  no item. The rule reads the base's records under the base's own fuzz
+  lanes, the qualified lanes without a `target` in
+  `scripts/test-inventory.json` at the merge base, so a change that retires
+  or renames a fuzz lane leaves its base readable. A merge base that holds
+  the catalog and no inventory names no fuzz lane, and one whose inventory
+  cannot be read as strict JSON ends the command as the crash
+  `unreadable scripts/test-inventory.json at <commit>: <reason>`. A merge
+  base that holds no catalog has no record to compare, and its inventory
+  is not read. The
+  base's read takes each of the two files from a regular file of the merge
+  base's tree, as the one blob its path names: a symbolic link or another
+  entry at either path, a path the tree lists twice or under another object
+  than `git rev-parse <commit>:<path>` names, a listed object that is no
+  blob, and a file
+  the tree lists with more than 1,073,741,824 bytes, end the command as
+  `unreadable <file> at <commit>: <reason>` with no read of the file.
+  `admit` reads the tree's own inventory through the selector's bounded
+  reader and the same strict parse,
+  so an inventory that repeats a member ends `admit` as the crash
+  `unreadable <path>: repeats the member <name>`. The
+  pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
   compares no earlier text and says so. The `Obligation catalog admission`
