@@ -1163,6 +1163,14 @@ when the step's test selection or the nightly pin changes.
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
+  the cold fallback's cases, which those runs do not hold: 22 suffix cases,
+  13 preserve cases and 2 join cases, which bring those families to 120, 95
+  and 26 cases and have no measurement here, and the watermark family at its
+  120 cases, which took 663 case-seconds at eight workers three cases at a
+  time on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
+  Apalache 0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and
+  Temurin 21.0.12.1, `watermark-safety` 11 seconds for 781,477 distinct
+  states,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1234,7 +1242,9 @@ when the step's test selection or the nightly pin changes.
   at eight workers on a 64-core AArch64 development host under JDK 21 and
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
-  `custody-mutant-FailedRestartReturnsEvery-charged`.
+  `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark cases
+  added since, which bring that family to 120, are outside both and inside
+  the measurement of that family above.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its
