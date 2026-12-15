@@ -4216,6 +4216,7 @@
             "storage::recovery::delta_replay_tests::a_patch_of_many_keys_finds_each_key_and_each_excluded_identity",
             "storage::recovery::delta_replay_tests::a_patch_of_many_spans_supersedes_on_each_span_and_keeps_each_gap",
             "storage::recovery::delta_replay_tests::a_record_missing_its_last_part_applies_nothing_and_earlier_records_apply",
+            "storage::recovery::delta_replay_tests::a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes",
             "storage::recovery::delta_replay_tests::a_remove_that_never_reached_the_medium_keeps_its_entry",
             "storage::recovery::delta_replay_tests::a_replace_on_another_extent_excludes_the_old_identity_and_installs_the_new_or_neither",
             "storage::recovery::delta_replay_tests::a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_hole_is_damage",
