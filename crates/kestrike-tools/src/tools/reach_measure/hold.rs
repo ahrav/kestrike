@@ -5,10 +5,10 @@
 //! Closing the script's end of `STOP`, writing a byte to that end, or sending SIGHUP, SIGINT or
 //! SIGTERM to the tool requests a stop. The tool blocks the three signals outside its waits. A
 //! signal that arrives between waits remains pending until `ppoll` unblocks it. A separate thread
-//! launches the command, and the tool watches `STOP` during the launch. A stop request before
-//! launch prevents the tool from starting the command. A stop request during launch sends SIGKILL
-//! to the child that reported its process ID, and the tool reaps the child if the launch returns
-//! within [`REAP`].
+//! launches the command, and the tool watches `STOP` during the launch. A stop request that the
+//! tool reads before launch prevents the tool from starting the command. If the tool reads a stop
+//! request during launch handoff, it sends SIGKILL to the child in both direct and group modes,
+//! and it reaps the child if the launch returns within [`REAP`].
 //!
 //! After launch, the tool answers the first stop request with the stop signal and SIGCONT. It
 //! sends them to the child through its process descriptor, or with `--group` to the process group
@@ -25,7 +25,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -146,13 +146,13 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
     if let Err(error) = process::install_handlers() {
         return refused(&name, &format!("the handlers were not installed: {error}"));
     }
-    if let Err(sentence) = process::refuse_ignored_sigchld() {
-        return refused(&name, &sentence);
-    }
     let open = match blocked() {
         Ok(open) => open,
         Err(error) => return refused(&name, &format!("the signals stay unblocked: {error}")),
     };
+    if let Err(sentence) = process::refuse_ignored_sigchld() {
+        return refused(&name, &sentence);
+    }
     let now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -184,7 +184,7 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
         process::exec_last(&mut command, Environment::Inherited).map(|()| report)
     });
     let launch = match report {
-        Ok(report) => launched(command, &report, stop, &open, signal, &name),
+        Ok(report) => launched(command, &report, (stop, group), &open, signal, &name),
         Err(error) => Launch::Failed(error),
     };
     match launch {
@@ -224,7 +224,7 @@ fn returned(taken: &Receiver<io::Result<Child>>) -> Option<io::Result<Child>> {
 fn launched(
     mut command: Command,
     report: &File,
-    stop: RawFd,
+    (stop, group): (RawFd, bool),
     open: &libc::sigset_t,
     signal: libc::c_int,
     name: &str,
@@ -272,11 +272,19 @@ fn launched(
         }
         match returned(&taken) {
             Some(Ok(mut child)) => {
-                if !killed {
-                    let _ = child.kill();
+                if group {
+                    let _ = by_id(child.id(), true, libc::SIGKILL);
                 }
-                if reaped_within(&mut child, REAP).is_some() {
-                    return Launch::Cut(by_signal(signal));
+                if !killed {
+                    killed = child.kill().is_ok();
+                }
+                if let Some(status) = reaped_within(&mut child, REAP) {
+                    let ours = killed && status.signal() == Some(libc::SIGKILL);
+                    return Launch::Cut(if ours {
+                        by_signal(signal)
+                    } else {
+                        code(status)
+                    });
                 }
                 say(&format!(
                     "reach-measure: {name} ({}) stays unreaped {} seconds after its SIGKILL",
@@ -368,7 +376,7 @@ fn stopped(
             ));
         }
     };
-    match ended(&descriptor, stop, open, name, halt) {
+    match ended(&descriptor, (stop, group.then_some(pid)), open, name, halt) {
         Ok(true) => {}
         Ok(false) => {
             say(&format!(
@@ -410,7 +418,7 @@ fn stopped(
 /// it is still pending.
 fn ended(
     descriptor: &OwnedFd,
-    stop: RawFd,
+    (stop, leader): (RawFd, Option<u32>),
     open: &libc::sigset_t,
     name: &str,
     halt: impl FnOnce(),
@@ -436,6 +444,9 @@ fn ended(
                     "reach-measure: {name} runs {} seconds after its stop; sending SIGKILL",
                     ESCALATE.as_secs()
                 ));
+                if let Some(leader) = leader {
+                    let _ = by_id(leader, true, libc::SIGKILL);
+                }
                 if let Err(error) = process::killed_through(descriptor) {
                     say(&format!(
                         "reach-measure: the SIGKILL of {name} failed: {error}"

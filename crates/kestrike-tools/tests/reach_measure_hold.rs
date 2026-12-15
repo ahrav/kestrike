@@ -303,21 +303,27 @@ impl Drop for Lease {
 
 #[test]
 fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_line() {
-    for leg in ["close", "signal"] {
+    for leg in ["close", "signal", "group"] {
         let case = Case::new();
         let leased = case.path("leased");
         fs::copy(program("sleep"), &leased).expect("a copy of sleep");
         let lease = Lease::taken(&leased);
         let err = File::create(case.path("err")).expect("the log");
-        let mut hold = Hold::started(&case, &["3", "4", text(&leased), "30"], false, err.into());
+        let mut words = if leg == "group" {
+            vec!["--group"]
+        } else {
+            vec![]
+        };
+        words.extend(["3", "4", text(&leased), "30"]);
+        let mut hold = Hold::started(&case, &words, false, err.into());
         assert!(
             within(PROMPT, || lease.breaking()),
             "{leg}: premise: the launch waits in execve on the lease"
         );
-        if leg == "close" {
-            hold.stop();
-        } else {
+        if leg == "signal" {
             hold.signal(libc::SIGTERM);
+        } else {
+            hold.stop();
         }
         let line = hold.line_within(PROMPT);
         drop(lease);
@@ -355,11 +361,22 @@ fn a_child_that_job_control_stopped_takes_its_stop_signal() {
 #[test]
 fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
     let case = Case::new();
-    let pid = case.path("pid");
-    let lines = "trap '' HUP INT TERM; echo $$ > \"$1\"; exec sleep 120";
-    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let (pid, member) = (case.path("pid"), case.path("member"));
+    let lines = "trap '' HUP INT TERM; sleep 120 & echo $! > \"$2\"; echo $$ > \"$1\"; wait; wait";
+    let words = [
+        "--group",
+        "3",
+        "4",
+        "sh",
+        "-c",
+        lines,
+        "sh",
+        text(&pid),
+        text(&member),
+    ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     case.written("pid");
+    let member = case.written("member");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
@@ -371,6 +388,8 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(137));
+    let ended = within(PROMPT, || state(member).is_none_or(|state| state == b'Z'));
+    assert!(ended, "the group's member {member} outlives the SIGKILL");
 }
 
 #[test]

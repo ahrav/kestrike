@@ -458,9 +458,11 @@ impl Process {
         }
         let id = libc::pid_t::try_from(pid).ok()?;
         let free = !stands(0);
+        let (id, zero) = (libc::c_long::from(id), libc::c_long::from(0_i32));
         // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
         // memory.
-        let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+        let descriptor =
+            unsafe { libc::syscall(libc::SYS_pidfd_open, id, zero, zero, zero, zero, zero) };
         let descriptor = i32::try_from(descriptor).ok();
         let descriptor = descriptor.filter(|&fd| (fd > 0 || (fd == 0 && free)) && stands(fd))?;
         // SAFETY: `descriptor` is the open descriptor `pidfd_open` just
@@ -476,16 +478,17 @@ impl Process {
     /// sent it. Once that process has ended and its parent has waited for
     /// it, no process gets the signal, whichever process has the ID then.
     fn send(&self, signal: i32) -> bool {
-        // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and
-        // the flags by value; the null pointer asks for the signal
-        // information that `kill` sends.
+        // SAFETY: `pidfd_send_signal` takes the descriptor, signal, and flags by value. A null
+        // `siginfo_t` pointer requests the signal information that `kill` sends.
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                self.descriptor.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
+                libc::c_long::from(self.descriptor.as_raw_fd()),
+                libc::c_long::from(signal),
+                libc::c_long::from(0_i32),
+                libc::c_long::from(0_i32),
+                libc::c_long::from(0_i32),
+                libc::c_long::from(0_i32),
             )
         };
         sent == 0
@@ -497,6 +500,7 @@ impl Process {
     /// process. So a check of this file that `send` follows signals only a
     /// process whose file the check read.
     fn file(&self, name: &str) -> Option<Vec<u8>> {
+        own_view(Path::new("/proc")).ok()?;
         std::fs::read(format!("/proc/{}/{name}", self.pid)).ok()
     }
 
@@ -1247,8 +1251,9 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
     let id = libc::pid_t::try_from(child.0.id()).expect("a process id fits");
     let installed = filtered(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO, 0);
     assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    let (id, none) = (libc::c_long::from(id), libc::c_long::from(0_i32));
     // SAFETY: `pidfd_open` takes a PID and flags by value.
-    let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, none, none, none, none, none) };
     let opened = Process::open(child.0.id()).is_some();
     let after = zero().ok();
     assert_eq!(
@@ -2938,13 +2943,17 @@ fn listened(
                 flags: proceed,
             };
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
-            unsafe {
+            let answered = unsafe {
                 libc::ioctl(
                     listener.as_raw_fd(),
                     libc::SECCOMP_IOCTL_NOTIF_SEND,
                     &raw mut response,
                 )
             };
+            if answered != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+            {
+                return;
+            }
         }
     }
 }
@@ -2970,10 +2979,11 @@ fn a_signal_that_the_script_takes_before_its_status_read_blocks_stops_the_start(
         .expect("the script starts");
     script.store(started.id(), Ordering::SeqCst);
     host.script = Some(started);
-    let code = ended(&mut host, 60);
+    let signalled = until(120, || sent.load(Ordering::SeqCst));
+    let code = ended(&mut host, 10);
     let log = std::fs::read_to_string(host.root.join("stderr")).unwrap_or_default();
     assert!(
-        sent.load(Ordering::SeqCst),
+        signalled,
         "premise: the SIGTERM went to the script at its seek of the status pipe: {log}"
     );
     assert_eq!(code, Some(143), "{log}");
@@ -3085,6 +3095,7 @@ fn the_pool_cases_list_children_only_under_a_proc_of_their_own_pid_namespace() {
         std::panic::catch_unwind(|| children_in(&root, 77)).ok()
     };
     assert_eq!(lists("own", &own.to_string()), Some(vec![999]));
-    assert_eq!(lists("nested", &format!("4242\t{own}")), None);
-    assert_eq!(lists("other", "4242"), None);
+    let other = own.wrapping_add(1).max(2);
+    assert_eq!(lists("nested", &format!("{other}\t{own}")), None);
+    assert_eq!(lists("other", &other.to_string()), None);
 }
