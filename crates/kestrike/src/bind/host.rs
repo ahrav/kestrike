@@ -270,8 +270,7 @@ impl Kernel for SysfsKernel {
     }
 
     /// The run stays inside the tool runner's bounds with `stdout` in the
-    /// place of their standard-output bound
-    /// ([`Running::within`]).
+    /// place of their standard-output bound (`Running::within`).
     fn run_within(
         &self,
         program: &str,
