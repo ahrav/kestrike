@@ -9,7 +9,8 @@
 //! `fill-throughput` the acknowledged fills of the load phase: the value is their body bytes over
 //! the phase's span, and `low` and `high` are the least and the greatest rate among ten equal
 //! parts of the span, a request counting in the part its end falls in. A row with no counting
-//! sample, or with no rank on one side of the interval, gives a note and no line.
+//! sample, with no rank on one side of the interval or over a phase that spans no time gives a
+//! note and no line.
 
 use super::run::{Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};

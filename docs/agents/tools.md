@@ -2889,35 +2889,43 @@ then builds the tape of the workload file and the header's seed again with `meas
 refuses a file that differs from it: a header of another kind, digest or seed; load rows other than
 the tape's load section; steady GET rows other than the first `requests_per_second * steady_s` rows of
 the open section, each intended at the phase's `begin_us` plus its offset; a fill with no miss of its
-key and intended send directly ahead of it; a steady miss with no fill row directly behind it, since a
-driver writes the row of each fill whatever its outcome; saturation rows that leave the saturation
-section's order,
-which starts again where the section ends; a row whose `bytes` is not the body size of its key's
+key and intended send directly ahead of it, or first tried before that miss's end; a steady miss with
+no fill row directly behind it, since a driver writes the row of each fill whatever its outcome;
+saturation rows that leave the saturation section's order, which starts again where the section ends;
+a row whose `bytes` is not the body size of its key's
 class; a hit whose `compared` is not the metadata and body size of its class; more than `concurrency`
 requests in flight in `load` or in `saturation`; a saturation phase shorter than `saturation_s`; and a
 closing line whose counts are not the rows': `hits` counts the hit rows, `compared_bytes` sums their
 `compared`, `fills` counts the acknowledged fill rows and `read_back` the acknowledged fills of
-`steady`. A file that holds no closing line is refused, and so is one that ends in a `failed` line,
+`steady`. The seed, the count of the load rows and a steady phase short of its GET rows are held ahead
+of the tape's build, since the workload file alone fixes them. A file that holds no closing line is
+refused, and so is one that ends in a `failed` line,
 with that line's phase, key, cause and offset in the refusal. A first line of the open-loop hit gate's
 form, an object with `workload`, `records` and `rate`, is a usage fault: the command reads form 2
 alone. Any other first line is refused.
 
-A driver's file gives seven lines, `MEASURE {"target": "<kind>.<row>", "value": V, "low": L, "high": H}`:
+A driver's file gives up to seven lines, `MEASURE {"target": "<kind>.<row>", "value": V, "low": L, "high": H}`:
 `hit-latency-p50`, `-p90` and `-p99` over the steady hits, `hit-latency-large-p99` over the steady hits
 of the object of `large_object_bytes`, `fill-latency-p99` over the acknowledged steady fills, each in
 ms; and `hit-throughput` over the saturation hits and `fill-throughput` over the acknowledged load
 fills, each in body bytes a second. A latency is a row's `end_us` less its `intended_us`. A latency
 row's value stands at the nearest rank `ceil(q * n)` and its `low` and `high` at the two ranks of
 `measure::bounds::ranks`; a throughput row's `low` and `high` are the least and the greatest rate among
-ten equal parts of its phase. A row with no counting sample, or with no rank on one side of the
-interval, gives a note and no line, and one note counts the samples that are neither a hit nor an
-acknowledged fill. Where the header's `members` holds names, every line carries them as
+ten equal parts of its phase. A row with no counting sample, with no rank on one side of the
+interval or over a phase that spans no time gives a note and no line, and one note counts the samples
+that are neither a hit nor an acknowledged fill. A latency row that counts more than 33,554,432
+samples, the most `measure::bounds::ranks` takes, refuses the file with exit 1. Where the header's
+`members` holds names, every line carries them as
 `"members": {...}` ahead of its closing brace, in the header's order. With `--targets FILE` the tool
 prints a line only for a row the targets file holds and a note for each row left out.
 
 The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
 refused or unread, with standard output empty; 2 for a usage fault or a target other than 64-bit Linux
-on x86-64 or aarch64; and 3 where a write of the lines returns an error.
+on x86-64 or aarch64; and 3 where a write of the lines returns an error. These statuses hold for the
+faults the tool detects. A signal's default action ends the run with no exit status of the tool's,
+which a caller reads as a failure: a write past a file size limit raises SIGXFSZ, and an allocation
+the allocator refuses ends the process by a signal. The reservation of an input file's buffer is the
+allocation whose refusal the tool detects, as exit 1.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape

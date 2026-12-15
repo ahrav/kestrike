@@ -22,16 +22,21 @@ const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [--targets FILE]
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
-measuring driver's file, which gives seven lines. The file is refused where its header, its rows
-or its counts differ from the tape of the workload file and the header's seed, where it holds no
-closing line, and where it ends in a failed line, which the refusal names. A samples file of the
-open-loop hit gate's client cell, whose first line holds workload, records and rate, is a usage
-fault: the command reads the driver's form alone.
+measuring driver's file, which gives up to seven lines: a row with no counting sample, with no rank
+on one side of its interval or over a phase that spans no time gives a note in place of its line.
+The file is refused where its header, its rows or its counts differ from the tape of the workload
+file and the header's seed, where it holds no closing line, and where it ends in a failed line,
+which the refusal names. A samples file of the open-loop hit gate's client cell, whose first line
+holds workload, records and rate, is a usage fault: the command reads the driver's form alone.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard
 output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64.
-Exit 3 where a write of the lines returns an error; standard output may then hold part of them.";
+Exit 3 where a write of the lines returns an error; standard output may then hold part of them.
+These statuses hold for the faults the tool detects. A signal's default action ends the run with no
+exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
+an input file's buffer is the allocation whose refusal the tool detects, as exit 1.";
 
 #[derive(Debug)]
 struct Asked {
