@@ -61,7 +61,7 @@ use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed}
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use super::{SpdkAttachError, recorded_identity};
 
-use crate::bind::{DeviceKind, MappingsError, NvmeBinding, format_pci, is_volume_id};
+use crate::bind::{DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, format_pci, is_volume_id};
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::MAX_VOLUME_LEN;
 use crate::failover::records::Reach;
@@ -795,10 +795,6 @@ impl fmt::Display for Word<'_> {
     }
 }
 
-/// The width in bytes of the Identify Controller serial field.
-const SERIAL_BYTES: usize = std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, mn)
-    - std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, sn);
-
 /// A mappings entry whose serial and volume fit a device line.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Named<'r>(&'r NvmeBinding);
@@ -808,13 +804,13 @@ impl<'r> Named<'r> {
     ///
     /// `Named::of` returns `Format("nvme.volume")` unless `volume` starts with `vol-`, satisfies [`is_volume_id`],
     /// and fits within [`MAX_VOLUME_LEN`] bytes.
-    /// It then returns `Format("nvme.serial")` if the byte length of `serial` falls outside `1..=SERIAL_BYTES`.
+    /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
     pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
         let volume = device.volume.as_str();
         if !(volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)) {
             return Err(MappingsError::Format("nvme.volume"));
         }
-        if !(1..=SERIAL_BYTES).contains(&device.serial.len()) {
+        if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
             return Err(MappingsError::Format("nvme.serial"));
         }
         Ok(Self(device))
