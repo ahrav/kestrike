@@ -3061,18 +3061,6 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             "a release of an absent hold probes first and runs no unlink"
         );
     }
-    SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))],
-        reached: vec![],
-        observe: Box::new(|_| {}),
-    }));
-    let released = setup.lock.release_held(&own);
-    SCRIPT.take().unwrap();
-    assert_eq!(
-        released,
-        Ok(()),
-        "a denied unlink fails no release of an absent hold"
-    );
     let absent = reached(|| assert_eq!(setup.lock.held(&own), Ok(false)));
     assert_eq!(
         absent,
@@ -3092,16 +3080,22 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     );
     assert_eq!(setup.lock.release_held(&own), Ok(()));
     let planted = [0x5a; 64];
-    for step in [
+    let removal = [
         RecordStep::Unlink,
         RecordStep::DirectoryOpen,
         RecordStep::DirectorySync,
-    ] {
+    ];
+    let failures = [(libc::EIO, 3), (libc::ENOENT, 1)];
+    let failures = failures
+        .into_iter()
+        .flat_map(|failure| removal.map(|step| (failure, step)));
+    for ((errno, count), step) in failures {
         for through_the_lock in [false, true] {
+            let at = format!("{step:?} with errno {errno}");
             local.hold(&own).unwrap();
             fs::write(&path, planted).unwrap();
             SCRIPT.set(Some(Script {
-                outcomes: vec![(step, Scripted::Errno(libc::EIO)); 3],
+                outcomes: vec![(step, Scripted::Errno(errno)); count],
                 reached: vec![],
                 observe: Box::new(|_| {}),
             }));
@@ -3111,21 +3105,28 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             };
             let steps: Vec<_> = SCRIPT.take().unwrap().reached;
             let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
-            assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-            assert_eq!(hold_files(&setup), 1, "{step:?}: the hold stands");
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+            assert_eq!(hold_files(&setup), 1, "{at}: the hold stands");
             let bytes = fs::read(&path).unwrap();
             if step == RecordStep::DirectoryOpen {
-                assert_eq!(bytes, planted, "a failed directory open runs no unlink");
+                assert_eq!(
+                    bytes, planted,
+                    "{at}: a failed directory open runs no unlink"
+                );
                 assert_eq!(
                     steps,
                     [
                         RecordStep::Probe,
                         RecordStep::DirectoryOpen,
                         RecordStep::Probe
-                    ]
+                    ],
+                    "{at}"
                 );
             } else if step == RecordStep::Unlink {
-                assert_eq!(bytes, planted, "a failed unlink's entry is not replaced");
+                assert_eq!(
+                    bytes, planted,
+                    "{at}: a failed unlink's entry is not replaced"
+                );
                 assert_eq!(
                     steps,
                     [
@@ -3133,17 +3134,18 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                         RecordStep::DirectoryOpen,
                         RecordStep::Unlink,
                         RecordStep::Probe
-                    ]
+                    ],
+                    "{at}"
                 );
             } else {
                 assert_eq!(
                     LocalRecord::decode(&bytes),
                     Ok(own.clone()),
-                    "{step:?}: the release wrote the hold back with its record"
+                    "{at}: the release wrote the hold back with its record"
                 );
                 assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
             }
-            assert_eq!(local.held(&own), Ok(true), "{step:?}");
+            assert_eq!(local.held(&own), Ok(true), "{at}");
             assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
             let again = reached(|| assert_eq!(setup.lock.release_held(&own), Ok(())));
             assert_eq!(
@@ -3154,9 +3156,9 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                     RecordStep::Unlink,
                     RecordStep::DirectorySync
                 ],
-                "{step:?}: a clean retry removes the hold"
+                "{at}: a clean retry removes the hold"
             );
-            assert_eq!(local.held(&own), Ok(false), "{step:?}");
+            assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
     for (second, stands) in [
@@ -3386,45 +3388,65 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
     }
 }
 
-/// The directory's open precedes the unlink, so `ENOENT` at the open or at the unlink leaves the entry as it stood.
+/// Another actor removes the hold's entry between the release's probe and its unlink, so the kernel's unlink answers
+/// `ENOENT`. The probe behind the failed unlink finds no entry, so the release writes the hold back with its record
+/// and returns `DurableWrite`.
 #[test]
-fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
+fn a_release_whose_entry_another_actor_removes_ahead_of_its_unlink_writes_the_hold_back_and_fails()
+{
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
     let mut local = owner_records(&setup);
-    for step in [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ] {
-        for through_the_lock in [false, true] {
-            local.hold(&own).unwrap();
-            fs::write(&path, [0x5a; 64]).unwrap();
-            SCRIPT.set(Some(Script {
-                outcomes: vec![(step, Scripted::Errno(libc::ENOENT))],
-                reached: vec![],
-                observe: Box::new(|_| {}),
-            }));
-            let released = match through_the_lock {
-                true => setup.lock.release_held(&own),
-                false => local.release_hold(&own),
-            };
-            SCRIPT.take().unwrap();
-            assert_eq!(released, Err(AdmissionError::DurableWrite), "{step:?}");
-            let bytes = fs::read(&path).unwrap();
-            if step != RecordStep::DirectorySync {
-                assert_eq!(bytes, [0x5a; 64], "an entry that stands is not replaced");
-            } else {
-                assert_eq!(
-                    LocalRecord::decode(&bytes),
-                    Ok(own.clone()),
-                    "{step:?}: the release wrote the hold back with its record"
-                );
-            }
-            assert_eq!(setup.lock.release_held(&own), Ok(()), "{step:?}");
-            assert_eq!(local.held(&own), Ok(false), "{step:?}");
-        }
+    for through_the_lock in [false, true] {
+        local.hold(&own).unwrap();
+        fs::write(&path, [0x5a; 64]).unwrap();
+        let (gone, mut removed) = (path.clone(), false);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![],
+            reached: vec![],
+            observe: Box::new(move |at| {
+                if at == RecordStep::Unlink && !removed {
+                    fs::remove_file(&gone).unwrap();
+                    removed = true;
+                }
+            }),
+        }));
+        let released = match through_the_lock {
+            true => setup.lock.release_held(&own),
+            false => local.release_hold(&own),
+        };
+        let steps: Vec<_> = SCRIPT.take().unwrap().reached;
+        let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
+        let at = format!("through the lock: {through_the_lock}");
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+        let removal = [
+            RecordStep::Probe,
+            RecordStep::DirectoryOpen,
+            RecordStep::Unlink,
+            RecordStep::Probe,
+        ];
+        assert_eq!(
+            steps,
+            [&removal[..], &WRITE[..]].concat(),
+            "{at}: the probe behind the unlink finds no entry and the release writes the hold back"
+        );
+        assert_eq!(
+            LocalRecord::decode(&fs::read(&path).unwrap()),
+            Ok(own.clone()),
+            "{at}: the hold stands with its record"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+        assert_eq!(hold_files(&setup), 1, "{at}");
+        assert_eq!(
+            (local.held(&own), setup.lock.held(&own)),
+            (Ok(true), Ok(true)),
+            "{at}"
+        );
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
+        assert_eq!(local.held(&own), Ok(false), "{at}");
     }
 }
 
@@ -3595,11 +3617,9 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
     }
 }
 
-/// Row 18 over the files: a restart whose release fails at the directory's open or sync ends `Release` behind its
-/// own bump with the hold standing. A checkpoint named behind that stop refuses `Unconfirmed` before the connect,
-/// and without such a name the next restart bumps again and removes the hold.
 #[test]
-fn a_restart_whose_release_fails_behind_its_unlink_ends_release_with_the_hold_standing() {
+fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
+ {
     use crate::failover::records::{NamedCheckpoint, ShardRecord};
     use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{
