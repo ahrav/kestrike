@@ -382,11 +382,34 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
             "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nfn inner() {\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
             "fixture.rs:8:1: a macro's input declares the rule constant",
         ),
+        (
+            "fn caller() {\ndefine!(hide, RULE_TEXT);\n{\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
+            "fixture.rs:8:1: a macro's input declares the rule constant",
+        ),
     ] {
         let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
         let report = scan(&[("fixture.rs", &source)], false);
         assert!(report.rules.is_empty(), "{source}: {report:?}");
         assert_eq!(report.failures, [failure], "{source}");
+    }
+    let source = "const RULE_TEXT: &str = \"own\";\nfn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nmod inner {\nconst RULE_TEXT: &str = \"inner\";\nfn run() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}";
+    let report = scan(&[("fixture.rs", source)], false);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        [
+            "fixture.rs:3:1: opaque macro_rules can declare rule constant RULE_TEXT",
+            "fixture.rs:5:7: opaque macro definition can declare rule constant RULE_TEXT"
+        ]
+    );
+    for source in [
+        "fn caller() {\n{\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\n{\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+        "fn caller() {\n{\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\nfn inner() {\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+    ] {
+        let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
+        let report = scan(&[("fixture.rs", &source)], false);
+        assert_eq!(report.rules, [String::from("inner")].into(), "{source}");
+        assert!(report.failures.is_empty(), "{source}: {report:?}");
     }
 }
 

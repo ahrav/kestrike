@@ -323,9 +323,14 @@ impl Index {
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
         // The macro decides what its input expands to, so a header there
         // counts as a possible declaration of the constant.
-        if let Some(origin) = self.macro_names.last() {
+        let origin = match self.macro_names.last() {
+            Some(origin) => Some(origin.clone()),
+            None if self.macro_defines(ident) => Some("macro definition".to_owned()),
+            None => None,
+        };
+        if let Some(origin) = origin {
             let event = Event::Opaque {
-                name: origin.clone(),
+                name: origin,
                 words: BTreeSet::new(),
                 constants: BTreeSet::from([name(ident)]),
                 sink: false,
@@ -665,14 +670,15 @@ impl<'ast> Visit<'ast> for Index {
         let unknown = || Binding::item(Value::Unknown(MACRO_CONSTANT));
         if let Some(scope) = self.scopes.last_mut() {
             // Rust reports E0428 when an invocation's expansion redeclares an item in the same block.
-            for constant in declared {
-                scope.entry(constant).or_insert_with(unknown);
+            for constant in &declared {
+                scope.entry(constant.clone()).or_insert_with(unknown);
             }
             // A definition's body expands at each call site, nested blocks and functions included.
             for constant in &defined {
                 scope.insert(constant.clone(), unknown());
             }
         }
+        defined.extend(declared);
         self.macro_defined.push(defined);
         for stmt in &block.stmts {
             self.visit_stmt(stmt);
