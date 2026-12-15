@@ -163,8 +163,12 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 5849 filtered out; f
     let guarded = passed(
         "thread 'case' panicked at crates/kestrike/src/bind/fixture.rs:1623:5:\nnot run where KESTRIKE_REQUIRE_BODY requires the case's body: the premise is absent",
     );
+    let parent = passed(
+        "thread 'case' panicked at crates/kestrike/src/bind/fixture.rs:900:9:\nbind::case in a fresh child: not run where KESTRIKE_REQUIRE_BODY requires the case's body: the premise",
+    );
     let cases = [
         ("guarded", guarded, "not run where KESTRIKE_REQUIRE_BODY"),
+        ("parent", parent, "in a fresh child: not run where"),
         ("zero", zero, "ran no test"),
         ("ignored", ignored, "ignored, needs a device"),
         ("not run", not_run, "not run: this user"),
@@ -880,4 +884,11 @@ fn an_end_the_status_reader_would_refuse_is_refused_here_too() {
     let verdict = ended("run", Status::Sent(143)).expect_err("a termination");
     assert_eq!(verdict.outcome, Outcome::Incomplete);
     assert_eq!(ended("run", Status::Exited(101)).expect("an exit"), 101);
+}
+
+#[test]
+fn a_test_that_prints_the_guards_words_without_its_colon_is_credited() {
+    let out = passed("not run where KESTRIKE_REQUIRE_BODY requires the case's bodyguard");
+    let verdict = judged(&out, 0);
+    assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
 }
