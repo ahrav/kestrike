@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-coverage-write-that-was-not-sent-keeps-its-basis",
+  "kind": "contract-change",
+  "changed": "The item Fencing::settle of crates/kestrike/src/storage/cache/coverage.rs, which three rows of verification/models/links.json cite for tla/Recovery.tla: the actions Exclude, Ack and FreshAck. The store class gains a refusal, Refusal::Unsent, for a write whose call ended before its first request byte, and settle gains one arm for it: such a coverage write returns Cover::Unresolved and keeps the page's known basis, as a write of unknown outcome does. Before the change such a write read StoreError::Unknown and took that same arm, so what settle returns for it stands; without the arm the new refusal would fall to the arm of the other refusals, which withdraws the tenure. The three rows record the item's new digest. No invariant of verification/obligations.json, no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The pairing of the three rows stands. Their notes state that Fencing::settle adopts an acknowledged commit and that only an acknowledged success is Done. The new arm returns Cover::Unresolved, adopts nothing and acknowledges nothing, so no entry is acknowledged on a write that was not sent and the model's Exclude, Ack and FreshAck keep their guards. The case fence_coverage_write_that_returns_unsent_keeps_its_basis_and_its_repeat_commits of crates/kestrike/src/storage/cache/coverage/crash_tests.rs holds the arm: with it removed the case fails with Err(Store(Refused(Unsent))) where it asks Ok(Unresolved). The case fence_write_that_returns_unsent_leaves_the_page_unfenced_and_the_next_pass_fences_it of that file runs Fencing::fence alone, which calls no settle: it holds the arm of Fencing::fence_pages for the same refusal and passes with settle's arm removed."
+  }
+}

@@ -696,6 +696,7 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
+                        && !entry.held_unsent()
                         && !entry.held_load()
                 })
             }))
@@ -718,13 +719,6 @@ impl Agent {
         }
     }
 
-    /// A parked `status` with `tenure == None` can accept an entry with `Some` tenure when volume and shard match.
-    /// A `Held` status with no tenure accepts an entry with a tenure only as a final held entry: the status carries
-    /// the exit label `held` and names a target, the entry's tenure is [`held_tenure`] of that target, and the entry
-    /// has the shape [`VolumeEntry::held_restart`] names, a held restart's diagnostic entry, or the shape
-    /// [`VolumeEntry::held_load`] names, the entry of a bring-up held on a refused warm load. All other statuses
-    /// require matching tenure as well. A `Standby` status and its entry also hold no tenure, and the entry no serving state and the role
-    /// `Standby` or `Unrecorded`, so a waiting process's entry never reads as an owner's.
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = status.entry?;
         let tenure = match status.tenure {
@@ -734,7 +728,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && (entry.held_restart() || entry.held_load())
+                    && (entry.held_restart() || entry.held_unsent() || entry.held_load())
             }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };

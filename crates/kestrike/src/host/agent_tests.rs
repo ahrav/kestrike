@@ -3860,6 +3860,31 @@ pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
         .expect("a held restart's final status")
 }
 
+pub(crate) fn unsent_bump(read: Target) -> crate::failover::report::RecoveryRefusal {
+    use crate::failover::restart::{Check, Refused};
+    use crate::storage::store::{Refusal, StoreError};
+    crate::failover::report::RecoveryRefusal::from(&Refused {
+        check: Check::Bump(StoreError::Refused(Refusal::Unsent)),
+        flip: None,
+        recovery: Some(read),
+    })
+}
+
+pub(crate) fn held_unsent_final(record: &ShardRecord, run: Run) -> Status {
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(host(OWN))
+    };
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
+    recovery.refuse(unsent_bump(Target::of(record)));
+    let exit = Exit::Held {
+        recovery: Target::of(record),
+    };
+    super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
+        .expect("the final status of a restart held on a bump that returned Unsent")
+}
+
 /// The report entries the agent seals at `now` with `statuses` received at that turn and, when given, `records`
 /// synced at it.
 fn sealed_entries(
@@ -4914,6 +4939,29 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         None,
         "an attempt another refusal ended"
     );
+    let unsent = RecoveryRefusal::from(&Refused {
+        check: Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+        flip: None,
+        recovery: Some(target),
+    });
+    let status = built(&held, refused(running, unsent)).unwrap();
+    assert_eq!(
+        (status.phase, status.tenure, status.target, status.ended),
+        (Phase::Held, None, Some(target), Some(Ended::Held))
+    );
+    let entry = status.entry.unwrap();
+    assert!(entry.held_unsent() && !entry.held_restart());
+    let denied = RecoveryRefusal::from(&Refused {
+        check: Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Denied)),
+        flip: None,
+        recovery: Some(target),
+    });
+    assert_eq!(
+        built(&held, refused(running, denied)),
+        None,
+        "a bump the store denied"
+    );
+    assert_eq!(built(&Exit::Stopped, refused(running, unsent)), None);
     assert_eq!(built(&held, running), None, "an attempt that still runs");
     let mut completed = running;
     completed.complete();
