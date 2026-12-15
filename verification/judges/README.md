@@ -165,7 +165,8 @@ descriptor (`pidfd_open`, and `pidfd_send_signal` with
 `PIDFD_SIGNAL_PROCESS_GROUP`, which takes Linux 6.9), so each signal reaches
 the group the program leads and no group that later takes its number. The
 program's exit is observed with `WNOWAIT` and reaped only after the last
-signal to its group. The calling process is its child's sole waiter: it
+signal to its group. The runner rests on the sole-waiter invariant, which the
+caller keeps: the calling process is its child's sole waiter, it
 reaps its children by their own ids alone, and SIGCHLD leaves an exited child
 waitable. `phase::run` refuses a SIGCHLD that is ignored or carries
 `SA_NOCLDWAIT`, and a wait or a reap that another waiter answers ends the
