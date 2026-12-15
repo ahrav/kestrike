@@ -93,7 +93,7 @@ const OTHERS: [&str; 6] = ["action", "temporal", "run", "var", "const", "nondet"
 struct Declared {
     value: bool,
     other: Option<&'static str>,
-    imports: Vec<String>,
+    imports: BTreeSet<String>,
 }
 
 /// An import path is relative to the importing file's directory and must resolve to
@@ -148,7 +148,7 @@ fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
         } else if let Some(body) = rest.strip_prefix('"') {
             let end = body.find('"').ok_or_else(|| unclosed("string"))?;
             if last == Some("from") {
-                declared.imports.push(resolve(file, &body[..end])?);
+                declared.imports.insert(resolve(file, &body[..end])?);
             }
             last = None;
             at += end + 2;

@@ -97,8 +97,16 @@ fn a_jar_java_reads_as_more_than_one_class_path_entry_is_refused() {
 #[test]
 fn typeok_or_safety_listed_as_a_conjunct_is_refused() {
     let declared: Value =
-        serde_json::from_str(r#"{"models": {"Device.tla": ["TypeOK", "Safety"]}}"#)
+        serde_json::from_str(r#"{"models": {"Device.tla": ["TypeOK", "Safety", "WF_Safe"]}}"#)
             .expect("a declaration");
+    let text = "--model tla/DeviceMC.tla --config tla/Device.cfg --invariant WF_Safe";
+    let detail = Selectors::parse(&selected(text), &declared)
+        .expect_err("a name TLC splits")
+        .detail;
+    assert_eq!(
+        detail,
+        "WF_Safe of verification/tlc/expected.json is no TLA+ operator name"
+    );
     for name in ["TypeOK", "Safety"] {
         let text = format!("--model tla/DeviceMC.tla --config tla/Device.cfg --invariant {name}");
         let detail = Selectors::parse(&selected(&text), &declared)
@@ -278,6 +286,15 @@ fn a_token_that_tlc_splits_inside_a_word_is_refused_or_split_as_tlc_splits_it() 
         )
     );
     let split = "the configuration's line 2 holds a token that TLC splits inside a word";
+    let hidden = "INVARIANTS TypeOK Safe\nCONSTANTS\n    N = a /\\* CONSTRAINT X\n";
+    let refused = configuration(hidden, "Safe").expect_err("a keyword behind /\\");
+    assert_eq!(
+        refused,
+        refuse(
+            "the configuration's line 3 holds the section keyword CONSTRAINT outside its first \
+             column"
+        )
+    );
     for value in ["x \\in S", "<<a>>_v", "[a]_v", "\u{27e8}a\u{27e9}_v"] {
         let text = format!("INVARIANTS TypeOK Safe\nCONSTANT N = {value}\n");
         let refused = configuration(&text, "Safe").expect_err("a split token");
@@ -521,6 +538,16 @@ fn a_linked_models_directory_or_configuration_is_refused() {
         )
     );
     assert!(!leaf.join("tla").join(chosen.checked()).exists());
+    for java in ["TLCOverrides.class", "CommunityModules.jar"] {
+        let flat = scratch.path().join(java.replace('.', "-"));
+        fs::write(models_dir(&flat).join(java), "java").expect("a Java file");
+        let refused = chosen.prepare(&flat).expect_err("a Java file");
+        let reason = format!(
+            "the copy's tla/{java} is a directory, a link, a Java class or jar, or no regular file"
+        );
+        assert_eq!(refused, refuse(reason));
+        assert!(!flat.join("tla").join(chosen.checked()).exists());
+    }
     let nested = scratch.path().join("nested");
     let overrides = models_dir(&nested).join("tlc2/overrides");
     fs::create_dir_all(&overrides).expect("a package directory");
@@ -956,7 +983,15 @@ fn java_out_of_memory_is_incomplete() {
         "Exception: java.lang.OutOfMemoryError thrown from the UncaughtExceptionHandler in thread \"main\"\n",
     ] {
         assert_eq!(verdict(255, &run(""), err, &chosen), incomplete, "{err}");
+        assert_eq!(
+            verdict(255, &run(err), "", &chosen),
+            incomplete,
+            "{err} on stdout"
+        );
     }
+    let stub =
+        "Exception: java.lang.OutOfMemoryError thrown from the UncaughtExceptionHandlerStub\n";
+    assert_ne!(verdict(255, &run(""), stub, &chosen), incomplete);
 }
 
 #[test]

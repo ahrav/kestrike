@@ -94,6 +94,7 @@ fn word(byte: u8) -> bool {
 fn operator(name: &str) -> bool {
     name.bytes().all(word)
         && name.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && !["WF_", "SF_"].iter().any(|prefix| name.starts_with(prefix))
         && !KEYWORDS.contains(&name)
         && !["TRUE", "FALSE"].contains(&name)
 }
@@ -244,6 +245,20 @@ fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
                 at += 1;
                 continue;
             }
+            if bytes[at..].starts_with(b"/\\") {
+                at += 2;
+                if found.len() == TOKENS {
+                    return Err(refuse(format!(
+                        "the configuration holds more than {TOKENS} tokens"
+                    )));
+                }
+                found.push(Token {
+                    line,
+                    column: start,
+                    text: &text[start..at],
+                });
+                continue;
+            }
             if bytes[at..].starts_with(b"\\*") {
                 break;
             }
@@ -364,21 +379,8 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
         }
         heads[token.line] = Some(keyword);
     }
-    let invariants = heads
-        .iter()
-        .filter(|head| matches!(head, Some("INVARIANT" | "INVARIANTS")))
-        .count();
-    if invariants != 1 {
-        return Err(refuse(format!(
-            "the configuration holds {invariants} INVARIANT or INVARIANTS sections"
-        )));
-    }
-    let mut rewritten = String::new();
-    for (at, line) in lines.iter().enumerate() {
-        let Some(keyword @ ("INVARIANT" | "INVARIANTS" | "PROPERTY" | "PROPERTIES")) = heads[at]
-        else {
-            rewritten.push_str(line);
-            rewritten.push('\n');
+    for (at, head) in heads.iter().enumerate() {
+        let Some(keyword @ ("INVARIANT" | "INVARIANTS" | "PROPERTY" | "PROPERTIES")) = *head else {
             continue;
         };
         if !valued[at] {
@@ -394,8 +396,27 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
                 at + 1
             )));
         }
-        if keyword.starts_with("INVARIANT") {
-            rewritten.push_str(&format!("INVARIANTS TypeOK {invariant}\n"));
+    }
+    let invariants = heads
+        .iter()
+        .filter(|head| matches!(head, Some("INVARIANT" | "INVARIANTS")))
+        .count();
+    if invariants != 1 {
+        return Err(refuse(format!(
+            "the configuration holds {invariants} INVARIANT or INVARIANTS sections"
+        )));
+    }
+    let mut rewritten = String::new();
+    for (at, line) in lines.iter().enumerate() {
+        match heads[at] {
+            Some("INVARIANT" | "INVARIANTS") => {
+                rewritten.push_str(&format!("INVARIANTS TypeOK {invariant}\n"));
+            }
+            Some("PROPERTY" | "PROPERTIES") => {}
+            _ => {
+                rewritten.push_str(line);
+                rewritten.push('\n');
+            }
         }
     }
     Ok(rewritten)
@@ -475,7 +496,10 @@ fn thrown(line: &str) -> bool {
         || line
             .strip_prefix("Exception: ")
             .and_then(|rest| rest.strip_prefix(OUT_OF_MEMORY_ERROR))
-            .is_some_and(|tail| tail.starts_with(" thrown from the UncaughtExceptionHandler"))
+            .is_some_and(|tail| {
+                tail.strip_prefix(" thrown from the UncaughtExceptionHandler in thread \"")
+                    .is_some_and(|rest| rest.ends_with('"'))
+            })
 }
 
 fn starved(out: &str, err: &str) -> bool {
