@@ -6,7 +6,7 @@ use std::path::Path;
 use super::super::binding::{Binder, Check, Record, RecordStep, Recorded, spawn_quiet};
 use super::super::device::unmarked;
 use super::super::measure_steps_tests::{freed, made_host};
-use super::super::owner::{KEEPING, KEPT, keep_store};
+use super::super::owner::{Cut, KEEPING, KEPT, keep_store, recover_store};
 use super::super::owner_tests::{Scratch, scripted, shape};
 use super::{Stopped, Tenures, Untenured, driven};
 use crate::native::Environment;
@@ -235,13 +235,18 @@ fn a_link_at_the_lock_s_saved_path_is_refused_by_the_named_recovery_and_passed_b
     let before = stores(&locked);
     assert_eq!(before.2.as_deref(), Some("the locked run\n"));
 
+    let named = std::cell::RefCell::new(None);
     let ended = driven_behind(root, &locked, &locked, || {
         std::fs::rename(&locked, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &locked).unwrap();
+        named.replace(Some((recover_store(&locked), stores(&moved))));
     });
 
     let link = std::fs::symlink_metadata(&locked).unwrap();
     assert!(link.file_type().is_symlink(), "premise: the link stands");
+    let refused = Err(Cut::new("the state directory is no private directory"));
+    let at_the_link = Some((refused, before.clone()));
+    assert_eq!(named.take(), at_the_link, "the named recovery at the link");
     if include_str!("../binding.rs") == include_str!("../binding_start.rs") {
         let refused = ended.expect_err("the named recovery passed a link");
         assert_eq!(refused.why(), "the state directory is no private directory");
