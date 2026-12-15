@@ -1382,6 +1382,63 @@ fn a_close_behind_one_closed_read_fails_the_run_unrenewed_with_that_read_s_count
 }
 
 #[test]
+fn a_close_behind_two_closed_reads_fails_the_run_unrenewed_with_their_count_and_the_last_read_s_store_class()
+ {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let class =
+        crate::failover::report::StoreClass::from(&crate::storage::store::StoreError::Unavailable);
+    for (name, unavailable, last) in [
+        ("reach-unrenewed-close-answered-last", [true, false], None),
+        (
+            "reach-unrenewed-close-unavailable-last",
+            [false, true],
+            Some(class),
+        ),
+    ] {
+        let (state, mut lock) = scratch(name);
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            for (read, unavailable) in (1..).zip(unavailable) {
+                scene.now.set(2 * u64::from(read) * WINDOW);
+                if unavailable {
+                    shard_mode(lock, 0o644);
+                } else {
+                    STEP_AT.set(Some((3, (2 * u64::from(read) + 1) * WINDOW)));
+                }
+                let ended = scene.soak.renew(scene.records);
+                let stepped = STEP_AT.take().is_none();
+                shard_mode(lock, 0o600);
+                assert!(
+                    stepped,
+                    "{name}: premise: the clock step armed for read {read} ran"
+                );
+                assert!(!ended, "{name}: premise: read {read} is below the bound");
+                assert_eq!(
+                    scene.soak.closed_reads, read,
+                    "{name}: premise: read {read} answered closed"
+                );
+            }
+            assert_eq!(scene.soak.failure(), None, "{name}: premise: no failure");
+            assert!(
+                scene.soak.paused(),
+                "{name}: premise: the record window reads closed"
+            );
+        })
+        .unwrap();
+        drop(lock);
+        remove(&state);
+        let unrenewed = Some(SoakFailure::Unrenewed {
+            reads: 2,
+            store: last,
+        });
+        assert_eq!(run.failure, unrenewed, "{name}: {run:?}");
+        assert!(names_failure(&run.line, unrenewed), "{name}: {run:?}");
+    }
+}
+
+#[test]
 fn a_deferred_draw_taken_behind_the_store_s_removal_opens_a_fresh_record() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut setup = crate::bind::authority_tests::Setup::new();
