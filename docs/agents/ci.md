@@ -638,7 +638,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  236 harnesses, the deploy gate's `room` harness among them, which verifies
+  238 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its

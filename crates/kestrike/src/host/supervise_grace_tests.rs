@@ -20,7 +20,7 @@ const GRACE: &str = "a sum one microsecond above the grace is refused";
 const ROW: &str = "the constructor answers as its table states";
 
 /// The working backoff, cap and tries with a run-behind bound and a start bound that bring the sum to `sum_us`,
-/// which is 8 s or more.
+/// which is 10 s or more.
 fn summing(sum_us: u64) -> Terms {
     Terms {
         backoff_us: BACKOFF_US,
@@ -219,6 +219,18 @@ fn the_constructor_holds_the_sum_to_the_grace_unless_the_policy_names_the_wait()
     }
     assert_eq!(table(Policy::new), Ok(()));
     assert_eq!(RESTART_GRACE_US, 60 * S);
+    // The sum a caller reads: the three bounds together, up to the last `u64` and none past it.
+    assert_eq!(summing(60 * S).sum_us(), Some(60 * S));
+    let last = Terms {
+        run_behind_us: u64::MAX - 58 * S,
+        ..summing(60 * S)
+    };
+    assert_eq!(last.sum_us(), Some(u64::MAX));
+    let past = Terms {
+        start_us: last.start_us + 1,
+        ..last
+    };
+    assert_eq!(past.sum_us(), None);
 }
 
 /// Control of GRACE-SUM: a planted constructor that sums the cap and the start bound alone admits the terms

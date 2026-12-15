@@ -6,7 +6,8 @@
 //! an incarnation runs or a publish try is unanswered, a publish try only in answer to a refused try or to the
 //! running child's end that names an unpublished status of that incarnation, and none behind a stop request,
 //! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
-//! first backoff past the last end, at most the policy's tries a hand-over, and no start behind a stop request.
+//! first backoff past the last end, at most the policy's tries a hand-over and each of them before it is
+//! abandoned, and no start behind a stop request.
 //! The judge reads rule 6 in the same run, as far as six events show it: an end is answered with a publish try
 //! or a wake unless a stop was requested or the wake's time may pass `u64::MAX`, and no exit comes without a
 //! stop request.

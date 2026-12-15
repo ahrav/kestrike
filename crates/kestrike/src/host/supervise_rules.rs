@@ -50,6 +50,9 @@ pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 pub(super) const HAND_OVER: &str = "hand-over precedes Starting";
 /// Rule 4: one hand-over makes at most the policy's tries.
 pub(super) const TRIES: &str = "publish tries are bounded";
+/// Rule 4: the end that names an unpublished status of the ended incarnation is answered with a publish try, and a
+/// refused try with the next one while the policy's tries last, unless a stop was requested.
+pub(super) const EACH_TRY: &str = "a hand-over makes each of its tries";
 /// Rule 5: no start after a stop request.
 pub(super) const STOP: &str = "no start after a stop request";
 /// Rule 6: the end of a child, and the end of its hand-over, is answered with a publish try or a wake.
@@ -130,6 +133,10 @@ impl Judge {
             | Event::Status { .. }
             | Event::End { .. }
             | Event::Published { .. } => {}
+        }
+        // A hand-over is abandoned only behind the last of the policy's tries.
+        if tryable && self.tried < self.tries && !matches!(output, Some(Output::Publish { .. })) {
+            return Err(EACH_TRY);
         }
         match output {
             Some(Output::Start { incarnation, .. }) => self.start(event, incarnation)?,

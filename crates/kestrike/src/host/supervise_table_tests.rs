@@ -572,6 +572,15 @@ fn waiting_rows() -> Vec<Row> {
             (core(backoff(None), 7, 1, held), tick(u64::MAX)),
             None,
         ),
+        row(
+            "the tick at the clock's last reading ends a backoff that ends there",
+            (rules::BACKOFF, Arm::Start),
+            (core(backoff(Some(u64::MAX)), 7, 1, held), tick(u64::MAX)),
+            (
+                core(begun(u64::MAX, u64::MAX), u64::MAX, 1, held),
+                start(u64::MAX, held),
+            ),
+        ),
         stay(
             "a last incarnation of u64::MAX has no successor",
             (rules::INCREASE, Arm::Start),
@@ -922,17 +931,15 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         incarnation: inc(6 * S),
         phase: Phase::Starting,
     };
+    // An end that returned no status opens no hand-over, so the wake answers it.
+    let quiet = (end(5 * S, held, None), wake(6 * S));
     let late = [
         begun,
-        (ended, wake(6 * S)),
+        quiet,
         (tick(6 * S), start(6 * S, held)),
         (successor, publish(3 * S)),
     ];
-    let on_a_tick = [
-        begun,
-        (ended, wake(6 * S)),
-        (tick(5 * S + 1), publish(3 * S)),
-    ];
+    let on_a_tick = [begun, quiet, (tick(5 * S + 1), publish(3 * S))];
     let behind_an_accepted_try = [begun, tried, (taken, publish(3 * S))];
     let with_no_status = [begun, (end(5 * S, held, None), publish(3 * S))];
     let behind_a_stop = [
@@ -953,6 +960,80 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         assert_eq!(
             refused(pairs),
             Err("hand-over precedes Starting"),
+            "run {index}"
+        );
+    }
+}
+
+/// Control of rule 4's tries: the judge refuses a wake that answers the end of a child that returned its final
+/// status unpublished, where the first try is due, and a wake that answers the first or the second refused try
+/// of the policy's three, and passes the wake behind the third refused try.
+#[test]
+fn control_a_hand_over_abandoned_short_of_its_tries_fails_each_of_its_tries() {
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    let begun = (tick(3 * S), start(3 * S, None));
+    let ended = end(5 * S, Some(Ended::Held), Some(3 * S));
+    let tried = (ended, publish);
+    let again = (published(3 * S, false), publish);
+    let abandoned = (published(3 * S, false), wake(6 * S));
+    let short: [&[(Event, Option<Output>)]; 3] = [
+        &[begun, (ended, wake(6 * S))],
+        &[begun, tried, abandoned],
+        &[begun, tried, again, abandoned],
+    ];
+    for (index, pairs) in short.into_iter().enumerate() {
+        assert_eq!(
+            refused(pairs),
+            Err("a hand-over makes each of its tries"),
+            "run {index}"
+        );
+    }
+    assert_eq!(refused(&[begun, tried, again, again, abandoned]), Ok(()));
+}
+
+/// A start the caller could not carry out is answered with an end under the label that start carried, so the
+/// label of the volume's last exit, here a held end, stands for the start behind it, and the end counts as one
+/// more without `Serving`.
+#[test]
+fn an_end_under_the_label_its_start_carried_keeps_the_last_exit_label() {
+    let held = Some(Ended::Held);
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    let Ok(Some(Output::Start { ended, .. })) = run.step(tick(6 * S)) else {
+        panic!("the tick at the backoff's end starts the next incarnation");
+    };
+    assert_eq!(ended, held);
+    assert_eq!(run.step(end(6 * S, ended, None)), Ok(wake(8 * S)));
+    assert_eq!(run.step(tick(8 * S)), Ok(start(8 * S, held)));
+}
+
+/// Control of rule 6's clause for a closed hand-over: the judge refuses an accepted answer to the pending try,
+/// and a last refused one, that no wake follows, and an end with no status that no wake follows.
+#[test]
+fn control_a_closed_hand_over_or_an_end_with_no_wake_fails_every_end_starts_a_backoff() {
+    let held = Some(Ended::Held);
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    let begun = (tick(3 * S), start(3 * S, None));
+    let tried = (end(5 * S, held, Some(3 * S)), publish);
+    let accepted = [begun, tried, (published(3 * S, true), None)];
+    let abandoned = [
+        begun,
+        tried,
+        (published(3 * S, false), publish),
+        (published(3 * S, false), publish),
+        (published(3 * S, false), None),
+    ];
+    let ended = [begun, (end(5 * S, held, None), None)];
+    let unanswered: [&[(Event, Option<Output>)]; 3] = [&accepted, &abandoned, &ended];
+    for (index, pairs) in unanswered.into_iter().enumerate() {
+        assert_eq!(
+            refused(pairs),
+            Err("every end of a child starts a backoff"),
             "run {index}"
         );
     }

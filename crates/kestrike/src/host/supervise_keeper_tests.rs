@@ -8,16 +8,18 @@ use crate::failover::report::{Ended, Phase};
 use crate::host::link::Status;
 use crate::net::ownership::Shard;
 
-/// The final status of incarnation `of`, held.
+/// The final status of incarnation `of`, held, with a payload no rebuilt status carries: counts above zero and
+/// the exit label of the incarnation before it.
 fn held(of: u64) -> Box<Status> {
     let volume = VolumeId::new("vol-1").unwrap();
-    let run = (1, inc(of));
-    Box::new(Status::idle(
-        Shard::new(1).unwrap(),
-        volume,
-        run,
-        Phase::Held,
-    ))
+    let run = (41, inc(of));
+    Box::new(Status {
+        io: 7,
+        completions: 5,
+        pending: 3,
+        ended: Some(Ended::Held),
+        ..Status::idle(Shard::new(1).unwrap(), volume, run, Phase::Held)
+    })
 }
 
 /// A keeper holds nothing before any end. The end of a child that returned its final status unpublished
