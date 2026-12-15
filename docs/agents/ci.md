@@ -4823,14 +4823,15 @@ pull request that cites a mutation report, follow
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
   `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
-  `rust-lane.sh sweep`, the summaries of those four lanes
-  (`rust-lane.sh summary kani`, `summary genmc`, `summary miri` and
-  `summary sweep`) and `rust-lane.sh toolchains`, which a job of each runs
-  ahead of its lane in the same `EVIDENCE`, end with exit 2 and one line on
+  `rust-lane.sh sweep`, `rust-lane.sh toolchains`, which a job runs ahead
+  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  word or none behind it end with exit 2 and one line on
   standard error, ahead of their cleanup, of the default summary path inside
   `EVIDENCE`, of `mkdir -p` and of every write, at an
   `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
-  path as `printf %q` quotes it.
+  path as `printf %q` quotes it, and a summary's line names the word behind
+  `summary` where that word holds lowercase letters, digits and hyphens
+  alone.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name

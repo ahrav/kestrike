@@ -764,13 +764,16 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
     );
 }
 
-const GUARDED: [(&str, &[&str]); 7] = [
+const GUARDED: [(&str, &[&str]); 10] = [
     ("miri", &["miri"]),
     ("summary miri", &["summary", "miri"]),
     ("sweep", &["sweep"]),
     ("summary sweep", &["summary", "sweep"]),
     ("summary kani", &["summary", "kani", "pr"]),
     ("summary genmc", &["summary", "genmc", "pr"]),
+    ("summary workspace", &["summary", "workspace"]),
+    ("summary", &["summary"]),
+    ("summary", &["summary", "work\nspace"]),
     ("toolchains", &["toolchains"]),
 ];
 

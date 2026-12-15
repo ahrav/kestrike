@@ -81,7 +81,8 @@ case ${1:-} in
   kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
   summary)
     case ${2:-} in
-      kani | genmc | miri | sweep) guarded="summary $2" ;;
+      '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
+      *) guarded="summary $2" ;;
     esac
     ;;
 esac
