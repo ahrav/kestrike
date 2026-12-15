@@ -1843,15 +1843,15 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
         held,
         "each stand-in's reserved name holds the locked directory"
     );
-    assert!(
-        !expired && placed >= PLACED && witnessed >= WITNESSED,
-        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
-         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
-    );
     let reads = reads.into_inner();
     assert_eq!(
         vacant, 0,
         "of {reads} reads, those that found no entry at the state path"
+    );
+    assert!(
+        !expired && placed >= PLACED && witnessed >= WITNESSED,
+        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
+         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
     );
     let held = std::fs::metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
