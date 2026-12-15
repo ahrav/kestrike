@@ -1404,10 +1404,15 @@ fn a_live_quint_run_whose_launcher_starts_another_interpreter_is_refused_before_
     let fixture = Fixture::new();
     let bin = fixture.scratch.path().join("bin");
     fs::create_dir(&bin).expect("a tool directory");
-    for (name, text) in [("node", "node"), ("quint", "#!/opt/other/node\n")] {
-        fs::write(bin.join(name), text).expect("a stand-in");
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).expect("its mode");
-    }
+    fs::write(bin.join("node"), "node").expect("a stand-in");
+    fs::set_permissions(bin.join("node"), fs::Permissions::from_mode(0o755)).expect("its mode");
+    let package = fixture.scratch.path().join("npm/node_modules/quint");
+    fs::create_dir_all(package.join("dist")).expect("a package");
+    fs::write(package.join("package.json"), "{}\n").expect("its manifest");
+    let cli = package.join("dist/cli.js");
+    fs::write(&cli, "#!/usr/bin/env node\n").expect("the entry");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("its mode");
+    std::os::unix::fs::symlink(&cli, bin.join("quint")).expect("the launcher");
     let (node, quint) = (
         bin.join("node").into_os_string(),
         bin.join("quint").into_os_string(),
@@ -1417,6 +1422,19 @@ fn a_live_quint_run_whose_launcher_starts_another_interpreter_is_refused_before_
         "JUDGE_QUINT" => Some(quint.clone()),
         _ => None,
     };
+    let plan = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &env)
+        .expect("a plan");
+    started(&plan, None).expect("the supported launcher passes every start check");
+    fs::write(&cli, "#!/opt/other/node\n").expect("another interpreter");
+    let shown = bin.join("quint").display().to_string();
+    let refused = started(&plan, None)
+        .expect_err("another interpreter")
+        .detail;
+    assert_eq!(
+        refused,
+        format!("{shown} opens with `#!/opt/other/node`, not `#!/usr/bin/env node`")
+    );
     let receipt = fixture.scratch.path().join("receipt.json");
     let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
     let code = judge(
