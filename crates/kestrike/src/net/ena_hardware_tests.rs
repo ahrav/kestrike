@@ -149,54 +149,133 @@ fn object(n: usize) -> Vec<u8> {
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    locked(Path::new(&path))
+    locked(Path::new(&path), || {})
 }
 
 /// The lock of the directory that holds `path`, and the mappings read
 /// through it, so the record a case starts its dataplane from is the one
-/// its lock serializes: a `path` that names another entry than the
-/// directory's `mappings` file is refused, and a state path re-pointed
-/// behind the lock does not change the record read.
+/// its lock serializes. `locked` requires `path` to name that directory's
+/// `mappings` entry, and the read returns the locked directory's record
+/// when the state path changes after the lock's acquisition.
+/// `ahead_of_the_read` runs after the lock's acquisition and before the
+/// read. In both path-redirection cases, `ahead_of_the_read` replaces the
+/// state path with either the stand-in directory or a symlink to it. The
+/// process retains the directory lock only after a successful read.
 ///
 /// The lock is the process's from here on. A case that unwinds, or whose
 /// release held, leaves the device with this process, and the bring-up has
 /// its caller keep the lock for the life of the process then; a hardware
 /// case is one process, which starts one dataplane.
-fn locked(path: &Path) -> (Mappings, &'static mut OwnerLock) {
+fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static mut OwnerLock) {
     assert!(
         crate::soak::names_mappings(path),
         "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
     );
-    let lock = Box::leak(Box::new(
-        OwnerLock::acquire(path.parent().unwrap()).unwrap(),
-    ));
-    (lock.mappings().unwrap(), lock)
+    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
+    ahead_of_the_read();
+    let mappings = lock.mappings().unwrap();
+    (mappings, Box::leak(Box::new(lock)))
 }
 
 /// The hardware cases' record is the `mappings` entry of the directory
 /// their lock holds: a path that names another entry of that directory is
 /// refused though the entry holds a valid record, the entry itself reads
 /// back, and the lock stays held once the case let go of it.
+/// A bare `mappings`, whose parent is the empty path, names the entry of
+/// the working directory: on a thread whose own working directory is the
+/// state directory, the fixture reads `mappings` while holding that
+/// directory's lock.
 #[test]
 fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
+    use crate::bind::fixture::in_own_working_directory;
     use crate::bind::mappings_tests::sample;
-    let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
     let record = sample(None);
-    record.write(&state.join("mappings")).unwrap();
-    sample(Some("another-driver"))
-        .write(&state.join("other"))
-        .unwrap();
-    let other = std::panic::catch_unwind(|| locked(&state.join("other")).0);
-    assert!(other.is_err(), "another entry's record was read: {other:?}");
-    let (read, _) = locked(&state.join("mappings"));
-    let second = OwnerLock::acquire(&state).map(drop);
-    std::fs::remove_dir_all(&state).unwrap();
-    assert_eq!(read, record);
+    for bare in [false, true] {
+        let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        record.write(&state.join("mappings")).unwrap();
+        sample(Some("another-driver"))
+            .write(&state.join("other"))
+            .unwrap();
+        let other = std::panic::catch_unwind(|| locked(&state.join("other"), || {}).0);
+        assert!(other.is_err(), "another entry's record was read: {other:?}");
+        let mut read = None;
+        if bare {
+            in_own_working_directory(|| {
+                std::env::set_current_dir(&state).unwrap();
+                read = Some(locked(Path::new("mappings"), || {}).0);
+            });
+        } else {
+            read = Some(locked(&state.join("mappings"), || {}).0);
+        }
+        let second = OwnerLock::acquire(&state).map(drop);
+        std::fs::remove_dir_all(&state).unwrap();
+        assert_eq!(read.as_ref(), Some(&record), "a bare name: {bare}");
+        assert_eq!(
+            second.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "a bare name: {bare}: the directory's lock is the process's behind the fixture's return"
+        );
+    }
+}
+
+#[test]
+fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
+    let empty = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let live = crate::bind::fixture::Live::enter();
+    let read = std::panic::catch_unwind(|| locked(&empty.join("mappings"), || {}).0);
+    let second = OwnerLock::acquire(&empty).map(drop);
+    drop(live);
+    std::fs::remove_dir_all(&empty).unwrap();
+    assert!(
+        read.is_err(),
+        "a directory with no `mappings` entry gave a record: {read:?}"
+    );
     assert_eq!(
         second.map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::WouldBlock),
-        "the directory's lock is the process's behind the fixture's return"
+        Ok(()),
+        "the directory's lock has no holder behind the failed read"
     );
+}
+
+/// Distinct valid `mappings` records distinguish a read through the state
+/// path from a read through the locked directory.
+#[test]
+fn the_fixture_reads_the_locked_directorys_mappings_behind_a_re_pointed_state_path() {
+    use crate::bind::mappings_tests::sample;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let (record, other) = (sample(None), sample(Some("another-driver")));
+    for (row, link) in [
+        ("a link to a stand-in", true),
+        ("a stand-in directory", false),
+    ] {
+        let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        let [state, aside, stand_in] =
+            ["state", "aside", "stand-in"].map(|name| scratch.join(name));
+        for (directory, held) in [(&state, &record), (&stand_in, &other)] {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory)
+                .unwrap();
+            held.write(&directory.join("mappings")).unwrap();
+        }
+        let mut named = None;
+        let (read, _) = locked(&state.join("mappings"), || {
+            std::fs::rename(&state, &aside).unwrap();
+            if link {
+                symlink(&stand_in, &state).unwrap();
+            } else {
+                std::fs::rename(&stand_in, &state).unwrap();
+            }
+            named = Some(Mappings::read(&state.join("mappings")));
+        });
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            named.unwrap().unwrap(),
+            other,
+            "{row}: the premise: the path names the stand-in's record"
+        );
+        assert_eq!(read, record, "{row}");
+    }
 }
 
 pub(super) fn peer() -> Ipv4Addr {
