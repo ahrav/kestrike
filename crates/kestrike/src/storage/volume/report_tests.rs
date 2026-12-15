@@ -411,6 +411,8 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         seeded,
         (Some(LoadCause::Saved), Some(clocked), false, None),
         seeded,
+        (Some(LoadCause::Limit), Some(clocked), true, None),
+        seeded,
         (Some(LoadCause::Limit), None, true, None),
         seeded,
         (Some(LoadCause::Clock), None, false, None),
