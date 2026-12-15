@@ -106,7 +106,6 @@ fn behind(error: String, cleanup: Result<(), String>) -> String {
     }
 }
 
-/// A write to `std::io::Stdout` returns `Ok` on a closed descriptor 1; a write to this duplicate returns its error.
 pub(super) fn standard_output() -> std::io::Result<impl Write + Send + 'static> {
     use std::os::fd::AsFd;
     let descriptor = std::io::stdout().as_fd().try_clone_to_owned()?;

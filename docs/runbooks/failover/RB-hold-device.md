@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -118,7 +118,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   output only with the exit status of the run that printed it (`exit_status` in `soak/acceptance.rs`). The run
   exits 0 or 1 only behind a report whose write and flush returned no error: the output then ends with the
   device line and its line feed, and that line reads `verdict=accepted` under status 0 and `verdict=refused`
-  under status 1. Status 3 is a failed print, and its standard output holds no whole report. Status 2 is an
+  under status 1. Status 3 is a failed print: its standard output can hold a part of a report, or a whole one
+  where the write outlasted its bound. Status 2 is an
   error whose line stands on standard error: the run printed no report, or a stop or teardown error followed a
   report printed whole. An output under status 2 or 3, an output whose last line is not a device line that ends
   with a line feed, and a verdict that disagrees with the status route nothing in this step. An output is

@@ -1282,21 +1282,34 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
         || {
             use std::io::Write;
             let patience = Duration::from_secs(20);
-            let (handle, duplicate) = on_standard_output(None, || {
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-output", 0o700);
+            let file = std::fs::File::create(dir.join("out")).unwrap();
+            let unwritable = std::fs::File::open(dir.join("out")).unwrap();
+            let (handle, refused) = on_standard_output(Some(&unwritable), || {
                 let mut handle = std::io::stdout();
                 let written = handle.write_all(b"record\n").and_then(|()| handle.flush());
-                let duplicate = standard_output().map(|_| ());
-                (written.map_err(|error| error.kind()), duplicate)
+                let mut out = Threaded::new(standard_output().unwrap(), patience);
+                (
+                    written.map_err(|error| error.kind()),
+                    printed(&mut out, &"record"),
+                )
             });
             assert_eq!(
                 handle,
                 Ok(()),
-                "the premise: the standard handle reads a closed descriptor 1 as written"
+                "the premise: the standard handle reads a write that a descriptor 1 open for reading alone refuses as written"
             );
+            let line = "standard output: Bad file descriptor (os error 9)";
+            assert_eq!(refused, undelivered(line));
+            assert_eq!(
+                exit_status(refused.map(|()| Judged::Accepted)),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            let duplicate = on_standard_output(None, || standard_output().map(|_| ()));
             assert_eq!(
                 duplicate.map_err(|error| error.raw_os_error()),
                 Err(Some(libc::EBADF)),
-                "the mode's output refuses a closed descriptor 1"
+                "a descriptor 1 that cannot be duplicated gives the mode the duplication's error"
             );
             let full = std::fs::OpenOptions::new()
                 .write(true)
@@ -1312,8 +1325,6 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
                 exit_status(refused.map(|()| Judged::Accepted)),
                 (3, Some(format!("kestrike-soak: {line}")))
             );
-            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-output", 0o700);
-            let file = std::fs::File::create(dir.join("out")).unwrap();
             let delivered = on_standard_output(Some(&file), || {
                 let duplicate = standard_output().unwrap();
                 // SAFETY: The case reserves descriptor 1, and `on_standard_output` restores it after `body` returns or unwinds.
