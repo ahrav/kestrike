@@ -221,8 +221,12 @@ unset COPY_PID
 # own left to list. A TERM that reaches the launcher ahead of its `exec` ends
 # the launcher's shell alone: the build check it started runs on to its end,
 # outside the lane, and no command starts. The
-# tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
-# bounds that wait. The handler waits only where its `kill` found the tool.
+# tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
+# `--end FILE` after up to 10 seconds to create FILE and up to 10 more to write
+# the line and close FILE. The handler's `wait` ends when the tool exits. If a
+# create, write, or close of FILE enters an uninterruptible wait, the tool can
+# exit only after the system call returns. The handler waits only if its `kill`
+# succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
@@ -276,6 +280,13 @@ trap on_signal TERM INT
 # line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
 # the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
 # grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
+# With `--end FILE` the tool creates FILE ahead of the command's start and writes one line to it behind its reap
+# of the command. The tool waits up to 10 seconds on the monotonic clock to create FILE and up to 10 more to write
+# the line and close FILE. The tool exits 125 if either wait times out, if it cannot create FILE, or if it cannot
+# write the command status it read. The tool starts the command only after it creates FILE.
+# If the kernel holds a
+# create, a write or a close of FILE in an uninterruptible wait, this shell's `wait` returns only after the call
+# returns.
 deadline() {
   local code=0 started
   STARTING=1
@@ -1740,7 +1751,7 @@ kani() {
   local index count stem remaining begun left listed=1 opened started recorded stopped=''
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
-  rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
+  rm -f "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
@@ -1851,11 +1862,15 @@ kani() {
     done
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/$stem.argv"
+    # `lane-supervise` records the command's termination in `$EVIDENCE/$stem.end`; `wait` returns the supervisor's
+    # status.
     code=0 started=$SECONDS
-    deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
+    deadline --drain --end "$EVIDENCE/$stem.end" "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
     bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    # The exit file and the batch's record stand ahead of the reading of the end file.
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "$stem" "$EVIDENCE/$stem.end"
     if [ "$code" -eq 124 ]; then
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
@@ -1879,6 +1894,12 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
+# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
+# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
+# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
+# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
+# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
+# from SIGKILL of the command or supervisor.
 # Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
@@ -1891,7 +1912,7 @@ kani_compare() {
   [ -z "$OWN_SUMMARY" ] || stale+=("$OWN_SUMMARY")
   for arm in without with; do
     stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
-      "$EVIDENCE/compare-$arm.json")
+      "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
   done
   rm -f -- "${stale[@]}"
   kani_setup 2
@@ -1910,9 +1931,10 @@ kani_compare() {
     { exec {log}> "$EVIDENCE/compare-$arm.txt"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] \
       || fail "the lane could not create compare-$arm.txt in the evidence as a file of its own, so the run $arm the cbmc arguments did not start"
     code=0
-    deadline "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
+    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
     exec {log}>&-
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
+    [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
   done
   # The failure message reads through `$reason` and `$report` so it uses the judge's output even if another process
