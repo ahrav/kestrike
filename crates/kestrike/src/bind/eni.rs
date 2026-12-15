@@ -81,7 +81,10 @@
 //! which adds it behind the other route; a record holds no order among the
 //! routes of one key. The read admits and refuses no state of the device. A
 //! route another device gains between the read and a route's command is not
-//! seen, and the command can still fail on it or write over it.
+//! seen, and neither is a route that stood through the read while the
+//! kernel's listing left it out, as a listing of several replies can while
+//! the route table changes; a route's command can still fail on such a
+//! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
 //! entries from those addresses and the host's IPv6 settings at release:
 //! the prefix route of the first address of each network and prefix length
@@ -2784,10 +2787,12 @@ impl<'o> HostRoutes<'o> {
             Links,
             Complete,
         }
+        // An error shows the head of its line: a multipath route's line can run to kilobytes.
         let refused = |kind: io::ErrorKind, what: &str, line: &str| {
+            let shown: String = line.chars().take(240).collect();
             io::Error::new(
                 kind,
-                format!("the route read of interface index {index}: {what}: {line:?}"),
+                format!("the route read of interface index {index}: {what}: {shown:?}"),
             )
         };
         let unreadable = |what: &str, line: &str| refused(io::ErrorKind::InvalidData, what, line);

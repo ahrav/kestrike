@@ -10,7 +10,11 @@
 //! fills either pipe. A tool that fills an output pipe between its feed and
 //! its run waits there until the run drains it. Each captured stream holds
 //! at most its byte bound, and the run reaches its total deadline 30
-//! seconds after spawn. A tool past either bound is killed, then awaited for
+//! seconds after spawn. A run that prints several listings in one process
+//! may be given a standard-output bound of its own in the place of the
+//! envelope's ([`Running::within`]). A read of a stream that fails with an
+//! error no retry clears ends the run with that error, since the bytes
+//! read ahead of it are no complete output. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.

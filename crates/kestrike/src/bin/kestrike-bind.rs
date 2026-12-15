@@ -139,7 +139,8 @@
 //! its order, as a link whose alias holds a newline prints one, fails the
 //! release at its
 //! `network` step before any route command, with the mappings file kept;
-//! run the release again. The read is one `ip` run of at most 30 seconds
+//! run the release again, behind the change of the host's state where the
+//! failure names one. The read is one `ip` run of at most 30 seconds
 //! and 2 MiB of output, twice the output bound of every other tool the bind
 //! starts, since it prints the host's link lines beside its IPv4 routes: a
 //! host whose link lines and IPv4 routes together print more fails the read

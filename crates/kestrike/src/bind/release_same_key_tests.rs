@@ -861,6 +861,31 @@ fn a_route_read_whose_link_lines_show_another_device_under_the_eni_s_word_is_ref
     );
 }
 
+/// A refusal of the read names the read, the ENI's interface index, what
+/// it refused and the head of the refused line, 240 characters at most: a
+/// multipath route's line can run to kilobytes.
+#[test]
+fn a_refusal_of_the_route_read_names_the_read_the_index_and_the_head_of_its_line() {
+    let unreadable = format!("10.0.9.0/24 {}metric", "proto x ".repeat(100));
+    let output = format!("{LINK_LINES}{unreadable}\n");
+    let error = (HostRoutes::read(&output, 6).map(drop)).expect_err("a metric with no value");
+    let text = error.to_string();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text}");
+    for part in [
+        "the route read of interface index 6",
+        "a line of the complete listing",
+        "10.0.9.0/24 proto x proto x",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(
+        unreadable.len() > 800 && text.len() < 400,
+        "the refusal shows the head of a line of {} bytes in {} bytes: {text}",
+        unreadable.len(),
+        text.len()
+    );
+}
+
 /// The read takes its output as the ENI's own routes, then the link lines,
 /// then the complete listing, and the ENI's name from the one link line its
 /// index leads. `ip` prints a link's alias as it stands, so a newline in
