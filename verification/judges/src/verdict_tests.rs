@@ -160,7 +160,11 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 5849 filtered out; f
     let not_run = passed("not run: this user makes no directory under /run");
     let hidden = passed("---- setup ----\nnot run: the premise is absent");
     let skipped = passed("skipped: the owner's rows need the host's PID namespace");
+    let guarded = passed(
+        "thread 'case' panicked at crates/kestrike/src/bind/fixture.rs:1623:5:\nnot run where KESTRIKE_REQUIRE_BODY requires the case's body: the premise is absent",
+    );
     let cases = [
+        ("guarded", guarded, "not run where KESTRIKE_REQUIRE_BODY"),
         ("zero", zero, "ran no test"),
         ("ignored", ignored, "ignored, needs a device"),
         ("not run", not_run, "not run: this user"),
@@ -852,4 +856,28 @@ fn a_long_capture_or_panic_message_is_read_without_an_entry_for_each_line() {
         "{bytes} bytes for {} bytes",
         many.len()
     );
+}
+
+#[test]
+fn an_end_the_status_reader_would_refuse_is_refused_here_too() {
+    for status in [
+        Status::Exited(256),
+        Status::Exited(-1),
+        Status::Sent(125),
+        Status::Sent(i32::MAX),
+        Status::Signaled(0),
+        Status::Signaled(i32::MAX),
+    ] {
+        let verdict = ended("run", status).expect_err("an end of no known form");
+        assert_eq!(verdict.outcome, Outcome::ToolFailure, "{status:?}");
+        assert!(
+            verdict.detail.contains("no known form"),
+            "{}",
+            verdict.detail
+        );
+        assert!(Status::parse(&status.line()).is_none(), "{status:?}");
+    }
+    let verdict = ended("run", Status::Sent(143)).expect_err("a termination");
+    assert_eq!(verdict.outcome, Outcome::Incomplete);
+    assert_eq!(ended("run", Status::Exited(101)).expect("an exit"), 101);
 }

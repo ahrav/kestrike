@@ -34,7 +34,7 @@ fn a_receipt_outside_the_root_is_published_once_beside_its_evidence() {
     let detail = publish(&target, &json!({"key": 2}))
         .expect_err("a second publish")
         .detail;
-    assert!(detail.contains("File exists"), "{detail}");
+    assert!(detail.contains("took a publish already"), "{detail}");
     assert_eq!(
         fs::read_to_string(&file).expect("the receipt"),
         "{\n  \"key\": 1\n}\n"
@@ -239,6 +239,7 @@ fn a_directory_sync_that_fails_after_the_link_removes_the_receipt_again() {
         2,
         "the removal synced"
     );
+    assert_eq!(rollbacks(scratch.path()), 0, "the rollback directory goes");
 }
 
 static REPLACED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
@@ -271,13 +272,25 @@ fn a_rollback_leaves_a_file_that_replaced_the_receipt() {
         .expect_err("an unsynced directory")
         .detail;
     assert!(
-        detail.contains("another file stands at its name"),
+        detail.contains("another file stood at its name, which the judge put back"),
         "{detail}"
     );
     assert_eq!(
         fs::read_to_string(&file).expect("the replacement"),
         "another\n"
     );
+    assert_eq!(rollbacks(scratch.path()), 0, "the rollback directory goes");
+}
+
+fn rollbacks(dir: &std::path::Path) -> usize {
+    fs::read_dir(dir)
+        .expect("the directory")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().contains(".rollback."))
+        })
+        .count()
 }
 
 #[test]
@@ -337,4 +350,39 @@ fn records_land_in_the_evidence_directory_reserve_made_after_its_parent_moves() 
     assert!(!first.join("receipt.json.evidence/record.json").exists());
     publish(&stood, &json!({"key": 1})).expect("the receipt");
     assert!(moved.join("receipt.json").is_file());
+}
+
+#[test]
+fn a_target_takes_one_publish_and_a_record_holds_what_a_replay_reads() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("once.json");
+    let stood = target(&root, &file).expect("a target");
+    fn failing(_: &File) -> io::Result<()> {
+        Err(io::Error::other("a failed sync"))
+    }
+    let syncs = Syncs {
+        dir: failing,
+        ..SYNCS
+    };
+    assert!(published(&stood, &json!({"key": 1}), syncs).is_err());
+    let verdict = publish(&stood, &json!({"key": 1})).expect_err("a second publish");
+    assert_eq!(verdict.outcome, crate::Outcome::ToolFailure);
+    assert!(
+        verdict.detail.contains("took a publish already"),
+        "{}",
+        verdict.detail
+    );
+    assert!(!file.exists());
+    let dir = scratch.path().join("evidence");
+    fs::create_dir(&dir).expect("a directory");
+    let wide = Value::Array(vec![Value::Null; crate::ledger::VALUE_LIMIT]);
+    let detail = record(&dir, &wide)
+        .expect_err("a record past the values")
+        .detail;
+    assert!(detail.contains("passes what a replay reads"), "{detail}");
+    assert!(!dir.join("record.json").exists());
+    record(&dir, &json!({"row": "a"})).expect("a record");
+    assert!(crate::ledger::json(&dir.join("record.json")).is_ok());
 }
