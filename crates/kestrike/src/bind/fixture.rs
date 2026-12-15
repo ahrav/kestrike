@@ -944,6 +944,16 @@ pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 b
 /// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
+/// The command lines of the route read a restore of the fixture's ENI runs
+/// between its addresses and its routes: the ENI's routes by its interface
+/// index, the host's links and every IPv4 route of the host. The last two
+/// name no device.
+pub(super) const ROUTE_READ: [&str; 3] = [
+    "ip -4 -o route show table all dev if6",
+    "ip -4 -o link show",
+    "ip -4 -o route show table all",
+];
+
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
 
@@ -1031,7 +1041,9 @@ impl Journal {
 
 impl FakeKernel {
     /// What `ip -o link show` prints for the devices under `sys/class/net`,
-    /// in index order, as iproute2 6.10 prints a device with no altname.
+    /// in index order, as iproute2 6.10 prints a device with no altname. A
+    /// restore's route read lists the links through `ip -4 -o link show`,
+    /// which prints the same lines.
     fn link_listing(&self) -> String {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
@@ -1388,7 +1400,9 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                None if line == "ip -o link show" => stdout.push_str(&self.link_listing()),
+                None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
+                    stdout.push_str(&self.link_listing());
+                }
                 None => {}
             }
             if let Some(phase) = stopped {

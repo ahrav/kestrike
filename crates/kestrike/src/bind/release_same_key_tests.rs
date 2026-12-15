@@ -7,43 +7,91 @@
 //! whose address has the metric of the ENI's holds the first route of that
 //! key once the ENI's address returns. An IPv4 `route replace` whose exact
 //! match stands behind another route of its key answers `EEXIST`, and one
-//! with no exact match writes over the first route of the key.
+//! with no exact match writes over the first route of the key. A release
+//! therefore reads the host's routes between its addresses and its routes:
+//! a recorded route whose key a route that is not the ENI's holds gets no
+//! command where the ENI's own listing holds it, and `route append` where
+//! it does not.
 //!
-//! Each case binds the fixture's ENI alone over the fake kernel and then
-//! plants the host's routes as `ip` lists them at the release, since a
+//! Each release case binds the fixture's ENI alone over the fake kernel and
+//! then plants the host's routes as `ip` lists them at the release, since a
 //! capture refuses a host route under the key of a route of the ENI. The
 //! fake kernel refuses each command the case names, as the kernel refuses
-//! it in that state.
+//! it in that state, and takes every other command. The cases on the read
+//! itself give [`HostRoutes`] the output of one route read.
 
-use super::binder::mappings_path;
+use std::collections::HashMap;
+
+use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed, with_secondary};
-use super::fixture::ENI_BDF;
+use super::eni::HostRoutes;
+use super::fixture::{ENI_BDF, ROUTE_READ};
 
-/// The route the fixture's bind records: the prefix route of the ENI's one
-/// address, as `ip` lists it by device.
+/// The route the fixture's bind records first: the prefix route of the
+/// ENI's one address, as `ip` lists it by device.
 const PREFIX_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003";
-/// The ENI's own routes, listed by its interface index.
-const OWN_ROUTES: &str = "ip -4 -o route show table all dev if6";
-/// Every IPv4 route of the host.
-const HOST_ROUTES: &str = "ip -4 -o route show table all";
+/// A route through the subnet's router, which a case's bind records behind
+/// the prefix route.
+const GATEWAY_ROUTE: &str = "10.9.0.0/16 via 10.0.1.1";
+/// The ENI's routes at a capture, listed by its name.
+const CAPTURED_ROUTES: &str = "ip -4 -o route show table all dev ens6";
+/// The ENI's own routes at a release, listed by its interface index.
+const OWN_ROUTES: &str = ROUTE_READ[0];
+/// The host's links at a release.
+const LINKS: &str = ROUTE_READ[1];
+/// Every IPv4 route of the host, at a capture and at a release.
+const HOST_ROUTES: &str = ROUTE_READ[2];
 /// The local-table entries the kernel derives from the ENI's address, as
 /// the listing by device prints them.
 const OWN_LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n\
                          broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5 \n";
+/// The prefix route of the second interface of the ENI's subnet, under the
+/// key of the ENI's prefix route, as the complete listing prints it.
+const OTHER_PREFIX: &str =
+    "10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 metric 1003 \n";
+/// The ENI's prefix route as the complete listing prints it.
+const OWN_PREFIX: &str = "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 metric 1003 \n";
+/// The link lines of the fixture's three interfaces, as `ip -o link show`
+/// prints them.
+const LINK_LINES: &str = "5: ens5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff\n\
+                          6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n\
+                          7: ens7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:77:77:77:77:77 brd ff:ff:ff:ff:ff:ff\\    altname enp0s7\n";
 
 /// What one release showed: its answer, whether the record stayed, the
-/// ENI's driver behind it and every command line the fake kernel ran.
+/// ENI's driver behind it, every command line the fake kernel ran and the
+/// count of `ip` processes that ran them.
 struct Released {
     answer: Result<(), String>,
     kept: bool,
     driver: Option<String>,
     runs: Vec<String>,
+    processes: usize,
 }
 
 impl Released {
     /// Whether the release ran the command line `command`.
     fn ran(&self, command: &str) -> bool {
         self.runs.iter().any(|run| run == command)
+    }
+
+    /// The `ip route` command lines the release ran that write a route.
+    fn route_commands(&self) -> Vec<&str> {
+        self.runs
+            .iter()
+            .map(String::as_str)
+            .filter(|run| run.starts_with("ip route ") && !run.contains(" show"))
+            .collect()
+    }
+
+    /// Whether the release ended at the `network` step with the record
+    /// kept, behind its addresses and ahead of every route command.
+    fn failed_ahead_of_the_routes(&self) -> bool {
+        let network =
+            (self.answer.as_ref()).is_err_and(|error| error.contains("step: \"network\""));
+        network
+            && self.kept
+            && self.ran("ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6")
+            && self.route_commands().is_empty()
     }
 }
 
@@ -53,22 +101,24 @@ fn route(verb: &str, route: &str) -> String {
     format!("ip route {verb} {route} dev if6")
 }
 
-/// Binds the fixture's ENI beside a second interface of its subnet, then
-/// releases it on a host whose listing by the ENI's index prints `own` and
-/// whose complete listing prints `host`, with each command line of
-/// `refused` failing as its run.
-fn released_beside(own: &str, host: &str, refused: &[String]) -> Released {
+/// Binds the fixture's ENI beside a second interface of its subnet, the ENI
+/// holding `captured`, route lines as `ip` lists them by device, behind its
+/// prefix route. `script` then changes what the fake kernel prints and
+/// refuses, and the ENI is released.
+fn released_after(
+    captured: &str,
+    script: impl FnOnce(&mut HashMap<String, Option<String>>),
+) -> Released {
     let (fixture, metadata) = with_secondary();
     let binder = new_binder(&fixture);
+    binder.kernel.outputs.borrow_mut().insert(
+        CAPTURED_ROUTES.into(),
+        Some(format!("{PREFIX_ROUTE} \n{captured}")),
+    );
     bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
-    let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(OWN_ROUTES.into(), Some(own.into()));
-    outputs.insert(HOST_ROUTES.into(), Some(host.into()));
-    for command in refused {
-        outputs.insert(command.clone(), None);
-    }
-    drop(outputs);
+    script(&mut binder.kernel.outputs.borrow_mut());
     binder.kernel.runs.borrow_mut().clear();
+    binder.kernel.processes.borrow_mut().clear();
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
     let runs = binder.kernel.runs.borrow().clone();
     Released {
@@ -76,7 +126,29 @@ fn released_beside(own: &str, host: &str, refused: &[String]) -> Released {
         kept: mappings_path(&fixture.state_dir()).exists(),
         driver: observed(&fixture, ENI_BDF).0,
         runs,
+        processes: binder.kernel.processes.borrow().len(),
     }
+}
+
+/// [`released_after`] on a host whose listing by the ENI's index prints
+/// `own` and whose complete listing prints `host`, with each command line
+/// of `refused` failing as its run.
+fn released_recording(captured: &str, own: &str, host: &str, refused: &[String]) -> Released {
+    released_after(captured, |outputs| {
+        outputs.insert(OWN_ROUTES.into(), Some(own.into()));
+        outputs.insert(HOST_ROUTES.into(), Some(host.into()));
+        for command in refused {
+            outputs.insert(command.clone(), None);
+        }
+    })
+}
+
+/// Binds the fixture's ENI beside a second interface of its subnet, then
+/// releases it on a host whose listing by the ENI's index prints `own` and
+/// whose complete listing prints `host`, with each command line of
+/// `refused` failing as its run.
+fn released_beside(own: &str, host: &str, refused: &[String]) -> Released {
+    released_recording("", own, host, refused)
 }
 
 /// The second interface holds its prefix route under the key of the ENI's
@@ -104,5 +176,358 @@ fn a_release_beside_another_device_s_route_restores_the_eni_and_removes_the_reco
         "(the release's answer, the record kept, the ENI's driver, a replace of the route whose key the other \
          device holds) behind the commands {:?}",
         seen.runs
+    );
+}
+
+/// The control for the case above: the same bind and release on a host
+/// whose routes under the recorded key are the ENI's alone. The ENI's route
+/// in the complete listing, named by the ENI's device, is no other device's
+/// route, so the release replaces the recorded route as it does on a host
+/// with no other route.
+#[test]
+fn a_release_with_no_other_route_under_a_recorded_key_replaces_the_route() {
+    let seen = released_beside(
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
+        &format!(
+            "{OWN_PREFIX}10.0.2.0/24 dev ens7 proto kernel scope link src 10.0.2.7 metric 1003 \n"
+        ),
+        &[],
+    );
+    assert_eq!(
+        (seen.answer.clone(), seen.kept, seen.route_commands()),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "{:?}",
+        seen.runs
+    );
+}
+
+/// A release writes over no route of another device. The second interface
+/// holds a route under the key of the ENI's recorded gateway route, and the
+/// ENI's own listing does not hold that route: a replace would write over
+/// the other device's route, the first of the key. The release appends the
+/// recorded route behind it and runs no replace for it. The recorded prefix
+/// route, whose key no other device holds, is replaced, ahead of the
+/// gateway route as the replay orders them.
+#[test]
+fn a_recorded_route_absent_under_another_device_s_key_is_appended_and_never_replaced() {
+    let seen = released_recording(
+        &format!("{GATEWAY_ROUTE} \n"),
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
+        &format!("{OWN_PREFIX}{GATEWAY_ROUTE} dev ens7 \n"),
+        &[],
+    );
+    assert_eq!(
+        (
+            seen.answer.clone(),
+            seen.kept,
+            seen.route_commands(),
+            seen.ran(&route("replace", GATEWAY_ROUTE))
+        ),
+        (
+            Ok(()),
+            false,
+            vec![
+                route("replace", PREFIX_ROUTE).as_str(),
+                route("append", GATEWAY_ROUTE).as_str()
+            ],
+            false
+        ),
+        "{:?}",
+        seen.runs
+    );
+}
+
+/// With another device's route under the key of each recorded route and
+/// each recorded route on the ENI already, the release has no route to
+/// write: it runs the link listing, the batch of the MTU, the link state
+/// and the address, and the route read, and starts no `ip` process behind
+/// the read. The kernel refuses a replace and an append of either route in
+/// that state, since each stands behind another route of its key, and the
+/// fake kernel refuses the four commands. The ENI's listing shows its
+/// routes with the state flags a down link gives them, which a record
+/// leaves out.
+#[test]
+fn a_release_whose_every_recorded_route_stands_starts_no_route_batch() {
+    let refused: Vec<String> = [PREFIX_ROUTE, GATEWAY_ROUTE]
+        .iter()
+        .flat_map(|recorded| ["replace", "append"].map(|verb| route(verb, recorded)))
+        .collect();
+    let seen = released_recording(
+        &format!("{GATEWAY_ROUTE} \n"),
+        &format!("{PREFIX_ROUTE} linkdown \n{GATEWAY_ROUTE} dead linkdown \n{OWN_LOCAL}"),
+        &format!(
+            "{OTHER_PREFIX}{OWN_PREFIX}{GATEWAY_ROUTE} dev ens7 \n{GATEWAY_ROUTE} dev ens6 \n"
+        ),
+        &refused,
+    );
+    assert_eq!(
+        (
+            seen.answer.clone(),
+            seen.kept,
+            seen.route_commands(),
+            seen.processes
+        ),
+        (Ok(()), false, vec![], 3),
+        "{:?}",
+        seen.runs
+    );
+    assert_eq!(seen.runs[seen.runs.len() - 3..], ROUTE_READ);
+}
+
+/// A read that fails keeps the record and writes no route. Each listing of
+/// the route read fails in turn, the other device's route standing under
+/// the recorded key: the release ends at the `network` step with the record
+/// kept, behind the address and ahead of every route command.
+#[test]
+fn a_failed_route_read_fails_the_network_step_with_the_record_kept_and_no_route_command() {
+    for failing in ROUTE_READ {
+        let seen = released_after("", |outputs| {
+            outputs.insert(OWN_ROUTES.into(), Some(format!("{PREFIX_ROUTE} \n")));
+            outputs.insert(HOST_ROUTES.into(), Some(OTHER_PREFIX.into()));
+            outputs.insert(failing.into(), None);
+        });
+        assert!(
+            seen.failed_ahead_of_the_routes(),
+            "{failing}: {:?} behind {:?}",
+            seen.answer,
+            seen.runs
+        );
+    }
+}
+
+/// A line of the complete listing the reader cannot read fails the
+/// `network` step the same way, since the route it lists may stand under a
+/// recorded key: an attribute cut off before its value, here the other
+/// device's route without its metric's number.
+#[test]
+fn an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_the_routes() {
+    let seen = released_beside(
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
+        &format!("{OWN_PREFIX}10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 metric\n"),
+        &[],
+    );
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("InvalidData")),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
+}
+
+/// A route read that lists no device at the ENI's interface index leaves
+/// the ENI's routes in the complete listing untold from another device's,
+/// and fails the `network` step as `NotFound` ahead of every route command.
+#[test]
+fn a_route_read_without_the_eni_s_link_line_fails_the_network_step_ahead_of_the_routes() {
+    let seen = released_after("", |outputs| {
+        let others: String = LINK_LINES
+            .lines()
+            .filter(|line| !line.starts_with("6:"))
+            .fold(String::new(), |mut lines, line| {
+                lines.push_str(line);
+                lines.push('\n');
+                lines
+            });
+        outputs.insert(LINKS.into(), Some(others));
+    });
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("NotFound")),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
+}
+
+/// A line of the ENI's own listing that the strict read refuses counts as
+/// no identical route and fails nothing. The listing holds a multipath
+/// route, which `ip` 6.10 lists under each of its devices, and the recorded
+/// prefix route with a flag no record holds. With the other device's route
+/// under the recorded key, the release appends the recorded route, which
+/// the kernel then judges.
+#[test]
+fn a_line_of_the_eni_s_listing_the_strict_read_refuses_counts_as_no_identical_route() {
+    let seen = released_beside(
+        &format!(
+            "{PREFIX_ROUTE} rt_offload \n\
+             10.60.0.0/16 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.1.2 dev ens7 weight 1 \n\
+             {OWN_LOCAL}"
+        ),
+        &format!("{OTHER_PREFIX}{OWN_PREFIX}"),
+        &[],
+    );
+    assert_eq!(
+        (seen.answer.clone(), seen.kept, seen.route_commands()),
+        (Ok(()), false, vec![route("append", PREFIX_ROUTE).as_str()]),
+        "{:?}",
+        seen.runs
+    );
+}
+
+/// The verb [`HostRoutes`] gives each of `recorded` for a route read that
+/// printed `own`, the fixture's link lines and `complete`.
+fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static str>> {
+    let output = format!("{own}{LINK_LINES}{complete}");
+    let host = HostRoutes::read(&output, 6).expect("the route read reads");
+    recorded.iter().map(|route| host.verb(route)).collect()
+}
+
+/// The key another route holds is the capture's: the destination, the type
+/// of service and the metric of a main-table route. A route of another
+/// device, or of a device-less type whatever device its line names, holds
+/// the recorded route's key under the same three, and a route with a tunnel
+/// encapsulation under the destination and the metric alone; the recorded
+/// route, which the ENI's listing holds, then gets no command. A route that
+/// differs in one of the three, or stands in another table, holds another
+/// key, and the recorded route is replaced.
+#[test]
+fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_metric() {
+    let own = format!("{PREFIX_ROUTE} \n");
+    for (other, verb) in [
+        (OTHER_PREFIX, None),
+        ("10.0.1.0/24 via 10.0.2.1 dev ens7 metric 1003 \n", None),
+        ("blackhole 10.0.1.0/24 metric 1003 \n", None),
+        ("unreachable 10.0.1.0/24 dev ens6 metric 1003 \n", None),
+        (
+            "10.0.1.0/24  encap ip id 5 src 0.0.0.0 dst 192.0.2.1 ttl 0 tos 16 via 10.0.2.1 dev ens7 table 7 metric 1003 \n",
+            None,
+        ),
+        (
+            "10.0.1.0/24 metric 1003 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.2.1 dev ens7 weight 1 \n",
+            None,
+        ),
+        ("10.0.1.0/24 nhid 7 via 10.0.2.1 metric 1003 \n", None),
+        (OWN_PREFIX, Some("replace")),
+        (
+            "10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 metric 1004 \n",
+            Some("replace"),
+        ),
+        (
+            "10.0.1.0/24 dev ens7 proto kernel scope link src 10.0.1.7 \n",
+            Some("replace"),
+        ),
+        (
+            "10.0.1.0/24 tos 0x10 dev ens7 scope link metric 1003 \n",
+            Some("replace"),
+        ),
+        (
+            "10.0.1.0/24 dev ens7 table 7 scope link metric 1003 \n",
+            Some("replace"),
+        ),
+        (
+            "10.0.1.0/25 dev ens7 scope link metric 1003 \n",
+            Some("replace"),
+        ),
+        (
+            "broadcast 10.0.1.255 dev ens7 table local proto kernel scope link src 10.0.1.7 \n",
+            Some("replace"),
+        ),
+    ] {
+        assert_eq!(verbs(&own, other, &[PREFIX_ROUTE]), [verb], "{other}");
+    }
+}
+
+/// The ENI's routes in the complete listing are told by the name the link
+/// line at its interface index gives, in the same route read, whatever name
+/// the ENI had at its bind. Renamed `eth0`, its route under that name is
+/// its own and the recorded route is replaced; a route under the name the
+/// ENI had before, which another device has taken, is that device's, and
+/// the recorded route is appended behind it. A VLAN's link line names its
+/// lower device behind `@`, which is no part of its name.
+#[test]
+fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
+    let read = |links: &str, complete: &str| {
+        let output = format!("{links}{complete}");
+        let host = HostRoutes::read(&output, 6).expect("the route read reads");
+        host.verb(PREFIX_ROUTE)
+    };
+    let renamed = LINK_LINES
+        .replace("6: ens6:", "6: eth0:")
+        .replace("7: ens7:", "7: ens6:");
+    let under_eth0 = OWN_PREFIX.replace("dev ens6", "dev eth0");
+    let vlan = LINK_LINES.replace("6: ens6:", "6: ens6.5@ens5:");
+    let under_vlan = OWN_PREFIX.replace("dev ens6", "dev ens6.5");
+    assert_eq!(
+        [
+            read(&renamed, &under_eth0),
+            read(&renamed, OWN_PREFIX),
+            read(&vlan, &under_vlan),
+            read(&vlan, OWN_PREFIX),
+        ],
+        [
+            Some("replace"),
+            Some("append"),
+            Some("replace"),
+            Some("append")
+        ]
+    );
+}
+
+/// A recorded route the reader cannot read has no key, and is replaced as
+/// on a host with no other route; the kernel judges its words.
+#[test]
+fn a_recorded_route_without_a_key_is_replaced() {
+    assert_eq!(
+        verbs("", OTHER_PREFIX, &["10.0.1.0/24 metric", ""]),
+        [Some("replace"), Some("replace")]
+    );
+}
+
+/// A failed bind's rollback restores the ENI's network state through the
+/// function a release restores it through. The bind's write of the ENI to
+/// `vfio-pci` fails behind the ENI's unbind from `ena`, and the host's
+/// complete listing shows the second interface's route under the recorded
+/// key from then on, where the bind's own captures listed no route of
+/// another device. The rollback returns the ENI to `ena`, runs no replace
+/// of the recorded route, which the kernel would refuse, and removes the
+/// record; the bind answers its failed driver step.
+#[test]
+fn a_failed_bind_s_rollback_restores_beside_another_device_s_route() {
+    let replace = route("replace", PREFIX_ROUTE);
+    let listings = |bound: &[String]| bound.iter().filter(|run| *run == HOST_ROUTES).count();
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+    let captures = listings(&binder.kernel.runs.borrow());
+    drop(binder);
+    drop(fixture);
+
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    // The bind's captures read the complete listing `captures` times, each with no route of another device.
+    binder.kernel.queued.borrow_mut().insert(
+        HOST_ROUTES.into(),
+        std::iter::repeat_n(Some(String::new()), captures).collect(),
+    );
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(
+        OWN_ROUTES.into(),
+        Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+    );
+    outputs.insert(
+        HOST_ROUTES.into(),
+        Some(format!("{OTHER_PREFIX}{OWN_PREFIX}")),
+    );
+    outputs.insert(replace.clone(), None);
+    drop(outputs);
+    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+    let answer = bind_eni(&binder, None, &metadata);
+    let runs = binder.kernel.runs.borrow();
+    assert!(
+        captures > 0,
+        "premise: a bind's captures read the complete listing"
+    );
+    assert_eq!(
+        (
+            matches!(&answer, Err(BindError::Step { step: "bind", .. })),
+            mappings_path(&fixture.state_dir()).exists(),
+            observed(&fixture, ENI_BDF).0.as_deref(),
+            runs.contains(&replace),
+            runs[runs.len() - 3..] == ROUTE_READ,
+        ),
+        (true, false, Some("ena"), false, true),
+        "(the bind fails at its driver step, the record kept, the ENI's driver, a replace of the route whose key \
+         the other device holds, the rollback ends at its route read): {answer:?} behind {runs:?}"
     );
 }

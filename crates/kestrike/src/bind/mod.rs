@@ -59,7 +59,16 @@
 //!   interface index names, once `ena` holds
 //!   the device again, and assigns each address a forever lifetime; lease
 //!   renewal and network-manager ownership after release belong to the
-//!   deployment. The second check reads the MTU, link state, addresses and
+//!   deployment. Between the addresses and the routes, release reads the
+//!   host's IPv4 routes. A recorded route whose destination, type of
+//!   service and metric a main-table route that is not the ENI's holds, as
+//!   the prefix route of a second interface in the ENI's subnet does, is
+//!   left alone where the ENI's own listing already holds it and appended
+//!   behind the other route where it does not; every other recorded route
+//!   is replaced. Release therefore writes over no route of another device
+//!   that its read listed, and a read that fails fails the `network` step
+//!   ahead of every route command with the record kept. A failed bind's
+//!   rollback restores the same way. The second check reads the MTU, link state, addresses and
 //!   routes again under the ENI's device lock and refuses a change before
 //!   any ENI driver write. The lock serializes cooperating binders alone, so
 //!   the deployment marks the dedicated ENI unmanaged and keeps DHCP, SLAAC

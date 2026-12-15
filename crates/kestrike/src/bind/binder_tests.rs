@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
+    RELEASE, ROUTE_READ, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -965,6 +965,9 @@ fn release_restores_the_eni_and_its_network_state() {
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
         ]
     );
@@ -5456,9 +5459,11 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
     );
 }
 
-/// A state in which no name follows a number of its attribute replays
-/// through one batch after the link listing: names alone, and numbers
-/// listed after every name.
+/// A state in which no name follows a number of its attribute replays its
+/// routes through one batch: names alone, and numbers listed after every
+/// name. The restore is then four `ip` processes: the link listing, the
+/// batch of the MTU, the link state and the addresses, the route read, and
+/// the batch of the routes.
 #[test]
 fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     let [first, second] = TWO_PREFIX_ROUTES;
@@ -5470,16 +5475,24 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [listing, replay] = &processes[..] else {
-            panic!("the link listing and one batch: {processes:#?}");
+        let [listing, state, read, replay] = &processes[..] else {
+            panic!(
+                "the link listing, the batch ahead of the route read, the read and one batch of routes: \
+                 {processes:#?}"
+            );
         };
         assert_eq!(listing[..], ["ip -o link show"]);
-        assert_eq!(
-            replay
+        assert_eq!(read[..], ROUTE_READ);
+        let routed = |batch: &[String]| {
+            batch
                 .iter()
                 .filter(|command| command.starts_with("ip route replace "))
-                .count(),
-            routes.lines().count()
+                .count()
+        };
+        assert_eq!(
+            (routed(state), routed(replay), replay.len()),
+            (0, routes.lines().count(), routes.lines().count()),
+            "(route commands ahead of the read, route commands behind it, commands behind it): {processes:#?}"
         );
     }
 }

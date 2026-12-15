@@ -281,10 +281,12 @@ pub(super) fn driver_before(device: &str, file: &str, value: &str) -> Option<&'s
 }
 
 /// The step a release or a rollback runs the restoring command `line` as,
-/// or `None` for the link listing a restore reads before its batch, for a
-/// command of a bind and for a command of an unconnected thread.
+/// or `None` for a listing a restore reads, which is no step of the binder
+/// model: the link listing before its first command and the `show` commands
+/// of the route read between its addresses and its routes. `None` as well
+/// for a command of a bind and for a command of an unconnected thread.
 pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {
-    if !line.starts_with("ip ") || line == "ip -o link show" {
+    if !line.starts_with("ip ") || line.split_whitespace().any(|word| word == "show") {
         return None;
     }
     match mode {

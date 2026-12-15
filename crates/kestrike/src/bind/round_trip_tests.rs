@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::EniError;
-use super::fixture::{FakeKernel, FakeMetadata, Fixture};
+use super::fixture::{FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
 use super::mappings::Mappings;
 
 const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
@@ -79,8 +79,9 @@ struct Replayed {
 ///
 /// # Panics
 ///
-/// On a command that is no link, address or route command of `ens6`, or an
-/// address word other than `brd`, `metric` and `noprefixroute`.
+/// On a command that is no link, address or route command of `ens6` and no
+/// listing a release reads, or an address word other than `brd`, `metric`
+/// and `noprefixroute`.
 fn replayed(runs: &[String]) -> Replayed {
     let mut out = Replayed::default();
     for run in runs {
@@ -122,6 +123,8 @@ fn replayed(runs: &[String]) -> Replayed {
             }
             // Release reads the device's index first and names the device by it.
             ["ip", "-o", "link", "show"] => {}
+            // Release reads the host's routes between the addresses and the routes.
+            _ if ROUTE_READ.contains(&run.as_str()) => {}
             _ => panic!("a release command outside the ENI's network state: {run}"),
         }
     }

@@ -29,7 +29,10 @@ use std::time::Duration;
 
 use super::checkpoint;
 use super::count::recount;
-use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting, replay_order};
+use super::eni::{
+    ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting,
+    replay_order,
+};
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
@@ -1050,8 +1053,8 @@ impl<K: Kernel> Binder<K> {
     /// Finds the ENI's network device again by its MAC once `ena` holds it,
     /// then restores its MTU, link state, addresses and routes, in that
     /// order with host-scope routes first, then link-scope routes and every
-    /// other route with no gateway, then the rest, through one or more
-    /// `ip -batch` runs (see [`Self::restore_net_at`]) that name the device
+    /// other route with no gateway, then the rest, through the `ip` runs of
+    /// [`Self::restore_net_at`], which name the device
     /// by its interface index. Each address is assigned with a forever
     /// lifetime and stays until removed; renewing a DHCP lease or handing
     /// the device back to a network manager is the deployment's step after
@@ -1061,9 +1064,12 @@ impl<K: Kernel> Binder<K> {
     /// it at any time. A rename keeps the index, so it fails no command of a
     /// running batch; one that lands before the index is read fails the
     /// replay before its first command. A failed replay looks the device up
-    /// again and runs again from its first command, each of which sets or
-    /// replaces state, when the device's name changed: at once, or one
+    /// again and runs again from its first command when the device's name
+    /// changed: at once, or one
     /// interval later for a rename still pending when the replay failed. A
+    /// rerun converges on the record: each command sets or replaces state,
+    /// and the route read of the rerun finds a route an earlier run appended
+    /// on the device and gives it no command. A
     /// failure under an unchanged name, or after [`NETDEV_RETURN`] reruns,
     /// fails the step with that replay's error; a lookup that finds no
     /// device fails it as `Network`.
@@ -1111,8 +1117,8 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// Restores the recorded MTU, link state, addresses and routes on the
-    /// ENI, found as `netdev`, through one or more `ip -batch` runs (see
-    /// [`Self::restore_net_at`]).
+    /// ENI, found as `netdev`, through the `ip` runs of
+    /// [`Self::restore_net_at`].
     ///
     /// A name can pass to another device: udev renames the ENI, and the
     /// kernel gives the vacated enumerated name to the next device that
@@ -1140,10 +1146,26 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// Restores the recorded MTU, link state, addresses and routes on the
-    /// device at interface index `index` through one `ip -batch` whose every
-    /// command names the device as `if<index>`, or through more, each
-    /// continuing where the one before ended, when one `ip` process would
-    /// misread a route's words as [`rereads_name_after_number`] tells.
+    /// device at interface index `index`. Every command that writes names
+    /// the device as `if<index>`. One `ip -batch` sets the MTU, the link
+    /// state and the addresses; one `ip IP_SHOW` then reads the host's IPv4
+    /// routes ([`HostRoutes`]), the device's own by the same word; and one
+    /// more `ip -batch` writes the routes. Either
+    /// batch runs as several, each continuing where the one before ended,
+    /// when one `ip` process would misread a word as
+    /// [`rereads_name_after_number`] tells.
+    ///
+    /// A recorded route is written by `route replace` where no route that is
+    /// not the device's stands under its destination, type of service and
+    /// metric. Where one stands, as the prefix route of another interface of
+    /// the subnet does, a replace would be refused or would write over that
+    /// route: the recorded route then gets no command where the device's own
+    /// listing already holds it, and `route append` where it does not, which
+    /// adds it behind the other route. A failed read of the routes, a
+    /// line of the complete listing the reader cannot read and a read that
+    /// lists no device at `index` fail the step
+    /// behind the addresses and ahead of every route command. A failed
+    /// bind's rollback restores through this function as a release does.
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
     /// as an index, so the word counts only when `ip -o link show` lists no
@@ -1192,41 +1214,36 @@ impl<K: Kernel> Binder<K> {
         // gateway. Host-scope routes therefore replay first, then link-scope
         // routes and every other route with no gateway, then the rest, each
         // group in recorded order.
-        let mut ordered: Vec<&String> = routes.iter().collect();
+        let mut ordered: Vec<&str> = routes.iter().map(String::as_str).collect();
         ordered.sort_by_cached_key(|route| replay_order(route));
-        let routes = ordered.into_iter().map(|route| {
-            let mut words = vec!["route", "replace"];
-            words.extend(route.split_whitespace());
-            words.extend(["dev", netdev]);
-            words
-        });
-        let commands: Vec<Vec<&str>> = [set_mtu, link]
-            .into_iter()
-            .chain(addresses)
-            .chain(routes)
-            .collect();
-        let mut processes: Vec<Vec<Vec<&str>>> = Vec::new();
-        let mut current: Vec<Vec<&str>> = Vec::new();
-        for command in commands {
-            if !current.is_empty() && rereads_name_after_number(&current, &command) {
-                processes.push(std::mem::take(&mut current));
-            }
-            current.push(command);
+        let unpassable = || failed(io::ErrorKind::InvalidInput.into());
+        // Every word is judged before the first run, so a word `ip -batch` cannot pass fails the step with
+        // nothing replayed. A route's verb is chosen behind the addresses, and no verb changes what passes.
+        let state = inputs([set_mtu, link].into_iter().chain(addresses)).ok_or_else(unpassable)?;
+        let shows = HostRoutes::shows(netdev).ok_or_else(unpassable)?;
+        if batch(ordered.iter().map(|route| route.split_whitespace())).is_none() {
+            return Err(unpassable());
         }
-        processes.push(current);
-        // Every input is built before the first run, so a word `ip -batch` cannot pass fails the step with nothing replayed.
-        let inputs = processes
-            .into_iter()
-            .map(batch)
-            .collect::<Option<Vec<String>>>()
-            .ok_or_else(|| failed(io::ErrorKind::InvalidInput.into()))?;
         // `ip -batch` stops at the first command that fails, and the first run that fails ends the replay.
-        inputs.iter().try_for_each(|input| {
+        let run = |input: &String| {
             self.kernel
                 .run("ip", &["-batch", "-"], input)
                 .map(drop)
                 .map_err(failed)
-        })
+        };
+        state.iter().try_for_each(run)?;
+        let shown = self.kernel.run("ip", &IP_SHOW, &shows).map_err(failed)?;
+        let host = HostRoutes::read(&shown, index).map_err(failed)?;
+        let routes = ordered.iter().filter_map(|route| {
+            let mut words = vec!["route", host.verb(route)?];
+            words.extend(route.split_whitespace());
+            words.extend(["dev", netdev]);
+            Some(words)
+        });
+        inputs(routes)
+            .ok_or_else(unpassable)?
+            .iter()
+            .try_for_each(run)
     }
 
     /// Returns `bdf` to its recorded driver and override.
@@ -1441,6 +1458,25 @@ pub(super) fn sole_member(
         Err(error) if error.kind() == io::ErrorKind::NotFound && !guest_iommu => Ok(()),
         Err(_) => Err(BindError::Group),
     }
+}
+
+/// The `ip -batch` inputs that run `commands` in order: one input for all of
+/// them, or more, a new `ip` process starting at each command whose words
+/// the process before it would misread as [`rereads_name_after_number`]
+/// tells, and none for no command. `None` for a word [`batch`] cannot pass.
+fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<String>> {
+    let mut processes: Vec<Vec<Vec<&str>>> = Vec::new();
+    let mut current: Vec<Vec<&str>> = Vec::new();
+    for command in commands {
+        if !current.is_empty() && rereads_name_after_number(&current, &command) {
+            processes.push(std::mem::take(&mut current));
+        }
+        current.push(command);
+    }
+    if !current.is_empty() {
+        processes.push(current);
+    }
+    processes.into_iter().map(batch).collect()
 }
 
 /// Whether `listing`, the output of `ip -o link show`, shows a device other

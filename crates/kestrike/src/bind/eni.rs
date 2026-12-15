@@ -68,7 +68,20 @@
 //! address through `addr replace` and each recorded main-table route
 //! through `route replace`, host-scope routes first, then link-scope routes
 //! and every other route with no gateway, then the rest, so each gateway's
-//! route precedes the routes through it. The kernel derives the returned device's other
+//! route precedes the routes through it. Between the addresses and the
+//! routes it reads the host's IPv4 routes (see `HostRoutes`), because the
+//! kernel appends an address's prefix route behind a route another device
+//! holds under the same destination, type of service and metric, refuses
+//! with `EEXIST` a replace whose exact match stands behind another route of
+//! that key, and writes a replace with no exact match over the first route
+//! of the key. A recorded route whose key a route that is not the device's
+//! holds at the release gets no command where the device's own listing
+//! holds it in its recorded words, and `route append` where it does not,
+//! which adds it behind the other route; a record holds no order among the
+//! routes of one key. The read admits and refuses no state of the device. A
+//! route another device gains between the read and a route's command is not
+//! seen, and the command can still fail on it or write over it.
+//! The kernel derives the returned device's other
 //! entries from those addresses and the host's IPv6 settings at release:
 //! the prefix route of the first address of each network and prefix length
 //! unless that address holds `noprefixroute` or the network lies in
@@ -1169,8 +1182,10 @@ impl Host {
             }
             admitted.push(route);
         }
-        // Release replays each route as `route replace`, which overwrites the route under the same key: another
-        // recorded route, or a host route, which belongs to another device or to none. The kernel takes each gateway only
+        // Release replays each route as `route replace` on a host where no route that is not the device's stands
+        // under its key. Of two recorded routes under one key the second replace writes over the first, and a host
+        // route under a recorded key, which belongs to another device or to none, would leave release to append
+        // the recorded route behind it, in an order no record holds. The kernel takes each gateway only
         // through a route release has replayed by then, and an IPv6 gateway only on a device with IPv6
         // enabled: one at the recorded MTU, which release restores before the routes, on a host whose new
         // devices start with IPv6 enabled, as the returned device does.
@@ -2082,8 +2097,9 @@ impl<'r> RouteWords<'r> {
     /// The key under which the kernel's `ip route replace` finds an
     /// existing main-table IPv4 route: its destination, type of service and
     /// metric, not its gateway or its type. `ip route append` leaves two
-    /// routes under one key, which list as two lines; a replace of the
-    /// second overwrites the first.
+    /// routes under one key, which list as two lines. A replace that
+    /// matches neither writes over the first, and a replace of the second,
+    /// whose exact match stands behind the first, is refused with `EEXIST`.
     fn key(&self) -> (&'r str, Option<&'r str>, Option<&'r str>) {
         (self.destination, self.tos, self.metric)
     }
@@ -2539,6 +2555,143 @@ impl Reach {
 pub(crate) fn replay_order(route: &str) -> u8 {
     let words: Vec<&str> = route.split_whitespace().collect();
     RouteWords::read(&words, false).map_or(2, |route| route.order())
+}
+
+/// What a release reads of the host's IPv4 routes between its replay of the
+/// recorded addresses and of the recorded routes, through one `ip IP_SHOW`
+/// fed [`HostRoutes::shows`].
+///
+/// The kernel finds a main-table IPv4 route by its [key](RouteWords::key),
+/// and it appends the prefix route of an address behind a route another
+/// device holds under that key. `ip route replace` answers `EEXIST` where
+/// its exact match stands behind another route of the key, and with no
+/// exact match it writes over the first route of the key; `ip route append`
+/// answers `EEXIST` on an exact match and otherwise adds its route behind
+/// the key's routes. A recorded route whose key a route that is not the
+/// ENI's holds is therefore left where the ENI's own listing shows it and
+/// appended where it does not, and every other recorded route is replaced
+/// ([`verb`](Self::verb)).
+///
+/// The read records nothing and applies none of the capture's admission
+/// rules, so a host state a capture refuses still releases. A route another
+/// device gains between this read and a route's command is not seen: the
+/// command can still fail on it, or write over it.
+pub(crate) struct HostRoutes<'o> {
+    /// The words of each route of the ENI's own listing that a strict read
+    /// takes, as a capture records them.
+    own: Vec<Vec<&'o str>>,
+    /// Each route of the complete listing that is not the ENI's and that
+    /// [`RouteWords::replaced_under`] can find under a main-table key: a
+    /// route of another device, of a device-less type, with next hops of
+    /// its own, or naming no device.
+    others: Vec<RouteWords<'o>>,
+}
+
+impl<'o> HostRoutes<'o> {
+    /// The input of the `ip IP_SHOW` run whose output [`read`](Self::read)
+    /// takes, or `None` for a `device` [`batch`] cannot pass: the routes in
+    /// every table of the device `device` names, every link line of the
+    /// host, and every IPv4 route of the host.
+    ///
+    /// The listing by device prints a route without its `dev` word, and the
+    /// complete listing names each route's device by its name. The link
+    /// lines stand between the two: they end the device's listing and give
+    /// the name the device at the ENI's interface index has to that `ip`
+    /// process. `ip link show dev` reads no `if<N>` word as an index, so
+    /// the lines are every device's.
+    pub(crate) fn shows(device: &str) -> Option<String> {
+        batch(
+            [
+                &["route", "show", "table", "all", "dev", device][..],
+                &["link", "show"],
+                &["route", "show", "table", "all"],
+            ]
+            .into_iter()
+            .map(|command| command.iter().copied()),
+        )
+    }
+
+    /// Reads `output`, what `ip IP_SHOW` printed for
+    /// [`shows`](Self::shows) of the device at interface index `index`. A
+    /// line of the device's own listing that a strict read refuses is no
+    /// route a capture records, and the read passes over it.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` for a line of the complete listing that
+    /// [`RouteWords::read`] cannot read, and `NotFound` when no link line is
+    /// led by `index`, which leaves the ENI's routes in the complete
+    /// listing untold from another device's.
+    pub(crate) fn read(output: &'o str, index: u32) -> io::Result<Self> {
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        // The ENI's name, once its link line has passed.
+        let mut name = None;
+        // Whether a link line has passed, so the line belongs to the complete listing.
+        let mut complete = false;
+        let mut listed: Vec<&str> = Vec::new();
+        for line in lines(output) {
+            // `ip` ends a word at ASCII whitespace, so a device name holding other whitespace stays one word.
+            let mut words = line.split_ascii_whitespace();
+            let Some(first) = words.next() else {
+                continue;
+            };
+            // A link line prints led by its device's index, `3: ens6: <...>`, and a route by its type or destination.
+            if let Some(led) = first
+                .strip_suffix(':')
+                .and_then(|led| led.parse::<u32>().ok())
+            {
+                complete = true;
+                if led == index {
+                    name = words
+                        .next()
+                        .and_then(|name| name.strip_suffix(':'))
+                        .and_then(|name| name.split('@').next());
+                }
+                continue;
+            }
+            listed.clear();
+            listed.push(first);
+            listed.extend(words);
+            if !complete {
+                own.extend(RouteWords::read(&listed, true).map(|route| route.words));
+                continue;
+            }
+            let route = RouteWords::read(&listed, false)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            // A route of a device-less type is no device's, whatever device its line names.
+            let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
+            let ours = !device_less && route.device.is_some() && route.device == name;
+            if !ours && (route.encap || route.table.is_none()) {
+                others.push(route);
+            }
+        }
+        if name.is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(Self { own, others })
+    }
+
+    /// The `ip route` verb that writes the recorded route `route` beside
+    /// these routes, or `None` for a route that needs no command.
+    ///
+    /// `replace` where no route that is not the ENI's stands under the
+    /// route's key, the key the capture's guard compares
+    /// ([`RouteWords::replaced_under`]), and for a recorded route the
+    /// reader cannot read, which has no key. Where one stands: `None` when
+    /// the ENI's own listing holds the route in its recorded words, and
+    /// `append` when it does not.
+    pub(crate) fn verb(&self, route: &str) -> Option<&'static str> {
+        let words: Vec<&str> = route.split_whitespace().collect();
+        let held = RouteWords::read(&words, false).is_some_and(|recorded| {
+            let key = recorded.key();
+            self.others.iter().any(|other| other.replaced_under(key))
+        });
+        match held {
+            false => Some("replace"),
+            true if self.own.contains(&words) => None,
+            true => Some("append"),
+        }
+    }
 }
 
 /// Whether `text` is an ENI ID: `eni-` followed by hexadecimal digits, the

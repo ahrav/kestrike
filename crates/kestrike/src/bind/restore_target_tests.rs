@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
-use super::fixture::{ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture};
+use super::fixture::{
+    ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
+};
 use super::host::Kernel;
 
 /// The wait between two lookup probes, and between a failed batch and its second lookup.
@@ -105,14 +107,16 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
     settles.push(Box::new(move || fs::rename(&away, &home).unwrap()));
 }
 
-/// Whether every command but the link listings names the ENI by its interface index, the whole word
-/// behind `dev`, and one does.
+/// Whether every command but the listings of the host's links and routes names the ENI by its
+/// interface index, the whole word behind `dev`, and one does. The listings that name no device are
+/// the link listing ahead of a batch and the last two of the route read.
 fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
         words.nth(1) == Some("if6")
     };
-    let mut writes = runs.iter().filter(|run| *run != LISTING).peekable();
+    let of_the_host = |run: &String| *run == LISTING || ROUTE_READ[1..].contains(&run.as_str());
+    let mut writes = runs.iter().filter(|run| !of_the_host(run)).peekable();
     writes.peek().is_some() && writes.all(on_if6)
 }
 
@@ -397,11 +401,12 @@ fn a_failed_batch_under_an_unchanged_name_returns_its_error() {
     );
 }
 
-/// Each batch sets the MTU, then the link state, then the recorded addresses in the recorded
-/// order, then the recorded routes: host-scope routes, then link-scope and other gateway-less
-/// routes, then the rest. The recorded host-scope route of the local table is the kernel's own
-/// and is not replayed. Every command names the interface index, after the link listing. The
-/// record the batch replays holds the MTU, the link state, each address with its broadcast
+/// Each restore sets the MTU, then the link state, then the recorded addresses in the recorded
+/// order, reads the host's routes, then writes the recorded routes: host-scope routes, then
+/// link-scope and other gateway-less routes, then the rest. The recorded host-scope route of the
+/// local table is the kernel's own and is not replayed. Every command that writes, and the route
+/// read's listing by device, names the interface index, after the link listing. The
+/// record the restore replays holds the MTU, the link state, each address with its broadcast
 /// address, metric and `noprefixroute`, and the main-table routes alone, and the device release
 /// restores holds interface index 6.
 #[test]
@@ -466,6 +471,9 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
             "ip addr replace 10.0.1.6/24 brd 10.0.1.255 noprefixroute dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
             "ip route replace 10.9.0.0/16 via 10.0.1.1 metric 50 dev if6",
         ]
@@ -484,21 +492,30 @@ fn a_wait_that_is_no_whole_number_of_intervals_matches_no_count() {
     assert_eq!(whole_intervals(Duration::from_millis(101) * 49), u32::MAX);
 }
 
-/// The control for the first clause of `targets_only_if6`: a log of link listings alone holds no
-/// command on the ENI, so it does not count as targeting it.
+/// The control for the first clause of `targets_only_if6`: a log of listings of the host alone holds
+/// no command on the ENI, so it does not count as targeting it.
 #[test]
 fn a_log_without_a_command_targets_no_device() {
     assert!(targets_only_if6(&[LISTING.to_owned(), MTU.to_owned()]));
     assert!(!targets_only_if6(&[LISTING.to_owned()]));
+    assert!(!targets_only_if6(&[
+        LISTING.to_owned(),
+        ROUTE_READ[1].to_owned(),
+        ROUTE_READ[2].to_owned()
+    ]));
     assert!(!targets_only_if6(&[]));
 }
 
 /// The control for the second clause of `targets_only_if6`: one command on another interface index
 /// beside the ENI's own commands is a command on another device, and so is one on an index whose
-/// name only starts with `if6`.
+/// name only starts with `if6`, and so is the route read's listing by device on another index.
 #[test]
 fn a_log_with_a_command_on_another_index_does_not_target_if6_alone() {
-    for other in ["ip link set dev if7 up", "ip link set dev if60 up"] {
+    for other in [
+        "ip link set dev if7 up",
+        "ip link set dev if60 up",
+        "ip -4 -o route show table all dev if7",
+    ] {
         assert!(
             !targets_only_if6(&[LISTING.to_owned(), MTU.to_owned(), other.to_owned()]),
             "{other}"

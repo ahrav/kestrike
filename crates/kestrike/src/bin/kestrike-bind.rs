@@ -91,7 +91,8 @@
 //! belong to no device, do not refuse the bind, with these exceptions: a
 //! main-table one that shares a destination, type of service and metric
 //! with a route of the ENI, or the destination and metric when it has a
-//! tunnel encapsulation, which release would write over; a main-table one
+//! tunnel encapsulation, beside which release could restore the ENI's
+//! route only behind it, in an order the record does not hold; a main-table one
 //! whose `src` is one of the ENI's addresses, which the kernel removes with
 //! the address; a multipath one with a next hop on the ENI; and one through
 //! a nexthop object, unless `ip` lists another device for the object, which
@@ -105,7 +106,24 @@
 //! from returning.
 //!
 //! Release replays the recorded MTU, link state, addresses and main-table
-//! routes. The kernel derives the returned ENI's other entries from those
+//! routes. Between the addresses and the routes it reads the host's IPv4
+//! routes, since a route may have come to stand under the destination, type
+//! of service and metric of a recorded route after the bind, as the prefix
+//! route of a second interface in the ENI's subnet does once that interface
+//! holds an address at the ENI's metric. The kernel refuses `ip route
+//! replace` of the ENI's route there with `File exists` when the ENI holds
+//! the route already, and otherwise writes the replace over the other
+//! route. So release runs no command for such a recorded route that the
+//! ENI's own listing already holds, appends one that it does not hold
+//! behind the other route, and replaces every other recorded route. It
+//! writes over no route of another device that it read; a route gained
+//! between that read and a route's command is not seen, and the command can
+//! still fail on it or write over it. A read that fails, or a line of the
+//! host's route listing that release cannot read, fails the release at its
+//! `network` step before any route command, with the mappings file kept;
+//! run the release again. A failed bind restores the ENI's network state
+//! the same way.
+//! The kernel derives the returned ENI's other entries from those
 //! addresses and the host's IPv6 settings at release: the prefix route of
 //! the first address of each network and prefix length unless that address
 //! has `noprefixroute` or the network lies in 0.0.0.0/8, the local table's

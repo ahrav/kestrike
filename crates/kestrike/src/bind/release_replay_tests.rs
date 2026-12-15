@@ -2,7 +2,8 @@
 //!
 //! Release replays the captured MTU, link state, address multiset with
 //! broadcast, metric and noprefixroute, and main-table routes in that order
-//! onto the returned device.
+//! onto the returned device, and reads the host's routes between the
+//! addresses and the routes.
 //!
 //! The test binds the fixture's ENI alone (no volume) over the fixture host
 //! and its fake kernel, releases it, and compares the fake kernel's command
@@ -13,7 +14,7 @@
 use super::binder::BindError;
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
-use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture};
+use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture, ROUTE_READ};
 
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
 
@@ -61,7 +62,7 @@ fn describe(error: BindError) -> String {
 /// and three addresses, all three with broadcast address 10.0.1.255, release
 /// runs one `addr replace` per recorded address whose words between
 /// `replace` and `dev` are the recorded entry, after the MTU and the `down`
-/// link command and before the first route.
+/// link command and before the route read, which the recorded routes follow.
 #[test]
 fn release_replays_the_recorded_multiset_after_a_down_link() {
     let seen = bind_then_release(|fixture, kernel| {
@@ -116,8 +117,8 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
     );
     let addresses_end = expected.len();
     assert!(
-        seen.replay.len() >= addresses_end,
-        "release runs the MTU, link and address commands: {:?}",
+        seen.replay.len() >= addresses_end + ROUTE_READ.len(),
+        "release runs the MTU, link and address commands and the route read: {:?}",
         seen.replay
     );
     assert_eq!(
@@ -125,7 +126,13 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
         expected[..],
         "release replays the MTU, the down link and every recorded address with its attributes, in that order"
     );
-    let mut routes: Vec<String> = seen.replay[addresses_end..]
+    let routes_start = addresses_end + ROUTE_READ.len();
+    assert_eq!(
+        seen.replay[addresses_end..routes_start],
+        ROUTE_READ,
+        "release reads the host's routes behind the addresses"
+    );
+    let mut routes: Vec<String> = seen.replay[routes_start..]
         .iter()
         .map(|line| {
             line.strip_prefix("ip route replace ")
@@ -139,6 +146,6 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
     recorded.sort();
     assert_eq!(
         routes, recorded,
-        "after the addresses release replays the recorded routes and nothing else"
+        "after the route read release replays the recorded routes and nothing else"
     );
 }
