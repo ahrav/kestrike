@@ -264,7 +264,7 @@ pub(crate) fn attach_or_hold<D>(
     })
 }
 
-/// [`SpdkDisk::inspect`] connects the driver for inspection only. `Inspected` exposes the acceptance record and
+/// `Inspected` exposes the acceptance record and
 /// [`Inspected::stop`] while the registration remains unmapped, so its holder submits only the attach's own admin
 /// commands and the stop.
 #[must_use]
@@ -491,6 +491,16 @@ pub(crate) fn admit(deadline: &Watchdog, late: &str) {
     }
 }
 
+/// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
+/// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
+/// writing even one byte.
+pub(crate) fn file_size_signal_blocked() -> bool {
+    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
+    // the calling thread alone.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
+}
+
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
@@ -502,10 +512,12 @@ thread_local! {
 /// Parks the calling thread for good, after one attempt at a notice on standard error. A notice standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "kestrike: {why}; custody stays held until the host is contained"
-    );
+    if file_size_signal_blocked() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "kestrike: {why}; custody stays held until the host is contained"
+        );
+    }
     #[cfg(test)]
     if let Some(held) = HELD.take() {
         held(why);

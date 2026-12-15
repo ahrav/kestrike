@@ -18,7 +18,9 @@ use crate::failover::identity::{Exhid, Key};
 use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
 use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
-use crate::storage::device::connect::{HELD, Inspected, TEARDOWN, Within, stop, teardown_watchdog};
+use crate::storage::device::connect::{
+    HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
+};
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded,
@@ -2993,6 +2995,104 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
 }
 
 /// Takes `left` bytes over its writes, then refuses every write.
+/// Sets `SIGXFSZ` to its default action, unblocks it on the calling thread, and lowers the soft file size limit to
+/// zero bytes, so a write of one byte to a regular file raises the signal.
+fn cap_file_size() {
+    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    let mut limit = MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `SIG_DFL` installs no handler. `signal` is an initialized set and a null old mask is valid. `limit` is
+    // writable storage for one `rlimit`, which `getrlimit` fills before `assume_init` reads it, and `setrlimit`
+    // reads the lowered copy.
+    unsafe {
+        assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+        let unblocked = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut());
+        assert_eq!(unblocked, 0);
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()), 0);
+        let mut limit = limit.assume_init();
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+}
+
+const CAPPED_CHILD: &str = "soak::acceptance_tests::a_capped_notice_child";
+const CAPPED_DIR: &str = "KESTRIKE_CAPPED_NOTICE_DIR";
+const CAPPED_BDF: &str = "0000:5d:06.0";
+const EXPIRED: &str = "the deadline expired";
+
+#[test]
+fn a_capped_notice_child() {
+    use std::os::fd::AsRawFd;
+    if !crate::exact_child::is_child(CAPPED_CHILD) {
+        return;
+    }
+    crate::exact_child::report(&crate::exact_child::entered(CAPPED_CHILD));
+    let dir = std::env::var_os(CAPPED_DIR).expect("the parent names the directory");
+    let dir = Path::new(&dir);
+    let _custody = DeviceLock::acquire(dir, CAPPED_BDF).unwrap();
+    let notices = std::fs::File::create(dir.join("notices")).unwrap();
+    // SAFETY: `notices` is a live descriptor, and this child process reserves descriptor 2 for the redirection.
+    assert_eq!(unsafe { libc::dup2(notices.as_raw_fd(), 2) }, 2);
+    cap_file_size();
+    let watchdog = parking_watchdog(Duration::from_millis(20), EXPIRED).unwrap();
+    let expiring = Instant::now();
+    while !watchdog.expired() {
+        assert!(expiring.elapsed() < SETTLED, "the deadline passed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    crate::exact_child::report(EXPIRED);
+    drop(watchdog);
+    crate::exact_child::report("the drop returned");
+}
+
+#[test]
+fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
+    let dir = owner_lock_scratch("capped-notice");
+    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let mut child =
+        crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
+    let until = Instant::now() + SETTLED;
+    let reports: Vec<String> = (0..2).map_while(|_| child.next_report(until)).collect();
+    assert_eq!(
+        reports,
+        [
+            crate::exact_child::entered(CAPPED_CHILD),
+            EXPIRED.to_owned()
+        ]
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        claimed(&dir, CAPPED_BDF),
+        "the parked child holds its device lock"
+    );
+    let outcome = child.finish(Instant::now() + Duration::from_secs(1));
+    assert!(
+        matches!(outcome, crate::exact_child::Outcome::Stalled { .. }),
+        "the child stays parked until the supervisor ends it: {outcome:?}"
+    );
+    let written = std::fs::metadata(dir.join("notices")).unwrap().len();
+    assert_eq!(written, 0, "the capped file took no byte of the notice");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives() {
+    child(
+        "a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives",
+        || {
+            let path = owner_lock_scratch("capped-record").join("record");
+            let file = std::fs::File::create(&path).unwrap();
+            cap_file_size();
+            let mut out = Threaded::new(file, SETTLED);
+            let refused = printed(&mut out, &"record").unwrap_err();
+            assert!(
+                refused.starts_with("standard output: File too large"),
+                "{refused}"
+            );
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        },
+    );
+}
+
 struct Partial {
     left: usize,
     cap: usize,

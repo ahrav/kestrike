@@ -21,8 +21,8 @@ use crate::native::{
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{
-    Inspected, Within, attach_or_hold, parking_reserved, teardown_reserved, teardown_watchdog,
-    unregistered,
+    Inspected, Within, attach_or_hold, file_size_signal_blocked, parking_reserved,
+    teardown_reserved, teardown_watchdog, unregistered,
 };
 use crate::storage::{
     BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance,
@@ -427,9 +427,15 @@ impl<W: Write + Send + 'static> Sink for Threaded<W> {
         let writing = std::thread::Builder::new()
             .name("acceptance-output".to_owned())
             .spawn(move || {
-                let written = writer
-                    .write_all(record.as_bytes())
-                    .and_then(|()| writer.flush());
+                let written = if file_size_signal_blocked() {
+                    writer
+                        .write_all(record.as_bytes())
+                        .and_then(|()| writer.flush())
+                } else {
+                    Err(std::io::Error::other(
+                        "the output thread could not block SIGXFSZ",
+                    ))
+                };
                 let _ = ended.send((written, writer));
             })?;
         match end.recv_timeout(self.patience) {
