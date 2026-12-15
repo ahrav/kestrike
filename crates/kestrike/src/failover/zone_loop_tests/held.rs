@@ -8,6 +8,7 @@ use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::standbys::lists_standby;
 use crate::failover::zone_loop::Tick;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::device_hold;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -244,7 +245,8 @@ fn a_restart_held_on_an_unsent_bump_sets_its_flag_and_leaves_the_survey_as_with_
     };
     let cases = [
         ("the record at the read's E", 0, 2, entry, (true, false)),
-        ("one attempt past the read", 1, 2, entry, (false, false)),
+        ("one attempt past the read", 1, 2, entry, (true, false)),
+        ("two attempts past the read", 2, 2, entry, (false, false)),
         ("another host's report", 0, 4, entry, (false, false)),
         ("another volume", 0, 2, other_volume, (false, false)),
         ("the unknown bump's entry", 0, 2, held(&read), (false, true)),
@@ -269,4 +271,30 @@ fn a_restart_held_on_an_unsent_bump_sets_its_flag_and_leaves_the_survey_as_with_
         assert_eq!((records.unsent, records.held), flags, "{name}");
         assert!(records.entries.is_empty(), "{name}: {:?}", records.entries);
     }
+}
+
+#[test]
+fn an_owner_that_reads_other_than_live_sets_the_unsent_flag_from_its_last_report_and_no_held_restart_match()
+ {
+    let read = record(&fixture());
+    let flags = |entry: VolumeEntry| {
+        let run = run(0, 2, &[entry], &[2]);
+        let view = (run.tick.survey.observation().zone.as_ref()).expect("a zone view");
+        let owner = (view.hosts.iter())
+            .find(|host| host.entry.host == read.owner)
+            .expect("the owner's view");
+        assert_ne!(owner.verdict, HostEvidence::Live, "the owner stayed silent");
+        assert!(owner.report.is_some(), "the loop holds the owner's report");
+        let records = match &view.shards[0].records {
+            Ok(Some(records)) => records,
+            other => panic!("{other:?}"),
+        };
+        (records.unsent, records.held)
+    };
+    assert_eq!(flags(held_unsent(&read)), (true, false));
+    assert_eq!(
+        flags(held(&read)),
+        (false, false),
+        "the held restart's match needs a live owner"
+    );
 }

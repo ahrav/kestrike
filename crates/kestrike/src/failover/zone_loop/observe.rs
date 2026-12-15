@@ -139,8 +139,11 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
-    /// `unsent` is true when `record.owner` reports an entry for `record.active` at the record's tenure and
-    /// [`VolumeEntry::held_unsent`] returns true for that entry.
+    /// With `E = record.attempts`, `unsent` is true when `record.owner` reports an entry matching `record.shard`,
+    /// `record.active` and `record.generation` at epoch `2E` or `2E - 2`, and [`VolumeEntry::held_unsent`] returns
+    /// true for that entry.
+    /// An earlier restart's bump of unknown outcome can commit after the unsent hold, leaving `record.attempts` one
+    /// higher than when the hold began.
     pub unsent: bool,
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
@@ -391,18 +394,19 @@ pub(crate) fn held_entry<'e>(
     let below = !HELD_AT_RECORD_ONLY.get();
     #[cfg(not(test))]
     let below = true;
-    let current = u64::from(record.attempts) * 2;
-    let at = |entry: &VolumeEntry| {
-        entry.tenure.is_some_and(|(generation, epoch)| {
-            let epoch = u64::from(epoch.get());
-            generation == record.generation && (epoch == current || (below && epoch + 2 == current))
-        })
-    };
     entries.into_iter().find(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
             && entry.held_restart()
-            && at(entry)
+            && at_read(record, entry, below)
+    })
+}
+
+fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
+    let current = u64::from(record.attempts) * 2;
+    entry.tenure.is_some_and(|(generation, epoch)| {
+        let epoch = u64::from(epoch.get());
+        generation == record.generation && (epoch == current || (below && epoch + 2 == current))
     })
 }
 
@@ -683,12 +687,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|&epoch| epoch > 0)
             .and_then(ActivatedEpoch::new)
             .map(|epoch| (record.generation, epoch));
-        let tenured = (held.iter())
+        let unsent = (held.iter()).any(|(host, entry)| {
+            *host == record.owner
+                && entry.volume == record.active
+                && entry.held_unsent()
+                && at_read(&record, entry, true)
+        });
+        let entries = (held.iter())
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
-            .filter(|(_, entry)| entry.volume == record.active);
-        let unsent =
-            (tenured.clone()).any(|(host, entry)| *host == record.owner && entry.held_unsent());
-        let entries = tenured
+            .filter(|(_, entry)| entry.volume == record.active)
             .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
             .map(|&(host, entry)| (host, *entry))
             .collect();

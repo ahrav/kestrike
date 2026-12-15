@@ -150,7 +150,9 @@
   [RB-unknown-write](RB-unknown-write.md), which reads the shard record before any other act, since the write
   may have committed. A restart still holds on any other store class: open
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A restart that
-  holds again on such a class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
+  holds again on a bump that was not sent keeps its entry in the host's reports, where `entries.recovery.store`
+  reads `refused` beside check `bump` and next `hold`, and `hold-store` pages on it. A restart that holds again
+  on any other such class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
   nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
   denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
   that stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's

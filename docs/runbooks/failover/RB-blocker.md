@@ -273,7 +273,8 @@ host code builds that incarnation's final status as it does for the unknown bump
 in `failover/report.rs`), so `hold-store` pages on it. While the latch stands the host-health rule reads the
 process held, and a standby the record names on another host takes the shard over, as behind the unknown bump
 ([RB-unknown-write](RB-unknown-write.md)). The entry's tenure is the `(g, 2E)` of the record the restart read,
-and the record stays at that `E`: the bump reached no record. The reconciler reads the entry as no owner entry,
+and the bump reached no record. The record leaves that `E` by another write alone: an earlier restart's bump
+of unknown outcome that commits behind the hold moves it to `E + 1`. The reconciler reads the entry as no owner entry,
 so the shard's row shows no blocker for it and reads class `silent`. The deploy gate reads the hold all the same:
 on a shard it watches an action of, its view reads this entry in the owner's last report as `RestartHeld`
 (`observe::ShardRecords::unsent`, read by `owner_hold` in `failover/zone_loop/plan.rs`), and

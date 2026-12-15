@@ -65,8 +65,11 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   view names there is a recorded-holder hold or a device-failure hold, read from the last report the loop holds
   for that host. The view names `RestartHeld` as well for an owner whose restart holds on a bump that was not sent
   (`entries.recovery.store` `refused`, check `bump`, next `hold`; `observe::ShardRecords::unsent`), from the
-  entry of that host's last report for the active volume at the record's tenure, whatever the host reads. The
-  shard's row prints no blocker for that hold
+  entry of that host's last report for the active volume at the record's tenure or one attempt below it,
+  whatever the host reads. The record stands one attempt above the entry where an earlier restart's bump of
+  unknown outcome commits behind the hold. The view names the hold while that report holds the entry, and no
+  elapsed time ends it: the first report sealed after the agent takes a later incarnation's status holds the
+  entry no longer. The shard's row prints no blocker for that hold
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)), so the gate halts `restart-refused` on it
   while no row reads `RestartHeld`. Basic evidence frees the restart's slot; the halt rule, the canary and the
   color still wait for its full evidence.

@@ -4446,6 +4446,64 @@ fn an_unsent_hold_of_a_watched_transfer_s_owner_halts_the_gate_under_a_label_the
     }
 }
 
+fn unsent_rerun_behind_a_parked_bump(cell: &Actuated) -> VolumeEntry {
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Outcome, Refusal, StoreError};
+    let read = cell.shard(1);
+    let mut first = Client::open(cell.store().clone(), MemLog::default()).unwrap();
+    let stored = first
+        .read::<ShardRecord>(Key::Shard(record_shard()))
+        .unwrap();
+    cell.store().schedule(Arm::Hold);
+    assert_eq!(first.bump(&stored).err(), Some(StoreError::Unknown));
+    let mut rerun = Client::open(cell.store().clone(), MemLog::default()).unwrap();
+    let stored = rerun
+        .read::<ShardRecord>(Key::Shard(record_shard()))
+        .unwrap();
+    cell.store().schedule(Arm::Unsent);
+    let unsent = StoreError::Refused(Refusal::Unsent);
+    assert_eq!(rerun.bump(&stored).err(), Some(unsent));
+    assert_eq!(cell.shard(1), read, "neither bump has reached the record");
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Outcome::Committed(_)]),
+        "{released:?}"
+    );
+    assert_eq!(cell.shard(1).attempts, read.attempts + 1);
+    super::held::held_unsent(&read)
+}
+
+fn two_views() -> [(Actuated, u32); 2] {
+    let searched = transfer_sent(1);
+    let mut passed = transfer_sent(1);
+    send_transfer(&mut passed, 2);
+    [(searched, 1), (passed, 0)]
+}
+
+#[test]
+fn an_unsent_hold_behind_a_late_commit_of_an_earlier_bump_halts_the_gate_under_both_views() {
+    for (mut cell, searches) in two_views() {
+        let entry = unsent_rerun_behind_a_parked_bump(&cell);
+        let tick = viewed_tick(&mut cell, Some(entry));
+        let read = (tick.unsent, tick.held, tick.blocker, tick.searches);
+        let hold = (true, false, Some(Blocker::RestartHeld), searches);
+        let halted = (State::Halted, Some(Reason::RestartRefused));
+        assert_eq!((read, tick.gate), (hold, halted), "searches {searches}");
+    }
+}
+
+#[test]
+fn a_serving_report_at_the_tenure_of_a_late_commit_sets_no_unsent_flag_and_halts_nothing_restart_refused()
+ {
+    for (mut cell, searches) in two_views() {
+        unsent_rerun_behind_a_parked_bump(&cell);
+        let tick = viewed_tick(&mut cell, None);
+        let read = (tick.unsent, tick.held, tick.blocker, tick.searches);
+        assert_eq!(read, (false, false, tick.row.1, searches), "{tick:?}");
+        assert_ne!(tick.gate.1, Some(Reason::RestartRefused), "{tick:?}");
+    }
+}
+
 #[test]
 fn a_handoff_commanded_on_the_tick_its_owner_reports_an_unsent_hold_is_refused_and_halts_no_gate() {
     for watched in [false, true] {
