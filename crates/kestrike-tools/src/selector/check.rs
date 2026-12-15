@@ -965,7 +965,7 @@ const MEASURE_CLEARING: [(&str, &[&str]); 2] = [
         &[
             "unset -n {tick} && unset -v {tick} &&",
             "  [[ ! -R {tick} && -z ${{tick}+set} ]] || {",
-            "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2",
+            "  printf 'rust-lane.sh: {tick} does not unset, so a build the lane starts would take its install tick\\n' >&2 || :",
         ],
     ),
     (
