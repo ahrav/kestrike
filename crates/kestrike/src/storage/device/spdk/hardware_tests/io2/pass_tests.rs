@@ -226,6 +226,11 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
     );
     let mut pass = pass.into_inner();
     assert!(pass.intact() && pass.ended_early().is_none());
+    assert_eq!(
+        pass.encode_us(),
+        Some(STEP_US),
+        "the step that encoded the cut, from its reading to the next step's"
+    );
     assert_eq!(pass.word(), Word::Out, "an ended pass is not in flight");
     let again = pass.start(now.get()).unwrap_err();
     assert_eq!(again.what, "capture-start: the pass has started");

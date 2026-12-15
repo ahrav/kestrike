@@ -406,7 +406,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     let latest = saturation.rows.iter().map(|row| row.2).max().unwrap();
     assert_eq!(saturation.end_us, cutoff.max(latest));
 
-    let spanned = |phase: &'static str, span: &Phase| {
+    let spanned = |phase: &'static str, span: &Phase, cpu_us: Option<u64>| {
         let length_us = span.end_us - span.begin_us;
         Spanned {
             phase,
@@ -415,10 +415,27 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
                 in_flight_us: length_us,
                 released_us: 0,
             },
+            completed: span.rows.len() as u64,
+            cpu_us,
         }
     };
-    let both = vec![spanned("steady", steady), spanned("saturation", saturation)];
+    let [first, second_span] = ran.spans.as_slice() else {
+        panic!("{:?}", ran.spans);
+    };
+    assert!(
+        first.cpu_us.is_some() && second_span.cpu_us.is_some(),
+        "the serving thread's processor clock was read at each span's two readings"
+    );
+    let both = vec![
+        spanned("steady", steady, first.cpu_us),
+        spanned("saturation", saturation, second_span.cpu_us),
+    ];
     assert_eq!(ran.spans, both);
+    assert!(
+        (ran.encode_us).is_some_and(|us| us >= STEP_US && us % STEP_US == 0),
+        "the poll that encoded the cut, from its reading to the next poll's: {:?}",
+        ran.encode_us
+    );
     let outlast = (plan.steady_s + GAP_S + plan.saturation_s) * second;
     assert!(ran.units > 0 && ran.intact);
     assert_eq!(ran.pace_us, pace_us(outlast, ran.units));
@@ -723,6 +740,8 @@ fn a_span_holds_at_95_percent_in_flight_and_no_released_time() {
             in_flight_us,
             released_us,
         },
+        completed: 0,
+        cpu_us: None,
     };
     assert_eq!(SHARE_PERCENT, 95);
     assert!(span(1_000_000, 0).held() && span(950_000, 0).held());

@@ -83,6 +83,9 @@ pub(crate) struct Pass<'s> {
     pace_us: u64,
     due_us: u64,
     paced: bool,
+    /// The reading of the step that encoded the cut, until the next step's reading gives [`encode_us`](Self::encode_us).
+    encoded_at: Option<u64>,
+    encode_us: Option<u64>,
     intact: bool,
     ended_early: Option<Cut>,
     span: Option<Span>,
@@ -134,6 +137,8 @@ impl<'s> Pass<'s> {
             pace_us: 0,
             due_us: 0,
             paced: true,
+            encoded_at: None,
+            encode_us: None,
             intact: false,
             ended_early: None,
             span: None,
@@ -181,6 +186,11 @@ impl<'s> Pass<'s> {
     /// The interval of the unit writes in microseconds; 0 until the encode.
     pub(crate) fn pace_us(&self) -> u64 {
         self.pace_us
+    }
+
+    /// The microseconds of the step that encoded the cut: from that step's reading to the reading of the step behind it. `None` until that step.
+    pub(crate) fn encode_us(&self) -> Option<u64> {
+        self.encode_us
     }
 
     /// Whether the pass ran to its end, with its cut proven intact and no early end.
@@ -246,6 +256,9 @@ impl<'s> Pass<'s> {
         if self.span.is_some() {
             self.read(now_us);
         }
+        if let Some(encoded_at) = self.encoded_at.take() {
+            self.encode_us = Some(now_us.saturating_sub(encoded_at));
+        }
         self.reached = match std::mem::replace(&mut self.reached, Stage::Ended) {
             Stage::Idle => Stage::Idle,
             Stage::Walking(cut) => self.walk(cut),
@@ -289,6 +302,7 @@ impl<'s> Pass<'s> {
 
     /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due at once, and each later one a pace behind the write before it.
     fn encode(&mut self, cut: &checkpoint::Cut, now_us: u64) -> Stage {
+        self.encoded_at = Some(now_us);
         let checkpoint = Checkpoint {
             shard: self.tenure.0,
             session: self.tenure.1,
