@@ -46,12 +46,13 @@ const LIMIT: Duration = Duration::from_secs(60);
 const SHELL_SET: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 /// Variables the launcher clears or sets for the build, with at least one of each class it clears and
 /// one whose name differs by case alone from `CARGO_BUILD_JOBS`, which it keeps.
-const CLEARED: [&str; 14] = [
+const CLEARED: [&str; 15] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTDOCFLAGS",
     "CARGO_ENCODED_RUSTDOCFLAGS",
     "RUSTDOC",
+    "KESTRIKE_MEASURE_INSTALL_RUN",
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
@@ -65,7 +66,7 @@ const CLEARED: [&str; 14] = [
 
 /// Names the launcher's attribute check reads: each name it lists one by one, and one of each prefix
 /// class, which it reads where the name holds a value.
-const CHECKED: [&str; 16] = [
+const CHECKED: [&str; 17] = [
     "RUSTUP_HOME",
     "CARGO_HOME",
     "RUSTUP_TOOLCHAIN",
@@ -79,6 +80,7 @@ const CHECKED: [&str; 16] = [
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
     "CARGO_BUILD_BUILD_DIR",
+    "KESTRIKE_MEASURE_INSTALL_RUN",
     "CARGO_PROFILE_DEV_OPT_LEVEL",
     "CARGO_BUILD_TARGET",
     "CARGO_TARGET_DIR",

@@ -515,6 +515,60 @@ fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
 }
 
 #[test]
+fn a_caller_s_measure_install_tick_reaches_no_build_the_lane_starts() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let mut command = step(&lane, "miri");
+    command
+        .env("KESTRIKE_MEASURE_INSTALL_RUN", "shipped")
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
+    let dump = lane.read("cargo-env-dump.txt");
+    assert!(dump.contains("\nPATH=") || dump.starts_with("PATH="), "{dump}");
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| line.starts_with("KESTRIKE_MEASURE_INSTALL_RUN="))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+}
+
+#[test]
+fn a_measure_install_tick_the_lane_cannot_unset_ends_the_lane_ahead_of_its_first_command() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let startup = lane.path("startup.sh");
+    lane.tree()
+        .create(
+            Path::new("startup.sh"),
+            b"readonly KESTRIKE_MEASURE_INSTALL_RUN=shipped\n",
+        )
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", &startup)
+        .env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(2), "{got:?}");
+    let line = "rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts \
+                would take its install tick\n";
+    assert!(got.stderr.ends_with(line), "{got:?}");
+    assert!(
+        !lane.path("cargo-env.txt").exists(),
+        "the stand-in Cargo ran"
+    );
+    assert!(
+        !lane.path("evidence").exists(),
+        "the lane made its evidence"
+    );
+}
+
+#[test]
 fn a_bash_env_the_lane_cannot_unset_ends_the_lane_ahead_of_its_first_command() {
     let lane = Lane::new();
     let corpus = Corpus::load("miri");

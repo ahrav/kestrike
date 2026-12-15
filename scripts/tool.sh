@@ -46,7 +46,7 @@ prepare() {
   # `CARGO_BUILD_JOBS`, even when `nocasematch` is set: prefix removal matches case under that option.
   set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
-    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
+    CARGO_BUILD_BUILD_DIR KESTRIKE_MEASURE_INSTALL_RUN "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
     fail "cannot read the attributes of the build's variables"
   value=$(
     set +e
@@ -195,7 +195,7 @@ prepare() {
   for ((at = 1; at <= $#; at++)); do
     [[ -z ${!at#CARGO_BUILD_JOBS} ]] || unset "${!at}"
   done
-  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
+  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC KESTRIKE_MEASURE_INSTALL_RUN
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads
   # under a set RUSTUP_HOME to fingerprint rustc for that cache.
   export RUSTUP_TOOLCHAIN=$pin-$host RUSTC=$rustc RUSTC_WRAPPER=$wrapper RUSTC_WORKSPACE_WRAPPER=$wrapper \
