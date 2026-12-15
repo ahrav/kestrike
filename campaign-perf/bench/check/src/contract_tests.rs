@@ -128,35 +128,26 @@ fn the_correctness_command_s_seed_and_bytes_are_the_workload_s() {
     assert_eq!(bytes, member(&workload, "volume_gib") << 30);
 }
 
-fn outside_inputs(text: &str) -> Vec<&str> {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let opened = lines.iter().position(|line| *line == "\"inputs\": [");
-    let opened = opened.expect("the workload lists its inputs");
-    let closed = lines[opened..].iter().position(|line| *line == "],");
-    let closed = opened + closed.expect("the list of inputs closes");
-    [&lines[..opened], &lines[closed + 1..]].concat()
-}
-
 #[test]
-fn the_workload_is_the_sealed_ebs_workload_but_for_its_inputs_and_the_five_ruled_lines() {
+fn the_workload_is_the_sealed_ebs_workload_but_for_the_five_ruled_values() {
     let sealed = tracked("verification/measurement/targets/workload-ebs.json");
     let own = tracked(WORKLOAD);
-    let (sealed, own) = (outside_inputs(&sealed), outside_inputs(&own));
+    let (sealed, own): (Vec<&str>, Vec<&str>) =
+        (sealed.split('\n').collect(), own.split('\n').collect());
     assert_eq!(sealed.len(), own.len());
-    assert_eq!(sealed.len(), 46);
     let differing: Vec<(&str, &str)> = (sealed.iter().zip(&own))
         .filter(|(sealed, own)| sealed != own)
         .map(|(sealed, own)| (*sealed, *own))
         .collect();
     let ruled = [
         (
-            "\"population_objects\": 600000,",
-            "\"population_objects\": 60000,",
+            "  \"population_objects\": 600000,",
+            "  \"population_objects\": 60000,",
         ),
-        ("\"concurrency\": 8,", "\"concurrency\": 16,"),
-        ("\"steady_s\": 300,", "\"steady_s\": 1,"),
-        ("\"restart_span_s\": 60,", "\"restart_span_s\": 1,"),
-        ("\"refill_cap_s\": 1800", "\"refill_cap_s\": 300"),
+        ("  \"concurrency\": 8,", "  \"concurrency\": 16,"),
+        ("  \"steady_s\": 300,", "  \"steady_s\": 1,"),
+        ("  \"restart_span_s\": 60,", "  \"restart_span_s\": 1,"),
+        ("  \"refill_cap_s\": 1800", "  \"refill_cap_s\": 300"),
     ];
     assert_eq!(differing, ruled);
 }

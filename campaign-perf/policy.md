@@ -28,6 +28,13 @@ derived shape of the ebs ceiling section at depth 16 (**working**, until the hea
 rules which shape the ceiling runs read): 16 read operations, 16 read commands, no
 read-ahead, buffers of 262,144 bytes, a command table of 24 and one metadata command.
 
+The workload file is the sealed one, line for line, with those five values changed
+(concurrency, population, the steady and restart spans, the refill cap). Its `inputs`
+list equals the `inputs` list of `verification/measurement/targets/workload-ebs.json`
+byte for byte: each merge of `main` into the contract's branch sets the list again from
+the merged sealed file. A case of the check compares the two files whole and admits the
+five values alone as their difference.
+
 A harness task changes none of `campaign-perf/bench/check/`,
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
