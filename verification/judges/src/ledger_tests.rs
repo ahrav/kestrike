@@ -5,7 +5,7 @@ use crate::phase::tests::fresh;
 
 const ROW: &str = r#"{"id": "sample-geometry", "judge": "verification/judges/workspace-judge sample-geometry --package kestrike", "mutant": {"path": "crates/kestrike/src/lib.rs", "old": "a", "new": "b", "expect": "c"}}"#;
 
-fn written(text: &str) -> (crate::phase::tests::Scratch, std::path::PathBuf) {
+fn written(text: &str) -> (crate::scratch::Scratch, std::path::PathBuf) {
     let scratch = fresh();
     let path = scratch.path().join("ledger.json");
     fs::write(&path, text).expect("a ledger");

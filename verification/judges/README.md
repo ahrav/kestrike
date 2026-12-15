@@ -1,11 +1,35 @@
 # kestrike-judges
 
-The library of the verification contract's judges. A judge decides one row
-of `verification/ledger.json` per run: it runs one cargo test on a fresh
-scratch copy of the tree, decides the outcome from the tool's recorded
-output, and writes one receipt. This crate holds the parts every lane's
-judge shares: the phase runner, the verdict on libtest's lines, the strict
-reads of the ledger and the project file, and the receipt's paths.
+The judges of the verification contract's `workspace` and `loom` lanes. A
+judge decides one row of `verification/ledger.json` per run: it runs one
+cargo test by package, target and exact path on a fresh scratch copy of the
+tree, decides the outcome from the tool's recorded output, and writes one
+receipt. The two binaries, `workspace` and `loom`, share one library.
+
+## Launchers and words
+
+A grader runs a judge from the repository's root through its launcher,
+`verification/judges/workspace-judge` or `verification/judges/loom-judge`.
+Each launcher is one `#!` line that `env -S` splits into a `cargo run` of the
+lane's binary with its build output under `~/.cache/kestrike-judges`; the
+binary reads the launcher path, the word after `--`, as its name. A launcher
+whose `cargo run` fails exits 101, cargo's own code, which the contract reads
+as a tool failure.
+
+```text
+<launcher> <row-id> <selectors> --receipt FILE [--mutant | --evidence DIR]
+```
+
+- `workspace`: `--package P`, `--target lib` or `--target test:NAME`, `--test PATH`.
+- `loom`: `--package P`, `--module M`, `--test PATH`, where `M` is a module of `PATH`.
+
+The runner's words, `--receipt FILE` and `--mutant` or `--evidence DIR`, may
+stand anywhere among the words after the launcher path. The words less the runner's must equal the
+row's `judge` words after its first, and the row's first word must name the
+lane's launcher. The judge reads the one row whose `id` is the row id; no row
+or several exit 2. A JSON key that occurs twice in an object, trailing text,
+and a `tools` list of `verification/project.yaml` that repeats a tool or
+holds an item other than `- <name> <version>` exit 2.
 
 ## Outcomes
 
@@ -13,13 +37,71 @@ reads of the ledger and the project file, and the receipt's paths.
 | --- | --- | --- |
 | 0 | `credited` | `test PATH ... ok` once in the binary of P's `Running` line, `test result: ok. 1 passed; 0 failed` there, `0 passed; 0 failed` in each other binary, no line that starts `not run:` in P's binary's block, which holds what `--show-output` prints under `---- PATH stdout ----`, and cargo's exit 0 |
 | 1 | `mismatch` | `test PATH ... FAILED`, named by its `panicked at` place and message; an unmet witness: no binary of P ran, P's binary ran no test `PATH`, `test PATH ... ignored`, or a `not run:` line; a test of another binary passed or failed |
-| 2 | `tool-failure` | a refusal; a version that differs from its pin; a failed probe or build; output outside libtest's forms; a child ended by a signal the judge did not send, other than SIGKILL; a fault of the judge |
-| 3 | `incomplete` | a deadline (124), the judge's SIGINT (130) or SIGTERM (143), a child or P's test binary ended by a SIGKILL the judge did not send (137) |
+| 2 | `tool-failure` | a refusal; a version that differs from its pin; a failed probe or build; output outside libtest's forms; a child ended by a signal the judge did not send, other than SIGKILL; a fault of the judge, a panic included |
+| 3 | `incomplete` | a deadline (124), the judge's SIGINT (130) or SIGTERM (143), a child or P's test binary ended by a SIGKILL the judge did not send (137), a stop during the tree copy |
 
-`verdict::libtest` pairs the k-th `Running` line of cargo's standard error
-with the k-th block of libtest's standard output, from its `running N tests`
-line to its `test result:` line. A binary of P is the one whose file is
-`<stem>-<16 hex digits>`.
+The k-th `Running` line of cargo's standard error names the binary of the
+k-th block of libtest's standard output, from its `running N tests` line to
+its `test result:` line. A binary of P is the one whose file is
+`<stem>-<16 hex digits>`, where the stem is P, or `NAME` for `--target
+test:NAME`, with each `-` as `_`. For `--target test:NAME` the judge
+names the binary by `NAME` alone: the row's `--package P` is one of its
+words, and no probe reads which package holds the target.
+
+A refusal of the words, the row, the pins or the receipt's path exits 2
+before any tool starts and writes no receipt. Every later end writes the
+receipt, a stop and a fault of the judge's own included.
+
+## A run
+
+A live or a mutant run:
+
+1. requires the root to be the top of its Git work tree, lists its tracked
+   files with `git ls-files`, copies each into a
+   fresh scratch directory under `TMPDIR` (mode 0700, outside the root), and
+   takes the sha256 of each input: each tracked file under `crates/` and
+   `.cargo/`, the root `Cargo.toml` and `Cargo.lock`;
+2. writes `record.json` into the new directory `FILE.evidence/`;
+3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
+   copy's `mutant.path`, where `old` occurs exactly once;
+4. makes the copy a Git work tree with an index of its files, which the
+   workspace's build script that judges the index reads;
+5. runs the version probes, the build phase and the run phase, each with its
+   streams, status and process group id written into `FILE.evidence/`, and
+   stops at the first phase that decides the outcome;
+6. removes the scratch directory, build output included, and publishes the
+   receipt at `FILE`.
+
+`--evidence DIR` runs nothing: it reads `DIR/record.json`, refuses a record
+of another row or command, and decides again from the phases recorded in
+`DIR`, with the mode `replay`.
+
+Each tool gets `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
+`SPDK_PKG_CONFIG_PATH` from the judge, the lane's variables and
+`CARGO_TARGET_DIR` inside the copy; every other variable is cleared, so
+`.cargo/config.toml` supplies the aarch64 flags wherever the lane sets no
+`RUSTFLAGS`.
+
+### `workspace`
+
+The lane sets `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+`CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only` and
+`KESTRIKE_REQUIRE_BODY=1`, under which a kestrike case's `not run` path
+panics. It builds with `cargo +1.99.0 test --locked --workspace --lib
+--no-run` (`--test NAME` for `--target test:NAME`), and runs the same command
+with `-- --exact PATH --test-threads=1 --show-output`. `--workspace` keeps the
+features each package has in a run of the whole workspace.
+
+### `loom`
+
+The lane sets `RUSTFLAGS="--cfg loom"` and
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`; `CARGO_ENCODED_RUSTFLAGS` and every
+`LOOM_` variable stand cleared. Its third probe is `cargo +1.99.0 tree
+--locked -p P -i loom --target all --depth 0`, whose first line must be
+`loom v<pin>`. It builds with `cargo +1.99.0 test --locked -p P --lib
+--release M --no-run` and runs the same command with
+`-- --exact PATH --show-output`.
 
 ## Phases
 
@@ -58,6 +140,68 @@ whose directory must lie outside the root; `receipt::reserve` makes
 name. `receipt::publish` writes the receipt beside `FILE`, syncs it, then
 links it to `FILE`, which fails where `FILE` exists.
 
+## Pins
+
+`verification/project.yaml` pins each tool in its `tools` list: the second
+word of `cargo +1.99.0 --version` must equal the `cargo` pin, that of
+`rustc +1.99.0 --version` the `rustc` pin, and, for `loom`, the version of
+`cargo tree`'s first line less its `v` the `loom` pin. The receipt records
+each probe's line and the sha256 of the `cargo` and `rustc` that `PATH`
+names, the programs the judge starts.
+
+## Deadlines and bounds
+
+These are working values, in whole seconds, on `CLOCK_MONOTONIC`, the clock
+of Rust's `Instant` on Linux, which stops while the host is suspended:
+
+| Bound | `workspace` | `loom` |
+| --- | --- | --- |
+| each version probe and each Git step of the copy | 60 | 60 |
+| the tree copy, its Git steps included | 600 | 600 |
+| the build phase | 1200 | 1200 |
+| the run phase | 1200 | 3600 |
+| grace from SIGTERM to SIGKILL | 10 | 10 |
+
+A phase's deadline runs from its spawn to its exit and the end of both its
+output streams, and each phase of each run starts its own. On expiry, on the
+judge's SIGINT and on its SIGTERM, the judge sends SIGTERM to the process
+group it made for the phase, SIGKILL to that group 10 seconds after that
+send on the same clock, records 124, 130 or 143, and exits 3. The judge sets
+SIGCHLD to its default, so each exited child stays a zombie, holding its
+process and group ids, until the judge has sent its last signal to the
+group. The phase's own child has a parent-death SIGKILL; its descendants do
+not. Where the judge itself is killed, they are the grader's to stop: those
+in the group by the group id in `FILE.evidence/<phase>.pgid`, and any that
+left the group by their own ids.
+
+## The receipt
+
+```json
+{
+  "key": {
+    "row": "<row id>",
+    "mode": "live | mutant | replay",
+    "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}},
+    "inputs": {"<path>": "<sha256>"},
+    "judge": "<sha256 over the judge's compiled sources>",
+    "tool": {"cargo": {"pin": "1.99.0", "line": "<probe line>", "sha256": "<sha256>"}},
+    "outcome": "credited | mismatch | tool-failure | incomplete",
+    "detail": "<one line>"
+  },
+  "run": {"started": 1797307200, "seconds": 231.8}
+}
+```
+
+Two runs agree when their `key` objects are equal. `judge` is the sha256 of
+the lines `<sha256>  <path>` for each source file the binary compiles, its
+manifest and its lock included. `run.started` is the realtime clock at the
+first spawn, in whole seconds since the epoch, which can step, so the key
+leaves it out;
+`run.seconds` is monotonic, from the first spawn to the last phase's end.
+`FILE` must not exist and must lie outside the root, and so must
+`FILE.evidence/` for a live or mutant run. The judge writes the receipt
+beside `FILE`, then links it to `FILE`, which fails where `FILE` exists.
+
 ## Checks
 
 The crate stands in a workspace of its own, with its own `Cargo.lock`, so no
@@ -66,8 +210,8 @@ job of the root workspace builds it. Run its cases with
 ```sh
 cargo test --locked --manifest-path verification/judges/Cargo.toml --target-dir <outside the tree>
 cargo clippy --locked --manifest-path verification/judges/Cargo.toml --all-targets --target-dir <outside the tree> -- -D warnings
-rustfmt --edition 2024 --check verification/judges/src/*.rs
+rustfmt --edition 2024 --check verification/judges/src/*.rs verification/judges/src/bin/*.rs
 ```
 
-The cases run no cargo test of the repository: the verdict cases decide
-recorded libtest output, and the phase cases run `sh` stand-ins.
+The cases run no cargo test of the repository: the lanes' cases decide
+recorded evidence, and the phase cases run `sh` stand-ins.

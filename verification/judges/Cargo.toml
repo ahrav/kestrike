@@ -2,7 +2,7 @@
 name = "kestrike-judges"
 version = "0.1.0"
 edition = "2024"
-description = "The library of the verification contract's judges: a phase runner under a deadline, libtest's verdict, the ledger's row and the receipt."
+description = "Judges one row of the verification contract's ledger per run, on the workspace and loom lanes, and writes its receipt."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
@@ -12,6 +12,14 @@ libc = "0.2.191"
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
+
+[[bin]]
+name = "workspace"
+path = "src/bin/workspace.rs"
+
+[[bin]]
+name = "loom"
+path = "src/bin/loom.rs"
 
 # Cargo builds and resolves the judges as a workspace of their own, with their own lock.
 [workspace]

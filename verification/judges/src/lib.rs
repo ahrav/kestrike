@@ -1,9 +1,19 @@
 #![doc = include_str!("../README.md")]
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
+mod judge;
+mod lanes;
 pub mod ledger;
 pub mod phase;
 pub mod receipt;
+pub mod scratch;
+mod tree;
 pub mod verdict;
+mod words;
+
+pub use judge::judge;
+pub use lanes::{LOOM, Lane, WORKSPACE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -53,6 +63,38 @@ pub fn refuse(detail: impl Into<String>) -> Verdict {
 }
 
 pub type Judged<T> = Result<T, Verdict>;
+
+static STOP: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn stopped(signal: libc::c_int) {
+    STOP.store(signal, Ordering::SeqCst);
+}
+
+fn install() {
+    let handler = stopped as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: `stopped` makes one atomic store, which is async-signal-safe. SIGCHLD at its
+    // default keeps each exited child a zombie until the judge reaps it.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    }
+}
+
+pub fn main(lane: &Lane) -> i32 {
+    install();
+    let code = std::panic::catch_unwind(|| match std::env::current_dir() {
+        Ok(root) => judge(lane, &root, std::env::args_os(), &STOP),
+        Err(error) => {
+            eprintln!("{}: the current directory: {error}", lane.name);
+            Outcome::ToolFailure.code()
+        }
+    });
+    code.unwrap_or_else(|_| {
+        eprintln!("{}: the judge panicked", lane.name);
+        Outcome::ToolFailure.code()
+    })
+}
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]
