@@ -541,8 +541,7 @@ enum Mode<'scope, S, L, P: Platform> {
     Inline(Box<Inline<'scope, S, L, P>>),
 }
 
-/// An inline lane runs `ran` at the submit, on the submitting thread. While `holding` is set the completion waits
-/// in `held` until the test releases it; otherwise it lands at once.
+/// After [`Inline::defer`], `submit` queues each job.
 #[cfg(test)]
 pub(crate) struct Inline<'scope, S, L, P: Platform> {
     client: Option<Client<S, L>>,
