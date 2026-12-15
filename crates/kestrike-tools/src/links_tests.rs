@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use crate::host_stop::{Disk, Files};
 use crate::paths::tests::Scratch;
-use crate::red_green::evidence::tests::write_leased;
 use crate::text::Text;
 
 fn mkfifo(path: &std::path::Path) {
@@ -596,6 +595,12 @@ fn a_link_at_the_name_of_a_text_file_is_no_file() {
     drop(away);
 }
 
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// [`Lease::over`] retries `F_SETLEASE` on `EAGAIN` until this timeout expires.
+const LEASE_WAIT: Duration = Duration::from_secs(2);
+
 /// The [`Lease`] watchdog requests an unlock if its wait on `ended` times out after `LEASE_RESCUE`.
 const LEASE_RESCUE: Duration = Duration::from_secs(20);
 
@@ -613,11 +618,13 @@ struct Lease {
 impl Lease {
     /// `take` creates `path` with `text` and takes the lease through that same open file description,
     /// so a child forked by another test thread shares the leased open file description.
-    /// `take` returns `None` when [`write_leased`] returns `false`.
+    /// `take` is `None` where `F_SETLEASE` fails with `EINVAL`, or still answers `EAGAIN` after
+    /// [`LEASE_WAIT`] for a file on NFS or SMB.
     ///
     /// # Panics
     ///
-    /// `take` panics if the create or the write fails, or [`write_leased`] panics.
+    /// `take` panics if the create, the write or `F_SETSIG` fails, `F_SETLEASE` fails with another
+    /// error, or `F_SETLEASE` still answers `EAGAIN` after [`LEASE_WAIT`] on another file system.
     fn take(path: &std::path::Path, text: &str) -> Option<Self> {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -650,11 +657,35 @@ impl Lease {
         Self::over(file, text, dir)
     }
 
-    /// The write lease belongs to the open file description of `file`.
+    /// `over` writes `text` to `file` and takes the write lease through its open file description.
+    /// The `F_SETLEASE` panic message includes `shown`.
     fn over(mut file: fs::File, text: &str, shown: &std::path::Path) -> Option<Self> {
         std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
-        if !write_leased(&file, shown) {
-            return None;
+        // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+        let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG as libc::c_ulong) };
+        assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
+        let begun = Instant::now();
+        loop {
+            // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+            if unsafe {
+                libc::fcntl(
+                    file.as_raw_fd(),
+                    libc::F_SETLEASE,
+                    libc::F_WRLCK as libc::c_ulong,
+                )
+            } == 0
+            {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINVAL) => return None,
+                Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(libc::EAGAIN) if on_a_network_file_system(&file) => return None,
+                _ => panic!("{}: F_SETLEASE: {error}", shown.display()),
+            }
         }
         let file = std::sync::Arc::new(file);
         let (done, ended) = std::sync::mpsc::channel::<()>();
@@ -738,6 +769,19 @@ impl Drop for Lease {
             panic!("the write lease stood for {LEASE_RESCUE:?}, and its watchdog removed it");
         }
     }
+}
+
+/// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
+/// server grants no delegation.
+fn on_a_network_file_system(file: &fs::File) -> bool {
+    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
+    // of `file`.
+    let kind = unsafe {
+        let mut status: libc::statfs = std::mem::zeroed();
+        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
+        status.f_type
+    };
+    [0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind)
 }
 
 fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
