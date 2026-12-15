@@ -1031,34 +1031,23 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
         1,
         "a decoded entry with overlapping extents is a hole"
     );
-    // A crc-valid INSERT of a slot past the pool's, or a REPLACE whose new entry lies past the payload, is a
-    // content hole that applies neither half, so it supersedes no valid entry.
+    // A crc-valid INSERT of a slot past the pool's is a content hole that applies nothing, so it supersedes no valid
+    // entry and excludes none.
     let x = owner(0, &[(2, 1)]);
     let mut past_slot = owner(64, &[(2, 1)]);
     past_slot.key[9] = 1;
-    let mut past_payload = owner(1, &[(1 << 30, 1)]);
-    past_payload.key[9] = 2;
-    for record in [
-        Record::Insert(past_slot),
-        Record::Replace {
-            old: identity_of(&x),
-            cause: Cause::Evict,
-            new: past_payload,
-        },
-    ] {
-        let mut medium = Medium::default();
-        medium.write(0, packed(0, &[record]));
-        let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
-        assert_eq!(load.entries, vec![x.clone()]);
-        assert!(load.report.excluded.is_empty() && load.report.superseded.is_empty());
-        assert_eq!(
-            load.report.damage,
-            vec![Hole {
-                lsn: 0,
-                cause: BlockHole::Content
-            }]
-        );
-    }
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(past_slot)]));
+    let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
+    assert_eq!(load.entries, vec![x]);
+    assert!(load.report.excluded.is_empty() && load.report.superseded.is_empty());
+    assert_eq!(
+        load.report.damage,
+        vec![Hole {
+            lsn: 0,
+            cause: BlockHole::Content
+        }]
+    );
     // A base entry whose own extents overlap is withheld, so it claims no unit another entry owns.
     let overlapping = owner(2, &[(10, 3), (11, 1)]);
     let mut neighbour = owner(3, &[(12, 1)]);
@@ -1606,6 +1595,75 @@ fn a_replace_whose_new_entry_fits_the_limits_is_admitted_with_a_present_malforme
         (load.report.damage, load.report.limited, load.report.dropped),
         (vec![], 0, vec![])
     );
+}
+
+/// FRONTIER at a REPLACE that decoded whole and whose new entry fails the reader's check, on the limits or on a
+/// session the reader does not admit: the block is a content hole at that record, which is damage, the report is not
+/// installable, the new entry is admitted nowhere, and the record still excludes its old identity, so the batch replay
+/// drops the checkpoint's entry and the suffix-only replay gives it the excluded fate. The limited mark counts the
+/// hole of the limits case alone. Under `Plant::NoExclusion` the limits case passes the first three judgments and
+/// fails the exclusion's.
+#[test]
+fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_hole_is_damage() {
+    const UNEXCLUDED: &str = "the old identity of a whole REPLACE is not among the exclusions";
+    let old = owner(0, &[(2, 1)]);
+    let mut past_payload = owner(1, &[(1 << 30, 1)]);
+    past_payload.key[9] = 2;
+    let mut foreign = owner(1, &[(8, 1)]);
+    foreign.key[9] = 3;
+    foreign.session += 1 << 32;
+    // One block with the one REPLACE, replayed over a checkpoint that holds the old entry and alone for its patch.
+    let replayed = |new: &CaptureEntry| {
+        let replace = Record::Replace {
+            old: identity_of(&old),
+            cause: Cause::Evict,
+            new: new.clone(),
+        };
+        let mut medium = Medium::default();
+        let head = medium.write(0, packed(0, &[replace]));
+        let history = [suffix(0, head, head)];
+        let load = medium.replay(std::slice::from_ref(&old), 0, &history);
+        (load, medium.patch(0, &history))
+    };
+    let judged = |load: &SuffixLoad, new: &CaptureEntry| {
+        let report = &load.report;
+        let named = [&report.dropped, &report.superseded, &report.withheld];
+        let admitted = |ids: &&Vec<Identity>| ids.contains(&identity_of(new));
+        if report.damage != hole(0) {
+            Err("the record leaves no content hole in the damage")
+        } else if load.installable() {
+            Err("the report is installable")
+        } else if load.entries.contains(new) || named.iter().any(admitted) {
+            Err("the new entry is admitted")
+        } else if report.excluded != ids(std::slice::from_ref(&old)) {
+            Err(UNEXCLUDED)
+        } else {
+            Ok(())
+        }
+    };
+    let cases = [
+        ("limits", &past_payload, 1, LoadCause::Limit),
+        ("session", &foreign, 0, LoadCause::Saved),
+    ];
+    for (case, new, limited, cause) in cases {
+        let (load, (live, report, patch)) = replayed(new);
+        assert_eq!(judged(&load, new), Ok(()), "the {case} case");
+        assert_eq!(load.entries, vec![], "{case}: the old entry leaves the cut");
+        assert_eq!(
+            (load.report.limited, load.report.damage_cause()),
+            (limited, Some(cause)),
+            "{case}: the limited mark counts the hole of the limits case alone"
+        );
+        assert_eq!((live, &report), (vec![], &load.report), "{case}");
+        assert_eq!(patch.fate_of(&old), Fate::Excluded, "{case}");
+    }
+    let (unexcluded, _) = planted(Plant::NoExclusion, || replayed(&past_payload));
+    assert_eq!(
+        judged(&unexcluded, &past_payload),
+        Err(UNEXCLUDED),
+        "NoExclusion fails the exclusion judgment and no judgment before it"
+    );
+    assert_eq!(unexcluded.entries, vec![old]);
 }
 
 #[test]
