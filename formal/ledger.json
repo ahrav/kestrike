@@ -132,7 +132,7 @@
     },
     {
       "item": "d-standing-buffer-obligation-sets-verified",
-      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names; the proof judges each decision alone, against the legality table of verification/verus/src/model.rs, and the pool-wide free-stack and conservation invariants stay with the test nic_tests::seeded_histories_conserve_every_partition. Verus is verify-only in the formal binary. Record buffer-obligation-sets-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names; the proof judges each decision alone, against the legality table of verification/verus/src/model.rs, which the Verus inventory lists as trusted, and the pool-wide free-stack and conservation invariants stay with the test nic_tests::seeded_histories_conserve_every_partition. Verus is verify-only in the formal binary. Record buffer-obligation-sets-verified, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-command-table-custody-decisions-verified",
