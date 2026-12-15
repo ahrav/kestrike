@@ -309,7 +309,7 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory,
+    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,

@@ -1,0 +1,556 @@
+//! The configuration loader's table. A valid file loads into the values the constructors accepted. Each refusal
+//! carries the key or the line the row names and none of the text the row put into the file, and leaves the
+//! file's directory as it stood. The loader under test is a parameter of the table, so the control runs the same
+//! rows over a planted loader.
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use super::{
+    AGREED, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit, agreed, read,
+};
+use crate::failover::attachments::InstanceId;
+use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::host::duties::{PeriodRefusal, Periods};
+use crate::storage::{ReservationLimits, ReservationLimitsError};
+
+/// A directory of one test, removed when the test ends.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn new(prefix: &str) -> Self {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        Self(crate::scratch::own_dir(&base, prefix, 0o700))
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// A new file `name` of exactly `mode`, whatever the umask, holding `bytes`.
+    pub(crate) fn file(&self, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+        let path = self.path(name);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    /// Each entry's name, mode and bytes, in name order.
+    pub(crate) fn entries(&self) -> Vec<(OsString, u32, Vec<u8>)> {
+        let mut entries: Vec<_> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let mode = entry.metadata().unwrap().mode();
+                (entry.file_name(), mode, fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A refusal is `Copy` and `'static`: it owns no buffer and borrows nothing, so it holds no text of a file.
+const _: fn() = || {
+    fn holds_no_text<T: Copy + 'static>() {}
+    holds_no_text::<ConfigError>();
+};
+
+const VALID: &str = "\
+format=1
+state=/var/lib/kestrike/owner-1
+keys=/etc/kestrike/owner-1.keys
+endpoint=7
+port=4000
+client.0=11@10.0.0.11:4100
+client.1=12@10.0.0.12:4101
+put=11;12
+hugepages=/dev/hugepages
+no_iommu=1
+registrant_max=8
+retry_max=3
+window_us=10000000
+report_deadline_us=100000
+report_period_us=100000
+clock_error_us=1000
+preempt_deadline_us=200000
+view_us=50000
+listing_us=1000000
+store_deadline_us=5000
+listing_deadline_us=6000
+volume_bytes=1073741824
+keys_max=1024
+object_bytes=1048576
+attachment=i-0123456789abcdef0
+";
+
+/// `text` with the line of `key` holding `value`, or without that line for no value.
+fn edited(text: &str, key: &str, value: Option<&str>) -> String {
+    let line = |line: &str| match (line.split_once('='), value) {
+        (Some((named, _)), Some(value)) if named == key => format!("{key}={value}\n"),
+        (Some((named, _)), None) if named == key => String::new(),
+        _ => format!("{line}\n"),
+    };
+    let edited: String = text.lines().map(line).collect();
+    assert_ne!(edited, text, "{key} names a line of the text");
+    edited
+}
+
+/// [`VALID`] with the line of `key` holding `value`.
+fn with(key: &str, value: &str) -> String {
+    edited(VALID, key, Some(value))
+}
+
+/// [`VALID`] without the line of `key`.
+fn without(key: &str) -> String {
+    edited(VALID, key, None)
+}
+
+/// [`VALID`] with `line` behind it, at line 26.
+fn and(line: &str) -> String {
+    format!("{VALID}{line}\n")
+}
+
+/// One refused text: the refusal, and the text the row put into the file, which the refusal must not hold.
+struct Row {
+    name: String,
+    text: String,
+    error: ConfigError,
+    planted: &'static str,
+}
+
+fn row(name: &str, text: String, error: ConfigError, planted: &'static str) -> Row {
+    Row {
+        name: name.to_owned(),
+        text,
+        error,
+        planted,
+    }
+}
+
+/// A value outside the type of its key.
+const MISTYPED: [(&str, &str); 20] = [
+    ("state", "var/lib/kestrike"),
+    ("state", "/run/kestrike/owner-1"),
+    ("state", "/var/run/kestrike"),
+    ("keys", "owner-1.keys"),
+    ("endpoint", "4294967296"),
+    ("port", "65536"),
+    ("put", "11;twelve"),
+    ("put", "11;"),
+    ("hugepages", "dev/hugepages"),
+    ("no_iommu", "2"),
+    ("no_iommu", "true"),
+    ("registrant_max", "4294967296"),
+    ("retry_max", "-1"),
+    ("window_us", "1.5"),
+    ("preempt_deadline_us", "18446744073709551616"),
+    ("view_us", "50ms"),
+    ("volume_bytes", "1GiB"),
+    ("attachment", "attach-1"),
+    ("attachment", "i-0123456789ABCDEF0"),
+    ("attachment", ""),
+];
+
+/// The format's numbers, each refused where its value is no number.
+const NUMBERS: [&str; 16] = [
+    "endpoint",
+    "port",
+    "registrant_max",
+    "retry_max",
+    "window_us",
+    "report_deadline_us",
+    "report_period_us",
+    "clock_error_us",
+    "preempt_deadline_us",
+    "view_us",
+    "listing_us",
+    "store_deadline_us",
+    "listing_deadline_us",
+    "volume_bytes",
+    "keys_max",
+    "object_bytes",
+];
+
+fn rows() -> Vec<Row> {
+    let field = Key::Field;
+    let mut rows = vec![
+        row(
+            "a line with no `=`",
+            and("colorblue"),
+            ConfigError::Line(26),
+            "colorblue",
+        ),
+        row(
+            "an unknown key",
+            and("color=blue"),
+            ConfigError::Unknown(26),
+            "color",
+        ),
+        row(
+            "a client key with no number",
+            and("client.first=13@10.0.0.13:4100"),
+            ConfigError::Unknown(26),
+            "first",
+        ),
+        row(
+            "a repeated key",
+            and("port=4001"),
+            ConfigError::Repeated(field("port")),
+            "4001",
+        ),
+        row(
+            "a repeated format",
+            and("format=1"),
+            ConfigError::Repeated(field("format")),
+            "",
+        ),
+        row(
+            "a repeated client",
+            and("client.1=13@10.0.0.13:4100"),
+            ConfigError::Repeated(Key::Client(1)),
+            "10.0.0.13",
+        ),
+        row(
+            "a foreign format",
+            with("format", "2"),
+            ConfigError::Format,
+            "",
+        ),
+        row(
+            "a foreign format with its own keys",
+            "format=2\nshape=round\n".to_owned(),
+            ConfigError::Format,
+            "shape",
+        ),
+        row(
+            "a foreign format ahead of this one",
+            format!("format=2\n{VALID}"),
+            ConfigError::Format,
+            "",
+        ),
+        row(
+            "no client",
+            edited(&without("client.0"), "client.1", None),
+            ConfigError::Missing(Key::Client(0)),
+            "",
+        ),
+        row(
+            "a first client that is not client.0",
+            without("client.0"),
+            ConfigError::Missing(Key::Client(0)),
+            "",
+        ),
+        row(
+            "a gap in the clients",
+            and("client.3=13@10.0.0.13:4100"),
+            ConfigError::Missing(Key::Client(2)),
+            "10.0.0.13",
+        ),
+    ];
+    for client in [
+        "11@10.0.0.11",
+        "eleven@10.0.0.11:4100",
+        "11",
+        "11@host:4100",
+    ] {
+        let text = with("client.0", client);
+        rows.push(row(
+            "a client outside its type",
+            text,
+            ConfigError::Value(Key::Client(0)),
+            client,
+        ));
+    }
+    for key in FIELDS {
+        rows.push(row(
+            &format!("a missing {key}"),
+            without(key),
+            ConfigError::Missing(field(key)),
+            "",
+        ));
+    }
+    for (key, value) in MISTYPED {
+        let name = format!("{key} outside its type");
+        rows.push(row(
+            &name,
+            with(key, value),
+            ConfigError::Value(field(key)),
+            value,
+        ));
+    }
+    for key in NUMBERS {
+        let name = format!("{key} that is no number");
+        rows.push(row(
+            &name,
+            with(key, "x7"),
+            ConfigError::Value(field(key)),
+            "x7",
+        ));
+    }
+    rows
+}
+
+/// Loads each row's text through `load` from a private file and requires the row's refusal, a refusal that holds
+/// none of the row's planted text, and a directory that holds the file alone, as written.
+fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
+    let scratch = Scratch::new("owner-config");
+    for row in rows() {
+        let path = scratch.file("owner.conf", row.text.as_bytes(), 0o600);
+        let written = scratch.entries();
+        let loaded = load(&path);
+        assert!(
+            loaded == Err(row.error),
+            "{}: loaded {loaded:?}, expected the refusal {:?}",
+            row.name,
+            row.error
+        );
+        let shown = format!("{:?}", row.error);
+        assert!(
+            row.planted.is_empty() || !shown.contains(row.planted),
+            "{}: {shown} holds the file's text {:?}",
+            row.name,
+            row.planted
+        );
+        assert_eq!(scratch.entries(), written, "{}", row.name);
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
+    refuses_each_row(Config::load);
+}
+
+/// Control for `each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing`. The planted loader
+/// drops each line whose key the format lacks and reads the rest, so it takes an unknown field, and the table
+/// fails at its unknown-key row, the first row the plant changes.
+#[test]
+#[should_panic(expected = "an unknown key: loaded Ok")]
+fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
+    refuses_each_row(|path| {
+        let text = read(path).map_err(ConfigError::File)?;
+        let known = |line: &&str| {
+            line.split_once('=').is_none_or(|(key, _)| {
+                FIELDS.contains(&key)
+                    || key
+                        .strip_prefix("client.")
+                        .is_some_and(|peer| peer.parse::<u16>().is_ok())
+            })
+        };
+        let kept: Vec<&str> = text.lines().filter(known).collect();
+        Config::parse(&kept.join("\n"))
+    });
+}
+
+#[test]
+fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
+    let scratch = Scratch::new("owner-config");
+    let path = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 100_000, 1_000).unwrap();
+    let limits = ReservationLimits::new(8, 2, 100_000, 200_000).unwrap();
+    let client = |principal, host, port| Client {
+        principal,
+        address: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, host), port),
+    };
+    let expected = Config {
+        state: "/var/lib/kestrike/owner-1".into(),
+        keys: "/etc/kestrike/owner-1.keys".into(),
+        endpoint: 7,
+        port: 4000,
+        clients: vec![client(11, 11, 4100), client(12, 12, 4101)],
+        put: vec![11, 12],
+        hugepages: "/dev/hugepages".into(),
+        no_iommu: true,
+        limits,
+        bounds,
+        clock_error_us: 1_000,
+        periods: Periods::new(&bounds, 50_000, 1_000_000, (5_000, 6_000)).unwrap(),
+        volume_bytes: 1 << 30,
+        keys_max: 1024,
+        object_bytes: 1 << 20,
+        attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
+    };
+    assert_eq!(Config::load(&path), Ok(expected));
+    assert!(limits.agrees_with(&bounds));
+    // The clients are read by number, whatever the order of their lines, and an empty grant names nobody.
+    let reordered = edited(&without("client.0"), "put", Some(""));
+    let reordered = format!("{reordered}client.0=11@10.0.0.11:4100\n");
+    let loaded = Config::parse(&reordered).unwrap();
+    assert_eq!(loaded.clients, [client(11, 11, 4100), client(12, 12, 4101)]);
+    assert!(loaded.put.is_empty());
+    // The file's last line needs no line feed.
+    assert_eq!(Config::parse(VALID.trim_end()), Config::parse(VALID));
+}
+
+/// The numbers the constructors refuse: each refusal is the constructor's own.
+#[test]
+fn the_constructors_refuse_the_limits_the_bounds_and_the_periods() {
+    let cases: [(&[(&str, &str)], ConfigError); 10] = [
+        (
+            &[("registrant_max", "65536")],
+            ConfigError::Limits(ReservationLimitsError::Registrants),
+        ),
+        (
+            &[("preempt_deadline_us", "0")],
+            ConfigError::Limits(ReservationLimitsError::Deadline),
+        ),
+        (
+            &[("retry_max", "0")],
+            ConfigError::Bounds(BoundsError::Zero(Parameter::RetryMax)),
+        ),
+        (
+            &[("window_us", "201000")],
+            ConfigError::Bounds(BoundsError::WindowTooShort {
+                window: 201_000,
+                needed_above: 201_000,
+            }),
+        ),
+        (
+            &[("clock_error_us", "18446744073709551615")],
+            ConfigError::Bounds(BoundsError::Overflow),
+        ),
+        (
+            &[("view_us", "0")],
+            ConfigError::Periods(PeriodRefusal::View),
+        ),
+        (
+            &[("listing_us", "49999")],
+            ConfigError::Periods(PeriodRefusal::Listing),
+        ),
+        (
+            &[("listing_deadline_us", "0")],
+            ConfigError::Periods(PeriodRefusal::ListingDeadline),
+        ),
+        (
+            &[("store_deadline_us", "0")],
+            ConfigError::Periods(PeriodRefusal::Deadlines),
+        ),
+        (
+            &[("window_us", "300000"), ("view_us", "180000")],
+            ConfigError::Periods(PeriodRefusal::Window),
+        ),
+    ];
+    for (edits, error) in cases {
+        let text = edits.iter().fold(VALID.to_owned(), |text, (key, value)| {
+            edited(&text, key, Some(value))
+        });
+        assert_eq!(Config::parse(&text), Err(error), "{edits:?}");
+    }
+    // One microsecond of view period below the refused set, the same window loads.
+    let admitted = edited(&with("window_us", "300000"), "view_us", Some("179999"));
+    assert!(Config::parse(&admitted).is_ok());
+}
+
+/// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
+/// itself: limits and bounds that differ in the registrant bound or in the Report deadline.
+#[test]
+fn limits_that_disagree_with_the_bounds_name_the_two_agreed_keys() {
+    let limits = ReservationLimits::new(8, 2, 100_000, 200_000).unwrap();
+    let bounds = |registrant_max, report_deadline| {
+        Bounds::new(
+            registrant_max,
+            3,
+            10_000_000,
+            report_deadline,
+            100_000,
+            1_000,
+        )
+        .unwrap()
+    };
+    let disagree = Err(ConfigError::Disagree([
+        Key::Field("registrant_max"),
+        Key::Field("report_deadline_us"),
+    ]));
+    assert_eq!(agreed(limits, &bounds(8, 100_000)), Ok(()));
+    assert_eq!(agreed(limits, &bounds(9, 100_000)), disagree);
+    assert_eq!(agreed(limits, &bounds(8, 100_001)), disagree);
+    for key in AGREED {
+        let Key::Field(key) = key else {
+            panic!("the agreed keys are fields of the table")
+        };
+        assert!(FIELDS.contains(&key), "{key}");
+    }
+}
+
+#[test]
+fn the_file_rules_refuse_each_with_its_own_error() {
+    let scratch = Scratch::new("owner-config");
+    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let load = |path: &Path| Config::load(path).map(drop);
+    let refused = |error| Err(ConfigError::File(error));
+    assert_eq!(load(&valid), Ok(()));
+    assert_eq!(load(Path::new("owner.conf")), refused(FileError::Relative));
+    let link = scratch.path("link.conf");
+    std::os::unix::fs::symlink(&valid, &link).unwrap();
+    assert_eq!(load(&link), refused(FileError::Link));
+    assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
+    assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
+    for (name, mode) in [
+        ("group.conf", 0o640),
+        ("other.conf", 0o604),
+        ("write.conf", 0o620),
+    ] {
+        let open = scratch.file(name, VALID.as_bytes(), mode);
+        assert_eq!(load(&open), refused(FileError::Mode), "{name}");
+    }
+    // A read-only file of the owner is closed to group and others.
+    let read_only = scratch.file("read-only.conf", VALID.as_bytes(), 0o400);
+    assert_eq!(load(&read_only), Ok(()));
+    let filler = |bytes: u64| {
+        let mut text = VALID.as_bytes().to_vec();
+        text.resize(usize::try_from(bytes).unwrap(), b'\n');
+        text
+    };
+    let large = scratch.file("large.conf", &filler(FILE_BYTES + 1), 0o600);
+    assert_eq!(load(&large), refused(FileError::Size));
+    // A file of exactly the bound is read: the refusal is of its text, an empty line.
+    let full = scratch.file("full.conf", &filler(FILE_BYTES), 0o600);
+    assert_eq!(load(&full), Err(ConfigError::Line(26)));
+    let binary = scratch.file("binary.conf", b"format=1\nstate=/\xff\n", 0o600);
+    assert_eq!(load(&binary), refused(FileError::Text));
+}
+
+/// The file rules over an owner, a mode and a length, in that order, for a process of user 1000: a file of root
+/// or of the process, closed to group and others, of at most the bound.
+#[test]
+fn the_file_rules_admit_a_private_bounded_file_of_root_or_of_the_process() {
+    const USER: u32 = 1000;
+    const PRIVATE: u32 = 0o100600;
+    assert_eq!(admit(USER, PRIVATE, FILE_BYTES, USER), Ok(()));
+    assert_eq!(admit(0, PRIVATE, 0, USER), Ok(()));
+    assert_eq!(admit(0, 0o100400, 0, USER), Ok(()));
+    assert_eq!(admit(USER + 1, PRIVATE, 0, USER), Err(FileError::Owner));
+    assert_eq!(admit(USER, PRIVATE, 0, 0), Err(FileError::Owner));
+    assert_eq!(
+        admit(USER + 1, 0o100666, FILE_BYTES + 1, USER),
+        Err(FileError::Owner)
+    );
+    for open in [0o100640, 0o100620, 0o100610, 0o100604, 0o100602, 0o100601] {
+        assert_eq!(
+            admit(0, open, FILE_BYTES + 1, USER),
+            Err(FileError::Mode),
+            "{open:o}"
+        );
+    }
+    assert_eq!(
+        admit(USER, PRIVATE, FILE_BYTES + 1, USER),
+        Err(FileError::Size)
+    );
+}

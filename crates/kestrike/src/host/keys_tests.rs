@@ -1,0 +1,263 @@
+//! The key sources' table. A valid key file loads into the view an owner's start accepts. Each refusal carries the
+//! principal or the line the row names and no key text, and leaves the file's directory as it stood. The loader
+//! under test is a parameter of the table, so the control runs the same rows over a planted loader.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::{EPOCH, KeysError, PrincipalKeys};
+use crate::host::config::FileError;
+use crate::host::config::tests::Scratch;
+use crate::net::{KEY_LEN, KeyError, KeyRing};
+use crate::storage::EngineBudget;
+
+/// A refusal is `Copy` and `'static`: it owns no buffer and borrows nothing, so it holds no text of a key file.
+const _: fn() = || {
+    fn holds_no_text<T: Copy + 'static>() {}
+    holds_no_text::<KeysError>();
+};
+
+/// The key of `principal`: 32 bytes that each hold the principal's number, as 64 hexadecimal digits.
+fn digits(principal: u32) -> String {
+    format!("{:02x}", byte(principal)).repeat(KEY_LEN)
+}
+
+fn byte(principal: u32) -> u8 {
+    u8::try_from(principal).unwrap()
+}
+
+fn line(principal: u32) -> String {
+    format!("{principal}={}\n", digits(principal))
+}
+
+const PEERS: [u32; 2] = [11, 12];
+const PUT: [u32; 1] = [11];
+
+/// One refused key file under the peers and the grant the row configures.
+struct Row {
+    name: &'static str,
+    text: String,
+    mode: u32,
+    peers: &'static [u32],
+    put: &'static [u32],
+    error: KeysError,
+}
+
+fn rows() -> Vec<Row> {
+    let valid = || line(11) + &line(12);
+    let row = |name, text, error| Row {
+        name,
+        text,
+        mode: 0o600,
+        peers: &PEERS,
+        put: &PUT,
+        error,
+    };
+    let ring = |name, text, error| row(name, text, KeysError::Ring(error));
+    let malformed = |name, key: String| {
+        let text = format!("{}12={key}\n", line(11));
+        row(name, text, KeysError::Malformed { principal: 12 })
+    };
+    vec![
+        Row {
+            mode: 0o640,
+            ..row(
+                "a key file with group access",
+                valid(),
+                KeysError::File(FileError::Mode),
+            )
+        },
+        Row {
+            mode: 0o604,
+            ..row(
+                "a key file with other access",
+                valid(),
+                KeysError::File(FileError::Mode),
+            )
+        },
+        row(
+            "a line with no `=`",
+            valid() + &digits(13) + "\n",
+            KeysError::Line(3),
+        ),
+        row(
+            "a line with no principal number",
+            format!("{}twelve={}\n", line(11), digits(12)),
+            KeysError::Line(2),
+        ),
+        row(
+            "an empty line",
+            format!("{}\n{}", line(11), line(12)),
+            KeysError::Line(2),
+        ),
+        malformed("a key one digit short", digits(12)[1..].to_owned()),
+        malformed("a key one digit long", digits(12) + "0"),
+        malformed(
+            "a key with a digit outside hexadecimal",
+            digits(12).replacen('0', "g", 1),
+        ),
+        malformed("a key behind a sign", format!("+{}", &digits(12)[1..])),
+        malformed("no key", String::new()),
+        ring(
+            "a repeated principal",
+            valid() + &line(11),
+            KeyError::Duplicate { principal: 11 },
+        ),
+        ring(
+            "a key two principals share",
+            format!("{}12={}\n", line(11), digits(11)),
+            KeyError::Shared {
+                first: 11,
+                second: 12,
+            },
+        ),
+        ring(
+            "a missing principal",
+            line(11),
+            KeyError::Missing { principal: 12 },
+        ),
+        ring(
+            "an empty file",
+            String::new(),
+            KeyError::Missing { principal: 11 },
+        ),
+        ring(
+            "a principal outside the configuration",
+            valid() + &line(13),
+            KeyError::Unknown { principal: 13 },
+        ),
+        Row {
+            peers: &[11, 12, 11],
+            ..ring(
+                "a principal configured as two peers",
+                valid(),
+                KeyError::Duplicate { principal: 11 },
+            )
+        },
+        Row {
+            put: &[13],
+            ..row(
+                "a put entry that names no client",
+                valid(),
+                KeysError::Put(KeyError::Unknown { principal: 13 }),
+            )
+        },
+        Row {
+            put: &[12, 12],
+            ..row(
+                "a put entry that names a client twice",
+                valid(),
+                KeysError::Put(KeyError::Duplicate { principal: 12 }),
+            )
+        },
+    ]
+}
+
+type Load = fn(&Path, &[u32], &[u32]) -> Result<PrincipalKeys, KeysError>;
+
+/// Loads each row's key file through `load` and requires the row's refusal, a refusal that shows no key of the
+/// file, and a directory that holds the file alone, as written.
+fn refuses_each_row(load: Load) {
+    let scratch = Scratch::new("owner-keys");
+    for row in rows() {
+        let path = scratch.file("owner.keys", row.text.as_bytes(), row.mode);
+        let written = scratch.entries();
+        let loaded = load(&path, row.peers, row.put);
+        assert!(
+            matches!(loaded, Err(error) if error == row.error),
+            "{}: loaded {loaded:?}, expected the refusal {:?}",
+            row.name,
+            row.error
+        );
+        let shown = format!("{:?}", row.error);
+        for principal in [11, 12, 13] {
+            assert!(!shown.contains(&digits(principal)), "{}: {shown}", row.name);
+        }
+        assert_eq!(scratch.entries(), written, "{}", row.name);
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing() {
+    refuses_each_row(PrincipalKeys::load);
+}
+
+/// Control for `each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing`. The planted
+/// loader closes the file to group and others before it reads it, as a loader that never looks at the mode
+/// would read it, and the table fails at its first row, the key file with group access.
+#[test]
+#[should_panic(expected = "a key file with group access: loaded Ok")]
+fn negative_control_a_loader_that_reads_a_key_file_with_group_access_fails_the_table() {
+    refuses_each_row(|path, peers, put| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        PrincipalKeys::load(path, peers, put)
+    });
+}
+
+#[test]
+fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
+    let scratch = Scratch::new("owner-keys");
+    // Lines in another order than the peers', one key in capitals, and no line feed behind the last.
+    let text = format!("12={}\n11={}", digits(12).to_uppercase(), digits(11));
+    let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
+    let keys = PrincipalKeys::load(&path, &PEERS, &PUT).unwrap();
+    let entries = keys.entries();
+    let view = keys.view(&entries);
+    assert_eq!(
+        (view.principals, view.put, view.epoch),
+        (&PEERS[..], &PUT[..], EPOCH)
+    );
+    let held: Vec<(u32, &[u8])> = view
+        .entries
+        .iter()
+        .map(|entry| (entry.principal, entry.key))
+        .collect();
+    assert_eq!(held, [(12, &[12; KEY_LEN][..]), (11, &[11; KEY_LEN][..])]);
+    // The ring's load takes the view over a budget of exactly its charge, outside any engine.
+    let mut scratch_budget = EngineBudget::new(KeyRing::charge(PEERS.len()));
+    let ring = KeyRing::load(
+        view.principals,
+        view.entries,
+        view.epoch,
+        &mut scratch_budget,
+    )
+    .unwrap();
+    assert_eq!((ring.peers(), ring.epoch()), (2, EPOCH));
+    assert_eq!(ring.principal(ring.peer_of(12).unwrap()), Some(12));
+    // `Debug` shows the principals and no key.
+    let shown = format!("{keys:?}");
+    assert!(shown.contains("[11, 12]"), "{shown}");
+    for principal in PEERS {
+        let key = [byte(principal); KEY_LEN];
+        assert!(
+            !shown.contains(&digits(principal)) && !shown.contains(&format!("{key:?}")),
+            "{shown}"
+        );
+    }
+    // An empty grant loads.
+    assert!(PrincipalKeys::load(&path, &PEERS, &[]).is_ok());
+}
+
+/// The key file is read under the configuration file's rules: a relative path and a link are refused as the
+/// configuration's are.
+#[test]
+fn a_key_file_is_read_under_the_configuration_files_rules() {
+    let scratch = Scratch::new("owner-keys");
+    let path = scratch.file("owner.keys", (line(11) + &line(12)).as_bytes(), 0o600);
+    let load = |path: &Path| PrincipalKeys::load(path, &PEERS, &PUT).map(drop);
+    assert!(load(&path).is_ok());
+    let relative = load(Path::new("owner.keys"));
+    assert!(
+        matches!(relative, Err(KeysError::File(FileError::Relative))),
+        "{relative:?}"
+    );
+    let link = scratch.path("link.keys");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let linked = load(&link);
+    assert!(
+        matches!(linked, Err(KeysError::File(FileError::Link))),
+        "{linked:?}"
+    );
+}

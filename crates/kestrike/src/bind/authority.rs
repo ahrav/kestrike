@@ -226,7 +226,7 @@ pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn named_volatile(path: &Path) -> bool {
+pub(crate) fn named_volatile(path: &Path) -> bool {
     over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
 }
 
@@ -492,6 +492,32 @@ impl OwnerLock {
         .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
         let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
         Ok((owner, assignment))
+    }
+    /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
+    /// behind the directory check, the assignment's tag verified under the host key. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment.
+    pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
+        self.assignment().map(|(_, assignment)| assignment)
+    }
+    /// The binding of instance, volume and attachment that the admission checks admit for the lock's own verified
+    /// assignment, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It writes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for an instance `metadata`
+    /// does not confirm; `Volume` and `Binding` for the mappings file; and the admission checks' errors.
+    pub fn admitted_binding(
+        &self,
+        host: &Host,
+        metadata: &dyn Metadata,
+    ) -> Result<Binding, AdmissionError> {
+        let (_, assignment) = self.assignment()?;
+        self.binding(host, metadata, &assignment)
+            .map(|(binding, _)| binding)
     }
     /// Prepares the authority a connect uses, confirming the instance through `metadata`: the admission checks, then the existing local record, which must be present, valid and bound to the assignment's instance, volume and attachment. It writes nothing.
     ///

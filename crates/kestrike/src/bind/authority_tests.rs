@@ -5502,3 +5502,65 @@ fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_point
         assert_eq!(read.unwrap(), mappings_tests::sample(None), "{row}");
     }
 }
+
+#[test]
+fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_write_nothing() {
+    let setup = Setup::new();
+    let before = (snapshot(&setup), marker_files(&setup), hold_files(&setup));
+    let steps = reached(|| {
+        assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok(record().binding().clone())
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(
+        (snapshot(&setup), marker_files(&setup), hold_files(&setup)),
+        before
+    );
+}
+
+/// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
+/// zero tag. Each refusal returns before the instance metadata is asked.
+#[test]
+fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_the_metadata() {
+    use crate::failover::assignment::AssignmentError;
+    let signed = sample().sign(&HOST_KEY).unwrap();
+    let tag = signed.len() - 32;
+    let unsigned = [&signed[..tag], &[0; 32]].concat();
+    let renamed = Assignment {
+        volume: "vol-0fffffffffffffff0".into(),
+        ..sample()
+    };
+    let forged = [&renamed.sign(&HOST_KEY).unwrap()[..tag], &signed[tag..]].concat();
+    let cases = [
+        ("forged", Some(forged), AssignmentError::Tag),
+        (
+            "signed under another key",
+            Some(sample().sign(&[0x24; 32]).unwrap()),
+            AssignmentError::Tag,
+        ),
+        ("unsigned", Some(unsigned), AssignmentError::Tag),
+        (
+            "cut short of its tag",
+            Some(signed[..tag].to_vec()),
+            AssignmentError::Length,
+        ),
+        ("absent", None, AssignmentError::Length),
+    ];
+    for (name, bytes, error) in cases {
+        let setup = Setup::new();
+        fs::remove_file(setup.state.join("assignment")).unwrap();
+        if let Some(bytes) = bytes {
+            private(&setup.state.join("assignment"), &bytes);
+        }
+        let refused = AdmissionError::Assignment(error);
+        assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Unreached),
+            Err(refused),
+            "{name}"
+        );
+    }
+}
