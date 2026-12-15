@@ -2,7 +2,7 @@
 //! marker, against real state directories on the Cargo target directory's
 //! filesystem.
 
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -305,6 +305,64 @@ fn missing_paths_wrong_modes_symlinks_and_filesystems_are_refused() {
     assert!(
         matches!(proc, Err(Error::Refused(Refusal::Filesystem(ref fstype))) if fstype == "proc"),
         "{proc:?}"
+    );
+}
+
+/// The store checks a directory against its contract before it takes the
+/// directory's lock, so a contract refusal is the same while another open
+/// holds that lock. The admitted open is the positive control for
+/// `Step::Lock` in the trace. Concurrent test processes resolve
+/// `/proc/self` to distinct lock targets.
+#[test]
+fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock_step() {
+    type Open = fn(&Path) -> Result<Store, Error>;
+    fn refused(dir: &Path, expected: &Refusal) {
+        let held = File::open(dir).expect("the directory opens a second time");
+        held.try_lock().expect("the second open takes the lock");
+        let opens: [Open; 2] = [Store::open, Store::for_collection];
+        for open in opens {
+            let (opened, reached) = scripted(None, || open(dir));
+            let opened = opened.expect("the open ran");
+            assert!(
+                matches!(&opened, Err(Error::Refused(refusal)) if refusal == expected),
+                "{}: {opened:?}",
+                dir.display()
+            );
+            assert!(
+                !reached.contains(&Step::Lock),
+                "{}: {reached:?}",
+                dir.display()
+            );
+        }
+    }
+    let case = Case::new();
+    let (opened, reached) = scripted(None, || Store::open(&case.state));
+    opened
+        .expect("the open ran")
+        .expect("an admitted directory opens");
+    let locks = reached.iter().filter(|&&step| step == Step::Lock).count();
+    assert_eq!(locks, 1, "{reached:?}");
+
+    let own = Path::new("/proc/self")
+        .canonicalize()
+        .expect("this process has a directory under /proc");
+    refused(&own, &Refusal::Filesystem("proc".into()));
+
+    fs::set_permissions(&case.state, fs::Permissions::from_mode(0o750)).expect("the mode changes");
+    refused(&case.state, &Refusal::Mode(0o750));
+    fs::set_permissions(&case.state, fs::Permissions::from_mode(0o700)).expect("the mode changes");
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            sys::private_fs(0o477).expect("the thread gets its own umask");
+            refused(&case.state, &Refusal::Umask(Some(0o477)));
+        });
+    });
+
+    fs::set_permissions(&case.root, fs::Permissions::from_mode(0o770)).expect("the mode changes");
+    refused(
+        &case.state,
+        &Refusal::Ancestor(case.root.display().to_string()),
     );
 }
 

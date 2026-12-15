@@ -1,6 +1,9 @@
-//! Opening a store: the lock, the filesystem contract, the startup barrier,
-//! the state marker and the staging sweep; and the guard every mutation
-//! runs under.
+//! [`Store::open`] checks the directory against the ancestor rule and the
+//! filesystem contract, takes its lock, and under that lock runs the
+//! startup barrier, the state marker check and the staging sweep. Either
+//! check's error takes precedence over [`Error::Busy`]. [`Store::guard`]
+//! runs each mutation between two checks of the directory's path, owner
+//! and mode.
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
@@ -61,7 +64,8 @@ impl Store {
     /// world-writable without the sticky bit, for an unmarked directory
     /// that holds entries other than what an interrupted startup leaves,
     /// and for a marker of other bytes;
-    /// [`Error::Busy`] while another controller holds the directory;
+    /// [`Error::Busy`] if the directory passes the ancestor rule and the
+    /// filesystem contract but another controller holds its lock;
     /// [`Error::ScanBound`] for a staging directory past its sweep bound;
     /// [`Error::Unreadable`] for a `.state` or `.staging` entry of the
     /// wrong kind or a symlink; [`Error::Replaced`] when the path stops
@@ -252,6 +256,10 @@ fn marked(root: &Dir) -> Result<bool, Error> {
     }
 }
 
+/// Ancestor-rule and filesystem-contract errors take precedence over
+/// [`Error::Busy`]: `locked` returns either check's error before it calls
+/// `file.try_lock()`. Those checks read the path, the mount tables, the
+/// directory's status and the process umask.
 fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
     // The path is made absolute once, so a later working-directory
     // change leaves the identity check on the same directory, and its
@@ -266,6 +274,10 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&path)
     })?;
+    super::view::ancestors(&path)?;
+    let path = step::call(Step::Open, || path.canonicalize())?;
+    let status = step::call(Step::Stat, || file.metadata())?;
+    mount::check(&file, &status)?;
     let locked = step::call(Step::Lock, || match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -274,10 +286,6 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
     if !locked {
         return Err(Error::Busy);
     }
-    super::view::ancestors(&path)?;
-    let path = step::call(Step::Open, || path.canonicalize())?;
-    let status = step::call(Step::Stat, || file.metadata())?;
-    mount::check(&file, &status)?;
     let pinned = (status.dev(), status.ino());
     let root = Dir {
         file,
