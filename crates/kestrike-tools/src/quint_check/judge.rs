@@ -149,13 +149,17 @@ fn first<'h>(found: regex::Captures<'h>) -> &'h str {
 
 /// `blocks` maps each `State <digits>: ` header's number to the text that follows the header, up to the
 /// next header or the end of the log; a repeated number maps to its last text.
-fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
+fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
     for (at, header) in headers.iter().enumerate() {
         let next = headers.get(at + 1).map(|next| next.get_match().start());
         let end = next.unwrap_or(log.len());
-        states.insert(number(&header[1])?, &log[header.get_match().end()..end]);
+        let text = &log[header.get_match().end()..end];
+        if text.trim().is_empty() {
+            refuse! { Mismatch, name, "the trace's state {} holds no text before the next header", &header[1] }
+        }
+        states.insert(number(&header[1])?, text);
     }
     Ok(states)
 }
@@ -198,9 +202,9 @@ fn listed(names: &BTreeSet<&str>) -> String {
 /// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
 /// block number. It requires one peer whose events show the displaced pending handshake in the prefix or
 /// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
-fn lasso(log: &str) -> Result<Value, Refused> {
+fn lasso(log: &str, name: &str) -> Result<Value, Refused> {
     let back: Vec<_> = BACK.captures_iter(log).map(first).collect();
-    let states = blocks(log)?;
+    let states = blocks(log, name)?;
     let (&[back], Some(end)) = (back.as_slice(), states.keys().next_back()) else {
         let refused = "the counterexample is not one lasso";
         return Err(Refused::Mismatch(refused.into()));
@@ -454,6 +458,9 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     }
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
+    if counts[0] < counts[1] {
+        refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counts[0], counts[1] }
+    }
     let depth = depth.map(|found| number(&found[1])).transpose()?;
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
@@ -470,12 +477,12 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
     if !ok {
-        let trace = blocks(log)?.len();
+        let trace = blocks(log, name)?.len();
         facts.insert("trace", Value::Integer(Integer::from(trace)));
         violated(case, log, trace, bound)?;
     }
     if f.lasso {
-        facts.insert("lasso", lasso(log)?);
+        facts.insert("lasso", lasso(log, name)?);
     }
     Ok(facts)
 }

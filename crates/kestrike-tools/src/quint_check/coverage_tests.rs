@@ -11,7 +11,7 @@ use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
 use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
 use super::super::{CaseFields, Command, forms};
-use super::{FAMILY, read, read_closing};
+use super::FAMILY;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
@@ -373,22 +373,25 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     );
 }
 
-static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
-    recorded(
-        include_str!("coverage_recorded.json"),
-        crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
-        &["coverage.qnt"],
-    )
+const DOCUMENT: &str = include_str!("coverage_recorded.json");
+const PREFIX: &str = include_str!("prefix_recorded.json");
+
+static RECORDED: LazyLock<Recorded> = LazyLock::new(|| Recorded {
+    cases: Vec::new(),
+    refusals: recorded_tests::rows(DOCUMENT, "refusals").unwrap(),
+    held: BTreeSet::new(),
+    passed: Vec::new(),
 });
 
+fn prefix_module() -> &'static str {
+    crate::quint_check::sweep_tests::frozen_blob("quint/prefix_check.py")
+}
+
 #[test]
-fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
- {
+fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
     assert_eq!(cases.len(), 44);
-    holds_recording(&FAMILY, &cases, &RECORDED, |name| {
-        name == "case.qnt" || RECORDED.held.contains(name)
-    });
+    recorded_tests::control(DOCUMENT, "coverage", 44);
 }
 
 #[test]
@@ -481,25 +484,51 @@ fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_a
 }
 
 #[test]
-fn read_refuses_a_missing_or_undecodable_model_and_a_failed_close_and_mutates_the_normalized_text()
-{
+fn the_inputs_refuse_a_missing_or_undecodable_model_and_a_failed_close_and_mutate_the_normalized_text()
+ {
     let root = Scratch::new("coverage-read");
-    let missing = read(&root.0, "coverage.qnt").unwrap_err().to_string();
-    assert!(missing.starts_with(&format!("{}: ", root.0.join("coverage.qnt").display())));
-    std::fs::write(root.0.join("coverage.qnt"), [b'a', 0xff]).unwrap();
-    let undecodable = read(&root.0, "coverage.qnt").unwrap_err().to_string();
-    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
-    let closed = read_closing(&root.0, "coverage.qnt", |file| {
-        crate::fixtures::close(file)?;
-        Err(std::io::Error::other("close failed"))
-    });
-    assert_eq!(
-        closed.unwrap_err().to_string(),
-        format!("{}: close failed", root.0.join("coverage.qnt").display())
-    );
-    std::fs::write(root.0.join("coverage.qnt"), "one\r\ntwo\rthree\n").unwrap();
+    let model = root.0.join("coverage.qnt");
     let mut f = CaseFields::new("stray");
     f.invariant = Some("safety".into());
+    let missing = DISPATCH
+        .inputs(&stray(f.clone()), &root.0)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing.starts_with(&format!("{}: ", model.display())),
+        "{missing}"
+    );
+    std::fs::write(&model, [b'a', 0xff]).unwrap();
+    let undecodable = DISPATCH
+        .inputs(&stray(f.clone()), &root.0)
+        .unwrap_err()
+        .to_string();
+    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
+    let read = |name: &str| super::read(&root.0, name).unwrap_err().to_string();
+    assert!(read("coverage.qnt").contains("valid UTF-8"));
+    let absent = root.0.join("absent.qnt");
+    assert!(read("absent.qnt").starts_with(&format!("{}: ", absent.display())));
+    std::fs::write(&model, "module coverage {}\n").unwrap();
+    let closed = forms::framed_with(
+        &stray(f.clone()),
+        &root.0,
+        "coverage",
+        "BOUND = 9",
+        crate::fixtures::case::grouped,
+        |path| {
+            let failed = |e| Refusal(format!("{}: {e}", path.display()));
+            super::super::dispatch::read_model_closing(path, |file| {
+                crate::fixtures::close(file)?;
+                Err(std::io::Error::other("close failed"))
+            })
+            .map_err(failed)
+        },
+    );
+    assert_eq!(
+        closed.unwrap_err().to_string(),
+        format!("{}: close failed", model.display())
+    );
+    std::fs::write(&model, "one\r\ntwo\rthree\n").unwrap();
     f.mutations = vec![("one\ntwo\nthree".into(), "joined".into())];
     let texts = DISPATCH.inputs(&stray(f.clone()), &root.0).unwrap();
     assert_eq!(texts[0], ("coverage.qnt".into(), "joined\n".into()));
@@ -513,17 +542,20 @@ fn read_refuses_a_missing_or_undecodable_model_and_a_failed_close_and_mutates_th
 #[test]
 #[should_panic(expected = "the recording pins other models")]
 fn a_recording_that_pins_no_model_fails_the_family() {
-    let document = include_str!("coverage_recorded.json");
-    let pin = document
+    let pin = PREFIX
         .lines()
-        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .find(|line| line.starts_with("[\"prefix.qnt\""))
         .unwrap();
-    let emptied = document.replacen(pin, "],", 1);
-    recorded(
-        &emptied,
-        crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
-        &["coverage.qnt"],
-    );
+    let emptied = PREFIX.replacen(pin, "],", 1);
+    recorded(&emptied, prefix_module(), &["prefix.qnt"]);
+}
+
+#[test]
+#[should_panic(expected = "the recording names another blob of the family's module")]
+fn a_recording_of_another_blob_of_the_family_module_fails_the_family() {
+    let module = prefix_module();
+    let other = if module.starts_with('0') { "1" } else { "0" };
+    recorded(PREFIX, &format!("{other}{}", &module[1..]), &["prefix.qnt"]);
 }
 
 #[test]
@@ -533,18 +565,13 @@ fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
     for malformed in ["", &pin[..63], &pin.to_uppercase(), &pin.replace('a', "g")] {
         assert!(!is_digest(malformed), "{malformed}");
     }
-    let document = include_str!("coverage_recorded.json");
-    let row = document
+    let row = PREFIX
         .lines()
-        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .find(|line| line.starts_with("[\"prefix.qnt\""))
         .unwrap();
-    let shortened = document.replacen(row, &row.replacen('0', "", 1), 1);
+    let shortened = PREFIX.replacen(row, &row.replacen('0', "", 1), 1);
     let refused = std::panic::catch_unwind(|| {
-        recorded(
-            &shortened,
-            crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
-            &["coverage.qnt"],
-        );
+        recorded(&shortened, prefix_module(), &["prefix.qnt"]);
     })
     .unwrap_err();
     let message = refused.downcast_ref::<String>().unwrap();
@@ -552,39 +579,37 @@ fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
 }
 
 fn recording_of(model: &str) -> String {
-    let document = include_str!("coverage_recorded.json");
-    let row = document
+    let row = PREFIX
         .lines()
-        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .find(|line| line.starts_with("[\"prefix.qnt\""))
         .unwrap();
     let pinned = row.split('"').nth(3).unwrap();
     assert!(is_digest(pinned));
-    document.replace(pinned, &hex(model.as_bytes()))
+    PREFIX.replace(pinned, &hex(model.as_bytes()))
 }
 
 #[test]
 fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_model() {
     let root = Scratch::new("coverage-pin");
-    let model = "module coverage {}\n";
-    std::fs::write(root.0.join("coverage.qnt"), model).unwrap();
-    let module = crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py");
+    let model = "module prefix {}\n";
+    std::fs::write(root.0.join("prefix.qnt"), model).unwrap();
     let document = recording_of(model);
-    let held = recorded_from(&document, module, &["coverage.qnt"], &root.0);
-    assert!(held.held.contains("coverage.qnt") && held.passed.is_empty());
+    let held = recorded_from(&document, prefix_module(), &["prefix.qnt"], &root.0);
+    assert!(held.held.contains("prefix.qnt") && held.passed.is_empty());
     let wrong = hex(b"model");
     let row = document
         .lines()
-        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .find(|line| line.starts_with("[\"prefix.qnt\""))
         .unwrap();
     let changed = document.replacen(row, &row.replace(&hex(model.as_bytes()), &wrong), 1);
     assert_ne!(changed, document);
     let refused = std::panic::catch_unwind(|| {
-        recorded_from(&changed, module, &["coverage.qnt"], &root.0);
+        recorded_from(&changed, prefix_module(), &["prefix.qnt"], &root.0);
     })
     .unwrap_err();
     let message = refused.downcast_ref::<String>().unwrap();
     assert!(
-        message.contains(&format!("coverage.qnt: its pin {wrong} is not the SHA-256")),
+        message.contains(&format!("prefix.qnt: its pin {wrong} is not the SHA-256")),
         "{message}"
     );
 }
@@ -592,13 +617,22 @@ fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_
 #[test]
 fn a_model_that_differs_from_the_recorded_one_in_line_ends_alone_is_passed_over() {
     let root = Scratch::new("coverage-line-ends");
-    std::fs::write(root.0.join("coverage.qnt"), "module coverage {}\r\n").unwrap();
-    let module = crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py");
-    let document = recording_of("module coverage {}\n");
-    let passed = recorded_from(&document, module, &["coverage.qnt"], &root.0);
+    std::fs::write(root.0.join("prefix.qnt"), "module prefix {}\r\n").unwrap();
+    let document = recording_of("module prefix {}\n");
+    let passed = recorded_from(&document, prefix_module(), &["prefix.qnt"], &root.0);
     assert!(passed.held.is_empty());
-    assert_eq!(passed.passed, ["coverage.qnt"]);
+    assert_eq!(passed.passed, ["prefix.qnt"]);
     assert_eq!(notices(&passed).len(), 1);
+}
+
+#[test]
+fn a_model_edited_with_line_feeds_alone_is_passed_over_where_no_typecheck_row_holds_its_copy() {
+    let root = Scratch::new("coverage-line-feeds");
+    std::fs::write(root.0.join("prefix.qnt"), "module prefix { }\n").unwrap();
+    let document = recording_of("module prefix {}\n");
+    let passed = recorded_from(&document, prefix_module(), &["prefix.qnt"], &root.0);
+    assert!(passed.held.is_empty());
+    assert_eq!(passed.passed, ["prefix.qnt"]);
 }
 
 #[test]

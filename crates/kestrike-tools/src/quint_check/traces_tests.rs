@@ -1099,6 +1099,11 @@ fn the_reader_refuses_a_pipe_a_nul_byte_a_grown_file_and_a_failed_close() {
         sized(io::Cursor::new(vec![7u8; 4]), 4, path),
         Ok(vec![7; 4])
     );
+    let mut shrunk = io::Cursor::new(vec![7u8; 3]);
+    let found = sized(&mut shrunk, 4, path).unwrap_err();
+    assert_eq!(found, Refusal("p shrank while it was read".into()));
+    assert_eq!(shrunk.position(), 3);
+    assert_eq!(sized(io::Cursor::new(Vec::new()), 0, path), Ok(Vec::new()));
     #[cfg(target_os = "linux")]
     if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
         let status = Path::new("/proc/self/status");

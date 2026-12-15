@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{declared, framed_argv, steps};
+use super::coverage::{framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::grouped;
@@ -772,7 +772,7 @@ fn mutants() -> Vec<(&'static str, &'static str, Vec<String>, Changes)> {
 }
 
 fn named(name: String) -> CaseFields {
-    declared("preserve", name)
+    forms::declaration("preserve", name)
 }
 
 fn bounded(bound: impl ToString) -> Settings {
