@@ -1453,8 +1453,13 @@ fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     let address = "scripted:detach";
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
     let freed = super::disk::FREED.get();
+    let start = calls().len();
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(
+        !calls()[start..].contains(&Call::Detach),
+        "the two quiesces make no native detach"
+    );
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let before = calls().len();
     let disk = disk.detach(&Unregistered::scripted()).unwrap_err();

@@ -448,10 +448,10 @@ fn on_a_record_window_opened_at_ten(
 }
 
 fn a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(dispatch: Dispatch) {
-    use crate::failover::serving::Event;
+    use crate::failover::serving::{Event, Outcome, Reason};
     on_a_record_window_opened_at_ten(|volume| {
         let state = volume.authority_state();
-        dispatch(volume, Event::ReadFailed { sent_at: 10 + 500 });
+        let outcome = dispatch(volume, Event::ReadFailed { sent_at: 10 + 500 });
         assert_eq!(
             (
                 volume.serving_window(),
@@ -465,6 +465,11 @@ fn a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(dispatch: Dispat
         assert!(
             !volume.record_window_open(),
             "no admission behind the close"
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Stayed(Reason::WindowClosed),
+            "the dispatcher returns the outcome of the expiry at the own sample"
         );
     });
 }
