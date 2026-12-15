@@ -37,6 +37,13 @@ const WRITTEN: [&str; 12] = [
 /// The names of the two exports that `cargo kani` writes.
 const EXPORTS: [&str; 2] = ["compare-with.json", "compare-without.json"];
 
+/// `lane-supervise` creates these end files.
+const ENDS: [&str; 2] = ["compare-with.end", "compare-without.end"];
+
+fn outputs() -> impl Iterator<Item = &'static str> {
+    WRITTEN.iter().chain(&EXPORTS).chain(&ENDS).copied()
+}
+
 const KEPT: &str = "token-of-the-link-s-target";
 
 const SUMMARY: &str = "summary.md";
@@ -135,14 +142,14 @@ impl Comparison {
 
     #[track_caller]
     fn assert_own_files(&self, row: &str) {
-        for name in WRITTEN {
+        for name in WRITTEN.iter().chain(&ENDS) {
             match fs::symlink_metadata(self.evidence.join(name)) {
                 Ok(entry) => assert!(
                     entry.file_type().is_file() && entry.nlink() == 1,
                     "{row}: {name} is no file of the lane's own"
                 ),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    assert_eq!(name, "judged.txt", "{row}: the lane wrote no {name}");
+                    assert_eq!(*name, "judged.txt", "{row}: the lane wrote no {name}");
                 }
                 Err(error) => panic!("{row}: {name}: {error}"),
             }
@@ -164,7 +171,7 @@ fn a_link_left_at_an_output_name_of_the_comparison_lane_keeps_its_target_s_bytes
         let outside = fixture.lane.path("outside");
         made(&fixture.evidence);
         made(&outside);
-        for name in WRITTEN.iter().chain(&EXPORTS) {
+        for name in outputs() {
             kind.plant(
                 &outside.join(name),
                 &fixture.evidence.join(name),
@@ -172,10 +179,7 @@ fn a_link_left_at_an_output_name_of_the_comparison_lane_keeps_its_target_s_bytes
             );
         }
         let step = fixture.run("compared\n", &[]);
-        let reached: Vec<&str> = WRITTEN
-            .iter()
-            .chain(&EXPORTS)
-            .copied()
+        let reached: Vec<&str> = outputs()
             .filter(|name| !kind.intact(&outside.join(name), &format!("kept {name}\n")))
             .collect();
         assert_eq!(
@@ -195,7 +199,7 @@ fn a_link_left_at_an_output_name_of_the_comparison_lane_keeps_its_target_s_bytes
 fn a_fifo_left_at_an_output_name_of_the_comparison_lane_is_replaced_by_a_file() {
     let fixture = Comparison::new();
     made(&fixture.evidence);
-    for name in WRITTEN.iter().chain(&EXPORTS) {
+    for name in outputs() {
         fifo(&fixture.evidence.join(name));
     }
     let step = fixture.run("compared\n", &[]);
@@ -254,9 +258,12 @@ fn planted(fixture: &Comparison, name: &str, kept: Option<&Path>) -> (Run, usize
 #[test]
 fn a_link_made_at_an_output_name_while_the_comparison_lane_runs_is_not_written_through() {
     const TRAPPED: &str = "rust-lane.sh failed at line ";
+    const UNCREATED: &str =
+        "the comparison refused: judge-kani: the run with the cbmc arguments exited 125;";
     let rows = [
         ("compare-without.exit", TRAPPED, 1),
         ("compare-with.txt", UNSTARTED, 1),
+        ("compare-with.end", UNCREATED, 1),
         ("compare.json", UNJUDGED, 2),
         ("compare.txt", UNJUDGED, 2),
         ("exit.txt", TRAPPED, 2),
@@ -396,7 +403,7 @@ fn a_comparison_leaves_no_file_of_an_earlier_comparison_in_its_evidence_director
     let left: Vec<String> = names(&fixture.evidence, "", "")
         .into_iter()
         .filter(|name| name != "failure.txt")
-        .filter(|name| WRITTEN.contains(&name.as_str()) || EXPORTS.contains(&name.as_str()))
+        .filter(|name| outputs().any(|output| output == name))
         .collect();
     assert_eq!(
         left,
