@@ -593,3 +593,23 @@ fn negative_control_a_return_of_an_extent_the_replay_never_reserved_fails_at_its
         Err("release at 10: the replay reserved no extent at 4 of length 2".into())
     );
 }
+
+#[test]
+fn negative_control_a_second_return_of_a_returned_extent_fails_at_its_state() {
+    // Replay matches releases by (start, length). In step_d, state 22 releases (4, 2) and state 23 reserves (4, 3), so replay rejects the repeated release of (4, 2) at state 24.
+    // If replay retains (4, 2) after state 22, the allocator's result matches the edited state 24 and replay accepts the entire trace.
+    let stale = edited("step_d", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let run = |start: u64, len: u64| serde_json::json!({ "len": number(len), "start": number(start) });
+        let state = &mut trace["states"][24][STATE];
+        state["ev"]["start"] = number(4);
+        state["ev"]["len"] = number(2);
+        state["ev"]["res"] = "Alone".into();
+        state["free"]["#set"] = [4, 5].map(number).into_iter().collect();
+        state["index"]["#set"] = serde_json::json!([run(4, 2)]);
+    });
+    assert_eq!(
+        stale,
+        Err("release at 24: the replay reserved no extent at 4 of length 2".into())
+    );
+}
