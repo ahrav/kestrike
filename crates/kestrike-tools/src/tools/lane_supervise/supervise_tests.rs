@@ -1177,7 +1177,10 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
     }
 }
 
-fn closed(close: fn(File) -> io::Result<()>) -> (u8, Vec<String>, Duration, String) {
+fn closed(
+    command: &[&str],
+    close: fn(File) -> io::Result<()>,
+) -> (u8, Vec<String>, Duration, String) {
     let scratch = Scratch::new("lane-supervise");
     let end = scratch.0.join("end");
     let lines = RefCell::new(Vec::new());
@@ -1186,7 +1189,7 @@ fn closed(close: fn(File) -> io::Result<()>) -> (u8, Vec<String>, Duration, Stri
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
     };
-    let command = words(&["sh", "-c", "exit 5"]);
+    let command = words(command);
     let request = Request {
         end: Some(&end),
         stated: BOUND,
@@ -1203,7 +1206,7 @@ fn closed(close: fn(File) -> io::Result<()>) -> (u8, Vec<String>, Duration, Stri
 /// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
 #[test]
 fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
-    let (code, lines, took, stated) = closed(|file| {
+    let (code, lines, took, stated) = closed(&["sh", "-c", "exit 5"], |file| {
         thread::sleep(STALL);
         drop(file);
         Ok(())
@@ -1222,7 +1225,9 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
 
 #[test]
 fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
-    let (code, lines, _, stated) = closed(|_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    let (code, lines, _, stated) = closed(&["sh", "-c", "exit 5"], |_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
@@ -1231,6 +1236,48 @@ fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
         "{lines:?}"
     );
     assert_eq!(stated, "exit 5\n");
+}
+
+const ABSENT: &str = "/kestrike-absent/program";
+
+fn unclosed(lines: &[String], error: &str) -> bool {
+    lines.len() == 2
+        && lines[0].starts_with(&format!("deadline: {ABSENT} is not started: "))
+        && lines[1].starts_with("deadline: the end file ")
+        && lines[1].ends_with(&format!(" of {ABSENT} was not closed: {error}"))
+}
+
+/// Because `ABSENT` fails to start, `ran` leaves the empty end file for `supervised` to close.
+/// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
+#[test]
+fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
+    let (code, lines, took, stated) = closed(&[ABSENT], |file| {
+        thread::sleep(STALL);
+        drop(file);
+        Ok(())
+    });
+    assert_eq!(code, UNREAD, "{lines:?}");
+    assert!(
+        unclosed(&lines, "the call did not return within 200ms"),
+        "{lines:?}"
+    );
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert_eq!(stated, "");
+}
+
+#[test]
+fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_gives_an_unread_exit() {
+    let (code, lines, _, stated) = closed(&[ABSENT], Kernel::REAL.close);
+    assert_eq!((code, lines.len()), (127, 1), "{lines:?}");
+    assert_eq!(stated, "");
+    let (code, lines, _, stated) =
+        closed(&[ABSENT], |_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    assert_eq!(code, UNREAD, "{lines:?}");
+    assert!(
+        unclosed(&lines, "Input/output error (os error 5)"),
+        "{lines:?}"
+    );
+    assert_eq!(stated, "");
 }
 
 /// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing

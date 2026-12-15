@@ -195,8 +195,7 @@ unset COPY_PID
 # outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
 # `--end FILE` after up to 10 seconds to create FILE and up to 10 more to write
-# the line and close FILE. If the tool writes
-# no line, it closes FILE at exit. That close can block indefinitely. If the
+# the line and close FILE. If the
 # kernel holds a create, a write or a close of FILE in an uninterruptible
 # wait, the handler can reap the tool only after the call
 # returns. The handler waits only where its `kill` found the tool.
@@ -257,7 +256,7 @@ trap on_signal TERM INT
 # of the command. The tool waits up to 10 seconds on the monotonic clock to create FILE and up to 10 more to write
 # the line and close FILE. The tool exits 125 if either wait times out, if it cannot create FILE, or if it cannot
 # write the command status it read. The tool starts the command only after it creates FILE.
-# If the tool writes no line, it closes FILE at exit. That close can block indefinitely. If the kernel holds a
+# If the kernel holds a
 # create, a write or a close of FILE in an uninterruptible wait, this shell's `wait` returns only after the call
 # returns.
 deadline() {

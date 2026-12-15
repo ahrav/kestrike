@@ -310,8 +310,8 @@ fn within<T: Send + 'static>(
     })
 }
 
-/// `EndFile` owns the end file until [`EndFile::written`] moves it to the writer thread. Dropping
-/// an `EndFile` that still owns the file closes it on the caller's thread.
+/// `EndFile` owns the end file until [`EndFile::written`] or [`EndFile::closed`] moves it to a
+/// worker thread.
 pub(super) struct EndFile {
     file: Cell<Option<File>>,
     bound: Duration,
@@ -344,6 +344,19 @@ impl EndFile {
             let closed = close(file);
             wrote.and(closed)
         })
+    }
+
+    /// `closed` closes a file that this `EndFile` still owns, on a worker thread under `bound`.
+    ///
+    /// # Errors
+    ///
+    /// `closed` returns the close's error, and `ErrorKind::TimedOut` at `bound`.
+    fn closed(&self, kernel: &Kernel<'_>) -> io::Result<()> {
+        let Some(file) = self.file.take() else {
+            return Ok(());
+        };
+        let close = kernel.close;
+        within(kernel, self.bound, move || close(file))
     }
 }
 
@@ -795,28 +808,49 @@ fn launched(
     })
 }
 
-/// `supervised` creates the request's end file, starts the request's command in a session of its
-/// own, waits for its end up to the
-/// limit or a signal recorded in `interrupt`, clears its group where [`settled`] says so, reaps it
-/// and returns the tool's exit code. The caller has installed the handlers that record into
-/// `interrupt` and is the command's only waiter. If [`EndFile::created`] returns `Err`,
-/// `supervised` returns [`UNREAD`] ahead of the command's start.
+/// When `request.end` is `Some(file)`, `supervised` creates `file` before calling [`ran`] and
+/// calls [`EndFile::closed`] after [`ran`] returns to close any file `end` still owns. It returns
+/// [`UNREAD`] without calling [`ran`] if [`EndFile::created`] returns `Err`, and [`UNREAD`] in
+/// place of the code [`ran`] returned if [`EndFile::closed`] returns `Err`.
 pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: &Interrupt) -> u8 {
     let name = request.program.to_string_lossy();
-    let end = match request.end {
-        None => None,
-        Some(file) => match EndFile::created(kernel, request.stated, file) {
-            Ok(end) => Some(end),
-            Err(error) => {
-                (kernel.say)(format!(
-                    "deadline: the end file {} of {name} was not created: {error}; {name} is not started",
-                    file.to_string_lossy()
-                ));
-                return UNREAD;
-            }
-        },
+    let Some(file) = request.end else {
+        return ran(request, kernel, interrupt, None, &name);
     };
-    let end = end.as_ref();
+    let end = match EndFile::created(kernel, request.stated, file) {
+        Ok(end) => end,
+        Err(error) => {
+            (kernel.say)(format!(
+                "deadline: the end file {} of {name} was not created: {error}; {name} is not started",
+                file.to_string_lossy()
+            ));
+            return UNREAD;
+        }
+    };
+    let code = ran(request, kernel, interrupt, Some(&end), &name);
+    match end.closed(kernel) {
+        Ok(()) => code,
+        Err(error) => {
+            (kernel.say)(format!(
+                "deadline: the end file {} of {name} was not closed: {error}",
+                file.to_string_lossy()
+            ));
+            UNREAD
+        }
+    }
+}
+
+/// `ran` starts the request's command in a session of its own, waits for its end up to the
+/// limit or a signal recorded in `interrupt`, clears its group where [`settled`] says so, reaps it
+/// and returns the tool's exit code. The caller has installed the handlers that record into
+/// `interrupt` and is the command's only waiter.
+fn ran(
+    request: &Request<'_>,
+    kernel: &Kernel<'_>,
+    interrupt: &Interrupt,
+    end: Option<&EndFile>,
+    name: &str,
+) -> u8 {
     if let Err(reason) = probed(kernel, PROBE) {
         (kernel.say)(format!("deadline: {reason}; {name} is not started"));
         return UNREAD;
@@ -824,7 +858,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     if let Some(signal) = interrupt.recorded() {
         return by_signal(signal);
     }
-    let (mut child, _alive) = match launched(request, kernel, interrupt, end, &name) {
+    let (mut child, _alive) = match launched(request, kernel, interrupt, end, name) {
         Launch::Started(child, alive) => (child, alive),
         Launch::Failed(error) => {
             (kernel.say)(format!("deadline: {name} is not started: {error}"));
@@ -844,12 +878,12 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
             let cleared = !request.drain || {
-                let clearing = clear(kernel, &child, &name, &interrupted);
+                let clearing = clear(kernel, &child, name, &interrupted);
                 let emptied = clearing != Clearing::Unsent
-                    && emptied(kernel, pid, &name, true) == Emptied::Empty;
+                    && emptied(kernel, pid, name, true) == Emptied::Empty;
                 emptied && clearing == Clearing::Complete
             };
-            let code = reaped(kernel, end, &mut child, &name);
+            let code = reaped(kernel, end, &mut child, name);
             code.filter(|_| cleared).unwrap_or(UNREAD)
         }
         End::Gone => {
@@ -859,7 +893,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
             UNREAD
         }
         End::Signal(signal) => {
-            if stopped(kernel, end, &mut child, &name) {
+            if stopped(kernel, end, &mut child, name) {
                 by_signal(signal)
             } else {
                 UNREAD
@@ -870,7 +904,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
                 "deadline: {name} passed {}; stopping it",
                 request.shown
             ));
-            if stopped(kernel, end, &mut child, &name) {
+            if stopped(kernel, end, &mut child, name) {
                 TIMED_OUT
             } else {
                 UNREAD
@@ -880,7 +914,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
             (kernel.say)(format!(
                 "deadline: the state of {name} ({pid}) cannot be read: {error}; stopping it"
             ));
-            stopped(kernel, end, &mut child, &name);
+            stopped(kernel, end, &mut child, name);
             UNREAD
         }
     }
