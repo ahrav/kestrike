@@ -15,7 +15,10 @@
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
 //!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true: the raw
-//!   volume case refuses its plan.
+//!   volume case refuses its plan. The last member of the `facts` is `"plan_sha256"`, 64 lowercase hexadecimal
+//!   digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by, and the reader holds
+//!   it to the SHA-256 of the plan `plan::text` prints for the workload, so a file that was run by another plan
+//!   is refused.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
@@ -37,9 +40,11 @@ use std::collections::BinaryHeap;
 use std::fmt;
 use std::io::{BufRead, Read};
 
+use super::plan;
 use super::schedule::Schedule;
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
 use crate::measure::workload::Workload;
 
 pub const LINE_MAX_BYTES: usize = 4096;
@@ -307,20 +312,29 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Checks a header's `facts` against the ceiling run's derivation for `workload`.
+/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and their last member, the
+/// digest of the plan the case ran by, against the plan the tool prints for `workload`.
 fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    match which {
+    let planned = match which {
         Which::Volume => {
             if workload.raw_flush() {
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
                 return Err(flushed.to_owned());
             }
-            let keys = ["sector_bytes", "transfer_bytes", "large_commands"];
-            let held = members(facts, keys).map(|values| values.map(integer));
-            let Some([Some(sector), Some(transfer), Some(commands)]) = held else {
-                return Err("holds other facts than the volume's three".to_owned());
+            let other = "holds other facts than the volume's three and its plan's digest";
+            let keys = [
+                "sector_bytes",
+                "transfer_bytes",
+                "large_commands",
+                "plan_sha256",
+            ];
+            let [sector, transfer, commands, planned] = members(facts, keys).ok_or(other)?;
+            let [Some(sector), Some(transfer), Some(commands)] =
+                [sector, transfer, commands].map(integer)
+            else {
+                return Err(other.to_owned());
             };
             if !sector.is_power_of_two() || !(512..=UNIT_BYTES).contains(&sector) {
                 return Err(format!("states a block of {sector} bytes"));
@@ -332,32 +346,38 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             let longest = totals.iter().copied().max().unwrap_or(0);
             let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
             let derived = rounded.div_ceil(transfer);
-            match commands == derived {
-                true => Ok(()),
-                false => Err(format!(
+            if commands != derived {
+                return Err(format!(
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
-                )),
+                ));
             }
+            planned
         }
         Which::Wire => {
-            let stated = match members(facts, ["data_datagrams"]) {
-                Some([Value::Array(counts)]) => counts.iter().map(integer).collect(),
+            let other = "holds other facts than the wire's datagram counts and its plan's digest";
+            let [counts, planned] =
+                members(facts, ["data_datagrams", "plan_sha256"]).ok_or(other)?;
+            let stated = match counts {
+                Value::Array(counts) => counts.iter().map(integer).collect(),
                 _ => None,
             };
-            let Some(stated): Option<Vec<u64>> = stated else {
-                return Err("holds other facts than the wire's datagram counts".to_owned());
-            };
+            let stated: Vec<u64> = stated.ok_or(other)?;
             let derived: Vec<u64> = totals
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
-            match stated == derived {
-                true => Ok(()),
-                false => Err(format!(
+            if stated != derived {
+                return Err(format!(
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
-                )),
+                ));
             }
+            planned
         }
+    };
+    let printed = sha256::hex(plan::text(workload).as_bytes());
+    match word(planned) == Some(printed.as_str()) {
+        true => Ok(()),
+        false => Err("was run by another plan than the workload's".to_owned()),
     }
 }
 
