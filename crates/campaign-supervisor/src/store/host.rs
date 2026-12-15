@@ -1331,8 +1331,9 @@ impl HeldDir {
         })
     }
 
-    /// `empty_dir` walks `dir`, opened at `name`, with [`emptied`], and
-    /// returns `true` as soon as the walk reaches the end of the listing.
+    /// `empty_dir` removes the entries of `dir`, opened at `name`, through
+    /// [`emptied`], and returns `true` as soon as that walk reaches the end
+    /// of the listing.
     /// It returns `false` when `name` is vacant at its open. It reads `name`
     /// again only when the listing of `dir` ends with `ENOENT`, and returns
     /// `false` when `name` is vacant then.

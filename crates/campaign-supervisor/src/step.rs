@@ -7,8 +7,9 @@
 //! call takes effect.
 //!
 //! The script can override the scan bound [`scan_bound`], the
-//! status-change time [`changed`], and a resource's soft and hard limits
-//! [`limit`].
+//! status-change time [`changed`], the free-space pair [`space`] returns,
+//! and a resource's soft and hard limits [`limit`], and it can simulate an
+//! oversized buffer for each listing [`overlong_listing`].
 //!
 //! [`call`] and [`write`] retry a call that fails with `EINTR` and no other
 //! error. [`last`] never retries. It runs `close`, which on Linux releases
