@@ -168,6 +168,55 @@ fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
 }
 
 #[test]
+fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
+    let scratch = Scratch::new("measure-raw-state-length");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let samples = path.join(SAMPLES);
+    fs::write(&samples, b"0123456789").expect("the file is written");
+    let calls = std::cell::Cell::new(0_u32);
+    let counted = || {
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    assert_eq!(
+        state.read(SAMPLES, 9, &counted),
+        Err("cell-samples holds more than 9 bytes".to_owned())
+    );
+    assert_eq!(
+        calls.get(),
+        1,
+        "a file above its limit is refused ahead of the step that opens it for a read"
+    );
+
+    calls.set(0);
+    let grown = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            2 => fs::write(&samples, b"0123456789ab"),
+            _ => Ok(()),
+        }
+    };
+    assert_eq!(
+        state.read(SAMPLES, 64, &grown),
+        Err("cell-samples yields more than the 10 bytes it reported".to_owned())
+    );
+
+    calls.set(0);
+    let cut = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            2 => fs::write(&samples, b"0123"),
+            _ => Ok(()),
+        }
+    };
+    assert_eq!(
+        state.read(SAMPLES, 64, &cut),
+        Err("cell-samples yields 4 bytes where it reported 12".to_owned())
+    );
+}
+
+#[test]
 fn publish_leaves_one_private_file_of_the_bytes_and_no_staging_name() {
     let scratch = Scratch::new("measure-raw-state-publish");
     let path = directory(&scratch, "state", 0o700);

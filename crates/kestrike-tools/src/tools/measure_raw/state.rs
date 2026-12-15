@@ -61,6 +61,10 @@ fn read_through(
     if !meta.is_file() {
         return Err(format!("{subject} is no regular file"));
     }
+    let length = meta.len();
+    if length > limit {
+        return Err(format!("{subject} holds more than {limit} bytes"));
+    }
     go().map_err(unread)?;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -74,16 +78,18 @@ fn read_through(
         ));
     }
     let mut bytes = Vec::new();
-    let read = match meta.len() > limit {
-        true => limit.saturating_add(1),
-        false => (&file)
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(unread)? as u64,
-    };
-    match read > limit {
-        true => Err(format!("{subject} holds more than {limit} bytes")),
-        false => Ok((file, bytes)),
+    let read = (&file)
+        .take(length.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unread)? as u64;
+    match read.cmp(&length) {
+        std::cmp::Ordering::Equal => Ok((file, bytes)),
+        std::cmp::Ordering::Less => Err(format!(
+            "{subject} yields {read} bytes where it reported {length}"
+        )),
+        std::cmp::Ordering::Greater => Err(format!(
+            "{subject} yields more than the {length} bytes it reported"
+        )),
     }
 }
 
