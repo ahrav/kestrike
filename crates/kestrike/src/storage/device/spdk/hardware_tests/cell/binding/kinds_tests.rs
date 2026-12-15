@@ -1823,7 +1823,7 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     assert_eq!(read(&handed.attribute), "\n");
 }
 
-/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. The second clock reading behind each settle adds `reading`, the time of the identity's read between the guard's two looks at the clock. `now` panics once one instance has given `READINGS` readings.
+/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. `now` adds the microseconds of `read_us`, which a case's thread raises while a read of the identity waits on it. `now` panics once one instance has given `READINGS` readings.
 struct Moved<'m> {
     devices: PathBuf,
     binds: bool,
@@ -1833,13 +1833,14 @@ struct Moved<'m> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     overshoot: std::time::Duration,
-    reading: std::time::Duration,
-    behind: std::cell::Cell<u32>,
+    read_us: &'m std::sync::atomic::AtomicU64,
     readings: std::cell::Cell<u32>,
 }
 
 /// `Moved::now` panics on the 1,001st reading from the same `Moved` instance, so a stuck polling loop fails the test.
 const READINGS: u32 = 1_000;
+
+static NO_READ_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl crate::bind::Kernel for Moved<'_> {
     fn write(&self, path: &Path, value: &str) -> std::io::Result<()> {
@@ -1892,7 +1893,6 @@ impl crate::bind::Kernel for Moved<'_> {
         self.waited
             .set(self.waited.get() + interval + self.overshoot);
         self.settles.set(self.settles.get() + 1);
-        self.behind.set(0);
         (self.settled)(self.settles.get());
     }
 
@@ -1903,12 +1903,8 @@ impl crate::bind::Kernel for Moved<'_> {
             readings <= READINGS,
             "a wait with no end: {readings} readings of the kernel's clock"
         );
-        let behind = self.behind.get();
-        if behind == 1 {
-            self.waited.set(self.waited.get() + self.reading);
-        }
-        self.behind.set(behind.saturating_add(1));
-        self.opened + self.waited.get()
+        let read_us = self.read_us.load(std::sync::atomic::Ordering::SeqCst);
+        self.opened + self.waited.get() + std::time::Duration::from_micros(read_us)
     }
 
     fn open_group(&self, path: &Path) -> std::io::Result<std::fs::File> {
@@ -1963,8 +1959,7 @@ impl Handed {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::default(),
             overshoot: std::time::Duration::ZERO,
-            reading: std::time::Duration::ZERO,
-            behind: std::cell::Cell::new(u32::MAX),
+            read_us: &NO_READ_TIME,
             readings: std::cell::Cell::new(0),
         }
     }
@@ -2405,13 +2400,93 @@ fn a_release_ends_its_wait_where_the_driver_link_leaves_the_kernel_driver_behind
     }
 }
 
+/// A drop of `Freed` runs on a return and on an unwind, ahead of the scope's join. A thread that waits in its own open of the FIFO returns once the other end opens, so the join ends.
+struct Freed<'f> {
+    ended: &'f std::sync::atomic::AtomicBool,
+    finished: &'f dyn Fn() -> bool,
+    fifo: &'f Path,
+    writes: bool,
+}
+
+impl Drop for Freed<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        while !(self.finished)() {
+            let other = std::fs::OpenOptions::new()
+                .read(!self.writes)
+                .write(self.writes)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(self.fifo);
+            drop(other);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+struct Held {
+    attribute: PathBuf,
+    fifo: PathBuf,
+    plain: PathBuf,
+    text: String,
+}
+
+impl Held {
+    fn of(sys: &Path, attribute: PathBuf, text: &str) -> Self {
+        let (fifo, plain) = (sys.join("held-attribute"), sys.join("plain-attribute"));
+        super::super::super::inputs_tests::fifo(&fifo);
+        Self {
+            attribute,
+            fifo,
+            plain,
+            text: text.to_owned(),
+        }
+    }
+
+    fn hold(&self) {
+        std::fs::write(&self.plain, &self.text).unwrap();
+        std::fs::remove_file(&self.attribute).unwrap();
+        std::fs::hard_link(&self.fifo, &self.attribute).unwrap();
+    }
+
+    fn answering<T>(
+        &self,
+        inside: impl FnOnce() -> bool + Send,
+        release: impl FnOnce() -> T,
+    ) -> (T, bool) {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (ended, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+        let released = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let Ok(mut answer) = std::fs::OpenOptions::new().write(true).open(&self.fifo)
+                else {
+                    return;
+                };
+                if ended.load(Ordering::SeqCst) {
+                    return;
+                }
+                let acted = inside();
+                let placed = std::fs::rename(&self.plain, &self.attribute).is_ok();
+                let written = answer.write_all(self.text.as_bytes()).is_ok();
+                answered.store(acted && placed && written, Ordering::SeqCst);
+            });
+            let finished = || writer.is_finished();
+            let _freed = Freed {
+                ended: &ended,
+                finished: &finished,
+                fifo: &self.fifo,
+                writes: false,
+            };
+            release()
+        });
+        (released, answered.load(Ordering::SeqCst))
+    }
+}
+
 /// The guard checks the driver link after each identity read. The FIFO at the namespace's `size` blocks the second read until the writer supplies `late.size`. If the writer removes the link before writing, the release reports the missing kernel driver and preserves the record and the `nvme` override. If the link remains, the release returns `handed.recorded`.
 #[test]
 fn a_release_refuses_a_driver_link_that_leaves_the_kernel_driver_during_the_identity_s_read() {
-    use super::super::super::inputs_tests::fifo;
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let _quiet = spawn_quiet();
     for loses in [true, false] {
         let handed = Handed::new();
@@ -2421,50 +2496,25 @@ fn a_release_refuses_a_driver_link_that_leaves_the_kernel_driver_during_the_iden
         let before = (handed.cell.record(), listing(state));
         let sys = handed.cell.host.sys();
         let size = sys.join("class/nvme/nvme1/nvme1n1/size");
-        let (held, plain) = (sys.join("held-size"), sys.join("plain-size"));
-        fifo(&held);
+        let held = Held::of(sys, size, &late.size);
         let link = handed.attribute.with_file_name("driver");
-        let (ended, answered) = (AtomicBool::new(false), AtomicBool::new(false));
         let settles = std::cell::Cell::new(0);
         let listed = |settle: u32| {
             settles.set(settle);
             if settle == 1 {
                 (1..=3).for_each(|step| late.step(step));
-                std::fs::write(&plain, &late.size).unwrap();
-                std::fs::remove_file(&size).unwrap();
-                std::fs::hard_link(&held, &size).unwrap();
+                held.hold();
             }
         };
-        let released = std::thread::scope(|scope| {
-            // The writer's open returns when the identity read opens `size`. A regular file replaces the FIFO before the answer, so a later read of `size` returns at once.
-            let writer = scope.spawn(|| {
-                let Ok(mut answer) = std::fs::OpenOptions::new().write(true).open(&held) else {
-                    return;
-                };
-                if ended.load(Ordering::SeqCst) {
-                    return;
-                }
-                let lost = loses && std::fs::remove_file(&link).is_ok();
-                let placed = std::fs::rename(&plain, &size).is_ok();
-                let written = answer.write_all(late.size.as_bytes()).is_ok();
-                answered.store(lost == loses && placed && written, Ordering::SeqCst);
-            });
+        let lost = || !loses || std::fs::remove_file(&link).is_ok();
+        let (released, answered) = held.answering(lost, || {
             let kernel = handed.settling(true, &listed);
             let lock = handed.cell.lock();
             let whole = Some(&handed.recorded);
-            let released =
-                (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND));
-            ended.store(true, Ordering::SeqCst);
-            let unread = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&held);
-            writer.join().unwrap();
-            drop(unread);
-            released
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND))
         });
         assert!(
-            answered.load(Ordering::SeqCst),
+            answered,
             "{loses}: the writer answers the identity's read: {released:?}"
         );
         assert_eq!(settles.get(), 1, "{loses}: {released:?}");
@@ -2841,16 +2891,15 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     }
 }
 
-/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`. The clock stands at 0 until a row's read runs, on its own thread, and moves it to the row's reading.
+/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`. The clock stands at 0 until the owner's reading behind the read's answer, which gives the row's reading.
 #[test]
 fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_the_parting_s_end() {
     use super::super::super::commands::{Hand, taken};
     use super::super::super::exercise::{record_name, start_record};
     use super::super::super::state as files;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
     let _quiet = spawn_quiet();
     const END: u64 = 60_000_000;
+    const BEHIND_THE_READ: u32 = 7;
     let rows = [
         ("one second ahead of the end", END - 1_000_000, true),
         ("at the end", END, false),
@@ -2864,17 +2913,18 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
         files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
         taken(state, 1, &handed.boot, false).unwrap();
-        let now = Arc::new(AtomicU64::new(0));
-        let clock = || Some(now.load(Ordering::SeqCst));
+        let (now, readings) = (std::cell::Cell::new(0u64), std::cell::Cell::new(0u32));
+        let clock = || {
+            readings.set(readings.get() + 1);
+            if readings.get() == BEHIND_THE_READ {
+                now.set(returns_at);
+            }
+            Some(now.get())
+        };
         let opened = std::cell::RefCell::new(Vec::new());
         let slow = |_: &dyn Reads, _: &str, _: &Recorded| {
-            opened.borrow_mut().push(now.load(Ordering::SeqCst));
-            let now = now.clone();
-            let read: NodeRead = Box::new(move || {
-                now.store(returns_at, Ordering::SeqCst);
-                Some("ok".to_owned())
-            });
-            Ok(Some(read))
+            opened.borrow_mut().push(now.get());
+            Ok(Some(answering("ok")))
         };
         let hand = Hand {
             base: &base,
@@ -2898,6 +2948,11 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
         assert_eq!(opened.len(), 1, "{row}: the read answers once");
         assert!(opened[0] < END, "{row}: the read opens ahead of the end");
         assert_eq!(parted, clean, "{row}");
+        assert_eq!(
+            readings.get(),
+            BEHIND_THE_READ,
+            "{row}: the clock's readings"
+        );
         let back = handed.device();
         assert_eq!(
             (back.0, back.2.as_str()),
@@ -3079,7 +3134,6 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
 #[test]
 fn a_release_through_the_steps_entry_waits_its_caller_s_time_behind_its_own_bind() {
     use super::super::super::inputs_tests::fifo;
-    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     let _quiet = spawn_quiet();
     const LEFT: Duration = Duration::from_millis(120);
@@ -3113,11 +3167,13 @@ fn a_release_through_the_steps_entry_waits_its_caller_s_time_behind_its_own_bind
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                std::os::unix::fs::symlink(&driver, &link).ok()?;
+                let linked = std::os::unix::fs::symlink(&driver, &link);
                 let bound = std::fs::read_to_string(&bind).ok();
+                linked.ok()?;
+                let opened = std::time::Instant::now();
                 // If `release` is still waiting for the hidden controller after `STUCK`, the thread lists the controller so `release` returns and the case reports the missed deadline.
                 while !ended.load(Ordering::SeqCst) {
-                    if began.elapsed() > STUCK {
+                    if opened.elapsed() > STUCK {
                         late.iter()
                             .for_each(|late| (1..=3).for_each(|step| late.step(step)));
                         break;
@@ -3126,18 +3182,16 @@ fn a_release_through_the_steps_entry_waits_its_caller_s_time_behind_its_own_bind
                 }
                 bound
             });
+            let finished = || kernel.is_finished();
+            let ending = Freed {
+                ended: &ended,
+                finished: &finished,
+                fifo: &bind,
+                writes: true,
+            };
             let whole = Some(&handed.recorded);
             let released = freed(|| handed.local.release(LOCAL_SERIAL, whole, &left));
-            ended.store(true, Ordering::SeqCst);
-            // The nonblocking writer open releases a reader thread that still waits in its open of the `nvme/bind` FIFO.
-            while !kernel.is_finished() {
-                let unwritten = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&bind);
-                drop(unwritten);
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            drop(ending);
             (released, kernel.join().unwrap())
         });
         assert_eq!(
@@ -3927,19 +3981,23 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
 
 #[test]
 fn a_retry_read_that_answers_another_device_at_its_window_s_end_names_the_window() {
+    use std::sync::atomic::{AtomicU64, Ordering};
     let _quiet = spawn_quiet();
     const WINDOW: Duration = Duration::from_millis(200);
     let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the last read answered Duplicate; device now";
     let inside = "release: override failed: the recorded address does not show the recorded device: the read answered Duplicate; device now";
     let rows = [
-        ("a retry that ends at 200 ms", 40_000, 10_000, named),
-        ("a retry that ends at 199 ms", 40_500, 9_000, inside),
+        ("a retry that ends at 200 ms", 10_000, named),
+        ("a retry that ends at 199 ms", 9_000, inside),
     ];
-    for (row, overshoot_us, reading_us, words) in rows {
+    for (row, read_us, words) in rows {
         let handed = Handed::new();
         handed.relinked(None);
         let late = Late::hidden(&handed);
         let before = (handed.cell.record(), listing(&handed.cell.state));
+        let sys = handed.cell.host.sys();
+        let serial = sys.join("class/nvme/nvme3/serial");
+        let held = Held::of(sys, serial, &format!("{LOCAL_SERIAL:<20}\n"));
         let settles = std::cell::Cell::new(0);
         let listed = |settle: u32| {
             settles.set(settle);
@@ -3953,18 +4011,26 @@ fn a_retry_read_that_answers_another_device_at_its_window_s_end_names_the_window
                     LOCAL_SERIAL,
                     pair,
                 );
+                held.hold();
             }
         };
-        let kernel = Moved {
-            overshoot: Duration::from_micros(overshoot_us),
-            reading: Duration::from_micros(reading_us),
-            ..handed.settling(true, &listed)
-        };
-        let lock = handed.cell.lock();
-        let whole = Some(&handed.recorded);
-        let window = || WINDOW;
-        let released =
-            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window));
+        let in_read = AtomicU64::new(0);
+        let moved = || in_read.fetch_add(read_us, Ordering::SeqCst) == 0;
+        let (released, answered) = held.answering(moved, || {
+            let kernel = Moved {
+                overshoot: Duration::from_millis(45),
+                read_us: &in_read,
+                ..handed.settling(true, &listed)
+            };
+            let lock = handed.cell.lock();
+            let whole = Some(&handed.recorded);
+            let window = || WINDOW;
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window))
+        });
+        assert!(
+            answered,
+            "{row}: the clock moves inside the read: {released:?}"
+        );
         let refused = released.unwrap_err();
         assert_eq!(settles.get(), 2, "{row}: {refused}");
         assert!(refused.starts_with(words), "{row}: {refused}");
@@ -3977,35 +4043,47 @@ fn a_retry_read_that_answers_another_device_at_its_window_s_end_names_the_window
 #[test]
 fn a_retry_read_that_shows_the_device_at_its_window_s_end_is_refused_behind_the_release_s_own_bind()
 {
+    use std::sync::atomic::{AtomicU64, Ordering};
     let _quiet = spawn_quiet();
     const WINDOW: Duration = Duration::from_millis(200);
     let late_words = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the read that showed the recorded device returned at or past the window's end; device now";
     let rows = [
-        ("a retry that ends at 200 ms", 40_000, 10_000, false),
-        ("a retry that ends at 199 ms", 40_500, 9_000, true),
+        ("a retry that ends at 200 ms", 10_000, false),
+        ("a retry that ends at 199 ms", 9_000, true),
     ];
-    for (row, overshoot_us, reading_us, admitted) in rows {
+    for (row, read_us, admitted) in rows {
         let handed = Handed::new();
         handed.relinked(None);
         let late = Late::hidden(&handed);
         let before = (handed.cell.record(), listing(&handed.cell.state));
+        let sys = handed.cell.host.sys();
+        let size = sys.join("class/nvme/nvme1/nvme1n1/size");
+        let held = Held::of(sys, size, &late.size);
         let settles = std::cell::Cell::new(0);
         let listed = |settle: u32| {
             settles.set(settle);
             if settle == 2 {
                 (1..=3).for_each(|step| late.step(step));
+                held.hold();
             }
         };
-        let kernel = Moved {
-            overshoot: Duration::from_micros(overshoot_us),
-            reading: Duration::from_micros(reading_us),
-            ..handed.settling(true, &listed)
-        };
-        let lock = handed.cell.lock();
-        let whole = Some(&handed.recorded);
-        let window = || WINDOW;
-        let released =
-            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window));
+        let in_read = AtomicU64::new(0);
+        let moved = || in_read.fetch_add(read_us, Ordering::SeqCst) == 0;
+        let (released, answered) = held.answering(moved, || {
+            let kernel = Moved {
+                overshoot: Duration::from_millis(45),
+                read_us: &in_read,
+                ..handed.settling(true, &listed)
+            };
+            let lock = handed.cell.lock();
+            let whole = Some(&handed.recorded);
+            let window = || WINDOW;
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window))
+        });
+        assert!(
+            answered,
+            "{row}: the clock moves inside the read: {released:?}"
+        );
         assert_eq!(settles.get(), 2, "{row}: {released:?}");
         match admitted {
             true => {
