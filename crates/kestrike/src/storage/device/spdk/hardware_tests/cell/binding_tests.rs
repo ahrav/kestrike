@@ -12,8 +12,8 @@ use super::binding::{
 };
 use super::inputs::Inputs;
 use super::measure::{
-    Device, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed, finished,
-    handed_back, held_to, release, returned,
+    Device, Left, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed,
+    finished, handed_back, held_to, release, returned,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
@@ -28,6 +28,8 @@ pub(crate) const THIRD_SERIAL: &str = "vol0123456789abcdef2";
 pub(crate) const BDF: &str = "0000:00:1f.0";
 const OTHER_BDF: &str = "0000:00:1e.0";
 const HANDOFF: &str = "cell-release";
+const AMPLE: Left<'static> = &|| std::time::Duration::from_secs(10);
+const BRIEF: Left<'static> = &|| std::time::Duration::from_millis(100);
 pub(crate) const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
 
@@ -8670,7 +8672,7 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
     let observe = move |step: RecordStep| {
         let free = OwnerLock::acquire(&state).is_ok();
         let refused = (!free).then(|| {
-            let released = second.release(SERIAL, None);
+            let released = second.release(SERIAL, None, AMPLE);
             let bound = second.bind(OTHER_SERIAL, &manifest, false);
             (released, bound.map_err(|unbound| unbound.why))
         });
@@ -8678,7 +8680,7 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
         let record = std::fs::read(&path).ok();
         noted.borrow_mut().push((step, refused, record, copy));
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     let seen = seen.take();
@@ -8728,7 +8730,7 @@ fn a_record_put_at_the_mappings_name_behind_the_admission_is_refused_and_stands_
             }
         };
         let binder = bound.binder();
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) = scripted(Vec::new(), Box::new(observe), release);
         let replaced = "release: the mappings file: mappings-replaced".to_owned();
         assert_eq!(released, Err(replaced), "{reached:?}");
@@ -8747,7 +8749,7 @@ fn a_record_put_at_the_mappings_name_behind_the_admission_is_refused_and_stands_
             std::fs::remove_file(&target).unwrap();
         }
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, _) = scripted(Vec::new(), Box::new(observe), release);
     let unread = released.unwrap_err();
     assert!(
@@ -8764,7 +8766,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     let _quiet = spawn_quiet();
     let bound = Bound::on("uio_pci_generic");
     let before = (bound.record(), listing(&bound.state));
-    let refused = freed(|| bound.binder().release(SERIAL, None)).unwrap_err();
+    let refused = freed(|| bound.binder().release(SERIAL, None, AMPLE)).unwrap_err();
     assert!(refused.starts_with("release: NotRecorded("), "{refused}");
     assert_eq!((bound.record(), listing(&bound.state)), before);
     assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
@@ -8773,7 +8775,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     let failing = |outcomes: Vec<(RecordStep, Scripted)>| {
         let bound = Bound::on("nvme");
         let binder = bound.binder();
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(outcomes, Box::new(|_| {}), release);
         drop(locked(&bound.state));
         let left = (bound.record() == before.0, listing(&bound.state));
@@ -8793,7 +8795,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
         }
     };
     let binder = foreign.binder();
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let unwritten = vec![(RecordStep::Rename, denied)];
     let (released, _) = scripted(unwritten, Box::new(entered), release);
     let standing =
@@ -8836,7 +8838,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     let binder = bound.binder();
     let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let at_the_unlink = |step| assert!(step != RecordStep::Unlink, "the run is cut");
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         scripted(Vec::new(), Box::new(at_the_unlink), release)
     }));
     assert!(cut.is_err());
@@ -8850,7 +8852,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     std::fs::write(&bound.restored, UNRESTORED).unwrap();
     bound.other_at(&handoff);
     written(handoff.join("mappings.tmp"), "");
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -8867,7 +8869,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     }
     let before = (bound.record(), listing(&bound.state));
     let stands = |refusal: &str, entries: &[&str]| {
-        let refused = freed(|| binder.release(SERIAL, None));
+        let refused = freed(|| binder.release(SERIAL, None, AMPLE));
         assert_eq!(
             refused,
             Err(format!("release: the handoff directory: {refusal}"))
@@ -8910,7 +8912,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     let aside = bound.scratch.path().join("aside");
     let other = bound.other_at(&aside);
     symlink(&aside, &handoff).unwrap();
-    let refused = freed(|| binder.release(SERIAL, None));
+    let refused = freed(|| binder.release(SERIAL, None, AMPLE));
     let linked = "release: the handoff directory: NotADirectory".to_owned();
     assert_eq!(refused, Err(linked));
     assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
@@ -8926,7 +8928,7 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
             std::fs::write(&kept, "").unwrap();
         }
     };
-    let release = || freed(|| binder.release(SERIAL, None));
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
     let (released, _) = scripted(Vec::new(), Box::new(entered), release);
     let standing =
         "release: the handoff directory behind the product's release: DirectoryNotEmpty".to_owned();
@@ -8968,7 +8970,7 @@ fn a_handoff_swapped_between_its_create_and_the_write_keeps_the_release_in_the_c
             let held = std::fs::read(&copy).ok();
             noted.borrow_mut().push((step, held, listing(&linked)));
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = handing(swap, || scripted(Vec::new(), Box::new(observe), release));
         assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
         assert_eq!(std::fs::read(mappings_path(&aside)).unwrap(), other);
@@ -9022,7 +9024,7 @@ fn a_directory_that_replaces_the_created_handoff_ahead_of_its_open_is_held_only_
                 std::fs::rename(&replacement, &name).unwrap();
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) = handing(swap, || scripted(Vec::new(), Box::new(|_| {}), release));
         assert_eq!(listing(&created), names(&[]), "{with_a_record}");
         match other {
@@ -9061,7 +9063,7 @@ fn a_handoff_that_another_user_owns_or_that_others_can_write_is_refused_ahead_of
                 std::fs::set_permissions(&name, mode).unwrap();
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, reached) =
             handing(widen, || scripted(Vec::new(), Box::new(|_| {}), release));
         let refused = "release: the handoff directory: PermissionDenied";
@@ -9123,7 +9125,7 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
                 _ => {}
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(Vec::new(), Box::new(swap), release);
         let kind = match planted {
             "nothing" => "NotFound",
@@ -9226,7 +9228,7 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
             done.set(Some((result == 0, io::Error::last_os_error().kind())));
         }
     };
-    let release = || binder.release(SERIAL, None);
+    let release = || binder.release(SERIAL, None, AMPLE);
     let (released, reached) = handing(bind, || scripted(Vec::new(), Box::new(|_| {}), release));
     match bound_over.get() {
         Some((true, _)) => {}
@@ -9277,7 +9279,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
     assert!(built == start || discard(built).contains(held));
     let order = [
         "let lock = OwnerLock::acquire(&self.state_dir)",
-        "self.release_under(lock, serial, whole)",
+        "self.release_under(lock, serial, whole, left)",
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "let state = held_state(&lock);",
         "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
@@ -9288,7 +9290,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "let handoff = handed(&lock, &record)",
         "let dir = handoff.anchored();",
         "let copy = bind::mappings_path(&dir);",
-        "let restoring = Restoring::of(&self.host, &admitted)",
+        "let restoring = Restoring::of(&self.host, &admitted, left)",
         "self.product_at(dir.clone(), restoring).release(&[])",
         "fs::symlink_metadata(&copy)",
         "discarded(&lock, &record)",
@@ -9377,7 +9379,9 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
 
     let label = |released: Result<Recorded, String>| released.map(|_| "released".to_owned());
     let by_stale = handed_back(standing.clone(), |_| {
-        label(freed(|| binder.release(SERIAL, admitted.bound.as_ref())))
+        label(freed(|| {
+            binder.release(SERIAL, admitted.bound.as_ref(), AMPLE)
+        }))
     });
     let refusal = "release: the mappings file: mappings-volume";
     assert_eq!(by_stale, Err(refusal.to_owned()));
@@ -9394,7 +9398,7 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     let cleanup = |wrote: Option<&Recorded>| {
         let whole = held_to(admitted.step, admitted.bound.as_ref(), wrote);
         assert_eq!(whole, Some(&bound.recorded));
-        label(freed(|| binder.release(SERIAL, whole)))
+        label(freed(|| binder.release(SERIAL, whole, AMPLE)))
     };
     planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
     let third = on_driver(&bound.host, "0000:00:1d.0", "nvme");
@@ -9441,7 +9445,7 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
         }
     };
     let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         scripted(Vec::new(), Box::new(at_the_record), release)
     }));
     assert!(cut.is_err() && unlinks.get() == 2);
@@ -9469,7 +9473,7 @@ fn a_record_left_over_a_restored_controller_is_refused_at_the_admission_and_remo
     assert_eq!(refused, Err(off));
     assert_eq!((bound.record(), listing(&bound.state)), (admitted, before));
 
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(listing(&bound.state), names(&["bind.lock"]));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -9483,7 +9487,7 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     let binder = bound.binder();
     bound.mappings.with_eni().write(&bound.state);
     let before = (bound.record(), listing(&bound.state));
-    let refused = freed(|| binder.release(SERIAL, None));
+    let refused = freed(|| binder.release(SERIAL, None, AMPLE));
     let refusal = "release: the mappings file: mappings";
     assert_eq!(refused, Err(refusal.to_owned()));
     assert_eq!((bound.record(), listing(&bound.state)), before);
@@ -9499,7 +9503,7 @@ fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_t
     let name = std::ffi::CString::new(name).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     assert_eq!(bound.record(), None);
@@ -9521,7 +9525,7 @@ fn a_record_that_restores_to_another_driver_than_the_kernel_s_is_refused_and_sta
     let lock = locked(&bound.state);
     assert_eq!(held(&lock, bound.mappings.pair()), Err(refusal));
     drop(lock);
-    let refused = freed(|| bound.binder().release(SERIAL, None));
+    let refused = freed(|| bound.binder().release(SERIAL, None, AMPLE));
     assert_eq!(
         refused,
         Err("release: the mappings file: mappings".to_owned())
@@ -9549,7 +9553,7 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     for (mark, refusal) in rows {
         std::fs::write(&marker, mark).unwrap();
         let before = (bound.record(), listing(&bound.state));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         assert!(refused.starts_with(refusal), "{refused}");
         assert!(refused.contains("reboot the host before the next bind"));
         assert_eq!((bound.record(), listing(&bound.state)), before, "{mark}");
@@ -9559,7 +9563,7 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     }
     assert_ne!(boot, BOOT);
     std::fs::write(&marker, BOOT).unwrap();
-    let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+    let released = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(std::fs::read(&marker).unwrap(), BOOT.as_bytes());
     assert_eq!(
@@ -9588,7 +9592,7 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let another = "release: the owner lock is of another state directory".to_owned();
     let configured = bound.binder();
     for whole in [None, Some(&bound.recorded)] {
-        let released = configured.release_under(locked(&other), SERIAL, whole);
+        let released = configured.release_under(locked(&other), SERIAL, whole, AMPLE);
         assert_eq!(released, Err(another.clone()));
         assert_eq!(stood(), before);
     }
@@ -9603,11 +9607,11 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let lock = locked(&spelled);
     assert_eq!(lock.0.state_dir(), std::fs::canonicalize(&aside).unwrap());
     let marked = owner
-        .release_under(lock, SERIAL, Some(&bound.recorded))
+        .release_under(lock, SERIAL, Some(&bound.recorded), AMPLE)
         .unwrap_err();
     let unproven = "release: a driver's stop was unproven in this boot";
     assert!(marked.starts_with(unproven), "{marked}");
-    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded));
+    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded), AMPLE);
     assert_eq!(at_path, Err(another), "a lock taken at the configured path");
     let record = std::fs::read(mappings_path(&aside)).ok();
     assert_eq!(record, before.0, "the record in the held directory");
@@ -9633,7 +9637,7 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
     std::fs::write(aside.join("cell-unstopped"), boot).unwrap();
     let released = bound
         .binder()
-        .release_under(lock, SERIAL, Some(&bound.recorded));
+        .release_under(lock, SERIAL, Some(&bound.recorded), AMPLE);
     let refused = released.unwrap_err();
     let unproven = "release: a driver's stop was unproven in this boot";
     let another = "release: the owner lock is of another state directory";
@@ -9930,7 +9934,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 pending = false;
             }
         };
-        let release = || freed(|| binder.release(SERIAL, None));
+        let release = || freed(|| binder.release(SERIAL, None, AMPLE));
         let (released, _) = scripted(Vec::new(), Box::new(swapped), release);
         let refused = released.expect_err(row);
         assert!(refused.starts_with(why), "{row}: {refused}");
@@ -9943,7 +9947,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         drop(locked(&bound.state));
         std::fs::remove_file(&links[0]).unwrap();
         symlink(bound.host.sys().join("bus/pci/drivers/nvme"), &links[0]).unwrap();
-        let released = freed(|| binder.release(SERIAL, None));
+        let released = freed(|| binder.release(SERIAL, None, AMPLE));
         assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
         assert_eq!(bound.record(), None, "{row}");
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
@@ -9987,7 +9991,7 @@ fn a_record_whose_serial_names_another_volume_than_its_volume_id_is_refused_at_e
     drop(lock);
     let binder = bound.binder();
     for serial in [SERIAL, OTHER_SERIAL] {
-        let unreleased = freed(|| binder.release(serial, None));
+        let unreleased = freed(|| binder.release(serial, None, AMPLE));
         let unadmitted = "release: the mappings file: mappings".to_owned();
         assert_eq!(unreleased, Err(unadmitted), "{serial}");
     }
@@ -10034,7 +10038,7 @@ fn a_record_of_a_malformed_or_empty_boot_id_is_refused_and_stands_with_its_volum
         let admitted = admitted_volume(&lock, pair, SERIAL, None);
         assert_eq!(admitted, Err(Refused::new("mappings")), "{boot:?}");
         drop(lock);
-        let released = freed(|| binder.release(SERIAL, None));
+        let released = freed(|| binder.release(SERIAL, None, AMPLE));
         let refused = "release: the mappings file: mappings".to_owned();
         assert_eq!(released, Err(refused), "{boot:?}");
         assert_eq!(unmoved(), before, "{boot:?}");
@@ -10094,7 +10098,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
             std::fs::write(sys.join(path), text).unwrap();
         }
         let before = (bound.record(), listing(&bound.state));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         assert!(refused.starts_with(why), "{row}: {refused}");
         assert_eq!((bound.record(), listing(&bound.state)), before, "{row}");
         let unwritten = overrides(UNRESTORED, UNRESTORED);
@@ -10104,7 +10108,7 @@ fn a_release_leaves_the_override_of_a_controller_on_the_kernel_driver_that_is_no
         for (path, text) in kept {
             std::fs::write(path, text).unwrap();
         }
-        let released = freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+        let released = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
         assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
         assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
         assert_eq!(bound.record(), None, "{row}");
@@ -10135,7 +10139,7 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
         let refused_as = |why: &str| {
             let before = stood();
             for whole in [None, Some(&bound.recorded)] {
-                let released = freed(|| binder.release(SERIAL, whole));
+                let released = freed(|| binder.release(SERIAL, whole, AMPLE));
                 assert_eq!(released, Err(why.to_owned()), "{driver:?}");
                 assert_eq!(stood(), before, "{driver:?}: {why}");
             }
@@ -10160,7 +10164,7 @@ fn a_release_is_refused_where_the_admitted_serial_shows_at_another_address_than_
 
         std::fs::remove_dir_all(class.join("nvme2")).unwrap();
         assert_eq!(bound.host.resolved(SERIAL), Err("NotFound".to_owned()));
-        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded))).unwrap_err();
+        let refused = freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE)).unwrap_err();
         let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
         let (reached, restored) = match driver {
             Some(_) => ("release: VfioGroup(", UNRESTORED),
@@ -10186,7 +10190,7 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     let (saved, current) = held(&lock, bound.mappings.pair()).unwrap().unwrap();
     assert!(current && saved != bound.recorded);
     drop(lock);
-    let guard = Restoring::of(&bound.host, &saved);
+    let guard = Restoring::of(&bound.host, &saved, AMPLE);
     for value in [RESTORED, "nvme", "pci-stubs"] {
         let refused = guard.written(&bound.restored, value).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{value:?}");
@@ -10197,7 +10201,7 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
         );
     }
     let binder = bound.binder();
-    let released = freed(|| binder.release(SERIAL, None));
+    let released = freed(|| binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&saved));
     assert_eq!(bound.record(), None);
     assert_eq!(bound.overrides(), overrides("pci-stub", UNRESTORED));
@@ -10208,7 +10212,7 @@ fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     let bdf = moved.recorded.bdf();
     let link = moved.restored.with_file_name("driver");
     let files = moved.host.sys().join("bus/pci/drivers");
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, AMPLE);
     guard.written(&files.join("vfio-pci/unbind"), bdf).unwrap();
     std::fs::remove_file(&link).unwrap();
     guard.written(&moved.restored, "nvme").unwrap();
@@ -10218,10 +10222,10 @@ fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
     guard.written(&moved.restored, last)
 }
 
-fn unbound_by_its_guard(moved: &Bound) -> (Restoring<'_>, PathBuf, PathBuf) {
+fn unbound_by_its_guard<'m>(moved: &'m Bound, left: Left<'m>) -> (Restoring<'m>, PathBuf, PathBuf) {
     let drivers = moved.host.sys().join("bus/pci/drivers");
     let link = moved.restored.with_file_name("driver");
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, left);
     let unbind = drivers.join("vfio-pci/unbind");
     guard.written(&unbind, moved.recorded.bdf()).unwrap();
     std::fs::remove_file(&link).unwrap();
@@ -10232,12 +10236,13 @@ fn unbound_by_its_guard(moved: &Bound) -> (Restoring<'_>, PathBuf, PathBuf) {
 #[test]
 fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore()
  {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
     let _quiet = spawn_quiet();
     let unfit = "the override does not fit the driver link of the recorded address";
     let untaken = format!(
         "{unfit}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
+    );
+    let unshown = format!(
+        "{unfit}; the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial, and the saved override stays unwritten"
     );
     let refusal = |refused: io::Error| (refused.kind(), refused.to_string());
     let unfit = (io::ErrorKind::InvalidData, unfit.to_owned());
@@ -10248,34 +10253,9 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
 
     let moved = Bound::on("vfio-pci");
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
-    let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&bind).output().unwrap();
-    assert!(made.status.success());
-    let returned = AtomicBool::new(false);
-    let (refused, taken) = std::thread::scope(|scope| {
-        let kernel = scope.spawn(|| {
-            let began = Instant::now();
-            let named = loop {
-                if std::fs::read_to_string(&moved.restored).is_ok_and(|held| held == "nvme") {
-                    break true;
-                }
-                if returned.load(Ordering::SeqCst) {
-                    return None;
-                }
-                if began.elapsed() > Duration::from_secs(60) {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            if named {
-                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-            }
-            std::fs::read_to_string(&bind).ok()
-        });
-        let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
-        returned.store(true, Ordering::SeqCst);
-        (refused, kernel.join().unwrap())
+    let (guard, link, _) = unbound_by_its_guard(&moved, AMPLE);
+    let (refused, taken) = beside_a_kernel_bind(&moved, || {
+        guard.written(&moved.restored, "pci-stub").unwrap_err()
     });
     assert_eq!(refusal(refused), unfit);
     assert_eq!(taken.as_deref(), Some(bdf), "the bind's one write");
@@ -10285,8 +10265,22 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert!(record.is_some() && moved.record() == record);
 
     let moved = Bound::on("vfio-pci");
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, _) = unbound_by_its_guard(&moved, BRIEF);
+    let (refused, taken) = beside_a_kernel_bind(&moved, || {
+        guard.written(&moved.restored, "pci-stub").unwrap_err()
+    });
+    assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, unshown));
+    assert_eq!(taken.as_deref(), Some(bdf), "the bind's one write");
+    let shown = std::fs::read_link(&link).unwrap();
+    assert_eq!(shown.file_name(), Some("nvme".as_ref()));
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
+    assert!(record.is_some() && moved.record() == record);
+
+    let moved = Bound::on("vfio-pci");
+    let (record, bdf) = (moved.record(), moved.recorded.bdf());
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, untaken));
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
@@ -10295,7 +10289,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert!(record.is_some() && moved.record() == record);
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     guard.written(&moved.restored, "nvme").unwrap();
     guard.written(&bind, moved.recorded.bdf()).unwrap();
     std::fs::write(&bind, "").unwrap();
@@ -10306,7 +10300,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
     std::fs::write(&link, "").unwrap();
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), unfit, "a link that cannot be read");
@@ -10317,7 +10311,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let link = moved.restored.with_file_name("driver");
     let bind = moved.host.sys().join("bus/pci/drivers/nvme/bind");
     std::fs::remove_file(&link).unwrap();
-    let guard = Restoring::of(&moved.host, &moved.recorded);
+    let guard = Restoring::of(&moved.host, &moved.recorded, AMPLE);
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), unfit, "unbound ahead of the guard");
     assert!(absent(&bind) && absent(&link));
@@ -10337,8 +10331,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
-    let wait = std::time::Duration::from_millis(100);
-    let found = Restoring::of(&bound.host, &bound.recorded).within(wait);
+    let found = Restoring::of(&bound.host, &bound.recorded, BRIEF);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
     let address = "the write names another address than the record's";
@@ -10366,7 +10359,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
     let record = bound.record();
     let unfit = "the override does not fit the driver link of the recorded address";
-    let unshown = "the recorded address does not show the admitted volume inside the 100 ms of the wait behind the release's own bind: the last read answered no controller of the admitted serial";
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial";
     let unwritten = format!("{unfit}; {unshown}, and the saved override stays unwritten");
     for (value, why) in [
         ("nvme", unwritten.as_str()),
@@ -10409,7 +10402,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
             }
             Link::Unreadable => std::fs::write(&driver, "").unwrap(),
         }
-        let fresh = Restoring::of(&bound.host, &bound.recorded);
+        let fresh = Restoring::of(&bound.host, &bound.recorded, AMPLE);
         let refused = |value: &str| {
             let row = format!("{standing:?} {value:?}");
             let refused = fresh.written(&bound.restored, value).expect_err(&row);
@@ -10436,7 +10429,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     }
     std::fs::remove_file(&driver).unwrap();
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
-    let fresh = Restoring::of(&bound.host, &bound.recorded);
+    let fresh = Restoring::of(&bound.host, &bound.recorded, AMPLE);
     assert!(fresh.written(&bound.restored, RESTORED).is_err());
     stated(&bound.host, "nvme1", SERIAL);
     fresh.written(&bound.restored, RESTORED).unwrap();
@@ -10445,7 +10438,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let another = "the recorded address holds another volume than the recorded one";
     let held_back = |row: &str| {
         std::fs::write(&bound.restored, UNRESTORED).unwrap();
-        let found = Restoring::of(&bound.host, &bound.recorded);
+        let found = Restoring::of(&bound.host, &bound.recorded, AMPLE);
         let refused = found.written(&bound.restored, RESTORED).expect_err(row);
         assert_eq!(refused.to_string(), another, "{row}");
         assert_eq!(
@@ -10468,37 +10461,58 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     held_back("the serial at another address");
     std::fs::remove_dir_all(bound.host.sys().join("class/nvme/nvme3")).unwrap();
     stated(&bound.host, "nvme1", SERIAL);
-    let found = Restoring::of(&bound.host, &bound.recorded);
+    let found = Restoring::of(&bound.host, &bound.recorded, AMPLE);
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 }
 
-fn released_from_unbound<T>(bound: &Bound, release: impl FnOnce() -> T) -> (T, Option<String>) {
+fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option<String>) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
-    let _quiet = spawn_quiet();
     let (restored, link) = (&bound.restored, bound.restored.with_file_name("driver"));
     let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
-    std::fs::remove_file(&link).unwrap();
-    let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&bind).output().unwrap();
-    assert!(made.status.success());
+    let name = bind.clone().into_os_string().into_encoded_bytes();
+    let name = std::ffi::CString::new(name).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let returned = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let kernel = scope.spawn(|| {
             let began = Instant::now();
-            while !std::fs::read_to_string(restored).is_ok_and(|held| held == "nvme") {
-                if returned.load(Ordering::SeqCst) || began.elapsed() > Duration::from_secs(60) {
-                    return None;
+            let ended =
+                || returned.load(Ordering::SeqCst) || began.elapsed() > Duration::from_secs(60);
+            let named = || std::fs::read_to_string(restored).is_ok_and(|held| held == "nvme");
+            while !named() && !ended() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if named() {
+                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+            }
+            let mut open = std::fs::OpenOptions::new();
+            let mut fifo = (open.read(true).custom_flags(libc::O_NONBLOCK))
+                .open(&bind)
+                .ok()?;
+            let mut taken = Vec::new();
+            loop {
+                let last = ended();
+                let mut chunk = [0u8; 64];
+                match fifo.read(&mut chunk) {
+                    Ok(0) if !taken.is_empty() || last => break,
+                    Ok(read) => taken.extend_from_slice(&chunk[..read]),
+                    Err(_) if last => break,
+                    Err(_) => {}
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-            std::fs::read_to_string(&bind).ok()
+            String::from_utf8(taken)
+                .ok()
+                .filter(|taken| !taken.is_empty())
         });
-        let released = release();
+        let acted = act();
         returned.store(true, Ordering::SeqCst);
-        (released, kernel.join().unwrap())
+        (acted, kernel.join().unwrap())
     })
 }
 
@@ -10506,13 +10520,14 @@ fn released_from_unbound<T>(bound: &Bound, release: impl FnOnce() -> T) -> (T, O
 #[test]
 fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_shows_at_the_recorded_address()
  {
+    let _quiet = spawn_quiet();
     let moved = Bound::on("vfio-pci");
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
     let late = Bound::on("vfio-pci");
     stated(&late.host, "nvme1", THIRD_SERIAL);
-    let (guard, link, bind) = unbound_by_its_guard(&late);
+    let (guard, link, bind) = unbound_by_its_guard(&late, AMPLE);
     guard.written(&late.restored, "nvme").unwrap();
     guard.written(&bind, late.recorded.bdf()).unwrap();
     symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
@@ -10528,7 +10543,8 @@ fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_sh
 
     let bound = Bound::on("nvme");
     let binder = bound.binder();
-    let (released, taken) = released_from_unbound(&bound, || binder.release(SERIAL, None));
+    std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+    let (released, taken) = beside_a_kernel_bind(&bound, || binder.release(SERIAL, None, AMPLE));
     assert_eq!(released.as_ref(), Ok(&bound.recorded));
     assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
@@ -10539,14 +10555,15 @@ fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_sh
 #[test]
 fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_override_and_keeps_the_record()
  {
+    let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
     stated(&bound.host, "nvme1", THIRD_SERIAL);
     let (binder, record) = (bound.binder(), bound.record());
-    let wait = std::time::Duration::from_millis(100);
-    let (refused, taken) = released_from_unbound(&bound, || {
-        binder.released_within(locked(&bound.state), SERIAL, None, wait)
+    std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+    let (refused, taken) = beside_a_kernel_bind(&bound, || {
+        binder.release_under(locked(&bound.state), SERIAL, None, BRIEF)
     });
-    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms of the wait behind the release's own bind: the last read answered no controller of the admitted serial; device now";
+    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial; device now";
     let refused = refused.unwrap_err();
     assert!(refused.starts_with(named), "{refused}");
     assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
@@ -10560,12 +10577,8 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
 fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
  {
     use std::time::Duration;
-    fn bound_by(moved: &Bound, within: Option<Duration>) -> (Restoring<'_>, PathBuf) {
-        let (guard, link, bind) = unbound_by_its_guard(moved);
-        let guard = match within {
-            Some(within) => guard.within(within),
-            None => guard,
-        };
+    fn bound_by<'m>(moved: &'m Bound, left: Left<'m>) -> (Restoring<'m>, PathBuf) {
+        let (guard, link, bind) = unbound_by_its_guard(moved, left);
         guard.written(&moved.restored, "nvme").unwrap();
         guard.written(&bind, moved.recorded.bdf()).unwrap();
         symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
@@ -10579,15 +10592,19 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     };
 
     let ended = "the wait's end has passed behind the read that showed the admitted volume";
-    for within in [Duration::ZERO, Duration::MAX] {
+    let lefts: [(Left<'static>, &str); 2] = [
+        (&|| Duration::ZERO, "no time"),
+        (&|| Duration::MAX, "a time the clock cannot add"),
+    ];
+    for (left, row) in lefts {
         let moved = Bound::on("vfio-pci");
-        let (guard, _) = bound_by(&moved, Some(within));
-        assert!(moved.host.resolved(SERIAL).is_ok(), "{within:?}");
+        let (guard, _) = bound_by(&moved, left);
+        assert!(moved.host.resolved(SERIAL).is_ok(), "{row}");
         refused(&moved, &guard, ended);
     }
 
     let moved = Bound::on("vfio-pci");
-    let (guard, _) = bound_by(&moved, None);
+    let (guard, _) = bound_by(&moved, AMPLE);
     stated(&moved.host, "nvme1", THIRD_SERIAL);
     planted(&moved.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
     let elsewhere =
@@ -10595,7 +10612,7 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     refused(&moved, &guard, elsewhere);
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link) = bound_by(&moved, None);
+    let (guard, link) = bound_by(&moved, AMPLE);
     stated(&moved.host, "nvme1", THIRD_SERIAL);
     let unlinked =
         "the driver link of the recorded address shows no kernel driver behind the identity's read";

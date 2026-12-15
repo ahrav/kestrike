@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::{NODE_POLL, marked};
+use super::measure::{Left, NODE_POLL, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -727,9 +727,6 @@ impl Manifest {
     }
 }
 
-/// After the bind write returns, the `ebs` release guard waits up to `SHOWN_WITHIN` for the kernel driver to list the bound function's controller and namespace.
-const SHOWN_WITHIN: Duration = Duration::from_secs(10);
-
 enum Unshown {
     Unlinked,
     Answered(String),
@@ -772,27 +769,23 @@ pub(crate) struct Restoring<'r> {
     host: &'r Host,
     record: &'r Recorded,
     kernel: SysfsKernel,
-    within: Duration,
-    end: Cell<Option<Instant>>,
+    left: Left<'r>,
+    end: Cell<Option<(Instant, Duration)>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
-    pub(crate) fn of(host: &'r Host, record: &'r Recorded) -> Self {
+    pub(crate) fn of(host: &'r Host, record: &'r Recorded, left: Left<'r>) -> Self {
         Self {
             host,
             record,
             kernel: SysfsKernel,
-            within: SHOWN_WITHIN,
+            left,
             end: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
         }
-    }
-
-    pub(crate) fn within(self, within: Duration) -> Self {
-        Self { within, ..self }
     }
 
     /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) once `shown` returns `Ok` if `self` previously bound the controller, and if `self.host.holds(self.record)` returns `true` otherwise. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override once `shown` returns `Ok`, before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `shown` returns `Ok`, `written` also writes the saved override. When `shown` returns `Err`, the saved override stays unwritten and the error carries the words of `shown`.
@@ -869,10 +862,10 @@ impl<'r> Restoring<'r> {
         Ok(())
     }
 
-    fn end(&self) -> Instant {
+    fn end(&self) -> (Instant, Duration) {
         let opened = || {
-            let now = self.kernel.now();
-            let end = now.checked_add(self.within).unwrap_or(now);
+            let (now, within) = (self.kernel.now(), (self.left)());
+            let end = (now.checked_add(within).unwrap_or(now), within);
             self.end.set(Some(end));
             end
         };
@@ -893,16 +886,16 @@ impl<'r> Restoring<'r> {
 
     /// `shown` runs `shown_by` over `sighted` with the time left until `end`. It returns `Ok` when `shown_by` returns `Ok` and a clock reading taken after that is before `end`.
     fn shown(&self) -> Result<(), String> {
-        let end = self.end();
+        let (end, within) = self.end();
         let left = || end.saturating_duration_since(self.kernel.now());
         let linked = || self.host.on_kernel(self.record.bdf());
         let refused = |unshown: Unshown| match unshown {
             Unshown::Unlinked => UNLINKED.to_owned(),
             Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
             Unshown::Ended(answer) => {
-                let ms = self.within.as_millis();
+                let ms = within.as_millis();
                 format!(
-                    "{UNSHOWN} inside the {ms} ms of the wait behind the release's own bind: the last read answered {answer}"
+                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind: the last read answered {answer}"
                 )
             }
         };
@@ -1020,10 +1013,11 @@ impl Binder {
         &self,
         serial: &str,
         whole: Option<&Recorded>,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
-        self.release_under(lock, serial, whole)
+        self.release_under(lock, serial, whole, left)
     }
 
     pub(crate) fn release_under(
@@ -1031,16 +1025,7 @@ impl Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
-    ) -> Result<Recorded, String> {
-        self.released_within(lock, serial, whole, SHOWN_WITHIN)
-    }
-
-    pub(crate) fn released_within(
-        &self,
-        lock: OwnerLock,
-        serial: &str,
-        whole: Option<&Recorded>,
-        within: Duration,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
         let state = held_state(&lock);
         if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {
@@ -1061,7 +1046,7 @@ impl Binder {
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();
         let copy = bind::mappings_path(&dir);
-        let restoring = Restoring::of(&self.host, &admitted).within(within);
+        let restoring = Restoring::of(&self.host, &admitted, left);
         let released = self.product_at(dir.clone(), restoring).release(&[]);
         // The product reaches the `mappings` removal step after restoring every recorded device. If that step fails, `release` uses the handoff copy's absence to decide whether to discard the matching cell record.
         let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
