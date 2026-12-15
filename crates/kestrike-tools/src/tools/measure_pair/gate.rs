@@ -7,15 +7,18 @@
 //! the file unless the header's `workload` is
 //! `request-weighted`; its `records` are the workload file's body and metadata sizes, class by
 //! class, and its `weights` the workload file's; its `rate` is `requests_per_second`; its
-//! `requests` is `rate * steady_s`; its `seed` is one of the workload's; the file holds one line
-//! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0; and
-//! line `i`'s record is the judge's seeded draw for `i`.
+//! `requests` is `rate * steady_s`; its `seed` is one of the workload's; its `slots`, `source`
+//! and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256, as the
+//! judge holds them; the file holds one line
+//! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
+//! line `i`'s record is the judge's seeded draw for `i`; and each line's `source` is the
+//! header's, the label of the run's one routed owner, which the cell writes on every line.
 //!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates.
 
-use super::run::{Request, Run, Stage};
-use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Sample, Stratum};
+use super::run::{Form, Request, Run, Stage};
+use crate::hit_gate::{self, DIGEST, HEADER_KEYS, NOMINAL, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::workload::Workload;
@@ -59,20 +62,22 @@ fn sample(value: &Value, records: usize) -> Option<Sample> {
     )
 }
 
+/// What the lines and the record read of a header that agrees with the workload file.
+struct Header {
+    rate: u64,
+    requests: u64,
+    seed: u64,
+    slots: u64,
+    source: u64,
+    started_unix_ms: u64,
+}
+
 /// # Errors
 ///
-/// The first point in which the file differs from the module's text, a line's point with the
-/// line's index, counted from 0 behind the header.
-pub(super) fn read(
-    bytes: &[u8],
-    workload: &Workload,
-    members: &[(String, u64)],
-) -> Result<Run, String> {
-    let refused = |refusal: hit_gate::Refusal| refusal.to_string();
-    let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
-    let head = lines.next().unwrap_or_default();
-    let header = hit_gate::parse(head, &Text::from("the samples header")).map_err(refused)?;
-    let header = match header {
+/// The first member in which `head` differs from the module's text.
+fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
+    let header = hit_gate::parse(head, &Text::from("the samples header"));
+    let header = match header.map_err(|refusal| refusal.to_string())? {
         Value::Object(header)
             if header.len() == HEADER_KEYS.len()
                 && HEADER_KEYS.iter().all(|key| header.get(key).is_some()) =>
@@ -87,6 +92,7 @@ pub(super) fn read(
     };
     let (rate, requests, seed) = (count("rate")?, count("requests")?, count("seed")?);
     let (slots, started_unix_ms) = (count("slots")?, count("started_unix_ms")?);
+    let source = count("source")?;
     let sizes = workload.object_bytes().iter();
     let sizes: Vec<Vec<u64>> = sizes
         .zip(workload.metadata_bytes())
@@ -97,6 +103,10 @@ pub(super) fn read(
         _ => None,
     };
     let differs = |what: &str| Err(format!("the header's {what}"));
+    if !matches!(header.get("previous"), Some(Value::String(digest)) if *digest == "none" || DIGEST.fullmatch(digest))
+    {
+        return differs("previous is neither none nor a SHA-256");
+    }
     if !matches!(header.get("workload"), Some(Value::String(name)) if *name == NOMINAL) {
         return differs("workload is not request-weighted");
     }
@@ -115,16 +125,43 @@ pub(super) fn read(
     if !workload.seeds().contains(&seed) {
         return differs("seed is none of the workload file's seeds");
     }
+    Ok(Header {
+        rate,
+        requests,
+        seed,
+        slots,
+        source,
+        started_unix_ms,
+    })
+}
+
+/// # Errors
+///
+/// The first point in which the file differs from the module's text, a line's point with the
+/// line's index, counted from 0 behind the header.
+pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
+    let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
+    let header = headed(lines.next().unwrap_or_default(), workload)?;
+    let (rate, seed) = (header.rate, header.seed);
+    let sizes = workload.object_bytes();
+    let found = lines.clone().count();
+    if found as u64 != header.requests {
+        let planned = header.requests;
+        return Err(format!(
+            "the file holds {found} samples where its header plans {planned}"
+        ));
+    }
 
     let what = Text::from("a sample");
     let mut run = Run {
-        driven: false,
+        form: Form::Gate {
+            slots: header.slots,
+        },
         seed,
-        zero_unix_us: started_unix_ms.saturating_mul(1000),
-        members: members.to_vec(),
+        zero_unix_us: header.started_unix_ms.saturating_mul(1000),
+        members: Vec::new(),
         spans: Vec::new(),
         requests: Vec::new(),
-        slots: Some(slots),
     };
     let mut first = None;
     for (i, line) in lines.enumerate() {
@@ -134,7 +171,7 @@ pub(super) fn read(
         if line.len() > LINE_MAX_BYTES {
             return Err(refuse(&format!("is longer than {LINE_MAX_BYTES} bytes")));
         }
-        let value = hit_gate::parse(line, &what).map_err(|refusal| refuse(&refused(refusal)))?;
+        let value = hit_gate::parse(line, &what).map_err(|refusal| refuse(&refusal.to_string()))?;
         let sample = sample(&value, sizes.len()).ok_or_else(|| {
             refuse(
                 "is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
@@ -149,6 +186,9 @@ pub(super) fn read(
         if drawn.map(|drawn| drawn as u64) != Some(sample.record()) {
             return Err(refuse("names another record than the seeded draw"));
         }
+        if sample.source() != header.source {
+            return Err(refuse("names another source than the header's"));
+        }
         run.requests.push(Request {
             stage: Stage::Steady,
             fill: false,
@@ -159,18 +199,12 @@ pub(super) fn read(
                 Stratum::Error => Outcome::Error,
             },
             owner: Some(sample.source()),
-            bytes: sizes[sample.record() as usize][0],
+            bytes: sizes[sample.record() as usize],
             latency_us: hit_gate::latency_us(&sample),
             lag_us: hit_gate::lag_us(&sample),
             start_us: sample.admitted(),
             end_us: sample.end(),
         });
-    }
-    if run.requests.len() as u64 != requests {
-        let found = run.requests.len();
-        return Err(format!(
-            "the file holds {found} samples where its header plans {requests}"
-        ));
     }
     Ok(run)
 }

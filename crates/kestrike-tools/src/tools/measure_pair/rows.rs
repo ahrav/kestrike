@@ -12,7 +12,7 @@
 //! sample, or with no rank on one side of the interval, gives a note and no line. The hit gate's
 //! file, whose GETs all stand in one steady phase, gives the four hit-latency rows alone.
 
-use super::run::{Run, Stage};
+use super::run::{Form, Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
@@ -62,7 +62,7 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let large = steady(Outcome::Hit).filter(|hit| hit.bytes == workload.large_object_bytes());
     let large = sorted(large_p99, large.map(|hit| hit.latency_us))?;
     figures.quantile(large_p99, P99, &large);
-    if !run.driven {
+    if matches!(run.form, Form::Gate { .. }) {
         let kind = workload.kind();
         return Ok(Verdict::new(kind, &ROWS[..4], figures.lines, figures.notes));
     }

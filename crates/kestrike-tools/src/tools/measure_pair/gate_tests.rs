@@ -1,17 +1,24 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
 //! header's seed fix, changed alone in the fixture, refuses the file.
 
-use super::super::fixtures::{Desk, gate, member, with};
+use super::super::fixtures::{Desk, SEED, WORKLOAD, gate, gate_of, member, text, with, workload};
+use crate::hit_gate::{self, HEADER_KEYS};
+use crate::measure::workload::Workload;
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
-/// point alone: a member of the header, the count of lines, one line's intended send, one
-/// line's record, one line's length and one line's order of times. The command prints no line
-/// for it and exits 1 with the point's refusal.
+/// point alone: a member of the header, the count of lines, one line's intended send, record,
+/// source, length, text or order of times, and the last line's line feed. The command prints
+/// no line for it and exits 1 with the point's refusal.
 #[test]
 fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = gate();
-    let mut padded = base.clone();
-    padded[3] = padded[3].replace(",0]", &format!(",{}0]", " ".repeat(4096)));
+    let weights = workload().weights().to_vec();
+    let padded = |spaces: usize| {
+        let mut lines = base.clone();
+        lines[3] = lines[3].replace(",0]", &format!(",{}0]", " ".repeat(spaces)));
+        lines
+    };
+    let room = 4096 - base[3].len();
     let headed = |from: &str, to: &str| {
         let mut lines = base.clone();
         assert!(lines[0].contains(from), "the header holds {from}");
@@ -27,8 +34,41 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         lines[at] = with(&lines[at], place, value);
         lines
     };
+    let texted = |at: usize, line: &str| {
+        let mut lines = base.clone();
+        line.clone_into(&mut lines[at]);
+        lines
+    };
+    let mut over = base.clone();
+    let drawn = hit_gate::draw(SEED, 3200, &weights).expect("the weights sum above 0");
+    over.push(format!(
+        "[13000000,13000000,13000000,13000300,{drawn},\"hit\",0]"
+    ));
+    let drawn = |seed: u64, i: u64| hit_gate::draw(seed, i, &weights);
+    let moved = (0..3200).find(|i| drawn(SEED, *i) != drawn(2, *i));
+    let moved = moved.expect("the two seeds draw apart");
     assert_ne!(number(2, 0), number(2, 1), "sample 1 is first tried late");
+    let members = format!("the header's members are not {HEADER_KEYS:?}");
+    let other_seed = format!("sample {moved}: names another record than the seeded draw");
+    let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
     let cases = [
+        (
+            headed("\"slots\":2", "\"slots\":2,\"spare\":0"),
+            members.as_str(),
+        ),
+        (headed("\"previous\":\"none\",", ""), members.as_str()),
+        (
+            headed("\"slots\":2", "\"slots\":2.5"),
+            "the header's slots is no whole number",
+        ),
+        (
+            headed("\"source\":0", "\"source\":\"x\""),
+            "the header's source is no whole number",
+        ),
+        (
+            headed("\"previous\":\"none\"", "\"previous\":7"),
+            "the header's previous is neither none nor a SHA-256",
+        ),
         (
             headed(
                 "\"workload\":\"request-weighted\"",
@@ -38,6 +78,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             headed("[8192,48]", "[8192,47]"),
+            "the header's records are not the workload file's body and metadata sizes",
+        ),
+        (
+            headed("[15743,48]", "[15744,48]"),
             "the header's records are not the workload file's body and metadata sizes",
         ),
         (
@@ -56,9 +100,14 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             headed("\"seed\":1", "\"seed\":3"),
             "the header's seed is none of the workload file's seeds",
         ),
+        (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
         (
             base[..base.len() - 1].to_vec(),
             "the file holds 3199 samples where its header plans 3200",
+        ),
+        (
+            over,
+            "the file holds 3201 samples where its header plans 3200",
         ),
         (
             lined(2, 0, number(2, 0) + 1),
@@ -68,11 +117,12 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             lined(9, 4, (number(9, 4) + 1) % 4),
             "sample 8: names another record than the seeded draw",
         ),
-        (padded, "sample 2: is longer than 4096 bytes"),
         (
-            lined(4, 3, number(4, 2) - 1),
-            "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
+            lined(5, 6, 1),
+            "sample 4: names another source than the header's",
         ),
+        (padded(room + 1), "sample 2: is longer than 4096 bytes"),
+        (lined(4, 3, number(4, 2) - 1), unordered),
     ];
     let desk = Desk::new();
     for (lines, reason) in cases {
@@ -80,10 +130,54 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{reason}: {:?}", ended.err);
     }
-    let ended = desk.lines(&base, &[]);
-    assert_eq!(
-        ended.code, 0,
-        "the fixture itself is taken: {:?}",
-        ended.err
-    );
+    let ended = desk.lines(&texted(6, "["), &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no JSON");
+    assert!(ended.err[0].contains(": sample 5: "), "{:?}", ended.err);
+    let cut = text(&base);
+    let ended = desk.file(&cut[..cut.len() - 1], &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no line feed");
+    let reason = "sample 3199: ends with no line feed";
+    assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+
+    let digest = format!("\"previous\":\"{}\"", "0f".repeat(32));
+    for (lines, what) in [
+        (base.clone(), "the fixture itself"),
+        (padded(room), "a line of 4,096 bytes"),
+        (
+            headed("\"previous\":\"none\"", &digest),
+            "a header that names the run before",
+        ),
+        (
+            gate_of(&workload(), 2),
+            "a file drawn under the second seed",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
+    }
+}
+
+/// Line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0 where the rate
+/// does not divide a second: at 3 a second the fixture's lines stand 0, 333,333, 666,666 and
+/// 1,000,000 microseconds behind the first and the file is taken, and the same file with
+/// sample 3 one microsecond early, where three steps of 333,333 would place it, is refused.
+#[test]
+fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
+    let slow = WORKLOAD.replace("\"requests_per_second\": 400", "\"requests_per_second\": 3");
+    let desk = Desk::new();
+    desk.put("workload.json", &slow);
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    let sent = |at: usize| member(&lines[at], 0).parse::<u64>().expect("a number");
+    let offsets = [1, 2, 3, 4].map(|at| sent(at) - sent(1));
+    assert_eq!(offsets, [0, 333_333, 666_666, 1_000_000]);
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+
+    let mut early = lines.clone();
+    early[4] = with(&early[4], 0, sent(4) - 1);
+    let ended = desk.lines(&early, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""));
+    let reason = "sample 3: is intended off the fixed-interval schedule";
+    assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
 }

@@ -21,7 +21,7 @@
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 
-use super::run::{Request, Run, Stage};
+use super::run::{Form, Request, Run, Stage};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::sha256;
@@ -94,7 +94,7 @@ impl Driven {
             })
         });
         Run {
-            driven: true,
+            form: Form::Driven,
             seed: self.seed,
             zero_unix_us: self.zero_unix_us,
             members: self.members.clone(),
@@ -102,7 +102,6 @@ impl Driven {
                 .map(|(stage, span)| (stage, span.begin_us, span.end_us))
                 .collect(),
             requests: requests.collect(),
-            slots: None,
         }
     }
 }

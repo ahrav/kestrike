@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs;
 
-use super::super::fixtures::{Desk, counted, driver, gate, member, rows, workload};
+use super::super::fixtures::{Desk, counted, driver, gate, member, rows, with, workload};
 use super::super::rows::ROWS;
 use super::ended;
 use crate::json::{self, Value};
@@ -55,7 +55,7 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
     assert!(!ended.out.contains("members"), "{}", ended.out);
-    let note = "measure-pair: 24 samples are neither a hit nor an acknowledged fill and count for \
+    let note = "measure-pair: 48 samples are neither a hit nor an acknowledged fill and count for \
                 no measure";
     assert_eq!(ended.err, [note]);
 }
@@ -116,7 +116,9 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
 
 /// With a targets file of two rows the command prints those two lines, as it prints them with
 /// no targets file, and a note for each of the five others; with a targets file of no row it
-/// prints no line, notes all seven and exits 0.
+/// prints no line, notes all seven and exits 0. Beside the hit gate's file, which gives four
+/// rows, the same two-row file prints the one line of the four it holds and a note for each of
+/// the three others, and none for a row the form does not give.
 #[test]
 fn a_targets_file_prints_only_the_rows_it_holds() {
     let desk = Desk::new();
@@ -147,6 +149,17 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
         "{:?}",
         ended.err
     );
+
+    let gate = gate();
+    let all = desk.lines(&gate, &[]);
+    let ended = desk.lines(&gate, &["--targets", two.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let kept: Vec<&str> = all.out.lines().collect();
+    assert_eq!(ended.out.lines().collect::<Vec<_>>(), [kept[2]]);
+    for (at, row) in ROWS.iter().enumerate() {
+        let noted = at < 4 && at != 2;
+        assert_eq!(left_out(&ended.err, row), noted, "{row}");
+    }
 }
 
 /// Each line carries the run's members behind its bounds: the header's members of a driver's
@@ -224,15 +237,9 @@ fn held(value: &Value, path: &[&str]) -> String {
     json::line(member)
 }
 
-/// The count and the nearest-rank quantiles, as the record writes them, of the latencies of the
-/// steady rows of a driver fixture's `lines` that hold `mark`.
-fn table(lines: &[String], mark: &str) -> String {
-    let steady = lines[rows(lines, "steady")].iter();
-    let marked = steady.filter(|line| line.contains(mark));
-    let number = |line: &str, at| member(line, at).parse::<u64>().expect("a number");
-    let mut sorted: Vec<u64> = marked
-        .map(|line| number(line, 2) - number(line, 0))
-        .collect();
+/// The count and the nearest-rank quantiles, as the record writes them, of `latencies`.
+fn table(latencies: impl Iterator<Item = u64>) -> String {
+    let mut sorted: Vec<u64> = latencies.collect();
     sorted.sort_unstable();
     let n = sorted.len() as u64;
     let ranked =
@@ -248,13 +255,23 @@ fn table(lines: &[String], mark: &str) -> String {
     )
 }
 
+/// The latencies, the end at `end` less the intended send, of the rows of `lines` that hold
+/// `mark`.
+fn latencies<'a>(lines: &'a [String], end: usize, mark: &'a str) -> impl Iterator<Item = u64> + 'a {
+    let number = |line: &str, at| member(line, at).parse::<u64>().expect("a number");
+    let marked = lines.iter().filter(move |line| line.contains(mark));
+    marked.map(move |line| number(line, end) - number(line, 0))
+}
+
 /// `--record` creates one JSON object with the run's counts, its table by object size, its lag,
 /// its closed-loop rates and its counts in flight, changes no line and no note, and refuses an
-/// entry that stands at its path. The hit gate's record states its slots and its byte comparison.
+/// entry that stands at its path. The hit gate's record states its slots and its byte comparison
+/// and counts each row under its header's source. A refused input creates no record.
 #[test]
 fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     let desk = Desk::new();
     let driver = driver();
+    let steady = &driver[rows(&driver, "steady")];
     let path = desk.path("record.json");
     let words = ["--record", path.to_str().expect("UTF-8")];
     assert_eq!(desk.lines(&driver, &words), desk.lines(&driver, &[]));
@@ -285,11 +302,11 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         ),
         (
             &["sizes", "241011", "hits"],
-            table(&driver, ",241011,\"hit\""),
+            table(latencies(steady, 2, ",241011,\"hit\"")),
         ),
         (
             &["sizes", "8192", "fills"],
-            table(&driver, ",8192,\"acked\""),
+            table(latencies(steady, 2, ",8192,\"acked\"")),
         ),
         (&["lag_us"], "2".to_owned()),
         (
@@ -311,26 +328,60 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     );
     assert_eq!(fs::read_to_string(&path).expect("the record stands"), text);
 
+    let mut gate = gate();
+    gate[0] = gate[0].replace("\"source\":0", "\"source\":1");
+    for line in &mut gate[1..] {
+        *line = with(line, 6, 1);
+    }
     let path = desk.path("gate.json");
-    let ended = desk.lines(&gate(), &["--record", path.to_str().expect("UTF-8")]);
+    let words = ["--record", path.to_str().expect("UTF-8")];
+    let ended = desk.lines(&gate, &words);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended, desk.lines(&gate, &[]));
     let text = fs::read_to_string(&path).expect("the record stands");
     let record = json::parse(&text).expect("the record is JSON");
+    let number = |line: &str, at| member(line, at).parse::<u64>().expect("a number");
+    let flights: Vec<(u64, u64)> = gate[1..]
+        .iter()
+        .map(|line| (number(line, 2), number(line, 3)))
+        .collect();
+    let flown = |at: u64| {
+        let held = flights.iter();
+        held.filter(move |(start, end)| (*start..*end).contains(&at))
+    };
+    let most = flights.iter().map(|(start, _)| flown(*start).count()).max();
+    let empty = r#"{"count": 0, "p50_us": null, "p90_us": null, "p99_us": null, "p999_us": null}"#;
     for (path, expected) in [
-        (&["form"][..], r#""hit-gate""#),
-        (&["zero_unix_us"], "1700000000000000"),
+        (&["form"][..], r#""hit-gate""#.to_owned()),
+        (&["seed"], "1".to_owned()),
+        (&["zero_unix_us"], "1700000000000000".to_owned()),
         (
             &["outcomes"],
-            r#"{"hit": 3176, "miss": 8, "acked": 0, "refused": 8, "error": 8}"#,
+            r#"{"hit": 3152, "miss": 8, "acked": 0, "refused": 16, "error": 24}"#.to_owned(),
         ),
-        (&["owners"], r#"{"0": 3200}"#),
-        (&["lag_us"], "2"),
-        (&["rates"], "{}"),
-        (&["slots"], "2"),
+        (&["owners"], r#"{"1": 3200}"#.to_owned()),
+        (
+            &["sizes", "241011", "hits"],
+            table(latencies(&gate[1..], 3, ",2,\"hit\",")),
+        ),
+        (&["sizes", "8192", "fills"], empty.to_owned()),
+        (&["lag_us"], "2".to_owned()),
+        (&["rates"], "{}".to_owned()),
+        (
+            &["in_flight"],
+            format!(r#"{{"steady": {}}}"#, most.expect("a sample")),
+        ),
+        (&["slots"], "2".to_owned()),
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
     assert!(held(&record, &["comparison"]).contains("its own comparison of every returned byte"));
+
+    let path = desk.path("refused.json");
+    gate[5] = with(&gate[5], 6, 0);
+    let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    assert!(!path.exists(), "a refused input creates no record");
 }
 
 /// A command line outside the usage exits 2 with the usage and prints no line.

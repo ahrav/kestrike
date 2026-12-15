@@ -32,7 +32,8 @@ pub(super) struct Request {
     pub(super) stage: Stage,
     pub(super) fill: bool,
     pub(super) outcome: Outcome,
-    /// The index of the owner endpoint that answered, where one did.
+    /// The index of the owner endpoint that answered, where one did. A row of the hit gate's
+    /// form holds the label of the run's one routed owner, answered or not.
     pub(super) owner: Option<u64>,
     /// The body size of the object's class.
     pub(super) bytes: u64,
@@ -51,12 +52,21 @@ impl Request {
     }
 }
 
+/// Which form of a samples file a run was read from, with what only that form states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// A measuring driver's file, form 2.
+    Driven,
+    /// The file of the open-loop hit gate's client cell, with the request slots its header
+    /// states. Such a run opens no phase, and each of its requests is a steady GET.
+    Gate { slots: u64 },
+}
+
 /// One samples file that passed its form's checks. Each span ends at or behind its begin, and
 /// each request ends at or behind the begin of its stage's span.
 #[derive(Debug)]
 pub(super) struct Run {
-    /// Whether a measuring driver wrote the file; otherwise the hit gate's cell did.
-    pub(super) driven: bool,
+    pub(super) form: Form,
     pub(super) seed: u64,
     /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
     /// starts.
@@ -67,8 +77,6 @@ pub(super) struct Run {
     /// of the hit gate's.
     pub(super) spans: Vec<(Stage, u64, u64)>,
     pub(super) requests: Vec<Request>,
-    /// The request slots the hit gate's header states.
-    pub(super) slots: Option<u64>,
 }
 
 /// The largest count of requests in flight at one instant among `spans`, each a request's

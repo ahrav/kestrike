@@ -112,7 +112,13 @@ impl Desk {
     /// The tool's ending on `samples` as its samples file, with `more` as the words behind the
     /// two files'.
     pub(crate) fn lines(&self, samples: &[String], more: &[&str]) -> Ended {
-        let samples = self.put("samples.jsonl", &text(samples));
+        self.file(&text(samples), more)
+    }
+
+    /// The tool's ending on a samples file of the bytes `samples`, with `more` as the words
+    /// behind the two files'.
+    pub(crate) fn file(&self, samples: &str, more: &[&str]) -> Ended {
+        let samples = self.put("samples.jsonl", samples);
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
         args.extend([
             self.path("workload.json").into(),
@@ -124,27 +130,33 @@ impl Desk {
     }
 }
 
-/// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`]: the header
-/// with its members in the cell's order, then one GET a request, every 400th of them a miss, a
-/// refusal and an error in turn and the others hits, no two samples of one latency.
+/// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`].
 pub(crate) fn gate() -> Vec<String> {
-    let workload = workload();
+    gate_of(&workload(), SEED)
+}
+
+/// The lines of a samples file in the hit gate's form for `workload`, whose sizes and weights
+/// are [`WORKLOAD`]'s, and `seed`: the header with its members in the cell's order, then one
+/// GET a request, intended on the fixed-interval schedule of the workload's rate, 8 of them
+/// misses, 16 refusals and 24 errors where the rate is [`WORKLOAD`]'s and the others hits, no
+/// two samples of one latency.
+pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
     let rate = workload.requests_per_second();
     let requests = rate * workload.steady_s();
     let mut lines = vec![format!(
         "{{\"previous\":\"none\",\"rate\":{rate},\"records\":[[8192,48],[15743,48],[241011,48],\
-         [8076,0]],\"requests\":{requests},\"seed\":{SEED},\"slots\":2,\"source\":0,\
+         [8076,0]],\"requests\":{requests},\"seed\":{seed},\"slots\":2,\"source\":0,\
          \"started_unix_ms\":1700000000000,\"weights\":[1,1,1,1],\"workload\":\"request-weighted\"}}"
     )];
     for i in 0..requests {
         let intended = 5_000_000 + i * 1_000_000 / rate;
         let (attempted, admitted) = (intended + i % 3, intended + i % 3 + i % 2);
         let end = admitted + 300 + 4 * (i * 7919 % 4001);
-        let record = hit_gate::draw(SEED, i, workload.weights()).expect("the weights sum above 0");
+        let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
         let stratum = match i % 400 {
             7 => "miss",
-            8 => "refused",
-            9 => "error",
+            8 | 108 => "refused",
+            9 | 109 | 209 => "error",
             _ => "hit",
         };
         lines.push(format!(

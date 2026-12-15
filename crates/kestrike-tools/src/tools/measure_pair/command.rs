@@ -29,7 +29,8 @@ A driver's file is refused where its header, its rows or its counts differ from 
 workload file and the header's seed, where it holds no closing line, and where it ends in a
 failed line, which the refusal names. The hit gate's file is refused where its header differs
 from the workload file, where it holds another count of lines than its header plans, and where a
-line's intended send or record is off the schedule its rate and seed give.
+line's intended send or record is off the schedule its rate and seed give or its source is not
+the header's.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line of the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
@@ -91,8 +92,10 @@ pub(super) fn ended(args: &[OsString]) -> Ended {
 /// The member of a `--member` word, `NAME=NUMBER` with a name and a whole number.
 fn member(word: &OsString) -> Option<(String, u64)> {
     let (name, number) = word.to_str()?.rsplit_once('=')?;
-    let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
-    (!name.is_empty() && digits).then(|| Some((name.to_owned(), number.parse().ok()?)))?
+    if name.is_empty() || number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((name.to_owned(), number.parse().ok()?))
 }
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
@@ -162,18 +165,21 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     let gated = ["workload", "records", "rate"];
     let run = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
         if !asked.members.is_empty() {
-            let named = "--member stands beside a driver's file, whose header names its members";
-            return Err(refused(named.to_owned()));
+            let beside = "--member stands beside a driver's file, whose header names its members";
+            return Err(refused(beside.to_owned()));
         }
         let driven = driven::read(&bytes).map_err(refused)?;
+        drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
         driven.run()
     } else if gated.iter().all(|key| holds(key).is_some()) {
-        gate::read(&bytes, &workload, &asked.members).map_err(refused)?
+        let mut run = gate::read(&bytes, &workload).map_err(refused)?;
+        drop(bytes);
+        run.members.clone_from(&asked.members);
+        run
     } else {
         return Err(refused("line 1 is no header of a samples form".to_owned()));
     };
-    drop(bytes);
     let verdict = rows::lines(&workload, &run).map_err(refused)?;
     let verdict = match targets {
         Some((path, targets)) => verdict

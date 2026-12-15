@@ -4,7 +4,8 @@
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`; `seed`;
 //! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in microseconds);
 //! `outcomes`, the count of rows by outcome; `owners`, the count of rows by the owner that
-//! answered, under `null` where none did; `sizes`, for each body size of the workload file the
+//! answered, under `null` where none did, and for the hit gate's form under the label of the
+//! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the
 //! `hits` and the `fills` of the steady phase that count for a measure, each with its `count` and
 //! the nearest-rank `p50_us`, `p90_us`, `p99_us` and `p999_us` of its latencies, `null` where it
 //! holds no sample; `lag_us`, the largest first attempt less intended send among the steady GET
@@ -14,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::run::{Request, Run, Stage, in_flight, object};
+use super::run::{Form, Request, Run, Stage, in_flight, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -71,15 +72,14 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     let owners = owners.into_iter();
     let sizes: BTreeSet<u64> = workload.object_bytes().iter().copied().collect();
     let sizes = sizes.into_iter().map(|size| {
-        let of = |fill: bool| {
-            let counted = staged(Stage::Steady).filter(|request| request.counts());
-            let sized =
-                counted.filter(move |request| request.fill == fill && request.bytes == size);
+        let of = |outcome: Outcome| {
+            let sized = staged(Stage::Steady)
+                .filter(move |request| request.outcome == outcome && request.bytes == size);
             figures(sized.map(|request| request.latency_us))
         };
         let both = [
-            ("hits".to_owned(), of(false)),
-            ("fills".to_owned(), of(true)),
+            ("hits".to_owned(), of(Outcome::Hit)),
+            ("fills".to_owned(), of(Outcome::Acked)),
         ];
         (size.to_string(), object(both))
     });
@@ -101,7 +101,10 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         let rate = rate.map_or("null".to_owned(), |rate| rate.to_string());
         (stage.word().to_owned(), rate)
     });
-    let form = if run.driven { "2" } else { "\"hit-gate\"" };
+    let form = match run.form {
+        Form::Driven => "2",
+        Form::Gate { .. } => "\"hit-gate\"",
+    };
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
@@ -123,7 +126,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
             object(stages().map(|stage| (stage.word().to_owned(), flown(stage).to_string()))),
         ),
     ];
-    if let Some(slots) = run.slots {
+    if let Form::Gate { slots } = run.form {
         members.push(("slots".to_owned(), slots.to_string()));
         members.push(("comparison".to_owned(), quoted(COMPARISON)));
     }
