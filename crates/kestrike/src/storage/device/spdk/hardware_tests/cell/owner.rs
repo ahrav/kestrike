@@ -2053,7 +2053,7 @@ fn identified(dir: &Path, name: &str, store: &Store, mounted: Mounted<'_>) -> Re
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(entry) = held(&dir.join(name), name)? else {
-        return Err(Cut::new("soak-store NotFound"));
+        return Err(Cut::new(format!("{name} NotFound")));
     };
     let found = entry.metadata().map_err(failed)?;
     let admitted_as = store.root.metadata().map_err(failed)?;

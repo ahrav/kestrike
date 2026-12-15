@@ -3577,7 +3577,7 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
                 "soak-store.removed is no directory",
                 &["soak-store.removed", RETIRING],
             ),
-            Left::Nothing => ("soak-store NotFound", &[RETIRING]),
+            Left::Nothing => ("soak-store.removed NotFound", &[RETIRING]),
         };
         let refused = match unsynced {
             true => format!("{refused}; soak-store InputOutputError"),
