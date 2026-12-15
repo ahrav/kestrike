@@ -1100,6 +1100,10 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
     assert!(matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "1"));
     assert_eq!((text_of(row, "stdout"), text_of(row, "stderr")), ("", ""));
     assert!(items_of(row, "written").is_empty());
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: uid 0 may hold CAP_SYS_RESOURCE, which lets the shell raise its limit");
+        return;
+    }
     let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
     let ceiling = own.map_or(1 << 40, |own| own.min(1 << 40));
     let limit = ceiling / 1024 * 2;
