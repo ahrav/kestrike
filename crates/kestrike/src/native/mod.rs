@@ -42,7 +42,7 @@
 //!   - The engine budget holds the Rust heap state the transport retains:
 //!     each packet mempool's boxed ops state and a payload pool's
 //!     descriptor stack, out flags and descriptor memory, the burst logic's
-//!     translations, routes, batch arrays and boxed registration callbacks,
+//!     translations, routes and batch arrays,
 //!     and the addressing's source table and header templates. Each
 //!     constructor charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
