@@ -17,8 +17,18 @@ numbers without a sign or a leading zero: S at most 18446744073709551615, N and 
 9007199254740991, JavaScript's largest safe integer, since Quint reads them as JavaScript
 numbers; N at least 1, since Quint reads `--max-samples 0` as an argument error. A case
 outside `verification/statements/`, an unknown word and a missing selector are refused with
-exit 2. The name check makes I a name; it does not show that I is a state predicate of the
-case module, which Quint's own lines decide.
+exit 2.
+
+The judge then reads I's declarations. It reads the case file and each file the case imports,
+transitively, with comments and strings set aside, and resolves each `from "P"` as Quint
+does: `P.qnt` joined to the importing file's directory. Each import must resolve to a regular
+file `quint/<name>.qnt` of the tree, `quint` must be a directory of the tree, and an import
+elsewhere, such as a sibling file under `verification/statements/`, is refused. I must be
+declared by a `val` or a `def` in one of these files, and by no `action`, `temporal`, `run`,
+`var`, `const` or `nondet` in any of them; an action named as the invariant is refused,
+though Quint itself runs it and reports it witnessed. The check reads keywords and names
+alone: it shows that I is declared as a value or an operator, and Quint's own lines decide
+whether I is a Boolean state predicate of the module `--main` names.
 
 ## The command
 

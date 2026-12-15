@@ -9,7 +9,7 @@ use crate::{quint, tlc};
 
 const DEVICE_ROW: &str = "sample-device";
 const KEYOPS_ROW: &str = "sample-keyops";
-const CASE_TEXT: &str = "module keyopsSafety {}\n";
+const CASE_TEXT: &str = quint::tests::MODULE;
 
 fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
@@ -795,7 +795,13 @@ fn a_replay_against_another_declaration_or_case_is_refused() {
         KEYOPS_ROW,
         quint::tests::KEYOPS,
         &phases,
-        || fs::write(&case, "module keyopsSafety { val x = 1 }\n").expect("a changed case"),
+        || {
+            fs::write(
+                &case,
+                "module keyopsSafety { val safety = true val x = 1 }\n",
+            )
+            .expect("a changed case")
+        },
     );
     assert_eq!(code, 2, "{}", detail(&key));
     assert!(

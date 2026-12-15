@@ -1,6 +1,6 @@
 #![doc = include_str!("quint.md")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -8,6 +8,10 @@ use crate::lanes::{self, Check, Environ, Plan, Probe, Stream};
 use crate::{Judged, Outcome, Verdict, ledger, refuse, tools, tree};
 
 pub const STATEMENTS: &str = "verification/statements/";
+
+/// A case module and the modules it imports, transitively, may import only files
+/// `quint/<name>.qnt`.
+pub const MODELS: &str = "quint/";
 
 pub const LOCK: &str = "verification/quint/package-lock.json";
 
@@ -34,6 +38,7 @@ pub struct Selectors {
     seed: String,
     samples: u64,
     steps: String,
+    read: Vec<(String, String)>,
 }
 
 fn name(word: &str) -> bool {
@@ -65,14 +70,150 @@ fn bounded(option: &str, value: &str, most: u64) -> Judged<u64> {
 }
 
 fn case_file(case: &str) -> bool {
-    case.strip_prefix(STATEMENTS)
-        .and_then(|file| file.strip_suffix(".qnt"))
-        .is_some_and(|stem| {
-            !stem.is_empty()
-                && stem
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
+    case.strip_prefix(STATEMENTS).is_some_and(stem)
+}
+
+fn stem(file: &str) -> bool {
+    file.strip_suffix(".qnt").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+/// `VALUES` are the declaration keywords the judge accepts for the invariant; `OTHERS` are the
+/// declaration keywords it refuses.
+const VALUES: [&str; 2] = ["val", "def"];
+
+const OTHERS: [&str; 6] = ["action", "temporal", "run", "var", "const", "nondet"];
+
+#[derive(Default)]
+struct Declared {
+    value: bool,
+    other: Option<&'static str>,
+    imports: Vec<String>,
+}
+
+/// An import path is relative to the importing file's directory and must resolve to
+/// `quint/<name>.qnt`.
+fn resolve(file: &str, from: &str) -> Judged<String> {
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop();
+    let imported = format!("{from}.qnt");
+    for part in imported.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(refuse(format!(
+                        "{file} imports \"{from}\", which leaves the tree"
+                    )));
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    let resolved = parts.join("/");
+    if !resolved.strip_prefix(MODELS).is_some_and(stem) {
+        return Err(refuse(format!(
+            "{file} imports \"{from}\", which resolves to {resolved}, not a file \
+             {MODELS}<name>.qnt"
+        )));
+    }
+    Ok(resolved)
+}
+
+/// `scan` reads one Quint file outside its comments and strings. It records whether a `VALUES`
+/// keyword declares `invariant`, keeps the first `OTHERS` keyword that does, and resolves the
+/// string after each `from` as an import.
+fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
+    let bytes = text.as_bytes();
+    let mut declared = Declared::default();
+    let mut last: Option<&str> = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let rest = &text[at..];
+        let unclosed = |what: &str| refuse(format!("{file} holds an unclosed {what}"));
+        if rest.starts_with("//") {
+            at += rest.find('\n').unwrap_or(rest.len());
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            at += 2 + body.find("*/").ok_or_else(|| unclosed("block comment"))? + 2;
+        } else if let Some(body) = rest.strip_prefix('"') {
+            let end = body.find('"').ok_or_else(|| unclosed("string"))?;
+            if last == Some("from") {
+                declared.imports.push(resolve(file, &body[..end])?);
+            }
+            last = None;
+            at += end + 2;
+        } else if byte.is_ascii_alphabetic() || byte == b'_' {
+            let end = rest
+                .bytes()
+                .position(|b| !b.is_ascii_alphanumeric() && b != b'_')
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            if word == invariant {
+                let kind = last.and_then(|key| OTHERS.iter().find(|other| **other == key));
+                declared.other = declared.other.or(kind.copied());
+                declared.value |= last.is_some_and(|key| VALUES.contains(&key));
+            }
+            last = Some(word);
+            at += end;
+        } else {
+            if !byte.is_ascii_whitespace() {
+                last = None;
+            }
+            at += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    Ok(declared)
+}
+
+/// `declaration` checks the case module and its transitive imports. Each imported module must
+/// be a regular file at `quint/<name>.qnt`, one of the files must declare `invariant`, and
+/// every declaration of that name must use `val` or `def`.
+fn declaration(root: &Path, case: &str, invariant: &str) -> Judged<Vec<(String, String)>> {
+    let mut pending = vec![case.to_owned()];
+    let mut seen = BTreeSet::from([case.to_owned()]);
+    let mut read = Vec::new();
+    let mut value = false;
+    while let Some(file) = pending.pop() {
+        let bytes = ledger::read(&root.join(&file))?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| refuse(format!("{file} is not UTF-8")))?;
+        let declared = scan(&file, text, invariant)?;
+        read.push((file.clone(), tree::sha256(&bytes)));
+        if let Some(kind) = declared.other {
+            return Err(refuse(format!(
+                "--invariant {invariant} is declared by {kind} in {file}, not by val or def \
+                 alone"
+            )));
+        }
+        value |= declared.value;
+        for import in declared.imports {
+            if !seen.insert(import.clone()) {
+                continue;
+            }
+            let models = MODELS.trim_end_matches('/');
+            if !fs::symlink_metadata(root.join(models)).is_ok_and(|meta| meta.is_dir()) {
+                return Err(refuse(format!("{models} is no directory of the tree")));
+            }
+            let regular = fs::symlink_metadata(root.join(&import)).is_ok_and(|meta| meta.is_file());
+            if !regular {
+                return Err(refuse(format!(
+                    "{file} imports {import}, which is no regular file of the tree"
+                )));
+            }
+            pending.push(import);
+        }
+    }
+    if !value {
+        return Err(refuse(format!(
+            "--invariant {invariant} is declared by no val or def of {case} or the files it \
+             imports"
+        )));
+    }
+    Ok(read)
 }
 
 impl Selectors {
@@ -117,6 +258,7 @@ impl Selectors {
         if samples == 0 {
             return Err(refuse("--max-samples 0 runs no sample"));
         }
+        let read = declaration(root, case, invariant)?;
         Ok(Selectors {
             case: case.to_owned(),
             main: main.to_owned(),
@@ -124,7 +266,12 @@ impl Selectors {
             seed: seed.to_owned(),
             samples,
             steps: steps.to_owned(),
+            read,
         })
+    }
+
+    pub fn read(&self) -> &[(String, String)] {
+        &self.read
     }
 
     pub fn run(&self, quint: &str) -> Vec<String> {
@@ -175,7 +322,6 @@ pub fn search(node: &str, path: &str) -> Judged<String> {
 
 pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
     let selectors = Selectors::parse(selected, root)?;
-    let case = tree::sha256(&ledger::read(&root.join(&selectors.case))?);
     let node = tools::tool(env, "JUDGE_NODE", "node", true)?;
     let quint = tools::tool(env, "JUDGE_QUINT", "quint", true)?;
     let overrides = if node.contains('/') {
@@ -194,7 +340,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
     };
     Ok(Plan {
         env: overrides,
-        read: vec![(selectors.case.clone(), case)],
+        read: selectors.read().to_vec(),
         probes: vec![
             probe("node-version", "node", &node, node_version),
             probe("quint-version", "quint", &quint, quint_version),

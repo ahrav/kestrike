@@ -85,9 +85,17 @@ fn json_with_a_repeated_key_or_trailing_text_is_refused() {
 fn the_tools_list_pins_each_wanted_tool_once() {
     let scratch = fresh();
     let path = scratch.path().join("project.yaml");
-    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  -  rustc\t1.99.0\n  - loom 0.7.2\t# a tab before the comment\n  - tla2tools 2.0 2026-10-06\n  - hashed 1.0#a # a hash inside the version\n  - attached 2.0 2026-10-06#x\nfrozen_paths:\n  - verification/judges/\n";
+    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  -  rustc\t1.99.0\n  - loom 0.7.2\t# a tab before the comment\n  - tla2tools 2.0 2026-10-06\n  - hashed 1.0#a # a hash inside the version\n  - attached 2.0 2026-10-06#x\n  - suffixed 2.0 2026-10-06#local # a suffix beside a trailing comment\nfrozen_paths:\n  - verification/judges/\n";
     fs::write(&path, pinned).expect("a project");
-    let wanted = ["attached", "cargo", "hashed", "loom", "rustc", "tla2tools"];
+    let wanted = [
+        "attached",
+        "cargo",
+        "hashed",
+        "loom",
+        "rustc",
+        "suffixed",
+        "tla2tools",
+    ];
     let found = pins(&path, &wanted).expect("the pins");
     let wanted: Vec<(&str, &str)> = found
         .iter()
@@ -101,9 +109,11 @@ fn the_tools_list_pins_each_wanted_tool_once() {
             ("hashed", "1.0#a"),
             ("loom", "0.7.2"),
             ("rustc", "1.99.0"),
+            ("suffixed", "2.0 2026-10-06#local"),
             ("tla2tools", "2.0 2026-10-06")
         ]
     );
+    assert_ne!(found["suffixed"], found["tla2tools"]);
     let spaced = "a tools item's version holds other space than one between its words";
     let cases = [
         (

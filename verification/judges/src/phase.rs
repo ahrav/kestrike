@@ -45,13 +45,15 @@ pub struct Bounds {
 }
 
 /// A phase's recorded end: the child's exit code, a signal the judge did not send, the code
-/// of the judge's own stop (124, 130 or 143), or a spawn that failed.
+/// of the judge's own stop (124, 130 or 143), a spawn that failed, or a phase whose streams or
+/// process group failed their checks after the child's end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Exited(i32),
     Signaled(i32),
     Sent(i32),
     Unstarted,
+    Failed,
 }
 
 impl Status {
@@ -61,6 +63,7 @@ impl Status {
             Status::Signaled(signal) => format!("signal {signal}\n"),
             Status::Sent(code) => format!("sent {code}\n"),
             Status::Unstarted => "unstarted\n".to_owned(),
+            Status::Failed => "failed\n".to_owned(),
         }
     }
 
@@ -68,6 +71,7 @@ impl Status {
         let line = text.strip_suffix('\n')?;
         let status = match line.split_once(' ') {
             None if line == "unstarted" => Status::Unstarted,
+            None if line == "failed" => Status::Failed,
             Some(("exit", number)) => Status::Exited(number.parse().ok()?),
             Some(("signal", number)) => Status::Signaled(number.parse().ok()?),
             Some(("sent", number)) => Status::Sent(number.parse().ok()?),
@@ -77,7 +81,7 @@ impl Status {
             Status::Exited(code) => (0..=255).contains(&code),
             Status::Signaled(signal) => (1..=64).contains(&signal),
             Status::Sent(code) => [124, 128 + libc::SIGINT, 128 + libc::SIGTERM].contains(&code),
-            Status::Unstarted => true,
+            Status::Unstarted | Status::Failed => true,
         };
         (known && status.line() == text).then_some(status)
     }
@@ -266,16 +270,32 @@ pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status
         .iter()
         .try_for_each(File::sync_all)
         .map_err(|error| refuse(format!("the {name} phase's streams: {error}")));
-    write(&file(dir, name, "status"), &status.line())?;
-    streams.and(emptied).and(synced).map(|()| status)
+    let ended = streams.and(emptied).and(synced);
+    let recorded = if ended.is_ok() {
+        status
+    } else {
+        Status::Failed
+    };
+    write(&file(dir, name, "status"), &recorded.line())?;
+    ended.map(|()| status)
 }
 
+/// On each poll, `emptied` reaps the phase's child where it has exited and awaits reaping, then
+/// treats the group as empty once `kill(-group, 0)` finds no member or each member `/proc`
+/// lists is a zombie.
 fn emptied(group: libc::pid_t, grace: u64) -> bool {
     let until = Instant::now() + Duration::from_secs(grace);
     loop {
+        let mut status = 0;
+        // SAFETY: `status` is a live `c_int`. With `WNOHANG` the call returns at once, and it
+        // gives `ECHILD` for a child reaped earlier.
+        unsafe { libc::waitpid(group, &mut status, libc::WNOHANG) };
         // SAFETY: Signal 0 makes `kill(-group, 0)` a read-only probe. `ESRCH` means the group is empty.
         let probed = unsafe { libc::kill(-group, 0) };
         if probed == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if zombies(group) == Some(true) {
             return true;
         }
         if Instant::now() >= until {
@@ -283,6 +303,36 @@ fn emptied(group: libc::pid_t, grace: u64) -> bool {
         }
         thread::sleep(POLL);
     }
+}
+
+/// `zombies` reads `/proc/<pid>/stat` of each listed process. It gives `Some(true)` when each
+/// listed member of `group` is a zombie, and `None` when the listing or a member's line is
+/// unreadable.
+fn zombies(group: libc::pid_t) -> Option<bool> {
+    let mut only = true;
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let named = entry.file_name();
+        let Some(pid) = named
+            .to_str()
+            .filter(|pid| pid.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let line = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(line) => line,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(_) => return None,
+        };
+        let (_, fields) = line.rsplit_once(") ")?;
+        let mut fields = fields.split(' ');
+        let (state, _, pgrp) = (fields.next()?, fields.next()?, fields.next()?);
+        if pgrp.parse::<libc::pid_t>().ok()? == group {
+            only &= ["Z", "X"].contains(&state);
+        }
+    }
+    Some(only)
 }
 
 fn joined(
