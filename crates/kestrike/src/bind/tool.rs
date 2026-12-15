@@ -15,9 +15,10 @@
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
 //!
-//! A wait that finds the tool running confirms the PID file descriptor
-//! opened for the tool's PID before the wait: the tool held its PID from
-//! the spawn to that wait, so the descriptor opened in between names it.
+//! The runner treats the PID file descriptor it opened for the tool's PID
+//! as confirmed once a wait by PID after the open finds a running child at
+//! that PID. If the tool held its PID from the spawn to that wait, the
+//! descriptor names the tool.
 //! The runner owns the value `pidfd_open` returns only once `/proc` shows
 //! it as a process descriptor of that PID's process; 0 and a value that
 //! fails that check read as a refused open and stay as they are. A seccomp
@@ -673,8 +674,8 @@ fn poll<const N: usize>(
     Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0))
 }
 
-/// A wait that finds `child` running confirms the descriptor opened ahead
-/// of it.
+/// The descriptor opened for `child`'s PID is [`Process::Confirmed`] if the
+/// wait by PID after the open finds a running child at that PID.
 fn confirm(child: &Child) -> Process {
     let opened = pidfd(child);
     match settled_by(wait(child, None, false)) {
@@ -752,10 +753,11 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// `poll` reports readable once that process has exited. The descriptor
 /// comes from [`kept_threads::descriptor::of_process`], which owns the
 /// value `pidfd_open` returns once `/proc` shows it as a process descriptor
-/// of that process. [`confirm`]'s wait then shows that the PID named the
-/// tool at the open. That module passes its raw calls six words each, as
-/// [`raw`] does. `pidfd_open` needs Linux 5.3 or later and the check's
-/// `openat2` Linux 5.6.
+/// of that process. [`confirm`]'s wait after the open finds whether a child
+/// runs at that PID. If the tool held its PID from the spawn to that wait,
+/// the PID named the tool at the open. The module `kept_threads::descriptor`
+/// passes its raw calls six words each, as [`raw`] does. `pidfd_open` needs
+/// Linux 5.3 or later and the check's `openat2` Linux 5.6.
 ///
 /// # Errors
 ///
