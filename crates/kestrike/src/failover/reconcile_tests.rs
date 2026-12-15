@@ -9099,8 +9099,8 @@ fn negative_control_a_naming_under_any_shard_names_a_volume_whose_record_names_n
 /// already names the volume spare returns as it is, in two reads and no write, where the volume's record names no
 /// shard and where it names another shard.
 /// [`a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`] holds the flip that then refuses
-/// the second, and [`a_flip_names_its_shard_on_the_spare_it_activates_and_the_volume_it_displaces`] the flip that
-/// names the first.
+/// the second, and [`a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`] the flip that refuses
+/// the first.
 #[test]
 fn add_spare_returns_a_shard_record_that_already_names_the_spare_whatever_shard_its_record_names() {
     let other = Shard::new(sid().get() + 1);

@@ -4,6 +4,8 @@
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::ReconcileError;
 use crate::failover::records::{Host, VolumeId, VolumeState};
+use crate::failover::report::alarm_tests::controls::slot;
+use crate::failover::report::status::{STEP_ERRORS, StepError};
 use crate::failover::zone_loop::actuate::{Reason, Verdict, records};
 use crate::failover::zone_loop::evidence::loss_run;
 use crate::failover::zone_loop::plan::complete_loss;
@@ -47,6 +49,11 @@ fn refuses_with_no_write(cell: &mut Cell, lost: Option<VolumeId>) {
         rows.push((verdict, replaced, cell.writes_since(from), marks));
     }
     assert_eq!(rows, [(REFUSED.0, REFUSED.1, 0, 0); 2]);
+}
+
+/// The count the loop's telemetry holds under the step error label `foreign-volume`.
+fn foreign_volume_errors(cell: &Cell) -> u32 {
+    cell.zone.telemetry.events.errors[slot(STEP_ERRORS, StepError::ForeignVolume)]
 }
 
 fn records_stand(cell: &Cell, spare: VolumeId, slot: Option<(VolumeId, Host)>) {
@@ -124,7 +131,8 @@ fn a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit() {
 /// retired state. A restarted loop therefore holds no rejection of it, and once the foreign attachment is gone its
 /// `Replace` step reaches the flip, which refuses the spare on its record (NAME-UNDER-NAMED-SHARD). No tick flips
 /// the shard: the step raises `Step(ForeignVolume)` with no store write and no write mark, and waits `Budget` on a
-/// tick with no write left. The shard record, the spare's record and the receipt stand.
+/// tick with no write left. The status counts each refusal under the step error label `foreign-volume`, and the
+/// step queues no retirement of the active volume. The shard record, the spare's record and the receipt stand.
 #[test]
 fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shard() {
     let (mut cell, spare, slot) = unnamed_spare();
@@ -138,6 +146,7 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
         cell.zone.rejected.is_empty(),
         "a restarted loop holds no rejection"
     );
+    let counted = foreign_volume_errors(&cell);
     let mut refused = 0;
     for tick in 0..40 {
         let from = cell.fixture.world.events().len();
@@ -156,9 +165,18 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
         }
     }
     assert!(refused > 1, "the restarted loop's flip refuses the spare");
+    assert_eq!(
+        foreign_volume_errors(&cell) - counted,
+        refused,
+        "the step error label foreign-volume counts each refused flip"
+    );
     assert!(
         cell.zone.rejected.is_empty(),
         "the clean listing rejects nothing"
+    );
+    assert!(
+        !(cell.zone.displaced).contains_key(&(shard(1), shard_before.active)),
+        "a refused flip queues no retirement of the active volume it left in place"
     );
     let mut rows = Vec::new();
     for writes in [0, 1] {

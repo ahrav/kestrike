@@ -6127,7 +6127,9 @@ spare and no flip passes its read of the spare; with the record that names
 no shard refused, no flip passes its read of a displaced volume that no
 flip named.
 
-The 157 cases took 5,240 case-seconds in one run at eight workers on an
+The 157 cases of the model before the flip judged its spare by `activates`
+took 5,240 case-seconds, the sum of the cases' own times, in one run at
+eight workers on an
 8-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1,
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
@@ -6486,7 +6488,7 @@ rejects ten, each at the first step where the code leaves the model:
 | `add_spare` without its `belongs` call | `run_typed_shard: read at 18: the operation continues, modeled foreign` |
 | `add_spare` calls `nameable` in place of `belongs`, and so admits a record that names no shard | `run_unused_first_volume: read at 3: the operation continues, modeled foreign` |
 | `add_spare` admits a shard record that names another spare | `replay_typedFlipOverOtherSpare: read at 19: the operation continues, modeled conflict` |
-| `nameable` refuses the flip's own shard and admits another | `replay_abandonNamedSpare: read at 20: the operation ended foreign` |
+| `nameable` refuses the flip's own shard and admits another | `replay_crashedFlips: read at 70: the operation ended foreign` |
 | `create_at` names no shard on the record it stores | `replay_abandonHeld: write at 11`, through the comparison of the stored records: the record of volume 3 names no shard, modeled shard 1 |
 | `flip_read` names no shard on the displaced volume | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 names no shard, modeled shard 1 |
 | `flip_read` leaves the displaced volume's state | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 reads provisioned, modeled active |

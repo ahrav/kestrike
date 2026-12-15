@@ -484,8 +484,8 @@ fn a_record_past_the_request_generation_is_past_with_no_write() {
 /// condition and the next round judges the request on a fresh read. An `E` bump or a takeover there leaves a
 /// record the ordinary request no longer admits: `Stale` with no shard write of the reconciler's, the record
 /// holding the rival's tenure with its active volume and spare, after each earlier round rewrote the spare's
-/// volume record and the first named the shard on both volume records. A recovering request admits one bump and
-/// flips the bumped record, and is `Stale` after a second bump or a takeover.
+/// volume record as read and the first round named the shard on the displaced volume's record. A recovering request
+/// admits one bump and flips the bumped record, and is `Stale` after a second bump or a takeover.
 #[test]
 fn a_tenure_change_between_a_read_and_its_flip_write_is_judged_on_the_fresh_read() {
     let exact = Target::of(&shard_record(1));
@@ -666,8 +666,8 @@ fn version_condition_losses_reread_and_end_in_retry_after_four() {
 
 /// A rival that names another spare, or none, between two rounds ends the call in `Conflict`: the reconciler
 /// makes no shard write that commits, and the record keeps its tenure and active volume with the rival's spare.
-/// The one round ahead of the rival's write named the shard on the first spare's volume record and on the
-/// displaced volume's.
+/// The one round ahead of the rival's write rewrote the first spare's volume record as read and named the shard
+/// on the displaced volume's record.
 #[test]
 fn a_spare_that_changes_between_rounds_is_a_conflict() {
     let exact = Target::of(&shard_record(1));

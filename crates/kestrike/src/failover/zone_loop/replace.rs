@@ -93,7 +93,9 @@
 //!   every repeat, and the loop neither names it nor flips to it. `flip_to` activates a spare only where its record
 //!   names the shard as well, so a spare that the shard record already names and whose record names no shard is
 //!   neither flipped to nor retired: the flip, the rejection and the abandon each raise `Reason::Step` with
-//!   `ForeignVolume` on every repeat, with no store write. For a replacement short of active that the shard
+//!   `ForeignVolume` on every repeat, with no store write. The flip's step takes a write of the tick's budget
+//!   before the flip and returns it on that refusal, so on a tick with no write left it waits `Budget` and raises
+//!   nothing. For a replacement short of active that the shard
 //!   record does not name spare, `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict`
 //!   with no write while it reads issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and
 //!   the abandon follow a receipt read of the same step that records the replacement as created, so they meet that
@@ -889,7 +891,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// deploy gate ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)): the controller may be
     /// restarting the host, and the step flips on a tick after the move's `HostMoved`. The check reads this loop's
     /// own gate and fences no other writer of the shard record. `Reconciler::flip_to` returns `ForeignVolume`
-    /// before its first write (FLIP-ENTRY), so the step then returns the write it spent.
+    /// before its first write (FLIP-ENTRY), so the step then returns the write it spent and queues no retirement
+    /// of `displaced`, which that flip left active. After every other answer of the flip the step queues it.
     fn promote(
         &mut self,
         gate: &StandbyGate,
@@ -903,16 +906,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        self.displaced.entry((shard, displaced)).or_insert(None);
-        match self.reconciler.flip_to(gate, shard, target, spare) {
-            Ok(Flip::Flipped(_)) => {}
-            Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
-            Err(error) => {
-                if matches!(error, ReconcileError::ForeignVolume) {
-                    budget.return_write();
-                }
+        let flipped = match self.reconciler.flip_to(gate, shard, target, spare) {
+            Err(error @ ReconcileError::ForeignVolume) => {
+                budget.return_write();
                 return (self.failed(error), None);
             }
+            flipped => flipped,
+        };
+        self.displaced.entry((shard, displaced)).or_insert(None);
+        match flipped {
+            Ok(Flip::Flipped(_)) => {}
+            Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
+            Err(error) => return (self.failed(error), None),
         }
         match self.reconciler.retire(shard, displaced) {
             Ok(_) => {
