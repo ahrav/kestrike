@@ -1319,9 +1319,7 @@ fn confirmed(
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
-/// exactly when the recovery makes that link, and `Unpublished::foreign` is true exactly when the spare's install
-/// returns `Ok(false)` or an error matching `state::replaced`.
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
