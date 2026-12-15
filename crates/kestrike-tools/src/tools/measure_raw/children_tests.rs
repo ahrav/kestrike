@@ -327,8 +327,14 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
         Ok(waits.next().expect("no wait behind the childless answer"))
     };
     let (begun, grace) = (Instant::now(), Duration::from_millis(100));
-    let reason = reaped_to(later(), &interrupt, grace, &starts, &mut wait)
-        .expect_err("the start is out at the end of the grace");
+    let reason = reaped_to(
+        later(),
+        &interrupt,
+        (grace, Duration::ZERO),
+        &starts,
+        &mut wait,
+    )
+    .expect_err("the start is out at the end of the grace");
     assert_eq!(
         reason,
         "the thread of a start the command left still runs 0 s behind signal 15: the start has \
@@ -346,7 +352,7 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
-        Duration::ZERO,
+        (Duration::ZERO, Duration::ZERO),
         &starts,
         &mut wait,
     );
@@ -396,7 +402,7 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
-        Duration::ZERO,
+        (Duration::ZERO, Duration::ZERO),
         &starts,
         &mut wait,
     );
@@ -433,7 +439,7 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
-        Duration::ZERO,
+        (Duration::ZERO, Duration::ZERO),
         &starts,
         &mut wait,
     );
@@ -447,6 +453,43 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
 }
 
 #[test]
+fn the_last_wait_gives_a_left_start_s_thread_a_stop_s_patience_ahead_of_a_signal_s_grace() {
+    let scratch = Scratch::new("measure-raw-children-late");
+    let set = scratch.0.join("a set");
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let starts = Starts::default();
+    let patience = Patience {
+        term: Duration::from_millis(400),
+        ..PATIENT
+    };
+    let made = Arc::new(AtomicU32::new(0));
+    let (mark, seen) = (set.clone(), Arc::clone(&made));
+    let start = move || {
+        let script = format!("trap '' TERM; : > \"$1\"; {LOOP}");
+        let child = shell(&script, &[&mark], Stdio::null());
+        ready(&mark);
+        seen.store(child.id(), Ordering::Release);
+        Ok(child)
+    };
+    let Err(reason) = launched(start, "own", later(), &interrupt, &patience, &starts) else {
+        panic!("a start behind a recorded signal is refused");
+    };
+    let mut wait = || Ok(Wait::Childless);
+    let (grace, stop) = (Duration::from_millis(50), Duration::from_secs(30));
+    let begun = Instant::now();
+    let alone = reaped_to(later(), &interrupt, (grace, stop), &starts, &mut wait);
+    assert_eq!(alone, Ok(0), "{reason}");
+    assert!(begun.elapsed() >= grace, "{:?}", begun.elapsed());
+    let id = made.load(Ordering::Acquire);
+    assert_eq!(
+        process::held(id).expect("the kernel answers"),
+        Held::Gone,
+        "the thread's SIGKILL ended the supervisor that ignored its SIGTERM"
+    );
+}
+
+#[test]
 fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
     let calls = std::cell::Cell::new(0_u32);
     let mut stream = || {
@@ -456,8 +499,14 @@ fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
     };
     let past = Instant::now();
     let none = Starts::default();
-    let reason = reaped_to(past, &Interrupt::new(), Duration::ZERO, &none, &mut stream)
-        .expect_err("a child still ends at the bound");
+    let reason = reaped_to(
+        past,
+        &Interrupt::new(),
+        (Duration::ZERO, Duration::ZERO),
+        &none,
+        &mut stream,
+    )
+    .expect_err("a child still ends at the bound");
     assert!(
         reason.starts_with(
             "a process of the run outlived the bound: the command reaped 2 of the processes"
@@ -479,8 +528,14 @@ fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
         );
         Ok(Wait::Reaped)
     };
-    let reason = reaped_to(later(), &interrupt, grace, &none, &mut stream)
-        .expect_err("the grace ends the wait");
+    let reason = reaped_to(
+        later(),
+        &interrupt,
+        (grace, Duration::ZERO),
+        &none,
+        &mut stream,
+    )
+    .expect_err("the grace ends the wait");
     assert!(
         reason.contains(" still run 0 s behind signal 15; "),
         "{reason}"
@@ -489,7 +544,13 @@ fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
 
     let mut ended = [Wait::Reaped, Wait::Childless].into_iter();
     let mut last = || Ok(ended.next().expect("no wait behind the childless answer"));
-    let alone = reaped_to(past, &Interrupt::new(), Duration::ZERO, &none, &mut last);
+    let alone = reaped_to(
+        past,
+        &Interrupt::new(),
+        (Duration::ZERO, Duration::ZERO),
+        &none,
+        &mut last,
+    );
     assert_eq!(alone, Ok(1), "the last child ended at the bound");
 
     let mut waits = [Wait::Running, Wait::Reaped, Wait::Running, Wait::Childless].into_iter();
@@ -497,7 +558,7 @@ fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
     let alone = reaped_to(
         later(),
         &Interrupt::new(),
-        Duration::ZERO,
+        (Duration::ZERO, Duration::ZERO),
         &none,
         &mut quiet,
     );
@@ -507,7 +568,7 @@ fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
     let reason = reaped_to(
         later(),
         &Interrupt::new(),
-        Duration::ZERO,
+        (Duration::ZERO, Duration::ZERO),
         &none,
         &mut failed,
     )

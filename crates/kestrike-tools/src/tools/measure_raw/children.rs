@@ -375,19 +375,22 @@ pub(super) fn childless() -> io::Result<bool> {
 pub(super) fn alone(
     bound: Instant,
     interrupt: &Interrupt,
-    grace: Duration,
+    (grace, late): (Duration, Duration),
     starts: &Starts,
 ) -> Result<usize, String> {
-    reaped_to(bound, interrupt, grace, starts, &mut any_child)
+    reaped_to(bound, interrupt, (grace, late), starts, &mut any_child)
 }
 
 fn reaped_to(
     bound: Instant,
     interrupt: &Interrupt,
-    grace: Duration,
+    (grace, late): (Duration, Duration),
     starts: &Starts,
     wait: &mut dyn FnMut() -> io::Result<Wait>,
 ) -> Result<usize, String> {
+    let settle = Instant::now().checked_add(late);
+    let settle = settle.map_or(bound, |settle| settle.min(bound));
+    let _ = until(settle, &|| false, || Ok((!starts.out()).then_some(())));
     let (mut reaped, mut cutoff, mut signal) = (0_usize, bound, None);
     let mut pause = FIRST_PAUSE;
     loop {

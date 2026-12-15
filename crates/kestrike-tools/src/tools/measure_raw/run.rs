@@ -40,6 +40,7 @@ const PATIENCE: Patience = Patience {
     drain: Duration::from_secs(2),
 };
 const STOP_S: u64 = PATIENCE.term.as_secs() + PATIENCE.kill.as_secs();
+const STOP: Duration = Duration::from_secs(STOP_S);
 const CLOSE_S: u64 = 10;
 const PUBLISH_S: u64 = 4;
 pub(super) const RESERVE_S: u64 = OVERHEAD_S + JUDGE_S + OVERHEAD_S + STOP_S + CLOSE_S;
@@ -159,7 +160,9 @@ supervisor it could not stop, and each process of the run that the kernel handed
 one fio left outside the step's process group. It reaps each as it ends and sends none a
 signal, for it holds no descriptor of theirs. While the thread of a start it left still runs,
 the command calls waitpid for no child and reaps none, so that thread is the one waiter of a
-supervisor its start hands back. The wait ends once no such thread runs and waitpid for any
+supervisor its start hands back. The command first waits for such a thread up to the 55 seconds
+of one stop, whatever signal it has recorded, so that the thread's stop of a supervisor has the
+waits a step's stop has. The wait ends once no such thread runs and waitpid for any
 child reads
 ECHILD, and at the latest at the limit's last 10 seconds or 10 seconds behind the command's
 first reading there of a recorded signal. The command reads that bound and the recorded signals
@@ -983,7 +986,12 @@ impl Run {
             self.say(&reason);
             pair
         });
-        let alone = match children::alone(bounds.close, &INTERRUPT, SETTLE, &self.admitted.starts) {
+        let alone = match children::alone(
+            bounds.close,
+            &INTERRUPT,
+            (SETTLE, STOP),
+            &self.admitted.starts,
+        ) {
             Ok(0) => true,
             Ok(count) => {
                 self.say(&format!(
