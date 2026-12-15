@@ -436,6 +436,44 @@ fn an_unborn_head_that_a_failed_or_differing_read_does_not_show_is_a_refusal() {
     }
 }
 
+/// For an unborn HEAD, `git show-ref` exits 128, leaves standard output empty, and writes exactly
+/// one line to standard error: `fatal: 'HEAD' - not a valid ref`.
+#[test]
+fn a_read_of_head_that_fails_otherwise_than_git_does_at_an_unborn_head_is_a_refusal() {
+    let unborn_line = "fatal: 'HEAD' - not a valid ref";
+    let rows = [
+        (
+            "kill -KILL $$".to_owned(),
+            "git died with signal 9: ".to_owned(),
+        ),
+        ("exit 1".to_owned(), "git exited 1: ".to_owned()),
+        (
+            format!("echo \"{unborn_line}\" >&2; exit 1"),
+            format!("git exited 1: {unborn_line}"),
+        ),
+        (
+            format!("echo \"{unborn_line}\" >&2; echo more >&2; exit 128"),
+            format!("git exited 128: {unborn_line}\nmore"),
+        ),
+        (
+            format!("echo printed; echo \"{unborn_line}\" >&2; exit 128"),
+            format!("git exited 128: {unborn_line}"),
+        ),
+    ];
+    for (body, end) in rows {
+        let mut checkout = unborn();
+        checkout.stand_in("show-ref", &body);
+        assert_eq!(
+            refusal(checkout.checked("")),
+            format!("git show-ref could not read the checkout's commit: {end}"),
+            "{body}"
+        );
+    }
+    unborn()
+        .checked("")
+        .expect("Git's own read of an unborn HEAD passes an empty revision");
+}
+
 /// Git's stat cache makes `git status` report `scripts/tool.sh` as clean despite its changed
 /// contents. The stand-in writes one line for each read of HEAD.
 #[test]

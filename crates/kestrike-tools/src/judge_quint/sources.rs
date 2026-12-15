@@ -68,6 +68,10 @@ const LEAD: [&str; 5] = [
 
 const NAMED: &str = "the sources the Quint lane builds";
 
+/// Under the C locale, `git show-ref --verify --hash HEAD` exits 128 with this one line on
+/// standard error and leaves standard output empty when `HEAD` is unborn.
+const UNRESOLVED: &[u8] = b"fatal: 'HEAD' - not a valid ref\n";
+
 pub fn sources(top: &Path, revision: &OsStr, environ: &Environ) -> Result<(), Error> {
     sources_within(top, revision, environ, GIT_LIMIT)
 }
@@ -353,17 +357,26 @@ impl<'a> Git<'a> {
 
     /// `head` reads the exact ref `HEAD` because revision lookup can resolve `HEAD` to a tag such as
     /// `refs/tags/HEAD` while HEAD is unborn. It returns the empty text for an unborn HEAD.
+    /// `head` checks with `unborn()` only when `show-ref` exits 128 with empty stdout and stderr
+    /// equal to [`UNRESOLVED`].
     fn head(&self) -> Result<String, Error> {
         let refused = |words: String| {
             tool_failure(format!(
                 "git show-ref could not read the checkout's commit: {words}"
             ))
         };
+        let exact = ["show-ref", "--verify", "--hash", "HEAD"];
         let output = self
-            .ran(&[], &["show-ref", "--verify", "--hash", "HEAD"], &[])
+            .captured(|git| {
+                self.placed(git, &[], &exact, &[]);
+                git.env("LC_ALL", "C");
+            })
             .map_err(refused)?;
         if !output.status.success() {
-            if self.unborn().map_err(refused)? {
+            let unresolved = output.status.code() == Some(128)
+                && output.stdout.is_empty()
+                && output.stderr == UNRESOLVED;
+            if unresolved && self.unborn().map_err(refused)? {
                 return Ok(String::new());
             }
             return Err(refused(self.above().unwrap_or_else(|| ended(&output))));
@@ -430,17 +443,19 @@ impl<'a> Git<'a> {
     /// `-C top --work-tree=.` pins Git's work tree to `top`, overriding `core.worktree`, and the
     /// ceiling ends Git's search for the repository at `top`.
     fn ran(&self, lead: &[&str], words: &[&str], paths: &[&str]) -> Result<Output, String> {
-        self.captured(|git| {
-            git.args(lead)
-                .arg("-C")
-                .arg(self.top)
-                .arg("--work-tree=.")
-                .args(words)
-                .args(paths);
-            if let Some(ceiling) = &self.ceiling {
-                git.env(CEILING, ceiling);
-            }
-        })
+        self.captured(|git| self.placed(git, lead, words, paths))
+    }
+
+    fn placed(&self, git: &mut Command, lead: &[&str], words: &[&str], paths: &[&str]) {
+        git.args(lead)
+            .arg("-C")
+            .arg(self.top)
+            .arg("--work-tree=.")
+            .args(words)
+            .args(paths);
+        if let Some(ceiling) = &self.ceiling {
+            git.env(CEILING, ceiling);
+        }
     }
 
     /// `above` asks Git for the top level of the repository it finds from `top` in the checks'
