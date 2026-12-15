@@ -1348,9 +1348,11 @@ A run goes through these steps:
    is no directory, or fails; and, where that read gives the merged
    directory, where its read of `corpus/` behind it gives the merged
    directory itself or an entry that is no directory, a file or a
-   symlink, whose error reads `corpus is no directory`, or finds no
-   entry there. A read of `corpus/` there that fails ends the swap with
-   that read's error and no record. The first exit's
+   symlink, whose error reads `corpus is no directory` and names a
+   failed read or write of `corpus.swap` behind those words, or finds no
+   entry there. A read of `corpus/` there that fails, or whose status
+   holds no file type, ends the swap with that read's error and writes
+   no record; a record that stands stays as it is. The first exit's
    error is the refusal of `corpus.new/` where its read gave a
    directory or none, and that read's own error otherwise. At
    the first exit it reads `corpus/`: where
@@ -1371,7 +1373,8 @@ A run goes through these steps:
    rename leaves the entry the rename put at `corpus.swap`: the record,
    unless another file took the staged name. A write that fails at the
    root's sync behind a check of the published name that passed leaves
-   the record standing while `corpus.swap` still names it. In both, no
+   the record standing while `corpus.swap` still names it. Where the
+   kill came ahead of the root's sync, and where that sync failed, no
    root sync made the rename durable, and a power loss can take it
    back. A write
    whose check of the published name fails leaves what stands at
@@ -1399,9 +1402,12 @@ A run goes through these steps:
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its
-   record, move the directory to keep to `corpus/` and every other
-   entry at a corpus name, files and symlinks included, out of the
-   root, then remove `corpus.swap`: a start
+   record, first move an entry at `corpus/` that is no directory, a
+   file or a symlink, out of the root; then move the directory to keep
+   to `corpus/`; then move every other
+   entry at a corpus name, files and symlinks included, and a directory
+   at `.corpus.swap.tmp`, out of the
+   root; then remove `corpus.swap`: a start
    with no record removes a directory at `corpus.old/` beside
    `corpus/`. It makes `findings.jsonl`
    and the key counts agree with the
