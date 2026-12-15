@@ -56,7 +56,7 @@ fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_the
         cause: Cause::Evict,
         new: entry,
     };
-    for count in [1, 23, 24, 25, 120, 1000] {
+    for count in [1, 23, 24, 25, 120, 215, 1000] {
         let records = vec![replace.clone(); count];
         let packed = packed(0, &records).len();
         let packed = packed.max(packed_sectored(0, &records).len());

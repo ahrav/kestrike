@@ -56,7 +56,16 @@ fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
     stepped(ops, requests).0
 }
 
-/// Steps `ops` until `reached` holds of the log's reading, and returns that reading.
+/// The log's reading with `records` appended, `sealed` blocks sealed and `written` of them written.
+fn read(records: u64, sealed: u64, written: u64) -> Logged {
+    Logged {
+        records,
+        sealed,
+        written,
+    }
+}
+
+/// Steps `ops` until `reached` holds of the log's reading, 4096 steps at the most, and returns the reading it stopped at.
 fn until<'a, R: Rig<'a>>(
     ops: &mut Journaled<'_, '_, 'a, R>,
     reached: impl Fn(Logged) -> bool,
@@ -186,15 +195,11 @@ fn each_acknowledged_fill_appends_one_record_ahead_of_its_blocks_write() {
         for request in [fill(0, 1), fill(1, 1), fill(2, 1), fill(0, 2), fill(1, 2)] {
             assert_eq!(sent(&mut ops, &[request]), [Outcome::Acked]);
             appended += 1;
-            let unwritten = Logged {
-                records: appended,
-                sealed: 0,
-                written: 0,
-            };
+            let unwritten = read(appended, 0, 0);
             assert_eq!(ops.logged(), Some(unwritten), "{request:?}");
         }
-        let read = sent(&mut ops, &[get(0), get(9)]);
-        assert_eq!(read, [Outcome::Hit, Outcome::Miss]);
+        let gets = sent(&mut ops, &[get(0), get(9)]);
+        assert_eq!(gets, [Outcome::Hit, Outcome::Miss]);
         assert_eq!(ops.logged().map(|log| log.records), Some(appended));
         let together = sent(&mut ops, &[fill(3, 1), fill(4, 1)]);
         assert_eq!(together, [Outcome::Acked; 2]);
@@ -223,12 +228,7 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
         });
         control.hold(write.expect("the block's write reaches the device"));
         assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
-        let outstanding = Logged {
-            records: 2,
-            sealed: 1,
-            written: 0,
-        };
-        assert_eq!(ops.logged(), Some(outstanding));
+        assert_eq!(ops.logged(), Some(read(2, 1, 0)));
         control.release(write.unwrap());
         assert_eq!(until(&mut ops, |log| log.written == 1).written, 1);
     });
@@ -303,11 +303,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     }
     let sealed = ops.logged().expect("the log is open").sealed;
     assert!((2..journal).contains(&sealed), "{sealed} of {journal}");
-    let settled = Logged {
-        records: FILLS,
-        sealed,
-        written: sealed,
-    };
+    let settled = read(FILLS, sealed, sealed);
     assert_eq!(until(&mut ops, |log| log.written == sealed), settled);
     drop(ops);
     for lsn in 0..sealed {

@@ -10,9 +10,8 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::layout::{Planned, blocks};
 use super::tenure::{Logged, logged, open, shut, tenured};
-use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
+use crate::storage::CaptureError;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{CaptureError, Storage};
 
 /// The fill records the cases' plan holds journal blocks for.
 pub(super) const RECORDS: u64 = 64;
@@ -110,17 +109,8 @@ fn the_log_reads_open_behind_the_first_publish() {
 fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     let dir = Dir::new();
     let open_plan = plan(RECORDS);
-    let unqueued = SuffixLimits {
-        queue_blocks: 0,
-        ..open_plan.bounds.limits
-    };
-    let closed_plan = Planned {
-        bounds: SuffixBounds {
-            limits: unqueued,
-            ..open_plan.bounds
-        },
-        ..open_plan.clone()
-    };
+    let mut closed_plan = open_plan.clone();
+    closed_plan.bounds.limits.queue_blocks = 0;
     let arena = open_plan.shape.arena(TestPlatform::heap(4096));
 
     let mut rig = Sim::new(&arena, closed_plan.shape.bytes);
@@ -169,17 +159,25 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     state::publish(&device, &authorization, b"an authorization\n").unwrap();
     state::publish(dir.path(), state::OWNER, b"an owner line\n").unwrap();
     let standing = Rc::new(Cell::new(None));
-    let (seen, state_dir) = (Rc::clone(&standing), dir.path().to_owned());
+    let seen = Rc::clone(&standing);
+    let (state_dir, held) = (
+        dir.path().to_owned(),
+        (device.clone(), authorization.clone()),
+    );
     rig.watch = Some(Box::new(move |control| {
         if control.is_some() && seen.get().is_none() {
-            seen.set(Some(
-                state::read(&state_dir, state::OWNER).unwrap().is_some(),
-            ));
+            let stands = |dir: &Path, name: &str| state::read(dir, name).unwrap().is_some();
+            let read = (stands(&state_dir, state::OWNER), stands(&held.0, &held.1));
+            seen.set(Some(read));
         }
     }));
     let storage = plan.storage().unwrap();
     let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut admitted);
-    assert_eq!(standing.get(), Some(false), "at the driver's attach");
+    assert_eq!(
+        standing.get(),
+        Some((false, false)),
+        "at the driver's attach"
+    );
     assert_eq!(state::read(dir.path(), state::OWNER).unwrap(), None);
     assert_eq!(state::read(&device, &authorization).unwrap(), None);
     shut(&mut rig, tenure.unwrap().volume).unwrap();
@@ -234,16 +232,12 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
 }
 
-/// A gate that refuses ahead of the log's first pass or at its first unit, and a run that returns a cut, each end with that cut and exit 1, behind the tenure's shut. A pass that the gate cut is ended in the storage.
+/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1.
 #[test]
 fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     let dir = Dir::new();
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let ended_pass = |storage: &Storage<TestPlatform>| {
-        let counter = storage.pool().capture_lock().unwrap().counter();
-        storage.capture_side_len(counter)
-    };
 
     for refusing in [2, 3] {
         let mut rig = Sim::new(&arena, plan.shape.bytes);
@@ -259,13 +253,14 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
         let (_, tenure) = open(&mut rig, dir.path(), &plan, &storage, &mut gate);
         let mut tenure = tenure.unwrap();
         let cut = tenure.log(&mut rig, plan.bounds, &mut gate);
-        assert_eq!((cut, readings), (Err(Cut::new("limit")), refusing));
-        assert_eq!(
-            ended_pass(&storage),
-            Err(CaptureError::Idle),
-            "at {refusing}"
-        );
+        assert_eq!(cut, Err(Cut::new("limit")));
+        let counter = storage.pool().capture_lock().unwrap().counter();
+        assert_eq!(counter, u32::from(refusing == 3), "passes started");
+        assert_eq!(storage.capture_side_len(counter), Err(CaptureError::Idle));
         assert_eq!(logged(&storage), None);
+        let again = tenure.log(&mut rig, plan.bounds, &mut gate);
+        let before = Err(Cut::new("suffix: opened before"));
+        assert_eq!((again, readings), (before, refusing));
         shut(&mut rig, tenure.volume).unwrap();
     }
 
@@ -276,6 +271,12 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     assert_eq!((ended.ran, ended.session, rig.stops), (None, None, 0));
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let absent = dir.path().join("absent");
+    let ended = tenured(&mut rig, &absent, &plan, &mut admitted, |_, _| Ok(()));
+    let read = (ended.exit(), ended.ran, ended.session.is_some());
+    assert_eq!(read, (1, None, true));
+
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
     let ended = tenured(&mut rig, dir.path(), &plan, &mut admitted, |_, _| {
         Err::<(), _>(Cut::new("load: fill of key 3 refused"))
     });
@@ -283,7 +284,6 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(load), None));
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 
-    // A shut that fails behind a run that returned keeps what the run returned and still exits 1.
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     rig.stop_refuses = true;
     let ended = tenured(&mut rig, dir.path(), &plan, &mut admitted, |_, _| Ok(7));

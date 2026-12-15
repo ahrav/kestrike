@@ -59,7 +59,7 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    /// The shard record the tenure's store committed last: `None` until the log's opening seeded the store, the seeded record until the suffix was recorded, and from then on the record that names the first checkpoint and the tenure's suffix.
+    /// The shard record the tenure's store committed last, `None` until the log's opening seeded the store. Behind an opening that returned `Ok` it names the first checkpoint and the tenure's suffix.
     pub(crate) fn record(&self) -> Option<&ShardRecord> {
         self.record.as_ref()
     }
@@ -399,7 +399,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     ///
     /// # Errors
     ///
-    /// The cut of `admit`, the step that refused, `suffix: the log reads not open` where the store recorded the suffix and the log did not open under `bounds`, or `suffix: opened before` on a second call. The tenure stays attached at every return, for its caller to shut, and its log is open only behind `Ok`. A refusal behind the cut's proof leaves the suffix required and not open, so every later fill is refused.
+    /// The cut of `admit`, the step that refused, `suffix: the log reads not open` where the store recorded the suffix and the log did not open under `bounds`, or `suffix: opened before` on a call behind one that seeded the store. The tenure stays attached at every return, for its caller to shut, and its log opens only in a call that returns `Ok`. A refusal behind the cut's proof leaves the suffix required and not open, so every later fill is refused.
     pub(crate) fn log<R: CellRig<'a, Disk = D>>(
         &mut self,
         rig: &mut R,
@@ -421,6 +421,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
             Err(error) => return Err(Cut::new(format!("capture-start {error:?}"))),
         };
         let checkpointed = published(rig, &mut self.volume, &mut store, counter, admit);
+        self.record = Some(*store.read.value());
         let finished = storage.finish_capture(&mut policy, counter);
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
