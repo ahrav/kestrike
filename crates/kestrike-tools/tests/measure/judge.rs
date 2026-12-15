@@ -1928,12 +1928,15 @@ if [ -f "$dir/$name.stdin" ]; then
   cat > "$dir/$name.read"
   echo "stand-in on standard output"
 fi
+[ -f "$dir/$name.fds" ] &&
+  for fd in /proc/$PPID/fd/*; do readlink "$fd" 2>/dev/null; done > "$dir/$name.fds.seen"
 if [ -f "$dir/$name.hold" ]; then
   : > "$dir/$name.held"
   i=0
   while [ ! -f "$dir/$name.go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 fi
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
+[ -f "$dir/$name.gone" ] && rm "$device"
 [ -f "$dir/$name.foreign" ] && {
   mv "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt.aside" &&
   cat "$dir/$name.foreign" > "$dir/${name%.json}.receipt.part"
@@ -2187,6 +2190,22 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt("failed", &run, "fio ended with exit status: 3");
     let report = named_output(&device);
     assert_eq!(read(&dir.join("failed.json")), report.as_bytes());
+    let lost = scratch.sparse("lost.img", SPAN);
+    scratch.file("lost.json.report", named_output(&lost).as_bytes());
+    scratch.file("lost.json.status", b"3");
+    scratch.file("lost.json.gone", b"");
+    let run = collected(&dir, &fio, &lost, "lost");
+    assert_eq!(
+        lookup_error(Path::new(&lost)),
+        Some(std::io::ErrorKind::NotFound),
+        "the stand-in removes the device's name ahead of its exit"
+    );
+    no_receipt("lost", &run, "fio ended with exit status: 3");
+    assert!(
+        !stderr(&run).contains("No such file or directory"),
+        "fio's status is refused ahead of the second read of the device: {}",
+        stderr(&run)
+    );
     scratch.file("empty.json.empty", b"");
     let run = collected(&dir, &fio, &device, "empty");
     no_receipt("empty", &run, "the output is empty");
@@ -2253,6 +2272,63 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         &run,
         "--job and --output with ./ ahead of them or as absolute paths",
     );
+    let closed = dir.join("closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    let close = |mode: u32| {
+        let permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(&closed, permissions).expect("the mode is set");
+    };
+    close(0o500);
+    let unmade_job = scratch_path(&closed, "c.fio");
+    let names = ["c.json", "c.receipt"].map(|name| scratch_path(&dir, name));
+    scratch.file("c.json.report", named_output(&device).as_bytes());
+    let run = judge(
+        &RunArgs {
+            workload: &workload,
+            device: &device,
+            fio: &fio,
+            job: &unmade_job,
+            output: &names[0],
+            receipt: &names[1],
+        }
+        .args(),
+    );
+    close(0o700);
+    let made = match lookup_error(Path::new(&unmade_job)) {
+        None => true,
+        Some(std::io::ErrorKind::NotFound) => false,
+        Some(other) => panic!("the job's name is unread: {other:?}"),
+    };
+    if made {
+        fs::remove_file(&unmade_job).expect("the job file is removed");
+    }
+    fs::remove_dir(&closed).expect("the directory is removed");
+    let others = ["c.json", "c.receipt", "c.receipt.part", "c.json.starts"]
+        .map(|name| lookup_error(&dir.join(name)));
+    if made {
+        assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+        assert_eq!(
+            others,
+            [None, None, Some(std::io::ErrorKind::NotFound), None],
+            "the job file is made, and the run publishes its receipt"
+        );
+        println!("skip: this account makes a name in a directory of mode 0500");
+    } else {
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert_eq!(
+            stderr(&run),
+            format!(
+                "measure-judge: fio-run: {:?}: Permission denied (os error 13)\n",
+                Path::new(&unmade_job)
+            )
+        );
+        assert_eq!(
+            others,
+            [Some(std::io::ErrorKind::NotFound); 4],
+            "the job file is the first create, so a job file that is not made leaves no output, \
+             no receipt, no .part name and no start of fio"
+        );
+    }
     let run = judge(&["fio-run", "--workload", &workload, "--device", &device]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
     assert!(
@@ -2313,8 +2389,15 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     }
     let short = scratch.sparse("short.img", 4096);
     scratch.file("short.json.report", named_output(&short).as_bytes());
+    scratch.file("short.json.fds", b"");
     let run = collected(&dir, &fio, &short, "short");
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let held = String::from_utf8(read(&dir.join("short.json.fds.seen"))).expect("UTF-8");
+    assert_eq!(
+        held.lines().filter(|open| *open == short).count(),
+        1,
+        "fio-run holds one descriptor of the device open while fio runs: {held}"
+    );
     let receipt = String::from_utf8(read(&dir.join("short.receipt"))).expect("UTF-8");
     assert!(
         receipt.contains("\"type\": \"regular\", \"length\": 4096}"),
@@ -3167,6 +3250,19 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
         .map(|made| lookup_error(Path::new(&made)));
         runs.push((name, run, made));
     }
+    let taken_job = scratch.file("taken.fio", b"a file that stands at the job's name\n");
+    let (taken_output, taken_receipt) = (scratch_path(&dir, "taken.json"), in_locked("t.receipt"));
+    let taken = judge(
+        &RunArgs {
+            workload: &workload,
+            device: &device,
+            fio: &fio,
+            job: &taken_job,
+            output: &taken_output,
+            receipt: &taken_receipt,
+        }
+        .args(),
+    );
     mode(0o700);
     let mut held = 0;
     for entry in fs::read_dir(&locked).expect("the directory lists") {
@@ -3203,6 +3299,20 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
             );
         }
         assert_eq!(held, 0, "no file is made under the directory");
+    }
+    assert_eq!(taken.status.code(), Some(1), "{}", stderr(&taken));
+    assert_eq!(
+        stderr(&taken),
+        format!(
+            "measure-judge: fio-run: {:?} exists, and fio-run takes a new name\n",
+            Path::new(&taken_job)
+        ),
+        "a name that exists is refused ahead of the sync of a directory, whether or not that \
+         directory takes a sync"
+    );
+    for made in ["taken.json", "taken.json.starts"] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
     }
     let run = judge(&[]);
     let text = stderr(&run);
@@ -3317,6 +3427,54 @@ fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
             assert!(text.contains("longer than 16777216 bytes"), "{text}");
         }
     }
+    let golden_workload = read(&golden("workload.json"));
+    let (close, body) = golden_workload
+        .trim_ascii_end()
+        .split_last()
+        .expect("a document");
+    assert_eq!(*close, b'}', "the workload ends with its closing brace");
+    for (name, length, code) in [("edge", mebibyte, Some(0)), ("over", mebibyte + 1, Some(1))] {
+        let mut bytes = body.to_vec();
+        bytes.resize(length - 1, b' ');
+        bytes.push(b'}');
+        let workload = scratch.file(&format!("workload-{name}.json"), &bytes);
+        scratch.file(&format!("{name}.json.report"), report.as_bytes());
+        let names =
+            ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("{name}.{end}")));
+        let run = judge(
+            &RunArgs {
+                workload: &workload,
+                device: &device,
+                fio: &fio,
+                job: &names[0],
+                output: &names[1],
+                receipt: &names[2],
+            }
+            .args(),
+        );
+        assert_eq!(run.status.code(), code, "{name}: {}", stderr(&run));
+        let made = names.each_ref().map(|made| lookup_error(Path::new(made)));
+        if code == Some(0) {
+            assert_eq!(
+                made, [None; 3],
+                "{name}: fio-run reads a workload file of 1 MiB and publishes its receipt"
+            );
+        } else {
+            assert_eq!(
+                stderr(&run),
+                format!(
+                    "measure-judge: fio-run: {:?}: the file is longer than 1048576 bytes\n",
+                    Path::new(&workload)
+                ),
+                "{name}: fio-run refuses a workload file one byte past 1 MiB"
+            );
+            assert_eq!(
+                made,
+                [Some(std::io::ErrorKind::NotFound); 3],
+                "{name}: the refusal stands ahead of the creates"
+            );
+        }
+    }
 }
 
 #[test]
@@ -3407,6 +3565,30 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
         "{recorded:?}"
     );
     assert!(dir.join("rel.receipt").exists());
+    let twice = RunArgs {
+        workload: &workload,
+        device: &device,
+        fio: &fio,
+        job: "./one.fio",
+        output: "./one.json",
+        receipt: "one.fio",
+    }
+    .args();
+    let run = judge_command(&twice)
+        .current_dir(&dir)
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        "measure-judge: fio-run: two of --job, --output, --receipt and the receipt's .part name \
+         are one file\n",
+        "a bare --receipt names a file of the working directory, as ./ ahead of --job does"
+    );
+    for made in ["one.fio", "one.json", "one.fio.part", "one.json.args"] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
 }
 
 #[test]
@@ -3433,6 +3615,25 @@ fn the_earlier_step_s_refusal_names_a_run_of_two_faults() {
     let text = stderr(&run);
     assert!(text.contains(&format!("{absent_workload:?}: ")), "{text}");
     assert!(!text.contains("are one file"), "{text}");
+    let names = ["v.fio", "v.json", "v.receipt"].map(|name| scratch_path(&dir, name));
+    let run = judge(
+        &RunArgs {
+            workload: &absent_workload,
+            device: "/dev/stdout",
+            fio: &fio,
+            job: &names[0],
+            output: &names[1],
+            receipt: &names[2],
+        }
+        .args(),
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let text = stderr(&run);
+    assert!(
+        text.contains(&format!("{absent_workload:?}: ")),
+        "the workload's refusal stands ahead of the proc guard's: {text}"
+    );
+    assert!(!text.contains("resolves through /proc"), "{text}");
     let workload = path("workload.json");
     let worded = scratch_path(&dir, "absent;device.img");
     let names = ["w.fio", "w.json", "w.receipt"].map(|name| scratch_path(&dir, name));
@@ -3603,6 +3804,24 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         devices.names(here + 3) && devices.names(wide) && !devices.names(here + 4),
         "a row of another type names its device: {devices:?}"
     );
+    let typed = format!(
+        "{alone}34 1 {} / /e rw - procfs none rw\n35 1 {} / /f rw - sproc none rw\n\
+         36 1 {} / /g - - proc none rw\n",
+        mount_number(here + 5),
+        mount_number(here + 6),
+        mount_number(here + 7),
+    );
+    let devices = mount_devices(typed.as_bytes(), proc, proc).expect("the list reads");
+    assert_eq!(
+        devices.procfs(),
+        [proc, here + 7],
+        "a type that holds proc beside other bytes is no proc mount, and a - in the sixth \
+         field, the mount options, is no separator: the next - is"
+    );
+    assert!(
+        devices.names(here + 5) && devices.names(here + 6) && devices.names(here + 7),
+        "each of the three rows names its device: {devices:?}"
+    );
     let procfs_devices = |list: &[u8], from: u64| {
         mount_devices(list, from, proc).map(|devices| devices.procfs().to_vec())
     };
@@ -3710,7 +3929,11 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         format!("{alone}x 1 8:1 / /m rw - ext4 x rw\n").as_bytes(),
         "line 3 is no mount",
     );
-    let rows: [(&[u8], &str); 22] = [
+    let rows: [(&[u8], &str); 23] = [
+        (
+            b"7 1 8:1 / /m - ext4 x rw\n",
+            "a - in the sixth field, the mount options, and no separator behind it",
+        ),
         (
             b"7 1 8:1 / /m rw - ext4 x \n",
             "empty options behind the source",
@@ -4083,7 +4306,12 @@ fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
 
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
-    let fio = stand_in(&dir);
+    let own = own_sigchld();
+    let fio = match &own {
+        Ok(()) => stand_in(&dir),
+        // Installing the stand-in requires a waitable child.
+        Err(_) => scratch_path(&dir, "fio"),
+    };
     let device = scratch.sparse("a.img", SPAN);
     let run = |name: &str| -> FioRun { fio_run(&dir, &fio, &device, name) };
     let text = |text: &'static str| move || Ok((text.as_bytes(), proc));
@@ -4150,8 +4378,21 @@ fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
             named_output(&device).as_bytes(),
         );
         let result = collect(&run(name), host_list, text(release));
-        assert_eq!(result, Ok(None), "{name}: a release at or above the floor");
-        bound(&dir, &fio, &device, name);
+        match &own {
+            Ok(()) => {
+                assert_eq!(result, Ok(None), "{name}: a release at or above the floor");
+                bound(&dir, &fio, &device, name);
+            }
+            Err(ignored) => {
+                assert_eq!(
+                    result,
+                    Err(ignored.clone()),
+                    "{name}: a release at or above the floor is admitted, and the SIGCHLD check \
+                     behind it refuses a test process that ignores the signal"
+                );
+                unmade(&dir, name);
+            }
+        }
     }
 }
 
@@ -5809,8 +6050,13 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     let denied = lookup_error(&unsearched) == Some(std::io::ErrorKind::PermissionDenied);
     let failed = through_proc(&unsearched, &mounts, proc);
     let left = [walked("locked/../plain"), walked("locked/../linked")];
+    let ended = walked("locked/..");
+    symlink(&locked, dir.join("into")).expect("the link is made");
+    let behind_link = [walked("into/../plain"), walked("into/../linked")];
     let entered = walked("locked");
     let kernel = lookup_error(&dir.join("locked/../plain"));
+    let kernel_ended = lookup_error(&dir.join("locked/.."));
+    let kernel_behind_link = lookup_error(&dir.join("into/../plain"));
     mode(0o700);
     fs::remove_dir(&locked).expect("the directory is removed");
     let searched = dir.join("searchonly");
@@ -5926,6 +6172,17 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
             "this account's .. step out of a directory of mode 0600 is admitted and reaches the \
              ordinary plain and the linked that leads onto procfs"
         );
+        assert_eq!(
+            ended,
+            Ok(false),
+            "this account's .. step that ends the name is admitted"
+        );
+        assert_eq!(
+            behind_link,
+            [Ok(false), Ok(true)],
+            "this account's .. step out of a directory of mode 0600 that a link led into is \
+             admitted"
+        );
         println!("skip: this account looks up a name under a directory of mode 0600");
         return;
     }
@@ -5947,6 +6204,30 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     assert_eq!(
         left, stepped,
         "a .. step out of a directory the process cannot search is refused as the kernel refuses it"
+    );
+    let denied_kind = Some(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        (kernel_ended, kernel_behind_link),
+        (denied_kind, denied_kind),
+        "the kernel refuses a .. step that ends the name, and one out of a directory that a \
+         link led into"
+    );
+    assert_eq!(
+        ended,
+        Err(format!(
+            "{:?}: Permission denied (os error 13)",
+            dir.join("locked/..")
+        )),
+        "a .. step that ends the name is refused as one in its middle is"
+    );
+    let behind = ["plain", "linked"].map(|name| {
+        let stepped = dir.join("into/..").join(name);
+        Err::<bool, String>(format!("{stepped:?}: Permission denied (os error 13)"))
+    });
+    assert_eq!(
+        behind_link, behind,
+        "a .. step out of a directory that a symbolic link led into is refused as the kernel \
+         refuses it"
     );
     fs::create_dir(&locked).expect("the directory is made");
     mode(0o600);
@@ -6049,6 +6330,10 @@ fn foreign_errored_link(from: &Path, to: &Path) -> std::io::Result<()> {
 
 fn symbolic_link(from: &Path, to: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(from, to)
+}
+
+fn copied_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::copy(from, to).map(drop)
 }
 
 fn noted(dir: &Path) -> std::io::Result<bool> {
@@ -6304,6 +6589,16 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     let at = fs::symlink_metadata(&path).expect("the symbolic link stands");
     assert!(at.file_type().is_symlink(), "{at:?}");
     assert_eq!(fs::read_link(&path).expect("the link reads"), part);
+    assert_eq!(lookup_error(&part), gone, "the staging name is removed");
+    let (_, path, part, staged) = room("copied");
+    let refusal = published(&path, &part, staged, bytes, calls(copied_link))
+        .expect_err("a copy of the staged file at the receipt's name is refused");
+    let other = format!("{path:?} names another file than the receipt fio-run wrote, which stays");
+    assert_eq!(
+        refusal, other,
+        "a file of the staged file's bytes, length and device under another inode is another file"
+    );
+    assert_eq!(read(&path), bytes, "the copy stays at the receipt's name");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     for (name, sync, end) in [
         (
@@ -6706,6 +7001,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "unlinked",
         "foreign",
         "symbolic",
+        "copied",
     ];
     made.extend(["synced", "unsynced", "probe"]);
     made.extend(["taken", "unmade", "noted", "lost", "retaken", "kept"]);
