@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use super::{NAMED, QUOTED, expect_streams, unframed};
+use super::{NAMED, NESTED, QUOTE, QUOTED, expect_streams, unframed};
 use crate::red_green::evidence::{Readings, STREAMS};
 use crate::red_green::options::Options;
 use crate::red_green::reasons::tests::options;
@@ -69,6 +69,16 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("\u{85}{TEST}"),
         "running \u{661} test".to_owned(),
         format!("\u{3000}{TEST}"),
+        format!("test {TEST} ... "),
+        format!("test {TEST} - should panic ... "),
+        format!("test {TEST} ... ok <0.001s>"),
+        format!("test {TEST} ... FAILED <12.250s>"),
+        format!("test {TEST} ... FAILED (time limit exceeded)"),
+        format!("test {TEST} ... FAILED (time limit exceeded) <61.000s>"),
+        format!("test {TEST} ... ignored"),
+        format!("test {TEST} ... ignored, a reason the attribute gives"),
+        format!("test {TEST} ... bench:          10 ns/iter (+/- 1)"),
+        format!("test {TEST} - should panic ... FAILED"),
     ]
     .iter()
     .map(|line| framed(line))
@@ -85,9 +95,42 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             "note: test did not panic as expected".to_owned(),
             "thread 'other' panicked at src/a.rs:9:".to_owned(),
             format!("\u{3000}\u{3000}{TEST}x"),
+            format!("test {TEST}"),
+            format!("test {TEST} ..."),
+            format!("test {TEST} - should panic"),
+            format!("test {TEST} - should panic ...ok"),
+            format!(" test {TEST} ... ok"),
+            format!("test  {TEST} ... ok"),
         ]
         .iter()
         .map(|line| kept(line)),
+    );
+    rows.extend(
+        [
+            "trace hash differs",
+            "ok ",
+            " ok",
+            "okay",
+            "FAILED ",
+            "FAILED (time limit exceeded",
+            "ignored,",
+            "ignored: a reason",
+            "bench:",
+            "ok <0.001s",
+            "ok <0.01s>",
+            "ok <s>",
+            "failures:",
+            "test result: ok",
+        ]
+        .iter()
+        .flat_map(|rest| {
+            ["", " - should panic"].map(|mode| {
+                (
+                    format!("test {TEST}{mode} ... {rest}\n"),
+                    format!("\0{rest}\n"),
+                )
+            })
+        }),
     );
     rows.extend([
         (
@@ -206,10 +249,46 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
                 "| {}a::b\n| | test a::b ... ok\n| test a::b ... ok\n",
                 QUOTED[0]
             )),
+            "\0\n\0\n\0\n\0\ntest a::b ... ok\n\0\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| {}a::b\n| | running 1 test\n| | {EXPECT}\n| | test a::b ... FAILED\n\
+                 | | test {CHILD} ... FAILED\n| | test result: FAILED. 0 passed; 1 failed\n\
+                 | {}a::b\n| | x\n| | | y\n| after\n",
+                QUOTED[0], QUOTED[1]
+            )),
             format!(
-                "\0\n{}a::b\n| test a::b ... ok\ntest a::b ... ok\n\0\n",
-                QUOTED[0]
+                "\0\n\0\n\0\n{EXPECT}\n\0\ntest {CHILD} ... FAILED\n\0\n\0\n\0\nx\n| y\n\0\nafter\n\0\n"
             ),
+        ),
+        (
+            block(&format!("| {}a::b\n| | x\ny\n", QUOTED[0])),
+            "\0\n\0\nx\n\0\n\0\ny\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| {}a::b\n| | stack backtrace:\n| |    0: f\n|    1: g\n",
+                QUOTED[0]
+            )),
+            "\0\n\0\n\0\n\0\n\0\n   1: g\n\0\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| {}a::b\n| | a\u{b}| | b\r\n| | c\u{b}| d\n",
+                QUOTED[0]
+            )),
+            "\0\n\0\na\u{b}b\r\n\0\n| c\u{b}d\n\0\n".to_owned(),
+        ),
+        (
+            block(&format!(
+                "| test {CHILD} ... {EXPECT}\n| test {TEST} ... {EXPECT}\n"
+            )),
+            format!("\0\n\0{EXPECT}\ntest {TEST} ... {EXPECT}\n\0\n"),
+        ),
+        (
+            format!("test {TEST} ... \r\ntest {TEST} ... {EXPECT}\r\n"),
+            format!("\0\n\0{EXPECT}\r\n"),
         ),
     ]);
     for (output, expected) in rows {
@@ -230,11 +309,14 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         bytes(b"\0\n---- t\xfe stdout ----\n"),
         "a test ID outside UTF-8 frames its own lines"
     );
-    let any = unframed(b"test t\xff ... \xff lost\n", &test);
+    let any = unframed(
+        b"test t\xff ... \xff lost\ntest t\xff ... ok\n\xff t\xff\n",
+        &test,
+    );
     assert_eq!(
         any,
-        Text::from("\0\n"),
-        "a byte outside UTF-8 stands under `.*`"
+        bytes(b"\0\xff lost\n\0\n\xff t\xff\n"),
+        "a byte outside UTF-8 stands behind an opening and is no white space ahead of the ID"
     );
     let quoted = unframed(
         b"quoted stdout of t\xff\n| ---- t\xff stdout ----\n| ---- t\xfe stdout ----\n| \xff",
@@ -274,6 +356,46 @@ fn a_block_of_a_test_id_past_the_bound_keeps_no_line() {
     }
 }
 
+/// When a header opens a block inside [`NESTED`] open blocks, `unframed` replaces each quoted line
+/// of the new block with a NUL, including nested headers.
+#[test]
+fn a_block_inside_the_most_open_blocks_keeps_no_line() {
+    let mut output = String::new();
+    for level in 0..=NESTED {
+        output.push_str(&format!("{}{}t{level}\n", QUOTE.repeat(level), QUOTED[0]));
+    }
+    let (inner, outer) = (QUOTE.repeat(NESTED + 1), QUOTE.repeat(NESTED));
+    output.push_str(&format!(
+        "{inner}{EXPECT}\n{inner}{}a::b\n{inner}{QUOTE}{EXPECT}\n{outer}{EXPECT}\n{EXPECT}",
+        QUOTED[0]
+    ));
+    let found = unframed(output.as_bytes(), &Text::from(TEST));
+    let expected = format!(
+        "{}{EXPECT}\n{}{EXPECT}",
+        "\0\n".repeat(NESTED + 5),
+        "\0\n".repeat(NESTED)
+    );
+    assert_eq!(found, Text::from(expected));
+}
+
+/// The one-second budget covers the entire `unframed` call with a [`NAMED`]-byte test ID of white
+/// space ending in `x`. Both quoted payloads begin with 256 KiB of spaces; the second appends the
+/// test ID.
+#[test]
+fn a_header_s_test_id_of_white_space_costs_a_long_line_no_more_than_its_bytes() {
+    let test = format!("{}x", " ".repeat(NAMED - 1));
+    let spaces = " ".repeat(256 * 1024);
+    let output = format!("{}{test}\n| {spaces}\n| {spaces}{test}\n", QUOTED[0]);
+    let started = std::time::Instant::now();
+    let found = unframed(output.as_bytes(), &Text::from(TEST));
+    let taken = started.elapsed();
+    assert_eq!(found, Text::from(format!("\0\n{spaces}\n\0\n\0\n")));
+    assert!(
+        taken < std::time::Duration::from_secs(1),
+        "the two lines took {taken:?}"
+    );
+}
+
 /// A test ID of 120,000 bytes, longer than the regex crate's default size limit admits, frames its own
 /// lines.
 #[test]
@@ -295,6 +417,7 @@ fn a_test_id_of_120_000_bytes_frames_its_lines() {
 #[test]
 fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
     let stdout = |data: &str| vec![("stdout", data.as_bytes().to_vec()), ("stderr", Vec::new())];
+    let opened = format!("... {EXPECT}");
     type Row<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a [u8], &'a [&'a str]);
     let rows: Vec<Row> = vec![
         (
@@ -411,6 +534,80 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
             stdout(&block("| first payload line\u{b}| second payload line\n")),
             "first payload line\u{b}second payload line".as_bytes(),
             &["stdout"],
+        ),
+        (
+            "a nested block's summary line",
+            stdout(&block(&format!(
+                "| {}a::b\n| | test result: FAILED. 0 passed; 1 failed; 0 ignored\n",
+                QUOTED[0]
+            ))),
+            b"test result: FAILED",
+            &[],
+        ),
+        (
+            "a nested block's result line of its own test",
+            stdout(&block(&format!(
+                "| {}a::b\n| | test a::b ... FAILED\n",
+                QUOTED[0]
+            ))),
+            b"a::b ... FAILED",
+            &[],
+        ),
+        (
+            "a nested block's header",
+            stdout(&block(&format!("| {}a::b\n| | x\n", QUOTED[0]))),
+            b"of a::b",
+            &[],
+        ),
+        (
+            "two lines across quoted lines of a nested block",
+            stdout(&block(&format!(
+                "| {}a::b\n| | first payload line\n| | second payload line\n",
+                QUOTED[0]
+            ))),
+            TWO_LINES.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "two lines across the end of a nested block",
+            stdout(&block(&format!(
+                "| {}a::b\n| | first payload line\n| second payload line\n",
+                QUOTED[0]
+            ))),
+            TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "a text behind the opening of the test's result line",
+            stdout(&format!("test {TEST} ... {EXPECT}\nFAILED\n")),
+            EXPECT.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "a text behind the opening of the quoted test's result line",
+            stdout(&block(&format!("| test {CHILD} ... {EXPECT}\n| FAILED\n"))),
+            EXPECT.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "the opening of a result line with the text behind it",
+            stdout(&format!("test {TEST} ... {EXPECT}\n")),
+            opened.as_bytes(),
+            &[],
+        ),
+        (
+            "two lines across the opening of a result line",
+            stdout(&format!(
+                "first payload line\ntest {TEST} ... second payload line\n"
+            )),
+            TWO_LINES.as_bytes(),
+            &[],
+        ),
+        (
+            "the outcome behind the opening of a result line",
+            stdout(&format!("test {TEST} ... ok\n")),
+            b"ok",
+            &[],
         ),
         (
             "the code points before a non-ASCII one",

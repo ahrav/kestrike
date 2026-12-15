@@ -737,6 +737,108 @@ fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
     );
 }
 
+/// The child's stdout includes the rerun test's report, so the child's report holds a block inside
+/// a block. red-green retains the same payload from the outer block as from the child's stdout by
+/// using the child's test ID for both.
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_reads_a_block_inside_a_block_by_the_test_id_of_the_inner_block() {
+    use crate::red_green::expected::unframed;
+    use crate::test_run::summaries;
+
+    const INNER: &str = "restart::an_inner_case";
+    let own = Text::from("a::parent_case");
+    let edge = Text::from("\0\n");
+    for ended in breaks() {
+        let printed = format!(
+            "running 1 test{ended}first payload line{ended}second payload line{ended}\
+             test {INNER} ... FAILED{ended}test result: FAILED. 0 passed; 1 failed{ended}"
+        );
+        let inner = reported(INNER, &printed, "an inner error line");
+        let stream = format!(
+            "running 1 test{ended}the child's case passes:\n{inner}test {CHILD} ... FAILED{ended}\
+             test result: FAILED. 0 passed; 1 failed\n"
+        );
+        let kept = unframed(stream.as_bytes(), &Text::from(CHILD));
+        let block = quoted(QUOTED[0], CHILD, &stream);
+        assert_eq!(
+            unframed(block.as_bytes(), &own),
+            Text::join("", [&edge, &kept, &edge]),
+            "{ended:?}"
+        );
+        assert_eq!(
+            summaries(&Text::from(block.as_str())),
+            Vec::<Text>::new(),
+            "{ended:?}"
+        );
+    }
+    let inner = reported(
+        INNER,
+        "running 1 test\nfirst payload line\nsecond payload line\n\
+         test restart::an_inner_case ... FAILED\ntest result: FAILED. 0 passed; 1 failed\n",
+        "an inner error line\n",
+    );
+    let stream =
+        format!("running 1 test\nthe child's case passes:\n{inner}test {CHILD} ... FAILED\n");
+    let report = reported(CHILD, &stream, "");
+    assert_eq!(
+        report,
+        format!(
+            "quoted stdout of {CHILD}\n| running 1 test\n| the child's case passes:\n\
+             | quoted stdout of {INNER}\n| | running 1 test\n| | first payload line\n\
+             | | second payload line\n| | test {INNER} ... FAILED\n\
+             | | test result: FAILED. 0 passed; 1 failed\n| quoted stderr of {INNER}\n\
+             | | an inner error line\n| test {CHILD} ... FAILED\nquoted stderr of {CHILD}\n"
+        )
+    );
+    let kept = unframed(report.as_bytes(), &own);
+    assert_eq!(
+        kept,
+        Text::from(
+            "\0\n\0\nthe child's case passes:\n\0\n\0\nfirst payload line\nsecond payload line\n\
+             \0\n\0\n\0\n\0\nan inner error line\n\0\n\0\n\0\n\0\n\0\n"
+        )
+    );
+    for framing in ["test result:", "an_inner_case", "running 1 test", "quoted"] {
+        assert!(
+            !kept.contains(&Text::from(framing)),
+            "{framing:?} in {kept:?}"
+        );
+    }
+}
+
+/// With `RUST_TEST_NOCAPTURE=1` and one test thread, libtest writes the opening of the child's
+/// result line and the child's first printed line on one line. red-green keeps the printed text
+/// behind a NUL that stands for the opening.
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line() {
+    use crate::red_green::expected::unframed;
+
+    const START: &str = "KESTRIKE_RESTART_UNCAPTURED_RERUN";
+    const NAME: &str =
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line";
+    const PRINTED: &str = "trace hash differs";
+    if started_again(START).is_some() {
+        println!("{PRINTED}");
+        panic!("the child's case fails");
+    }
+    let mut launcher = Command::new(std::env::current_exe().expect("the test executable"));
+    launcher.env(CAPTURE, "1");
+    let (stdout, _, report) = rerun_failed(launcher, module_path!(), NAME, START);
+    let child = case_id(module_path!(), NAME);
+    assert!(
+        stdout.contains(&format!("\ntest {child} ... {PRINTED}\n")),
+        "{stdout}"
+    );
+    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+    assert!(
+        kept.contains(&Text::from(format!("\n\0{PRINTED}\n"))),
+        "{kept:?}"
+    );
+    assert!(!kept.contains(&Text::from(NAME)), "{kept:?}");
+}
+
 /// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the
 /// failed run holds the child's libtest report, which names the child's test ID, and red-green
 /// keeps of it the lines the child's test printed, under the ID of another test.
