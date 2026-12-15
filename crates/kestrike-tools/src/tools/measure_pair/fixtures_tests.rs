@@ -48,6 +48,18 @@ pub(crate) fn counted(line: &str, key: &str, change: impl Fn(u64) -> u64) -> Str
     format!("{}{}{}", &line[..at], change(number), &line[end..])
 }
 
+/// The lines of a driver's file with the hit at `at` as a GET that ended in an error, and the
+/// closing line's `hits` and `compared_bytes` less that hit.
+pub(crate) fn errored(lines: &[String], at: usize) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    let compared: u64 = member(&lines[at], 7).parse().expect("a hit's compared");
+    lines[at] = with(&with(&lines[at], 6, "\"error\""), 7, "null");
+    let last = lines.len() - 1;
+    let closing = counted(&lines[last], "hits", |hits| hits - 1);
+    lines[last] = counted(&closing, "compared_bytes", |bytes| bytes - compared);
+    lines
+}
+
 /// The member `at` of the row `line`.
 pub(crate) fn member(line: &str, at: usize) -> &str {
     let members = line.trim_matches(['[', ']']).split(',');

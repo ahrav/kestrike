@@ -93,6 +93,12 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             whole("the load phase holds 63 rows, the tape's load section 64"),
         ),
         (
+            edited(&base, |lines| {
+                lines.insert(load.end, base[load.end - 1].clone())
+            }),
+            whole("the load phase holds 65 rows, the tape's load section 64"),
+        ),
+        (
             raised(&base, hit, 4, 1),
             row(hit, "is not the tape's open row"),
         ),
@@ -125,8 +131,8 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         (raised(&base, load.start, 5, 1), row(load.start, bytes)),
         (raised(&base, hit, 5, 1), row(hit, bytes)),
         (
-            raised(&base, saturation.start, 5, 1),
-            row(saturation.start, bytes),
+            raised(&base, saturation.start + 70, 5, 1),
+            row(saturation.start + 70, bytes),
         ),
         (raised(&base, load.start + 5, 2, 10), flown("load")),
         (

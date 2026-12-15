@@ -119,10 +119,12 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), (u8, String)> {
     };
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
-    let first = bytes
-        .split(|&byte| byte == b'\n')
-        .next()
-        .unwrap_or_default();
+    let first = bytes.split(|&byte| byte == b'\n').next();
+    let first = first.unwrap_or_default();
+    if first.len() > driven::HEADER_MAX_BYTES {
+        let limit = driven::HEADER_MAX_BYTES;
+        return Err(refused(format!("line 1 is longer than {limit} bytes")));
+    }
     let Ok(Value::Object(header)) = reader::parse(first) else {
         return Err(refused("line 1 is no JSON object".to_owned()));
     };

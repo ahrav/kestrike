@@ -20,11 +20,11 @@ use crate::measure::samples::Outcome;
 use crate::measure::workload::Workload;
 
 /// The refusal of a steady GET row whose intended send is off its tape row's offset.
-pub(super) const OFF_TIME: &str = "is intended off its tape row's offset";
+const OFF_TIME: &str = "is intended off its tape row's offset";
 
 /// The refusal of a steady fill with no miss of its key and intended send directly ahead of it
 /// that ended by the fill's first attempt.
-pub(super) const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
+const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
 
 /// # Errors
 ///

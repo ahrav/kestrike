@@ -223,6 +223,7 @@ fn a_first_line_of_another_form_prints_no_line() {
             "line 1 is no header of a samples form",
         ),
         (driver[2].clone(), 1, "line 1 is no JSON object"),
+        (" ".repeat(65_537), 1, "line 1 is longer than 65536 bytes"),
     ] {
         let mut lines = driver.clone();
         lines[0] = first;

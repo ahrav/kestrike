@@ -44,7 +44,8 @@ impl Request {
     }
 }
 
-/// One samples file that passed its form's checks.
+/// One samples file that passed its form's checks. Each span ends at or behind its begin, and
+/// each request ends at or behind the begin of its stage's span.
 #[derive(Debug)]
 pub(super) struct Run {
     /// The members each line carries, in the order the run names them.

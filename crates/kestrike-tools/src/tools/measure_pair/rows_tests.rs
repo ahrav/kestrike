@@ -1,6 +1,6 @@
 //! The nearest-rank property of the latency lines, with its control, and the throughput lines.
 
-use super::super::fixtures::{Desk, driver, member, rows};
+use super::super::fixtures::{Desk, driver, errored, member, rows};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 
@@ -67,13 +67,20 @@ fn nearest_rank_held(out: &str, figures: &[Figure<'_>]) {
 }
 
 /// On the driver fixture's latencies, each latency line's value is the sample at the nearest
-/// rank and its bounds the samples at the two ranks of the 95 percent interval.
+/// rank and its bounds the samples at the two ranks of the 95 percent interval: on the fixture's
+/// 2,401 steady hits, where no `q * n` is whole, and with one hit ended as an error, where 2,400
+/// hits make each `q * n` a whole rank.
 #[test]
 fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
-    let driver = driver();
-    let ended = Desk::new().lines(&driver, &[]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    nearest_rank_held(&ended.out, &latency_rows(&samples(&driver)));
+    let base = driver();
+    let whole = errored(&base, rows(&base, "steady").start);
+    assert_eq!(samples(&base)[0].len(), 2_401);
+    assert_eq!(samples(&whole)[0].len(), 2_400);
+    for driver in [base, whole] {
+        let ended = Desk::new().lines(&driver, &[]);
+        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        nearest_rank_held(&ended.out, &latency_rows(&samples(&driver)));
+    }
 }
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The
@@ -103,12 +110,14 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
     nearest_rank_held(&planted.text(), &figures);
 }
 
-/// Each throughput line holds the body bytes of its phase's rows, which all count in the
-/// fixture, over the phase's span, in bytes a second, and as `low` and `high` the least and the
-/// greatest rate among ten equal parts of the span, a row counting in the part its end falls in.
+/// Each throughput line holds the body bytes of its phase's hits or acknowledged fills over the
+/// phase's span, in bytes a second, and as `low` and `high` the least and the greatest rate among
+/// ten equal parts of the span, a row counting in the part its end falls in. A saturation GET
+/// that ended in an error counts for neither.
 #[test]
 fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
     let driver = driver();
+    let driver = errored(&driver, rows(&driver, "saturation").start + 3);
     let ended = Desk::new().lines(&driver, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     for (name, phase) in [
@@ -126,7 +135,8 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
         let (begin, end) = (stamp(&driver[place.start - 1]), stamp(&driver[place.end]));
         let span = end - begin;
         let mut parts = [0u128; 10];
-        for line in &driver[place] {
+        let counting = |line: &&String| line.contains("\"hit\"") || line.contains("\"acked\"");
+        for line in driver[place].iter().filter(counting) {
             let part = (u128::from(number(line, 2)) - begin) * 10 / span;
             parts[part.min(9) as usize] += u128::from(number(line, 5));
         }

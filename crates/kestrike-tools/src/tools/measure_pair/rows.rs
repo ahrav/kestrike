@@ -62,8 +62,8 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     figures.quantile(large_p99, P99, &large);
     let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
     figures.quantile(fill_p99, P99, &fills);
-    figures.throughput(hit_rate, run, Stage::Saturation);
-    figures.throughput(fill_rate, run, Stage::Load);
+    figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);
+    figures.throughput(fill_rate, run, Stage::Load, Outcome::Acked);
     Ok(Verdict::new(
         workload.kind(),
         &ROWS,
@@ -110,9 +110,13 @@ impl Figures {
         self.lines.push(line);
     }
 
-    fn throughput(&mut self, name: &'static str, run: &Run, stage: Stage) {
-        let counted = run.requests.iter().filter(|request| request.counts());
-        let mut counted = counted.filter(|request| request.stage == stage).peekable();
+    /// The line of `name` over the requests of `stage` that ended as `outcome`.
+    fn throughput(&mut self, name: &'static str, run: &Run, stage: Stage, outcome: Outcome) {
+        let counted = run.requests.iter();
+        let counted = counted.filter(|request| request.stage == stage);
+        let mut counted = counted
+            .filter(|request| request.outcome == outcome)
+            .peekable();
         let span = run.spans.iter().find(|(held, ..)| *held == stage);
         let span = span.map(|&(_, begin_us, end_us)| (begin_us, u128::from(end_us - begin_us)));
         let (Some((begin_us, span)), Some(_)) =
