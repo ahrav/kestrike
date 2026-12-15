@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::cell::binding::Records;
-use super::super::cell::ops::Class;
+use super::super::cell::ops::{Class, TRIES, budget, key_bytes};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
@@ -341,6 +341,10 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     for empty in [load, restart, refill] {
         assert!(empty.rows.is_empty(), "{}: {text}", empty.word);
     }
+    for uncommanded in [load, steady, saturation] {
+        let word = &uncommanded.word;
+        assert_eq!(uncommanded.command_us, None, "{word}: {text}");
+    }
     assert!(load.begin_us < load.end_us && load.end_us <= steady.begin_us);
     assert!(steady.end_us <= saturation.begin_us);
     let behind = Some(restart.begin_us);
@@ -394,6 +398,13 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     );
     let second = 1_000_000;
     assert!(saturation.end_us - saturation.begin_us >= plan.saturation_s * second);
+    let cutoff = saturation.begin_us + plan.saturation_s * second;
+    assert!(
+        saturation.rows.iter().all(|row| row.1 < cutoff),
+        "no row of the cycle starts at its cutoff or behind it"
+    );
+    let latest = saturation.rows.iter().map(|row| row.2).max().unwrap();
+    assert_eq!(saturation.end_us, cutoff.max(latest));
 
     let spanned = |phase: &'static str, span: &Phase| {
         let length_us = span.end_us - span.begin_us;
@@ -428,15 +439,19 @@ fn the_capture_arm_stands_only_over_an_uncut_intact_whole_tenure_whose_two_spans
     let (plan, dir) = (plan(), Dir::new());
     let mut ran = played(&plan, &dir).0;
     assert!(ran.stands());
-    let share = (ran.spans[1].length_us * SHARE_PERCENT).div_ceil(100);
-    assert!(share > 0, "premise: a span of some length");
-    ran.spans[1].flight.in_flight_us = share - 1;
-    assert!(!ran.stands(), "a microsecond under the share");
-    ran.spans[1].flight.in_flight_us = share;
-    assert!(ran.stands(), "at the share");
-    ran.spans[0].flight.released_us = 1;
-    assert!(!ran.stands(), "a microsecond released");
-    ran.spans[0].flight.released_us = 0;
+    for at in 0..2 {
+        let whole = ran.spans[at].flight;
+        let share = (ran.spans[at].length_us * SHARE_PERCENT).div_ceil(100);
+        assert!(share > 0, "premise: a span of some length");
+        ran.spans[at].flight.in_flight_us = share - 1;
+        assert!(!ran.stands(), "span {at}: a microsecond under the share");
+        ran.spans[at].flight.in_flight_us = share;
+        assert!(ran.stands(), "span {at}: at the share");
+        ran.spans[at].flight.released_us = 1;
+        assert!(!ran.stands(), "span {at}: a microsecond released");
+        ran.spans[at].flight = whole;
+        assert!(ran.stands());
+    }
     ran.intact = false;
     assert!(!ran.stands(), "a pass that is not intact");
     ran.intact = true;
@@ -453,25 +468,68 @@ fn the_capture_arm_stands_only_over_an_uncut_intact_whole_tenure_whose_two_spans
     assert!(!ran.stands(), "a samples file with a phase open");
 }
 
-/// A get of a key the load did not fill misses: the span is cut there, no fill follows, and the tenure is stopped.
+/// A get of a key that left the cache inside the capture `steady` misses: the span is cut there with the rows it took written, no fill and no miss row follows them, and the tenure is stopped.
 #[test]
 fn a_get_that_misses_cuts_its_capture_span_ahead_of_the_fill_and_stops_the_tenure() {
-    let dir = Dir::new();
-    let plan = Plan {
-        population: 10,
-        ..plan()
+    let invalidate: fn(&Storage<TestPlatform>) = |storage| {
+        let gone = storage.invalidate(&key_bytes(4), TRIES, &mut budget());
+        assert!(gone.is_ok(), "premise: key 4 left the cache");
     };
-    let (ran, stops) = played(&plan, &dir);
+    let (plan, dir) = (plan(), Dir::new());
+    let (ran, stops) = hooked(&plan, &dir, FIRST_US + 600_000, invalidate);
     let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
-    let missed = "steady: the get of key 8 missed, and a capture span sends no fill";
+    let missed = "steady: the get of key 4 missed, and a capture span sends no fill";
     assert_eq!((cut, stops), (Some(missed), 2));
     assert!(!ran.stands() && !ran.intact && !ran.samples.whole());
-    assert!(ran.spans.is_empty() && !ran.samples.text().contains("\"fill\""));
+    assert!(ran.spans.is_empty());
+    let text = ran.samples.text();
+    let phases = phases(text);
+    let steady = phases.last().unwrap();
+    assert_eq!(steady.word, "steady", "{text}");
+    let taken: Vec<(u64, &str, &str)> = (steady.rows.iter())
+        .map(|row| (row.4, row.3.as_str(), row.5.as_str()))
+        .collect();
+    assert_eq!(
+        taken.first(),
+        Some(&(4, "get", "hit")),
+        "the hit of key 4 ahead of its miss: {text}"
+    );
+    assert!(
+        taken.iter().all(|row| (row.1, row.2) == ("get", "hit")),
+        "no fill and no miss row: {text}"
+    );
 }
 
-/// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record, and a stop that fails behind a cut span is named behind that cut.
+/// A plan and a tape of two workloads start no tenure: a plan of another rate than the tape's, of another population than the tape's load, or with more steady rows than the tape's open section holds is cut with `tape` ahead of the zeroing.
 #[test]
-fn a_refused_open_and_a_failed_stop_behind_a_cut_are_named_in_the_tenure_s_cut() {
+fn a_plan_the_tape_does_not_fit_cuts_the_capture_tenure_ahead_of_its_zeroing() {
+    let unfit = [
+        Plan { rate: 2, ..plan() },
+        Plan {
+            population: 10,
+            ..plan()
+        },
+        Plan {
+            population: 7,
+            ..plan()
+        },
+        Plan {
+            steady_s: 4,
+            ..plan()
+        },
+    ];
+    for plan in unfit {
+        let (ran, stops) = played(&plan, &Dir::new());
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        let pair = (plan.rate, plan.population, plan.steady_s);
+        assert_eq!((cut, stops), (Some("tape"), 0), "{pair:?}");
+        assert!(ran.open.is_none() && ran.spans.is_empty() && !ran.stands());
+    }
+}
+
+/// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record. A stop that fails behind a cut span is named behind that cut, and a stop that fails behind spans that ran whole is the tenure's cut, over an intact pass and a whole samples file.
+#[test]
+fn a_refused_open_and_a_failed_stop_are_named_in_the_tenure_s_cut() {
     let (plan, dir) = (plan(), Dir::new());
     let (ran, stops) = simulated(&plan, &dir, |sim| sim.store_refuses = true);
     let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
@@ -480,20 +538,22 @@ fn a_refused_open_and_a_failed_stop_behind_a_cut_are_named_in_the_tenure_s_cut()
     assert_eq!(open.reason_code, "store");
     assert!(!ran.stands() && ran.spans.is_empty());
 
-    let missing = Plan {
-        population: 10,
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
         ..self::plan()
     };
-    let (ran, stops) = simulated(&missing, &dir, |sim| sim.stop_refused_at = Some(2));
+    let (ran, stops) = simulated(&limited, &dir, |sim| sim.stop_refused_at = Some(2));
     let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
-    let missed = "steady: the get of key 8 missed, and a capture span sends no fill";
-    assert_eq!(
-        (cut, stops),
-        (Some(format!("{missed}; stop stop-driver").as_str()), 2)
-    );
+    assert_eq!((cut, stops), (Some("limit; stop stop-driver"), 2));
+
+    let (ran, stops) = simulated(&plan, &dir, |sim| sim.stop_refused_at = Some(2));
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, stops), (Some("stop-driver"), 2));
+    assert!(ran.intact && ran.samples.whole() && ran.spans.len() == 2);
+    assert!(!ran.stands(), "a tenure whose stop failed");
 }
 
-/// A pass that stays at one turn behind the capture `saturation` cuts the tenure there with its turn, and the tenure is stopped. The cut falls a gap's length behind that span's close: a run whose limit lies half a second ahead of that reads its limit first, and a run whose limit lies half a second behind it reads the pass's cut.
+/// A pass that stays at one turn behind the capture `saturation` cuts the tenure there with its turn, and the tenure is stopped. The cut falls at the first reading a gap's length or more behind that span's recorded close: a run whose limit lies at that length reads its limit there, and a run whose limit lies one reading behind it reads the pass's cut.
 #[test]
 fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_close() {
     let hold: fn(&Storage<TestPlatform>) = |storage| {
@@ -511,10 +571,42 @@ fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_clos
     assert_eq!(ran.spans.len(), 2);
     let closed = phases(ran.samples.text())[2].end_us;
     let gap = GAP_S * 1_000_000;
-    let ahead = held(closed + gap - 500_000);
+    let ahead = held(closed + gap);
     assert_eq!(ahead.cut.map(|cut| cut.what).as_deref(), Some("limit"));
-    let behind = held(closed + gap + 500_000);
+    let behind = held(closed + gap + STEP_US);
     assert_eq!(behind.cut.map(|cut| cut.what).as_deref(), Some(stayed));
+}
+
+/// The pass is read at the steps inside the capture `saturation`: a pass that an unrecorded insertion releases midway through that span leaves it with time in flight and time released, and the steady whole in flight.
+#[test]
+fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_released() {
+    let release: fn(&Storage<TestPlatform>) = |storage| {
+        storage
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .joined(false);
+    };
+    let plan = plan();
+    let whole = played(&plan, &Dir::new()).0;
+    let closed = &phases(whole.samples.text())[2];
+    let midway = closed.begin_us + (closed.end_us - closed.begin_us) / 2;
+    let (ran, _) = hooked(&plan, &Dir::new(), midway, release);
+    let [steady, saturation] = ran.spans.as_slice() else {
+        panic!("{:?}", ran.spans);
+    };
+    let flown = Flight {
+        in_flight_us: steady.length_us,
+        released_us: 0,
+    };
+    assert_eq!(steady.flight, flown);
+    let Flight {
+        in_flight_us,
+        released_us,
+    } = saturation.flight;
+    assert!(in_flight_us > 0 && released_us > 0, "{saturation:?}");
+    assert_eq!(in_flight_us + released_us, saturation.length_us);
+    assert!(steady.held() && !saturation.held() && !ran.stands());
 }
 
 /// A pass that an abandonment ends, and a pass that an unrecorded insertion releases, each leave the capture arm standing down: the pass's word leaves in flight at the read behind the change, so neither span holds its share, and the pass ends early at its next unit write, behind the saturation. The tenure itself runs to its stop with a whole samples file.

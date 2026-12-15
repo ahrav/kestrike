@@ -14,12 +14,50 @@ use super::pass::{Flight, Pass, Turn, Unit, Word, pace_us};
 use super::tenure::Paced;
 use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, plan};
 use crate::failover::records::UNIT_ENTRIES;
-use crate::storage::DeviceStatus;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::warm_cycle::Rig;
+use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
+use crate::storage::{DeviceStatus, ReadEvent, ServingAuthority, Storage};
 
 type Disk<'a> = <Sim<'a> as Rig<'a>>::Disk;
+
+/// A simulated rig that keeps, at each of its steps, the turn the pass stands at.
+struct Watched<'p, 'a, 's> {
+    sim: &'p mut Sim<'a>,
+    pass: &'p RefCell<Pass<'s>>,
+    seen: Vec<Turn>,
+}
+
+impl<'a> Rig<'a> for Watched<'_, 'a, '_> {
+    type Disk = Disk<'a>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'v>(
+        &mut self,
+        storage: &'v Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'v, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.seen.push(self.pass.borrow().turn());
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
 
 /// A tenure over `sim` behind a zeroing, a cold open and the tape's load, on a clock that gains [`STEP_US`] a reading.
 fn loaded<'s, 'a>(
@@ -145,7 +183,7 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
     );
     let again = pass.borrow_mut().start(now.get()).unwrap_err();
     assert_eq!(
-        again.what, "capture-start: no pass is due",
+        again.what, "capture-start: the pass has started",
         "one pass a tenure"
     );
 
@@ -186,9 +224,76 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
         encoded + STEP_US,
         "the first write is due at the encode"
     );
-    let pass = pass.into_inner();
+    let mut pass = pass.into_inner();
     assert!(pass.intact() && pass.ended_early().is_none());
     assert_eq!(pass.word(), Word::Out, "an ended pass is not in flight");
+    let again = pass.start(now.get()).unwrap_err();
+    assert_eq!(again.what, "capture-start: the pass has started");
+    assert!(
+        pass.ended() && pass.intact() && pass.word() == Word::Out,
+        "an ended pass starts no second pass and keeps what it read"
+    );
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A span counts the time up to a step under the word the pass held until that step: a pass in flight from its start to the step that ends it counts every step up to that one in flight, and none behind it.
+#[test]
+fn a_span_counts_a_pass_in_flight_up_to_the_step_that_ends_it() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    pass.borrow_mut().open(now.get());
+    let (_, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let left = Cell::new(3usize);
+    let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
+    stepped(&mut sim, &mut tenure, (&pass, &now), three);
+    let flown = Flight {
+        in_flight_us: steps as u64 * STEP_US,
+        released_us: 0,
+    };
+    assert_eq!(pass.borrow_mut().close(now.get()), flown);
+    assert!(pass.borrow().intact());
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A step of the paced rig makes the pass's transition ahead of the rig's own step, so the loop's reading behind the step follows the device's poll with no work of the pass between the two: at each of its steps the rig finds the pass at the turn that step's transition brought it to.
+#[test]
+fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let slots = tenure.volume().storage().pool().records().len();
+    assert!(
+        slots <= UNIT_ENTRIES as usize,
+        "premise: the walk takes one turn and a second that finds no slot: {slots}"
+    );
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let mut watched = Watched {
+        sim: &mut sim,
+        pass: &pass,
+        seen: Vec::new(),
+    };
+    let mut paced = Paced {
+        rig: &mut watched,
+        pass: &pass,
+        read_us: &now,
+    };
+    let mut ops = Local::new(&mut paced, &mut tenure, 6, &plan.shape.classes).unwrap();
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    ops.step(&mut ended);
+    drop(ops);
+    assert_eq!(watched.seen, [Turn::Walk, Turn::Save]);
+    drop(pass);
     stop(&mut sim, tenure).unwrap();
 }
 
@@ -293,13 +398,13 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
     pass.borrow_mut().open(now.get());
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let ended = pass.borrow_mut().close(now.get() + 1_000);
-    let one = Flight {
+    let two = Flight {
         in_flight_us: 0,
-        released_us: STEP_US,
+        released_us: 2 * STEP_US,
     };
     assert_eq!(
-        ended, one,
-        "released until the step that ended it, and neither once it ended"
+        ended, two,
+        "released up to the step that ended it, behind the step that ended it early, and neither once it ended"
     );
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
