@@ -1214,9 +1214,13 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 /// under the same owner and active volume, and the restart on that client refuses at its step 1 with no flip, no
 /// recovery hint, no device command and no write. The raised generation stands above the client's watermark, so the
 /// client stays in service. The raw write stands for a writer outside the code, since no writer in it leaves that
-/// record. `flip::flipped` names the spare, a volume other than the active one, as the next generation's active
-/// volume, which step 1 refuses as `Deposed`. `flip::superseded` refuses a shared reach. The store client creates a
-/// shard record only where none stands, and each of its other writes keeps the generation and keeps or raises `E`.
+/// record. The store client raises a generation by its flip and its supersession alone. The flip writes
+/// `flip::flipped`'s record, which names the spare, a volume other than the active one, as the next generation's
+/// active volume, and the supersession refuses a shared reach. Step 1 refuses a record that names another active
+/// volume as `Deposed`, and no later flip returns to this volume: the reconciler raises a displaced volume's record
+/// to at least active ahead of its flip, and names or activates a spare only while that spare's record reads
+/// unused (ONE-TENURE-PER-VOLUME in `failover::reconcile`). The client's create writes only where no record stands,
+/// and each of its other writes keeps the generation and keeps or raises `E`.
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
