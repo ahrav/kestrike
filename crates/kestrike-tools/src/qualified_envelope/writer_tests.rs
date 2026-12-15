@@ -612,8 +612,7 @@ const LONG: &str = concat!(
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-/// The writer names a record `unrecorded` when its only lineage-like line is `Compilers`, `Configure`, or `Archive`.
-const OTHERWISE: [(&str, &str, Expected); 41] = [
+const OTHERWISE: [(&str, &str, Expected); 44] = [
     (
         "an inventory member nested past 1000 levels",
         "RecursionError: ",
@@ -859,37 +858,64 @@ const OTHERWISE: [(&str, &str, Expected); 41] = [
         "a record whose one lineage line is Compilers names its digest",
         "{",
         Expected::Sentence(
-            "the lineage 3d2d76f3d8441f704944c6345c78a6c791e0617c935fbec5f36c9c6cb768696a is not unrecorded, the identity of <case>/installs/x86_64-unknown-linux-gnu-native-asan; the record is stale",
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
         ),
     ),
     (
         "a record whose one lineage line is Compilers refuses unrecorded",
         "the lineage unrecorded is not 3d2d76f3d8441f704944c6345c78a6c791e0617c935fbec5f36c9c6cb768696a,",
-        Expected::Unrecorded("a record whose one lineage line is Compilers names its digest"),
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Compilers, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
     ),
     (
         "a record whose one lineage line is Configure names its digest",
         "{",
         Expected::Sentence(
-            "the lineage 8441e4e1dcbe6b15e6e63a6258ab81ae190bc8135cf2b09076e79ff60203f861 is not unrecorded, the identity of <case>/installs/x86_64-unknown-linux-gnu-native-asan; the record is stale",
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
         ),
     ),
     (
         "a record whose one lineage line is Configure refuses unrecorded",
         "the lineage unrecorded is not 8441e4e1dcbe6b15e6e63a6258ab81ae190bc8135cf2b09076e79ff60203f861,",
-        Expected::Unrecorded("a record whose one lineage line is Configure names its digest"),
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Configure, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
     ),
     (
         "a record whose one lineage line is Archive names its digest",
         "{",
         Expected::Sentence(
-            "the lineage 0e3fe7c2c3369d4db4a69e52445a6bae29362e36e4e824d0a86b3f1e3c4823ec is not unrecorded, the identity of <case>/installs/x86_64-unknown-linux-gnu-native-asan; the record is stale",
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
         ),
     ),
     (
         "a record whose one lineage line is Archive refuses unrecorded",
         "the lineage unrecorded is not 0e3fe7c2c3369d4db4a69e52445a6bae29362e36e4e824d0a86b3f1e3c4823ec,",
-        Expected::Unrecorded("a record whose one lineage line is Archive names its digest"),
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
+    ),
+    (
+        "a record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
+    ),
+    (
+        "a record with lineage refuses unrecorded",
+        "the lineage unrecorded is not 3e8cd0cf80ed529ec7038340e4dc4904bd6aad0d307643f5ec5228d6a08040d0,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
+    ),
+    (
+        "a record with lineage and lone carriage returns names the digest of its bytes",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds a line that starts with Archive, which measures one build; a record's lineage holds Source, Patches and Build inputs alone",
+        ),
     ),
 ];
 
@@ -897,8 +923,6 @@ const OTHERWISE: [(&str, &str, Expected); 41] = [
 enum Expected {
     Fault(&'static str),
     Sentence(&'static str),
-    /// The envelope the script wrote for the row this variant names, with that row's `lineage` argument replaced by `unrecorded`.
-    Unrecorded(&'static str),
     /// The status fault of the runtime `<case>/` and [`LONG`], with the target's text of
     /// `ENAMETOOLONG`.
     TooLong,
@@ -969,17 +993,6 @@ fn judged(row: &Row, found: Found) -> Result<Found, String> {
                             )
                     }
                     (Expected::Sentence(sentence), Found::Sentence(written)) => written == sentence,
-                    (Expected::Unrecorded(sibling), Found::Envelope(written)) => {
-                        let rows = rows();
-                        let sibling = row_named(&rows, sibling);
-                        let digest = sibling
-                            .args
-                            .get("lineage")
-                            .expect("a row names its lineage");
-                        let digest = utf8(text(digest, "a row's lineage"));
-                        matches!(sibling.recorded, Recorded::Envelope(envelope)
-                            if *written == envelope.replace(digest, "unrecorded"))
-                    }
                     _ => false,
                 }
         }
@@ -1625,18 +1638,26 @@ fn the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refuse
             "{name}"
         );
     }
+    for name in [
+        "a record with lineage names its digest",
+        "a record with lineage refuses unrecorded",
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds a line that starts with Archive, which measures one build";
+        assert!(refused.contains(reason), "{name}: {refused}");
+    }
+    let lines = group("lineage lines");
+    let row = |name: &str| named(&lines, name).expect("the row locks nothing");
     let mut record = planted("<case>/installs/x86_64-unknown-linux-gnu-native-asan");
-    record.extend_from_slice(
-        format!(
-            "Source: SPDK a DPDK b\nArchive: {}  librte_eal.a\n",
-            "a".repeat(64)
-        )
-        .as_bytes(),
-    );
+    record.extend_from_slice(format!("Patches: {}\n", "b".repeat(64)).as_bytes());
     let digest = hexdigest(&record);
-    let lineaged = written(row("a record with lineage names its digest"));
+    let lineaged = written(row(
+        "a record whose one lineage line is Patches names its digest",
+    ));
     assert_eq!(member(&lineaged, &["native", "lineage"]), &string(&digest));
-    let stale = sentence(row("a record with lineage refuses unrecorded"));
+    let stale = sentence(row(
+        "a record whose one lineage line is Patches refuses unrecorded",
+    ));
     assert!(stale.contains(&format!("is not {digest}")), "{stale}");
 }
 

@@ -120,6 +120,9 @@ const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 /// native build.
 const LINEAGE_LINES: [&str; 3] = ["Source: ", "Patches: ", "Build inputs: "];
 
+/// Each matching line measures a single build.
+const MEASUREMENT_LINES: [&str; 3] = ["Compilers: ", "Configure: ", "Archive: "];
+
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
 }
@@ -370,9 +373,20 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
-    let recorded = read
-        .split(['\n', '\r'])
-        .any(|line| LINEAGE_LINES.iter().any(|start| line.starts_with(start)));
+    let starts = |prefix: &str| {
+        read.split(['\n', '\r'])
+            .any(|line| line.starts_with(prefix))
+    };
+    if let Some(prefix) = MEASUREMENT_LINES.iter().find(|prefix| starts(prefix)) {
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds a line that starts with ",
+            prefix.trim_end_matches(": "),
+            ", which measures one build; a record's lineage holds Source, Patches and Build inputs alone"
+        )]);
+    }
+    let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));
     let expected = if recorded {
         python::hexdigest(&bytes)
     } else {

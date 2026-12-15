@@ -60,6 +60,10 @@ static OUTPUT: LazyLock<Regex> =
 static LINEAGE_LINE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs): "));
 
+/// Each matching line measures a single build.
+static MEASUREMENT_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^(Compilers|Configure|Archive): "));
+
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
 
@@ -389,8 +393,18 @@ pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refus
 /// `lineage` returns `identity` if it matches the install record's lineage identity: the SHA-256 of
 /// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
 /// `lineage` reads the record again to compute the digest.
+/// `lineage` rejects [`MEASUREMENT_LINE`] lines because they measure a single build.
 pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
     let read = read_record(record, "record")?;
+    if let Some(found) = MEASUREMENT_LINE.captures(&read) {
+        let kind: &str = &found[1];
+        return Err(Refusal::Sentence(text!(
+            record,
+            " holds a line that starts with ",
+            kind,
+            ", which measures one build; a record's lineage holds Source, Patches and Build inputs alone"
+        )));
+    }
     let expected = if LINEAGE_LINE.is_match(&read) {
         sha256(record)?
     } else {
