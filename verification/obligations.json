@@ -3852,8 +3852,8 @@
     {
       "id": "a-refused-open-prints-its-code-once",
       "property": "P8; ONE-CODE; CAUSE-KEPT",
-      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::serve::bring_up over a closed storage whose volume attach refuses",
-      "invariant": "a refused open keeps its typed cause and prints one reason code, the text ahead of the first space: a check of an ownership sequence prints with its module (fresh::Check::Variant, restart::Check::Variant, takeover::Check::Variant), an OpenReason prints its own Display, and an exit prints Exit::Variant, each followed by its fields behind a space; a restart or a fresh first acquisition its sequence refuses ahead of the attach ends with that sequence's check as its cause; an attach error that names no driver condition is the cause of the restart it holds, as SpdkAttachError::Variant, in place of the ready step that failed behind it, while a driver condition stays the restart's own check; on the fresh path, whose host-ID step names no cause, every attach error is the cause; a refused volume attach is the bring-up's cause, as AttachError::Variant, beside a fault whose text keeps the error's Debug form; a single-reach restart whose connect returns an attach error keeps the single-reach check, which wraps the error, as its cause",
+      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::recover over a restart that refuses at its record read, and over a retired role, each behind a start whose connect returned an attach error; host::recover over a single-reach restart whose fencer refused at an earlier start; host::recover::stand_by over a takeover whose connect returns an attach error behind its acknowledged write; host::serve::bring_up over a closed storage whose volume attach refuses",
+      "invariant": "a refused open keeps its typed cause and prints one reason code, the text ahead of the first space: a check of an ownership sequence prints with its module (fresh::Check::Variant, restart::Check::Variant, takeover::Check::Variant), an OpenReason prints its own Display, and an exit prints Exit::Variant, each followed by its fields behind a space; a restart, a fresh first acquisition or a takeover its sequence refuses ahead of the volume's attach ends with that sequence's check as its cause; an attach error that names no driver condition is the cause of the restart or the takeover it holds, as SpdkAttachError::Variant, in place of the ready step that failed behind it, while a driver condition stays that sequence's own check; on the fresh path, whose host-ID step names no cause, every attach error is the cause; a check that refused ahead of the device stands over an attach error the fencer kept, and an end with no refusal carries no cause; a refused volume attach is the bring-up's cause, printed as its OpenReason prints it (AttachError::Variant, or the code of the refusal a Profile or a Metadata error wraps), beside a fault whose text keeps the error's Debug form; a single-reach restart whose connect returns an attach error that names no driver condition keeps the single-reach check, which wraps the error, as its cause, at the fencer's first start and at each later one",
       "job": "workspace",
       "tests": [
         "host::cause::tests::each_kind_of_refusal_prints_its_exact_text",
@@ -3861,8 +3861,12 @@
         "host::cause::tests::a_fresh_acquisition_its_sequence_refuses_ends_with_the_fresh_check_as_its_cause",
         "host::cause::tests::an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it_holds",
         "host::cause::tests::an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_fails",
+        "host::cause::tests::a_check_ahead_of_the_device_stands_over_an_attach_error_the_fencer_kept",
+        "host::cause::tests::an_end_with_no_refusal_carries_no_cause_over_a_fencer_that_kept_an_attach_error",
         "host::cause::tests::a_refused_volume_attach_is_the_bring_up_s_cause_beside_its_fault",
-        "host::recover_reach_tests::a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps"
+        "host::recover_reach_tests::a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps",
+        "host::recover_reach_tests::a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error",
+        "host::standby_tests::a_takeover_s_attach_error_is_its_cause_where_its_check_names_none"
       ],
       "controls": [
         {
@@ -3870,7 +3874,7 @@
           "violation": "a refusal prints another text than its code"
         }
       ],
-      "reference": "a table of one cause of each kind beside its exact text; the control prints each cause in its Debug form; LIMITS: the record holds the cause and its text on the recovery's and the bring-up's end, and no line a process prints, which the owner binary's record holds with its count"
+      "reference": "a table of one cause of each kind beside its exact text; the control runs the rule over the Debug form of the causes, which fails it at the table's first row; LIMITS: the record holds the cause and its text on the recovery's and the bring-up's end, and no line a process prints, which the owner binary's record holds with its count"
     }
   ]
 }

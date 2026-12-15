@@ -663,7 +663,27 @@ fn unbrought_reading(
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let Unbrought { exit, custody, .. } = *unbrought;
+    let Unbrought {
+        exit,
+        custody,
+        cause,
+        ..
+    } = *unbrought;
+    // CAUSE-KEPT: a bring-up returns a typed cause for a refused volume attach alone, and the cause holds the
+    // error its fault's text shows; every other end short of `Live` returns none.
+    let attach = match &cause {
+        Some(crate::host::cause::Cause::Open(crate::storage::OpenReason::Attach(error))) => {
+            Some(Exit::Fault(format!("volume attach: {error:?}")))
+        }
+        Some(other) => panic!("the bring-up returned the cause {other:?}"),
+        None => None,
+    };
+    let refused = matches!(&exit, Exit::Fault(text) if text.starts_with("volume attach:"));
+    assert_eq!(attach.is_some(), refused, "{exit:?} {cause:?}");
+    assert!(
+        attach.is_none_or(|fault| fault == exit),
+        "{exit:?} {cause:?}"
+    );
     let (kind, outcome) = custody_reading(&custody);
     if kind == "driver" {
         assert_eq!(budget.used(), 0, "a returned driver charged nothing");

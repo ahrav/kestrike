@@ -503,6 +503,65 @@ fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
     assert_eq!(shard_now(&store), record);
 }
 
+/// A single-reach fencer whose connect returned an attach error answers each later start with that error and runs
+/// its connect once. A restart that is given such a fencer refuses on the attach its check wraps and parks; a
+/// later start that read as success would end it held on the ready step, with a cause that names nothing.
+#[test]
+fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error() {
+    use crate::failover::single_reach::{Device as _, Start};
+    use crate::storage::SpdkAttachError::Config;
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let arena = arena_with(16, 9);
+    let log = fresh_tests::Log::default();
+    let mut local = local_for(Role::Restart, &store, &log);
+    let runs = std::cell::Cell::new(0);
+    let connect = super::fencer::Admitted(|_| {
+        runs.set(runs.get() + 1);
+        Err(crate::storage::device::connect::ConnectError::Attach(
+            Config,
+        ))
+    });
+    let gate = HostGate::qualified();
+    let mapped = mapped_at(record.reach);
+    let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> =
+        single_fencer(&gate, &mapped, (connect, admitted()), &arena)
+            .expect("nvme is recorded as single-reach");
+    for _ in 0..2 {
+        assert_eq!(fencer.start(record.reach), Err(Start::Attach(Config)));
+    }
+    let recovery = recover(
+        &gate,
+        (Role::Restart, Reached::of(&record, execution_bytes())),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
+    );
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the restart acquired a tenure or waits");
+    };
+    assert_eq!(runs.get(), 1, "the connect ran once");
+    let check = SingleReachCheck::Attach(Config);
+    assert_eq!(
+        ended.cause,
+        Some(super::cause::Cause::Open(
+            crate::storage::OpenReason::SingleReach(check)
+        ))
+    );
+    assert!(ended.exit.parks(), "{:?}", ended.exit);
+    assert!(matches!(ended.device, Release::Unconnected));
+}
+
 #[test]
 fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_step() {
     use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};

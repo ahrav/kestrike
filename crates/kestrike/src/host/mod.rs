@@ -13,7 +13,8 @@
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
-//! A recovery or a bring-up that refuses an open keeps the refusal's [`cause`] as a typed value.
+//! A recovery that refuses an open, and a bring-up whose volume attach refuses, keep the refusal's [`cause`] as a
+//! typed value.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
