@@ -19,6 +19,9 @@ use crate::measure::workload::Workload;
 /// counted and not read: the file that holds one, whatever its text, is refused by its count.
 /// The fixture's GETs wait for a slot: no more than the header's two stand between admission
 /// and end at one instant, and more than two between first attempt and end.
+/// Each refusal returns ahead of the record's creation: the same words with `--record` exit 1
+/// with no line and leave no entry at the record's path, the file whose GETs crowd its
+/// header's own slots among them.
 #[test]
 fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = gate();
@@ -188,10 +191,17 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (texted(4, &with(&base[4], 3, "-1")), unordered),
     ];
     let desk = Desk::new();
+    let record = desk.path("record.json");
+    let recorded = ["--record", record.to_str().expect("UTF-8")];
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{reason}: {:?}", ended.err);
+        assert_eq!(desk.lines(&lines, &recorded), ended, "{reason}");
+        assert!(
+            !record.exists(),
+            "{reason}: a refused file creates no record"
+        );
     }
     let ended = desk.lines(&texted(6, "["), &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no JSON");
