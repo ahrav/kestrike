@@ -336,6 +336,41 @@ fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
     }
 }
 
+#[test]
+fn a_successor_on_a_clock_below_its_canary_s_admission_grades_the_canary_from_the_rebuild() {
+    let (earlier, mut world, canary) = canary_on_basic();
+    world.now_us = canary.admitted_us - 500;
+    let mut taken = successor(&earlier, &world);
+    world.later(5);
+    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    assert_eq!(read(&installed), (State::Verifying, None));
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    let session = session_of(record.generation.get() as u32, record.attempts * 2);
+    record.checkpoint = Some(crate::failover::records::NamedCheckpoint {
+        session,
+        ..Default::default()
+    });
+    world.later(4);
+    let inside = tick(&mut taken, &mut world, Vec::new());
+    assert_eq!(
+        read(&inside),
+        (State::Verifying, None),
+        "9 us after the rebuild, inside the window of 10"
+    );
+    assert_eq!(
+        taken.rebuild([canary], [], [], None, world.now_us),
+        Ok(()),
+        "the canary logged under the time it was handed with"
+    );
+    assert_eq!(taken.unreleased().count(), 0);
+    world.later(1);
+    let passed = tick(&mut taken, &mut world, Vec::new());
+    assert_eq!(read(&passed), DONE, "10 us after the rebuild");
+    assert_eq!(taken.members(), None);
+}
+
 /// Shard 1 holds a restart of release 1 with full evidence on host 1, of color A, and a handoff moved it to host
 /// 3, of color B. Color B is installed with the shard listed, and a second handoff moves it back to host 1 ahead
 /// of its restart on host 3. The wave holds `moved`: host 3 owes the member's restart, and the restart under

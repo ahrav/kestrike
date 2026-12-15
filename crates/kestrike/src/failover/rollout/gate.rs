@@ -1325,7 +1325,10 @@ impl Gate {
                         false => Progress::Verified { full: false },
                     };
                     let restored = Admitted {
-                        action: canary.action,
+                        action: Action {
+                            admitted_us: canary.action.admitted_us.min(now_us),
+                            ..canary.action
+                        },
                         logged_us: canary.action.admitted_us,
                         progress,
                         resumed_us: None,
