@@ -98,8 +98,7 @@ const UNSIGNALLED: libc::c_int = 127;
 /// `raised` and `watched` place each descriptor copy at or above `FLOOR`, above the standard
 /// streams.
 const FLOOR: RawFd = 3;
-/// Memory character devices, including `/dev/null`, share major number 1.
-const MEMORY: libc::c_uint = 1;
+const NULL_DEVICE: libc::dev_t = libc::makedev(1, 3);
 
 /// [`forked`] writes this line if descriptor 2 can accept it immediately and the kernel refuses
 /// the child's request to receive SIGKILL when its forking thread exits.
@@ -412,11 +411,11 @@ extern "C" fn forked() {
 }
 
 /// `told` attempts at most one write of `line` to `descriptor` and returns true only for a full
-/// write. For a regular file or a memory character device, whose major number is 1 (the null
-/// device, `/dev/zero`, `/dev/full`), `told` calls `write`. For a pipe, a FIFO or a socket, it
-/// calls [`unwaited`]. For any other character device, terminals included, for any other type,
-/// or when `fstat` fails, `told` returns false before attempting a write. Post-fork use of
-/// `told` requires async-signal-safe implementations of `fstat`, `write` and `libc::syscall`.
+/// write. For a regular file or the null device, `told` calls `write`. For a pipe, a FIFO or a
+/// socket, it calls [`unwaited`]. For any other character device, terminals included, for any
+/// other type, or when `fstat` fails, `told` returns false before attempting a write. Post-fork
+/// use of `told` requires async-signal-safe implementations of `fstat`, `write` and
+/// `libc::syscall`.
 fn told(descriptor: RawFd, line: &[u8]) -> bool {
     // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the
     // call. `line` provides `line.len()` readable bytes for the duration of `write`.
@@ -426,7 +425,7 @@ fn told(descriptor: RawFd, line: &[u8]) -> bool {
             return false;
         }
         match found.st_mode & libc::S_IFMT {
-            libc::S_IFCHR if libc::major(found.st_rdev) != MEMORY => return false,
+            libc::S_IFCHR if found.st_rdev != NULL_DEVICE => return false,
             libc::S_IFREG | libc::S_IFCHR => {
                 usize::try_from(libc::write(descriptor, line.as_ptr().cast(), line.len()))
             }
@@ -436,6 +435,9 @@ fn told(descriptor: RawFd, line: &[u8]) -> bool {
     };
     wrote.is_ok_and(|wrote| wrote == line.len())
 }
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "32"))]
+compile_error!("`unwaited` passes the offset of `pwritev2` as two words, which x32 takes as one");
 
 /// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
 /// `RWF_NOWAIT`. An `EAGAIN` error indicates that the requested write would block. On success,
