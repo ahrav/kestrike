@@ -447,11 +447,6 @@ const CONFIGURE: &str = concat!(
     "done\n",
 );
 
-const CHANGING_CP: &str = concat!(
-    "#!/usr/bin/env bash\n",
-    "PATH=${PATH#*:} cp \"$@\" && echo changed >> \"$STUB_PATCH\"\n",
-);
-
 const FAILING_MKTEMP: &str = concat!(
     "#!/usr/bin/env bash\n",
     "if [ -d \"$STUB_PREFIX/lib\" ]; then\n",
@@ -464,7 +459,14 @@ const FAILING_MKTEMP: &str = concat!(
 const SHORT_TEE: &str = concat!(
     "#!/usr/bin/env bash\n",
     "PATH=${PATH#*:}\n",
+    "[ \"${1##*/}\" = \"${STUB_CUT:-patches.list}\" ] || STUB_KEPT=-0\n",
     "tee \"$1.whole\" && head -c \"$STUB_KEPT\" \"$1.whole\" > \"$1\"\n",
+);
+
+const SHORT_SUMS: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "PATH=${PATH#*:}\n",
+    "case \"$*\" in *.a) sha256sum \"$@\" | head -c \"$STUB_KEPT\" ;; *) exec sha256sum \"$@\" ;; esac\n",
 );
 
 fn stand_in(lane: &Lane, name: &str, program: &str, script: &str, behind: &[PathBuf]) -> OsString {
@@ -522,7 +524,8 @@ impl Rig {
                 "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
                 "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
                 "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
-                "[ \"$3\" != apply ] || {{ cat \"${{!#}}\" >> \"${{STUB_APPLIED:-/dev/null}}\"; exit; }}\n",
+                "[ \"$3\" != apply ] || {{ [ -z \"${{STUB_PATCH:-}}\" ] || echo changed >> \"$STUB_PATCH\"; ",
+                "(cd \"$2\" && cat \"${{!#}}\") >> \"${{STUB_APPLIED:-/dev/null}}\"; exit; }}\n",
                 "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
                 "*) echo {spdk} ;; esac; }}\n",
             ),
@@ -656,13 +659,6 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     );
 }
 
-/// `install.sh build` hashes and applies its own copy of the patch set. After each copy the
-/// stand-in `cp` appends to the checkout's first patch: `git apply` reads both patches' original
-/// contents, and the build exits 1 naming the digest of those contents, writes no `build.txt` and
-/// keeps the record's bytes. With the checkout's patches unchanged, the build exits 0 and its
-/// record and `build.txt` hold that digest. A build that reads its listing of `native/patches`
-/// short exits 1 before `git apply`. The test runs the builds only when the prefix tool accepts
-/// every byte of the lane path.
 #[test]
 fn the_controlled_build_records_the_patch_set_it_applied() {
     let lane = Lane::new();
@@ -702,12 +698,10 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     );
     assert!(absent(&applied), "the refused build applied a patch");
     assert!(absent(&rig.install), "the refused build installed");
-    let changing = stand_in(&lane, "changing", "cp", CHANGING_CP, &bin);
     let first = patches.join(names[0]);
     let step = rig.build(
         &lane,
         &[
-            ("PATH", changing.as_os_str()),
             ("STUB_PATCH", first.as_os_str()),
             ("STUB_APPLIED", applied.as_os_str()),
         ],
@@ -717,7 +711,7 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
          digest is {digest}"
     );
     refused(&step, &reason);
-    assert_ne!(read(&first), names[0], "the stand-in cp changed no patch");
+    assert_ne!(read(&first), names[0], "the stand-in git changed no patch");
     assert_eq!(read(&applied), names.concat(), "git apply read other bytes");
     assert!(absent(&build_txt), "the refused build wrote build.txt");
     let kept = bytes(&rig.record) == record;
@@ -732,6 +726,108 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     for path in [&rig.record, &build_txt] {
         let text = read(path);
         assert!(text.contains(&line), "{}: {text}", path.display());
+    }
+    removed(&rig.install);
+    fs::remove_file(&applied).unwrap_or_else(|error| panic!("{}: {error}", applied.display()));
+    made(&rig.krate.join("relative-tmp"));
+    let step = rig.build(
+        &lane,
+        &[
+            ("TMPDIR", OsStr::new("relative-tmp")),
+            ("STUB_APPLIED", applied.as_os_str()),
+        ],
+    );
+    assert_eq!(step.code, Some(0), "a relative TMPDIR: {}", step.stderr);
+    assert_eq!(read(&applied), names.concat(), "a relative TMPDIR");
+}
+
+#[test]
+fn measure_refuses_archive_names_and_digests_it_reads_short() {
+    let lane = Lane::new();
+    let names = [
+        "librte_e01.a",
+        "librte_e02.a",
+        "librte_e03.a",
+        "libspdk_n1.a",
+        "libspdk_n2.a",
+    ];
+    stand_in_install(&lane, &names);
+    let krate = scratch_crate(&lane);
+    let script = krate.join("native/install.sh");
+    let whole = lineage_of(&lane, &script);
+    assert_eq!(whole.matches("Archive: ").count(), names.len(), "{whole}");
+    let name = names[0].len() + 1;
+    let line = 64 + 2 + names[0].len() + 1;
+    let tee = stand_in(&lane, "short", "tee", SHORT_TEE, &[]);
+    let tee = tee.to_str().expect("PATH is UTF-8");
+    let sums = stand_in(&lane, "sums", "sha256sum", SHORT_SUMS, &[]);
+    let sums = sums.to_str().expect("PATH is UTF-8");
+    let listing = "read 4 of the 5 names in the listing of the archives in";
+    let rows = [
+        (tee, 5 * name, None),
+        (tee, 4 * name, Some(listing)),
+        (tee, 5 * name - 3, Some(listing)),
+        (sums, 2 * line, None),
+        (sums, line, Some("read 3 digests of the 5 archives in")),
+        (sums, 2 * line - 9, Some("is not that of librte_e02.a in")),
+    ];
+    for (path, kept, reason) in rows {
+        let kept = kept.to_string();
+        let env = [
+            ("PATH", path),
+            ("STUB_CUT", "archives"),
+            ("STUB_KEPT", &kept),
+        ];
+        let step = measured(&lane, &script, &env);
+        match reason {
+            None => {
+                assert_eq!(step.code, Some(0), "{kept}: {}", step.stderr);
+                assert_eq!(step.stdout, whole, "{kept}");
+            }
+            Some(reason) => {
+                assert_eq!(step.code, Some(1), "{kept}: {}", step.stdout);
+                assert_eq!(step.stdout, "", "{kept}");
+                assert!(step.stderr.contains(reason), "{kept}: {}", step.stderr);
+            }
+        }
+    }
+    made(&krate.join("relative-tmp"));
+    let install = lane.path("install");
+    let mut command = Command::new("bash");
+    command
+        .arg(&script)
+        .arg("measure")
+        .arg(install.join("lib"))
+        .arg(install.join("include"))
+        .arg(lane.dir())
+        .env_remove("BASH_ENV")
+        .env("TMPDIR", "relative-tmp");
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "a relative TMPDIR: {stderr}");
+    assert_eq!(text(output.stdout, "measure"), whole, "a relative TMPDIR");
+}
+
+#[test]
+fn measure_refuses_without_its_scratch_directory() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let script = krate.join("native/install.sh");
+    let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[]);
+    let install = lane.path("install");
+    let count = lane.path("mktemp-calls");
+    let env = [
+        ("PATH", failing.to_str().expect("PATH is UTF-8")),
+        ("STUB_PREFIX", install.to_str().expect("the path is UTF-8")),
+        ("STUB_COUNT", count.to_str().expect("the path is UTF-8")),
+        ("STUB_FAILS", "1"),
+    ];
+    let step = measured(&lane, &script, &env);
+    refused(&step, "install.sh: making a scratch directory");
+    assert_eq!(step.stdout, "");
+    for name in ["native-archives.txt", "native-configure.txt"] {
+        assert!(absent(&lane.path(name)), "the refused measure wrote {name}");
     }
 }
 

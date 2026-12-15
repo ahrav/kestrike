@@ -104,22 +104,32 @@ absolute() {
   done
 }
 
-# `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
-# reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
-patch_names() {
-  local root=$1 list=$2 written=0 name
-  [ -d "$root/patches" ] && [ -r "$root/patches" ] && [ -x "$root/patches" ] \
-    || die "native/patches is no directory this script can list"
-  written=$(cd "$root" && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0 \
-    | LC_ALL=C sort -z | tee "$list" \
-    | { while IFS= read -r -d '' name; do written=$((written + 1)); done; echo "$written"; }) \
-    || die "listing native/patches"
+nul_count() {
+  local count=0 name
+  while IFS= read -r -d '' name; do count=$((count + 1)); done
+  echo "$count"
+}
+
+# `read_names LIST WRITTEN WHAT` exits 1 unless it reads WRITTEN NUL-terminated names from LIST into the caller's
+# array `names`.
+read_names() {
+  local list=$1 written=$2 what=$3 name
   names=()
   while IFS= read -r -d '' name; do
     names+=("$name")
-  done < "$list" || die "reading the listing of native/patches"
-  [ "${#names[@]}" -eq "$written" ] \
-    || die "read ${#names[@]} of the $written names in the listing of native/patches"
+  done < "$list" || die "reading the listing of $what"
+  [ "${#names[@]}" -eq "$written" ] || die "read ${#names[@]} of the $written names in the listing of $what"
+}
+
+# `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
+# reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
+patch_names() {
+  local root=$1 list=$2 written
+  [ -d "$root/patches" ] && [ -r "$root/patches" ] && [ -x "$root/patches" ] \
+    || die "native/patches is no directory this script can list"
+  written=$( (cd "$root" && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0) \
+    | LC_ALL=C sort -z | tee "$list" | nul_count) || die "listing native/patches"
+  read_names "$list" "$written" native/patches
 }
 
 # `patches ROOT DIR` prints the sha256 of the `sha256sum` lines of ROOT/patches/*.patch and writes
@@ -151,7 +161,7 @@ build_inputs() {
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines patchset inputs configure
+  local spdk=() rte=() lines patchset inputs configure names written
   scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'wait; rm -rf "$scratch"' EXIT
   (
@@ -164,8 +174,10 @@ measure() (
     printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Configure: $configure"
   ) > "$scratch/digests" &
   digests=$!
-  (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) > "$scratch/archives"
-  mapfile -d '' -t archives < "$scratch/archives"
+  written=$( (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) | tee "$scratch/archives" | nul_count) \
+    || die "listing the archives in $libdir"
+  read_names "$scratch/archives" "$written" "the archives in $libdir"
+  archives=("${names[@]}")
   slice=$(((${#archives[@]} + 3) / 4))
   for ((i = 0; i < ${#archives[@]}; i += slice)); do
     files=("${archives[@]:i:slice}")
@@ -181,6 +193,12 @@ measure() (
   for ((i = 0; i < ${#archives[@]}; i += slice)); do
     mapfile -t -O "${#sums[@]}" sums < "$scratch/sums.$i"
   done
+  [ "${#sums[@]}" -eq "${#archives[@]}" ] \
+    || die "read ${#sums[@]} digests of the ${#archives[@]} archives in $libdir"
+  for i in "${!archives[@]}"; do
+    [[ ${sums[i]} =~ ^[0-9a-f]{64}\ \ (.*)$ && ${BASH_REMATCH[1]} == "${archives[i]}" ]] \
+      || die "the digest line \`${sums[i]}\` is not that of ${archives[i]} in $libdir"
+  done
   for line in "${sums[@]}"; do
     case ${line#*  } in
       libspdk_*) spdk+=("$line") ;;
@@ -193,6 +211,10 @@ measure() (
   [ -n "$compilers" ] || die "the native archives name no compiler"
   wait "$digests" || exit 1
   mapfile -t lines < "$scratch/digests"
+  [ "${#lines[@]}" -eq 3 ] && [[ ${lines[0]} =~ ^Patches:\ [0-9a-f]{64}$ ]] \
+    && [[ ${lines[1]} =~ ^Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$ ]] \
+    && [[ ${lines[2]} =~ ^Configure:\ [0-9a-f]{64}$ ]] \
+    || die "reading the digests of the patches, the build inputs and the configure settings"
   printf '%s\n' "${lines[0]}" "${lines[1]}" "Compilers: $compilers" "${lines[2]}"
   printf 'Archive: %s\n' "${sums[@]}"
 )
@@ -282,6 +304,7 @@ build() (
     variables+=("$variable")
   done
   tree=$(mktemp -d)
+  [[ $tree == /* ]] || tree=$PWD/$tree
   trap 'rm -rf "$tree"' EXIT
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
