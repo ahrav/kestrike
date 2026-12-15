@@ -53,6 +53,8 @@ pub(crate) enum Plant {
     BuildUnread,
     /// The build inputs of a finished release refuse no handoff and latch no halt.
     FinishedBuildsUnread,
+    /// The admission checks pass every volume a fresh report lists for a shard the view omits.
+    OmittedUnread,
 }
 
 thread_local! {
@@ -83,9 +85,9 @@ pub(super) fn replaces(plant: Plant, differs: impl FnOnce() -> bool) -> bool {
 
 /// Whether a planted branch returned another verdict than its rule on this thread since [`with_plant`] last armed a
 /// plant. The reading covers the plants whose branches call [`replaces`]: `BothInFlight`, `UnrestartedIsHealthy`,
-/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone` and `HealthyAtBump`. It
-/// stays false under `TimeoutFreesSlot`, `ColdOnMismatch`, `MissingReportIsHealthy`, `BuildUnread` and
-/// `FinishedBuildsUnread`.
+/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone`, `HealthyAtBump` and
+/// `OmittedUnread`. It stays false under `TimeoutFreesSlot`, `ColdOnMismatch`, `MissingReportIsHealthy`, `BuildUnread`
+/// and `FinishedBuildsUnread`.
 pub(crate) fn changed() -> bool {
     CHANGED.with(Cell::get)
 }
@@ -137,6 +139,8 @@ pub(crate) struct World {
     pub(crate) unread: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
+    /// Hosts still report volumes for these shards when the directory omits them from the view.
+    pub(crate) omitted: Vec<Shard>,
     reports: Vec<HostReport>,
 }
 
@@ -212,6 +216,7 @@ impl World {
             unnamed: Vec::new(),
             unread: Vec::new(),
             departed: Vec::new(),
+            omitted: Vec::new(),
             reports: Vec::new(),
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
@@ -284,6 +289,7 @@ impl World {
             })
             .collect();
         let shards = (self.records.values())
+            .filter(|record| !self.omitted.contains(&record.shard))
             .map(|record| {
                 let (state, blocker) = self.states[&record.shard];
                 ShardFact {
