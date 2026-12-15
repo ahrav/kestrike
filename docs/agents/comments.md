@@ -145,6 +145,28 @@ comment; a function whose correctness depends on an unstated precondition does.
 Delete a comment that restates the code.
 A test comment states the property the test asserts and why.
 
+Before pushing a change that adds or changes a `compile_fail` block of a doc
+comment, in any crate, run `cargo +"$NIGHTLY" test --doc -p <crate>` with
+`NIGHTLY` set to the `NIGHTLY` of `.github/workflows/agent-checks.yml`. A
+block states the error code that the pinned nightly's compiler gives for it,
+as `compile_fail,E0308` does, or no code where the compiler gives none. The
+run passes a block that states no code, so read each added or changed block's
+error, which `-- --nocapture` behind the command prints: where it is the
+refusal the sentence above the block states, the block takes its code; where
+it is another error, correct the block first. Push once the run passes, and
+state the command, the pin and the result in the pull request.
+
+The pinned stable rustdoc, under which the workspace lane runs the doctests,
+checks only that a `compile_fail` block fails to compile; the pinned nightly's
+also fails a block whose stated code the compiler does not give. The lanes
+`fuzz-smoke` and `fuzz` run, under that nightly, the step `doctests` of
+`scripts/rust-lane.sh`, which names the crates that hold such blocks. Where a
+crate gains its first block or loses its last, change the step's `-p` words
+and the command the case of `rust_lane_fuzz` expects, and run
+`cargo test -p kestrike-tools --test tools -- rust_lane_text:: rust_lane_fuzz::`
+before the push: a case of `rust_lane_text` holds the step's `-p` words to
+those crates.
+
 ## Self-check
 
 1. Does the comment cite a finding ID, PR number, or reviewer? Delete it.
