@@ -230,7 +230,7 @@ pub fn blocked<T>(body: impl FnOnce() -> T) -> io::Result<T> {
 }
 
 /// `ignored` holds when the signal's disposition is to ignore it.
-fn ignored(signal: i32) -> io::Result<bool> {
+pub(crate) fn ignored(signal: i32) -> io::Result<bool> {
     let (handler, _flags) = action(signal)?;
     Ok(handler == libc::SIG_IGN)
 }

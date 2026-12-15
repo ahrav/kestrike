@@ -2,8 +2,9 @@
 //! relative to that descriptor. `State::admitted` opens the path with `O_NOFOLLOW`, requires a
 //! directory owned by the effective user with both group and other write bits clear, takes an
 //! exclusive `flock` on it that stands until the `State` drops, and requires it empty. `State`
-//! creates each file with `O_EXCL` and `O_NOFOLLOW`. For each read, `State` opens the file once
-//! with `O_NOFOLLOW` and reads through that descriptor. `State::publish` moves the record into
+//! creates each file with `O_EXCL` and `O_NOFOLLOW`. For each read, `State` opens the entry with
+//! `O_PATH` and `O_NOFOLLOW`, requires a regular file through that descriptor, and opens the same
+//! file through it for the bytes. `State::publish` moves the record into
 //! place with `renameat2` and `RENAME_NOREPLACE`, preserving any existing destination.
 
 use std::ffi::CString;
@@ -37,6 +38,10 @@ pub(super) struct State {
 
 fn named(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+fn procfs_name(held: &File) -> String {
+    format!("/proc/self/fd/{}", held.as_raw_fd())
 }
 
 /// If `name` names a symlink, `identity` identifies the link itself.
@@ -134,8 +139,7 @@ impl State {
                 _ => named(error),
             });
         }
-        let listing = format!("/proc/self/fd/{}", held.as_raw_fd());
-        let mut entries = fs::read_dir(&listing).map_err(named)?;
+        let mut entries = fs::read_dir(procfs_name(&held)).map_err(named)?;
         if let Some(entry) = entries.next() {
             let entry = entry.map_err(named)?;
             return Err(format!(
@@ -167,16 +171,8 @@ impl State {
         }
     }
 
-    pub(super) fn enter(&self) -> Result<(), String> {
-        // SAFETY: `self.held` keeps the directory descriptor valid throughout `fchdir`.
-        match unsafe { libc::fchdir(self.held.as_raw_fd()) } {
-            0 => Ok(()),
-            _ => Err(format!(
-                "the state directory {:?} is not entered: {}",
-                self.path,
-                io::Error::last_os_error()
-            )),
-        }
+    pub(super) fn home(&self) -> String {
+        procfs_name(&self.held)
     }
 
     fn create(&self, name: &str, mode: u32) -> io::Result<File> {
@@ -188,11 +184,19 @@ impl State {
 
     pub(super) fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
         let unread = |error: io::Error| format!("{name}: {error}");
-        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
-        let file = opened(&self.held, name, flags, 0).map_err(unread)?;
-        let meta = file.metadata().map_err(unread)?;
+        let pinned = opened(&self.held, name, libc::O_PATH, 0).map_err(unread)?;
+        let meta = pinned.metadata().map_err(unread)?;
         if !meta.is_file() {
             return Err(format!("{name} is no regular file"));
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(procfs_name(&pinned))
+            .map_err(unread)?;
+        let read = file.metadata().map_err(unread)?;
+        if !read.is_file() || (read.dev(), read.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!("{name} opens as another file than the one checked"));
         }
         let mut bytes = Vec::new();
         let read = match meta.len() > limit {

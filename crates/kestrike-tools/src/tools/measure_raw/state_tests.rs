@@ -119,7 +119,13 @@ fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
     fs::write(scratch.0.join("outside"), b"outside").expect("the file is written");
     symlink(scratch.0.join("outside"), path.join(RECEIPT)).expect("the link is made");
     let linked = state.read(RECEIPT, 64).expect_err("a link is refused");
-    assert!(linked.starts_with("cell-receipt: "), "{linked}");
+    assert_eq!(linked, "cell-receipt is no regular file");
+    let fifo = CString::new(path.join(TARGETS).into_os_string().into_encoded_bytes())
+        .expect("the path holds no NUL");
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let piped = state.read(TARGETS, 64).expect_err("a FIFO is refused");
+    assert_eq!(piped, "cell-targets is no regular file");
     fs::create_dir(path.join(JOB)).expect("the directory is made");
     let other = state.read(JOB, 64).expect_err("a directory is refused");
     assert_eq!(other, "cell-job is no regular file");

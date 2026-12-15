@@ -70,6 +70,30 @@ fn sealed(image: &File) -> io::Result<()> {
     }
 }
 
+/// The kernel checks execute permission using the caller's effective credentials, the file's
+/// mode, and the mount's `noexec` flag.
+fn executable(source: &File) -> io::Result<()> {
+    let unused: Word = 0;
+    let flags = libc::AT_EMPTY_PATH | libc::AT_EACCESS;
+    // SAFETY: `source` keeps its descriptor valid throughout `faccessat2`, which reads the empty
+    // NUL-terminated name literal and takes its other words by value.
+    let asked = unsafe {
+        libc::syscall(
+            libc::SYS_faccessat2,
+            Word::from(source.as_raw_fd()),
+            c"".as_ptr() as Word,
+            Word::from(libc::X_OK),
+            Word::from(flags),
+            unused,
+            unused,
+        )
+    };
+    match asked {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 impl Image {
     /// Because `path` can change between lookup and open, `Image::of` checks the opened file's
     /// type and size again.
@@ -95,6 +119,11 @@ impl Image {
                 "KESTRIKE_CELL_TOOLS {path:?} is no executable file"
             ));
         }
+        executable(&source).map_err(|error| {
+            format!(
+                "KESTRIKE_CELL_TOOLS {path:?} is no file the command's user may execute: {error}"
+            )
+        })?;
         Image::copied(&source, meta.len()).map_err(|error| {
             format!("KESTRIKE_CELL_TOOLS {path:?}: its sealed copy is not made: {error}")
         })

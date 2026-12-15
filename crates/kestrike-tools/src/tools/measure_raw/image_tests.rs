@@ -56,6 +56,18 @@ fn a_tools_path_that_is_no_executable_regular_file_is_refused() {
     let plain = file(&scratch, "plain", BYTES, 0o600);
     let reason = refused(&plain);
     assert!(reason.ends_with("is no executable file"), "{reason}");
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } != 0 {
+        let others = file(&scratch, "others", BYTES, 0o411);
+        let reason = refused(&others);
+        let denied = io::Error::from_raw_os_error(libc::EACCES);
+        assert!(
+            reason.ends_with(&format!(
+                "is no file the command's user may execute: {denied}"
+            )),
+            "{reason}"
+        );
+    }
     let directory = scratch.0.join("directory");
     fs::create_dir(&directory).expect("the directory is made");
     let reason = refused(&directory);

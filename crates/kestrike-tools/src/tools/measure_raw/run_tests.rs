@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::*;
@@ -19,8 +20,34 @@ fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
     assert!(USAGE.contains(
         "120 for each step's supervisor beside its limit (its probe, launch, stop\ngrace and \
          reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the\n\
-         record and the lines"
+         record, the lines and the command's last diagnostic"
     ));
+    assert_eq!(SETTLE.as_secs(), 10);
+    assert!(USAGE.contains(
+        "at the latest at the limit's last 10 seconds or 10 seconds behind the command's\nfirst \
+         reading there of a recorded signal"
+    ));
+    assert_eq!(SAID.as_secs(), 1);
+    assert!(USAGE.contains("1 second for a diagnostic"));
+    assert!(USAGE.contains("So an exit 0 means that\nno process of the run lives."));
+}
+
+#[test]
+fn a_step_gets_the_whole_seconds_left_to_its_bound_less_the_overhead_and_at_most_its_cap() {
+    let seconds = Duration::from_secs;
+    assert_eq!(allowed(seconds(OVERHEAD_S + 9), u64::MAX), 9);
+    let nearly = Duration::from_millis((OVERHEAD_S + 9) * 1_000 + 999);
+    assert_eq!(allowed(nearly, u64::MAX), 9);
+    assert_eq!(allowed(seconds(OVERHEAD_S), u64::MAX), 0);
+    assert_eq!(allowed(Duration::ZERO, u64::MAX), 0);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 600), JUDGE_S), JUDGE_S);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 7), JUDGE_S), 7);
+    assert_eq!(allowed(Duration::MAX, u64::MAX), u64::MAX - OVERHEAD_S);
+    let spent = Duration::from_millis(2_500);
+    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    assert_eq!(allowed(split.fio - spent, u64::MAX), split.fio_s);
+    let later = spent + seconds(40);
+    assert_eq!(allowed(split.fio - later, u64::MAX), split.fio_s - 40);
 }
 
 #[test]
@@ -45,6 +72,7 @@ fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() 
     assert_eq!(split.fio_s, 1_000 - 3 - RESERVE_S);
     assert_eq!(split.end, seconds(1_000));
     assert_eq!(split.close + seconds(CLOSE_S), split.end);
+    assert_eq!(split.last + SAID, split.end);
     assert_eq!(split.judge + seconds(STOP_S), split.close);
     assert_eq!(split.fio + seconds(JUDGE_S + OVERHEAD_S), split.judge);
     assert!(spent + seconds(split.fio_s + OVERHEAD_S) <= split.fio);
@@ -71,4 +99,139 @@ fn a_limit_that_leaves_fio_no_second_above_the_timed_sections_is_refused() {
     }
     let widest = budget(u64::MAX, none, u64::MAX - RESERVE_S).expect_err("no second is left");
     assert!(widest.contains("timed sections alone take"), "{widest}");
+}
+
+/// `full_pipe` returns a pipe whose write end takes no further byte while the read end stays
+/// unread, with the write end blocking again.
+fn full_pipe() -> (io::PipeReader, OwnedFd) {
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let mut writer = File::from(OwnedFd::from(writer));
+    let flags = |file: &File, flags: libc::c_int| {
+        // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) },
+            0
+        );
+    };
+    flags(&writer, libc::O_WRONLY | libc::O_NONBLOCK);
+    loop {
+        match writer.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the pipe is not filled: {error}"),
+        }
+    }
+    flags(&writer, libc::O_WRONLY);
+    (reader, OwnedFd::from(writer))
+}
+
+#[test]
+fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a_signal() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let last = begun + Duration::from_millis(300);
+    let reason = printed(Ok(writer), lines.clone(), last, &Interrupt::new());
+    assert_eq!(
+        reason,
+        Err(
+            "standard output takes no byte ahead of the last 1 s of KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(30),
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let begun = Instant::now();
+    let far = begun + Duration::from_secs(600);
+    let reason = printed(Ok(writer), lines.clone(), far, &interrupt);
+    assert_eq!(
+        reason,
+        Err("signal 15 arrived ahead of the last line".to_owned())
+    );
+    assert!(begun.elapsed() < Duration::from_secs(30));
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let far = Instant::now() + Duration::from_secs(600);
+    let written = printed(
+        Ok(OwnedFd::from(writer)),
+        lines.clone(),
+        far,
+        &Interrupt::new(),
+    );
+    assert_eq!(written, Ok(()));
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, lines);
+
+    let closed = printed(
+        Err(io::Error::from_raw_os_error(libc::EBADF)),
+        lines,
+        far,
+        &Interrupt::new(),
+    );
+    assert!(closed.is_err());
+}
+
+#[test]
+fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound() {
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    said_to(Ok(writer), "a line\n".to_owned(), None);
+    let took = begun.elapsed();
+    assert!(took >= SAID && took < Duration::from_secs(30), "{took:?}");
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let end = begun + Duration::from_millis(200);
+    said_to(Ok(writer), "a line\n".to_owned(), Some(end));
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < SAID,
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    said_to(Ok(OwnedFd::from(writer)), "a line\n".to_owned(), None);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"a line\n");
+}
+
+#[test]
+fn a_call_that_does_not_return_by_its_cutoff_is_left_on_its_thread() {
+    let begun = Instant::now();
+    let cutoff = begun + Duration::from_millis(200);
+    let slow = within(cutoff, &|| false, || {
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    assert!(matches!(slow, Err(Unfinished::Late)), "{slow:?}");
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    let far = Instant::now() + Duration::from_secs(600);
+    let stopped = within(far, &|| true, || {
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    assert!(matches!(stopped, Err(Unfinished::Stopped)), "{stopped:?}");
+    let quick = within(far, &|| false, || 7_u8);
+    assert!(matches!(quick, Ok(7)), "{quick:?}");
+    let late = unfinished("its publication", Unfinished::Late);
+    assert_eq!(
+        late,
+        "its publication did not return by the bound the command holds it to, and the command \
+         left the call running"
+    );
 }

@@ -5,7 +5,7 @@
 ))]
 
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
@@ -92,11 +92,10 @@ if [ -f "$dir/stall" ]; then
   echo $$ > "$dir/stall.pid"
   exec sleep 600
 fi
-if [ -f "$dir/orphan" ]; then
+if [ -f "$dir/detach" ]; then
   (
     cd "$dir" || exit 1
-    set -m
-    sleep 600 < /dev/null > /dev/null 2>&1 &
+    setsid sleep "$(cat "$dir/detach")" < /dev/null > /dev/null 2>&1 &
     echo $! > "$dir/orphan.pid"
   )
 fi
@@ -291,8 +290,13 @@ impl Cell {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(BINARY);
+        self.under(BINARY, &[], args)
+    }
+
+    fn under(&self, program: &str, first: &[&str], args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
+            .args(first)
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .arg("measure-raw")
             .args(args)
@@ -307,13 +311,28 @@ impl Cell {
     }
 
     fn started(&self, input: Stdio, output: Stdio) -> Child {
+        self.started_with(input, output, Stdio::piped())
+    }
+
+    fn started_with(&self, input: Stdio, output: Stdio, error: Stdio) -> Child {
         self.command(&[])
             .process_group(0)
             .stdin(input)
             .stdout(output)
-            .stderr(Stdio::piped())
+            .stderr(error)
             .spawn()
             .expect("the tool starts")
+    }
+
+    fn waited_for(&self, name: &str) {
+        let begun = Instant::now();
+        while !self.at(name).exists() {
+            assert!(
+                begun.elapsed() < Duration::from_secs(120),
+                "{name} did not appear"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn state(&self) -> Vec<String> {
@@ -415,6 +434,39 @@ fn targets(names: &[&str]) -> String {
         .map(|name| format!("{{\"id\": \"made.{name}\"}}"))
         .collect();
     format!("{{\"kind\": \"made\", \"targets\": [{}]}}", ids.join(", "))
+}
+
+fn status_flags(file: &File, flags: libc::c_int) {
+    // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+    let set = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) };
+    assert_eq!(set, 0, "the flags are set");
+}
+
+fn full_pipe() -> (File, OwnedFd) {
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let mut writer = File::from(OwnedFd::from(writer));
+    status_flags(&writer, libc::O_WRONLY | libc::O_NONBLOCK);
+    loop {
+        match writer.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the pipe is not filled: {error}"),
+        }
+    }
+    status_flags(&writer, libc::O_WRONLY);
+    (File::from(OwnedFd::from(reader)), OwnedFd::from(writer))
+}
+
+fn signalled(child: &Child) {
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    assert!(id > 1);
+    // SAFETY: Targeting the child alone requires `id` to be positive and still identify that
+    // child when `kill` runs.
+    let sent = unsafe { libc::kill(id, libc::SIGTERM) };
+    assert_eq!(
+        sent, 0,
+        "the case signals the command it started and holds unreaped"
+    );
 }
 
 #[test]
@@ -867,23 +919,15 @@ fn a_signal_to_the_command_stops_its_child_and_publishes_the_record_of_exit_1() 
     let cell = Cell::new();
     cell.mark("stall");
     let child = cell.started(Stdio::null(), Stdio::piped());
-    let begun = Instant::now();
-    while !cell.at("stall.pid").exists() {
-        assert!(
-            begun.elapsed() < Duration::from_secs(120),
-            "fio did not start"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
-    assert!(id > 1);
-    // SAFETY: Targeting the child alone requires `id` to be positive and still identify that
-    // child when `kill` runs.
-    let sent = unsafe { libc::kill(id, libc::SIGTERM) };
+    cell.waited_for("stall.pid");
+    let own = std::env::current_dir().expect("the case's working directory reads");
+    let held = fs::read_link(format!("/proc/{}/cwd", child.id()));
     assert_eq!(
-        sent, 0,
-        "the case signals the command it started and holds unreaped"
+        held.expect("the command's working directory reads"),
+        own,
+        "the command keeps the working directory it started in"
     );
+    signalled(&child);
     let run = crate::restart::bounded_started(child, Duration::from_secs(120));
     let reason = "measure-raw: signal 15 arrived while fio-run ran; it ended behind SIGTERM";
     let record = refused(&cell, &run, reason);
@@ -905,18 +949,45 @@ fn a_signal_to_the_command_stops_its_child_and_publishes_the_record_of_exit_1() 
 }
 
 #[test]
-fn a_process_the_command_did_not_start_gets_no_signal_and_the_run_is_judged() {
+fn a_process_fio_left_in_a_session_of_its_own_is_waited_for_and_none_lives_at_exit_0() {
     let cell = Cell::new();
-    cell.mark("orphan");
+    fs::write(cell.at("detach"), "15\n").expect("the mark is written");
     let run = cell.run(&[]);
+    let id = recorded(&cell.root, "orphan.pid").expect("the stand-in recorded its process");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Gone,
+        "no process of the run lives at the command's exit"
+    );
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, golden("raw-measures.txt"));
     assert_eq!(*member(&cell.record(), "exit"), Value::Integer(0));
+    let waited = "measure-raw: the command waited for the processes the run left behind its \
+                  steps, 1 in number, and none of them runs\n";
+    assert!(stderr(&run).contains(waited), "{}", stderr(&run));
+}
+
+#[test]
+fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_signal() {
+    let cell = Cell::new();
+    fs::write(cell.at("detach"), "600\n").expect("the mark is written");
+    let child = cell.started(Stdio::null(), Stdio::piped());
+    cell.waited_for("orphan.pid");
+    signalled(&child);
+    let run = crate::restart::bounded_started(child, Duration::from_secs(180));
+    let reason = "measure-raw: a process of the run outlived the bound: the command reaped ";
+    let record = refused(&cell, &run, reason);
+    assert!(
+        stderr(&run).contains("and one or more still run 10 s behind signal 15; "),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(*member(&record, "exit"), Value::Integer(1));
     let id = recorded(&cell.root, "orphan.pid").expect("the stand-in recorded its process");
     assert_eq!(
         shown(&cell.root, id).expect("the process's record reads"),
         Shown::Running,
-        "the process fio left outside its group runs behind the command"
+        "the command sent no signal to a process it holds no descriptor for"
     );
     ended(&cell.root, id).expect("the case ends the process it made");
     assert!(gone_within(
@@ -924,6 +995,90 @@ fn a_process_the_command_did_not_start_gets_no_signal_and_the_run_is_judged() {
         "orphan.pid",
         Duration::from_secs(10)
     ));
+}
+
+#[test]
+fn a_standard_error_that_takes_no_byte_leaves_the_refused_run_its_record_inside_the_limit() {
+    let mut cell = Cell::new();
+    cell.set(
+        "KESTRIKE_CELL_LIMIT_S",
+        &(RESERVE_S + TIMED_S + 4).to_string(),
+    );
+    let (reader, writer) = full_pipe();
+    let child = cell.started_with(Stdio::null(), Stdio::piped(), Stdio::from(writer));
+    let run = crate::restart::bounded_started(child, Duration::from_secs(200));
+    assert_eq!(run.status.code(), Some(1));
+    assert!(run.stdout.is_empty());
+    let record = cell.record();
+    assert_eq!(*member(&record, "exit"), Value::Integer(1));
+    assert_eq!(*member(&record, "measures"), Value::Integer(0));
+    assert!(cell.started_fio());
+    drop(reader);
+}
+
+#[test]
+fn a_standard_output_that_takes_no_byte_holds_the_lines_until_a_signal_ends_the_wait() {
+    let cell = Cell::new();
+    let (mut reader, writer) = full_pipe();
+    let child = cell.started_with(Stdio::null(), Stdio::from(writer), Stdio::piped());
+    cell.waited_for("state/cell-record");
+    signalled(&child);
+    let run = crate::restart::bounded_started(child, Duration::from_secs(120));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let reason = "measure-raw: the lines are not written whole inside the limit: signal 15 \
+                  arrived ahead of the last line; cell-record states exit 0\n";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let record = cell.record();
+    assert_eq!(*member(&record, "exit"), Value::Integer(0));
+    assert_eq!(*member(&record, "measures"), Value::Integer(7));
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).expect("the pipe reads");
+    assert!(
+        held.iter().all(|byte| *byte == b'x'),
+        "the pipe holds the case's own bytes alone"
+    );
+}
+
+#[test]
+fn a_start_with_sigterm_or_sigchld_ignored_is_refused_with_no_file() {
+    let rows = [
+        (
+            "--ignore-signal=TERM",
+            "measure-raw: SIGTERM is ignored at the command's start, so a supervisor would \
+             take no stop from the command\n",
+        ),
+        (
+            "--ignore-signal=CHLD",
+            "measure-raw: SIGCHLD is ignored, so the child's exit cannot be read\n",
+        ),
+    ];
+    for (window, reason) in rows {
+        let cell = Cell::new();
+        let command = cell.under("env", &[window, BINARY], &[]);
+        let run = crate::restart::bounded(command, Duration::from_secs(240));
+        assert_eq!(run.status.code(), Some(1), "{window}: {}", stderr(&run));
+        assert_eq!(stderr(&run), reason, "{window}");
+        assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    }
+}
+
+#[test]
+fn a_tools_file_the_command_s_user_may_not_execute_is_refused_with_no_file() {
+    let mut cell = Cell::new();
+    fs::copy(BINARY, cell.at("tools")).expect("the tools are copied");
+    fs::set_permissions(cell.at("tools"), Permissions::from_mode(0o411)).expect("the mode is set");
+    let tools = cell.path("tools");
+    cell.set("KESTRIKE_CELL_TOOLS", &tools);
+    let run = cell.run(&[]);
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+        return;
+    }
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let reason = "is no file the command's user may execute: ";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
 }
 
 #[test]
