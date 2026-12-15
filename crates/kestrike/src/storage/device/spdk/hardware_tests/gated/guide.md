@@ -38,13 +38,13 @@ exercise that starts the cache's own owner. In order they are `wipe`, `prepare`,
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where the write returns an error and where its line does not print. It exits 2 for a word it cannot
-  take, for a caller that is not root in the host's PID namespace and for a state directory the cell's rule
-  refuses.
+  take, for a cell device directory (`/var/lib/kestrike-cell`) that does not read, for a caller that is not root
+  in the host's PID namespace and for a state directory the cell's rule refuses.
 
   The case checks the form of its words. An instance or a volume other than the one the mappings file records
   is laid all the same, and the first `start` then refuses the open as `local`.
-- **`start`** and **`!start`** take the same words. With an instant they also take `KESTRIKE_CELL_ARM` and
-  `KESTRIKE_CELL_INSTANT`, stated below.
+- **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
+  instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise's workload gives 32 keys (`KESTRIKE_CELL_KEYS`).

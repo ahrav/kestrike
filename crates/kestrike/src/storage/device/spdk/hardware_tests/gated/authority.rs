@@ -32,7 +32,8 @@ pub(crate) const ATTACHMENT: &str = "ATTACHMENT";
 pub(crate) enum Unlaid {
     /// The local record's directory check refused the state directory, ahead of any look at the entry.
     Directory(String),
-    /// The state directory holds an `authority` entry: a record that reads, or an entry the local source refuses.
+    /// The local source did not report the record absent: it read a record, or refused what it found at the
+    /// record's name.
     Standing(String),
     /// The repository's writer returned an error. The entry may stand where the writer failed behind its rename.
     Unwritten(String),
@@ -104,8 +105,8 @@ pub(crate) fn stated(var: Var<'_>, pair: Pair) -> Result<(PathBuf, LocalRecord),
 /// - 0 for a record laid and its line printed;
 /// - 1 for a standing `authority` entry, an owner lock the command cannot take, a state directory the local
 ///   record's check refuses, a write that returned an error, or a line that did not print;
-/// - 2 for a word the command cannot take, a caller that is not root in the host's PID namespace, or a state
-///   directory the cell's rule refuses.
+/// - 2 for a word the command cannot take, a cell device directory that does not read, a caller that is not root
+///   in the host's PID namespace, or a state directory the cell's rule refuses.
 pub(crate) fn prepared(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),

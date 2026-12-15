@@ -8,7 +8,7 @@ use super::super::cell::inputs::Reader;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::OPENED_FRESH;
 use super::authority::{ATTACHMENT, INSTANCE, Unlaid, VOLUME, laid, prepared, record, stated};
-use super::commands::{demanded, local_binding};
+use super::commands::{demanded, local_records};
 use super::commands_tests::custody::Cycle;
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
@@ -121,6 +121,26 @@ fn a_standing_record_is_refused_and_left_byte_for_byte() {
     }
 }
 
+/// The writer's two other refusals leave the state directory with no record: a state directory the local record's
+/// check refuses reads as `Directory`, and a record the repository's writer cannot encode as `Unwritten`.
+#[test]
+fn a_refused_directory_and_a_refused_write_read_as_themselves_and_lay_nothing() {
+    let mut setup = unlaid();
+    let path = setup.state.join("authority");
+    let lay = record(sample().binding().clone(), demanded());
+    std::fs::set_permissions(&setup.state, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let refused = laid(&mut setup.lock, &lay).unwrap_err();
+    assert!(matches!(refused, Unlaid::Directory(_)), "{refused:?}");
+    std::fs::set_permissions(&setup.state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let spaced = crate::failover::record::Binding {
+        attachment: "two words".to_owned(),
+        ..sample().binding().clone()
+    };
+    let refused = laid(&mut setup.lock, &record(spaced, demanded())).unwrap_err();
+    assert!(matches!(refused, Unlaid::Unwritten(_)), "{refused:?}");
+    assert!(!path.exists());
+}
+
 fn worded(cycle: &mut Cycle, words: &[(&str, Option<&str>)]) {
     for (short, value) in words {
         let name = Reader::name(short);
@@ -142,19 +162,26 @@ fn taken() -> [String; 3] {
 /// the locked mappings file and the demanded pair's key.
 fn local(cycle: &Cycle) -> Result<LocalRecord, Local> {
     let lock = OwnerLock::acquire(&cycle.state).unwrap();
-    let records = cycle.records(&cycle.host.0);
-    let fresh = FreshRecords {
-        lock: &lock.0,
-        host: records.host,
-        metadata: records.metadata,
-        binding: local_binding(&lock.0),
-        key: demanded().key,
-    };
+    let fresh = local_records(&lock.0, &cycle.records(&cycle.host.0));
     LocalSource::local(&fresh)
 }
 
-/// A word the record cannot hold ends the command with 2, names its variable, and leaves the state directory with
-/// no record and no lock file. So does a caller that is not root.
+/// A writer that refuses each write, as a closed standard output does.
+struct Closed;
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A word the command cannot take, unset or of a form the record cannot hold, ends the command with 2 and names
+/// its variable, beside a held owner lock as well. It leaves the state directory with no record and no lock file,
+/// as a caller that is not root does.
 #[test]
 fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
     let host = Host::system();
@@ -283,6 +310,13 @@ fn prepare_lays_the_demanded_pair_s_record_once_and_the_tenure_s_local_source_re
         "a standing record"
     );
     assert_eq!(std::fs::read(&path).unwrap(), laid);
+    worded(&mut cycle, &[(ATTACHMENT, Some(attachment.as_str()))]);
+    assert_eq!(
+        prepared(&cycle.var(), root, own, &mut out),
+        1,
+        "the record it laid"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), laid);
     cycle.vars.remove(&Reader::name("STATE"));
     assert_eq!(
         prepared(&cycle.var(), root, own, &mut out),
@@ -296,26 +330,41 @@ fn prepare_lays_the_demanded_pair_s_record_once_and_the_tenure_s_local_source_re
     );
 }
 
-/// The control of the tenure's reading: a record laid for another volume than the mappings file records is laid,
-/// and the tenure's local source refuses it as `Binding`, which a gated open reports as `local`.
+/// The controls of the tenure's reading: a record laid for another volume, or for another instance, than the
+/// mappings file records is laid, and the tenure's local source refuses it as `Binding`, which a gated open
+/// reports as `local`. A line that does not print ends the command with 1 beside the record it laid.
 #[test]
-fn a_record_laid_for_another_volume_than_the_mappings_file_s_is_refused_by_the_tenure_s_local_source()
- {
+fn a_record_laid_for_another_volume_or_instance_is_refused_by_the_tenure_s_local_source() {
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the command's rows need the host's PID namespace");
         return;
     }
+    let [instance, volume, attachment] = taken();
+    let root = (own_euid(), (0, &host));
+    let others = [
+        (instance.as_str(), "vol-0fffffffffffffff0"),
+        ("i-0fffffffffffffff0", volume.as_str()),
+    ];
+    for (instance, volume) in others {
+        let mut cycle = Cycle::new();
+        let words = [
+            (INSTANCE, Some(instance)),
+            (VOLUME, Some(volume)),
+            (ATTACHMENT, Some(attachment.as_str())),
+        ];
+        worded(&mut cycle, &words);
+        let mut out = Vec::new();
+        assert_eq!(prepared(&cycle.var(), root, demanded(), &mut out), 0);
+        assert_eq!(local(&cycle), Err(Local::Binding), "{instance} {volume}");
+    }
     let mut cycle = Cycle::new();
-    let [instance, _, attachment] = taken();
     let words = [
         (INSTANCE, Some(instance.as_str())),
-        (VOLUME, Some("vol-0fffffffffffffff0")),
+        (VOLUME, Some(volume.as_str())),
         (ATTACHMENT, Some(attachment.as_str())),
     ];
     worded(&mut cycle, &words);
-    let mut out = Vec::new();
-    let root = (own_euid(), (0, &host));
-    assert_eq!(prepared(&cycle.var(), root, demanded(), &mut out), 0);
-    assert_eq!(local(&cycle), Err(Local::Binding));
+    assert_eq!(prepared(&cycle.var(), root, demanded(), &mut Closed), 1);
+    assert_eq!(local(&cycle).map(|record| record.pair()), Ok(demanded()));
 }
