@@ -3127,10 +3127,12 @@ to the form's fixture lines, `command_tests.rs` runs the two commands on a workl
 driver's own files to the paths they may name. The other cases run the driver on the stand-in
 behind a rig that plants faults and records what the driver asked, and read the tape and the
 samples file through the repository's JSON reader: `rows_tests.rs` holds the file's form, one row
-for each request and fill, the closed loops' bound of `concurrency` and the content rule against a
-second copy and a value computed apart from the crate, `schedule_tests.rs` the open loop,
-`bytes_tests.rs` the stop at a hit that differs and `read_back_tests.rs` the read-back. Four
-controls among them run the driver's files compiled a second time by `#[path]` beside one planted
-sibling, `planted_compare_tests.rs` for a comparison that is a constant false and
-`planted_loop_tests.rs` for a steady phase that sends in a closed loop, and show the check of
-their property fire.
+for each request and fill, each phase's end at the end of its last turn, the saturation phase's
+span, the closed loops' bound of `concurrency`, and the content the driver puts against a second
+copy of the rule, which it holds to a value computed apart from the crate; `schedule_tests.rs`
+holds the open loop, `bytes_tests.rs` the stop at a hit that differs and `read_back_tests.rs` the
+read-back. Four controls among them run a second driver, compiled from `driver.rs` and `closed.rs`
+by `#[path]` beside one planted sibling and the crate's compiled `client`, `samples` and `tape`.
+`planted_compare_tests.rs` also compiles `steady.rs` and plants a `content` whose comparison is a
+constant false, over the crate's own generator; `planted_loop_tests.rs` plants a `steady` that
+sends in a closed loop of one slot. Each control shows the check of its property fire.
