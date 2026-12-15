@@ -13,6 +13,7 @@ use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::ownership::{O3, Step, judge};
 use super::preservation::preserved;
 use super::script::Script;
+use super::tenure::Place;
 use super::tenure_golden::{CUT, Retained, T1, retained};
 use super::verdict::{Inconclusive, Verdict};
 
@@ -1772,6 +1773,7 @@ enum Ended {
     AheadOfAMiss(u64),
     BehindAnEviction,
     BehindAnInvalidation,
+    InsideAPublication(Place),
 }
 
 fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
@@ -1798,13 +1800,60 @@ fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
         Ended::BehindAnInvalidation => {
             s.invalidate(K, Outcome::Acknowledged);
         }
-        Ended::Alone | Ended::AheadOfAMiss(_) => {}
+        Ended::Alone | Ended::AheadOfAMiss(_) | Ended::InsideAPublication(_) => {}
     }
+    let spanning = match ended {
+        Ended::InsideAPublication(target) => {
+            let mut other = s.begin_publish(K, B, BODY, None);
+            other.set_clock(ClockSample::Seconds(3));
+            other.set_target(target);
+            Some(other)
+        }
+        _ => None,
+    };
     s.ended(K, A, VisibilityCause::Expiry);
+    if let Some(other) = spanning {
+        s.close_custody(other, timed_out);
+    }
     if let Ended::AheadOfAMiss(second) = ended {
         miss(&mut s, second);
     }
     (s.finish(), hit)
+}
+
+#[test]
+fn a_sample_at_the_deadline_that_may_land_in_the_ends_tenure_excuses_the_expiry_end() {
+    let sampled = |target: Place| {
+        let (served, hit) = retried_ahead_of_an_expiry_end(Ended::InsideAPublication(target));
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the publication of the other label");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        assert_eq!((retry.key(), retry.label), (Some(K), Some(A)));
+        assert_eq!((other.key(), other.label), (Some(K), Some(B)));
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert!(other.pending_effect() && other.target == Some(target));
+        assert!(other.invoked < ended.responded && ended.responded < other.custody_end);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        let domain = (log.clock_domain(other), log.latest(other));
+        (served, hit, domain)
+    };
+    let (unbound, _, domain) = sampled(Place::AtLeast(Tenure::INITIAL));
+    assert_eq!(domain, (None, T1_SECOND));
+    let legal = check(&unbound);
+    assert!(matches!(legal, Verdict::Pass(_)), "{legal:?}");
+    let (elsewhere, hit, domain) = sampled(Place::In(Tenure::INITIAL));
+    assert_eq!(domain, (Some(Tenure::INITIAL), T1_SECOND));
+    assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
 }
 
 #[test]

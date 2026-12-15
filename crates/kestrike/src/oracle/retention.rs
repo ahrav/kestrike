@@ -69,7 +69,7 @@ use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
-use super::tenure::{Activation, ActivationLog};
+use super::tenure::{Activation, ActivationLog, Place};
 use super::verdict::{Activations, Violation};
 
 const fn fail(op: OpId, rule: &'static str) -> Violation {
@@ -732,17 +732,22 @@ impl Member<'_> {
     /// Whether `publication` remains within its deadline in every legal
     /// order when `ended`, a visibility end recorded in `tenure`, takes
     /// effect. Returns `false` when one of these rows may precede `ended`:
-    /// a row of `tenure`'s clock domain that samples a second at or past
-    /// the deadline; an eviction, an expiry or another visibility end of
+    /// a row that samples a second at or past the deadline and whose
+    /// placement admits `tenure` (an effect with an unrecorded target admits
+    /// every segment from its floor through its latest); an eviction, an
+    /// expiry or another visibility end of
     /// the member recorded in `tenure`; or an invalidation whose cover
     /// holds the publication's version. The key model accepts a visibility
     /// end of a label that such a removal or cover already took out,
     /// whatever the label's deadline.
     fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
+        let admits = |row: &Row| match self.log.place(row) {
+            Place::In(placed) => placed == tenure,
+            Place::AtLeast(floor) => floor <= tenure && tenure <= self.log.latest(row),
+        };
         !self.live.iter().any(|row| {
-            let sampled = row.samples_clock()
-                && self.log.clock_domain(row) == Some(tenure)
-                && expired(publication.deadline, row.clock);
+            let sampled =
+                row.samples_clock() && admits(row) && expired(publication.deadline, row.clock);
             let removed = matches!(
                 row.kind,
                 ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
