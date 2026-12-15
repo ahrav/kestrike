@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -135,16 +135,13 @@ fn laid(
     };
     let case = text(row.get("case").unwrap());
     let case = plain(case).map_err(|refusal| format!("row case {refusal}"))?;
-    DirBuilder::new()
-        .mode(0o700)
-        .create(standins.join("bin"))
-        .unwrap();
+    mkdir(&standins.join("bin")).unwrap();
     for (role, body) in ROLES.iter().zip(bodies) {
         script(&standins.join(role), body);
     }
     let directory = output.join(case);
     if row.get("premade") == Some(&Value::Bool(true)) {
-        DirBuilder::new().mode(0o700).create(&directory).unwrap();
+        mkdir(&directory).unwrap();
     }
     Ok(Laid {
         program: standins.join(program),
@@ -543,7 +540,7 @@ fn a_recorded_name_outside_the_listed_places_is_refused_before_a_file_is_written
     let scratch = Scratch::new("quint-refused");
     let (standins, output) = (scratch.0.join("standins"), scratch.0.join("output"));
     for root in [&standins, &output] {
-        DirBuilder::new().mode(0o700).create(root).unwrap();
+        mkdir(root).unwrap();
     }
     let escaped = scratch.0.join("escaped");
     let absolute = escaped.to_str().unwrap();
@@ -600,9 +597,21 @@ fn a_recorded_name_outside_the_listed_places_is_refused_before_a_file_is_written
             "../escaped",
             "row case \"../escaped\" is not a plain file name".into(),
         ),
+        (
+            "case",
+            "bin/cargo",
+            "row case \"bin/cargo\" is not a plain file name".into(),
+        ),
+        (
+            "case",
+            "type\0check",
+            "row case \"type\\0check\" is not a plain file name".into(),
+        ),
     ];
     for (member, name, sentence) in members {
-        refused(recorded, &with(premade, member, name), sentence);
+        for row in [premade, row("typecheck")] {
+            refused(recorded, &with(row, member, name), sentence.clone());
+        }
     }
     let unstarted = with(premade, "quint", ABSENT);
     let found = laid(&standins, &output, recorded, &unstarted).unwrap();
@@ -619,6 +628,20 @@ fn a_recorded_name_outside_the_listed_places_is_refused_before_a_file_is_written
         .extend(["output/", "output/typecheck/", "standins/", "standins/bin/"].map(String::from));
     written.sort();
     assert_eq!(listed_tree(&scratch.0), written);
+    for role in ROLES {
+        let body = text(recorded.get(role).unwrap());
+        let installed = fs::read(standins.join(role)).unwrap();
+        assert_eq!(installed, body.as_bytes(), "{role}");
+    }
+    let (programs, cases) = (Scratch::new("quint-standins"), Scratch::new("quint-output"));
+    let nested = with(row("typecheck"), "quint", "bin/cargo");
+    let found = laid(&programs.0, &cases.0, recorded, &nested).unwrap();
+    let wanted = Laid {
+        program: programs.0.join("bin/cargo"),
+        directory: cases.0.join("typecheck"),
+    };
+    assert_eq!(found, wanted);
+    assert_eq!(fs::read_dir(&cases.0).unwrap().count(), 0);
 }
 
 struct Own {
@@ -793,7 +816,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
         &Interrupt::new(),
     );
     assert!(ran.output.0.join("plain").is_dir());
-    for name in ["..", "a/b", "../escaped"] {
+    for name in ["..", "a/b", "../escaped", "type\0check"] {
         let ran = own(
             &typecheck(name, None),
             "#!/bin/sh\nexit 0\n",
