@@ -1,7 +1,9 @@
 //! These tests cover which scratch bases [`checked`] accepts and when
 //! [`select`] uses the home fallback.
 
+use std::cell::Cell;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +11,7 @@ use super::euid;
 use crate::bind::prepare_state_dir;
 use crate::scratch::{
     HOME_BASE, MOUNT_INFO, OVERFLOW_UID, checked, checked_on, distinct_owner, own_dir, select,
-    select_on,
+    select_on, trusted_mounts,
 };
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
@@ -208,10 +210,27 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
 }
 
 fn fuse_line(point: &Path, options: &str) -> String {
+    mount_line(point, "fuse.sshfs", options)
+}
+
+fn mount_line(point: &Path, kind: &str, options: &str) -> String {
     format!(
-        "36 35 0:50 / {} rw,nosuid,nodev - fuse.sshfs server:/ {options}\n",
+        "36 35 0:50 / {} rw,nosuid,nodev - {kind} server:/ {options}\n",
         point.display()
     )
+}
+
+/// Models a mount table with identical contents across reads.
+fn reads_as(text: impl AsRef<[u8]>) -> impl Fn() -> Option<Vec<u8>> {
+    let bytes = text.as_ref().to_vec();
+    move || Some(bytes.clone())
+}
+
+fn private_home_base() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
+    checked(&private, euid()).expect("premise: the home fallback passes the base rule")
 }
 
 /// A FUSE server reports each entry's owner and mode. [`checked_on`] refuses
@@ -219,14 +238,10 @@ fn fuse_line(point: &Path, options: &str) -> String {
 /// metadata stays unchanged.
 #[test]
 fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata_unchanged() {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
-    let private = home.join(HOME_BASE);
-    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
-    let own = Own(own_dir(
-        &checked(&private, euid()).unwrap(),
-        "scratch-fuse",
-        0o700,
-    ));
+    // The table rows use the fallback's canonical path, so their mount points match the canonical
+    // base when `HOME` crosses a link.
+    let private = private_home_base();
+    let own = Own(own_dir(&private, "scratch-fuse", 0o700));
     let own = &own.0;
     assert!(
         !own.to_string_lossy().contains([' ', '\t', '\\']),
@@ -237,7 +252,7 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
 
     let trusted = ext4.clone() + &fuse_line(own, &format!("rw,user_id={},group_id=0", euid()));
     assert_eq!(
-        checked_on(own, euid(), Some(&trusted)),
+        checked_on(own, euid(), &reads_as(&trusted)),
         Ok(own.clone()),
         "a FUSE mount of the effective user's own passes"
     );
@@ -245,23 +260,49 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
         format!("rw,user_id={other},group_id=0"),
         "rw,group_id=0".to_owned(),
         "rw,user_id=x1,group_id=0".to_owned(),
+        format!("rw,user_id={},user_id={other}", euid()),
     ] {
         let foreign = ext4.clone() + &fuse_line(own, &options);
         assert_eq!(
-            checked_on(own, euid(), Some(&foreign)),
+            checked_on(own, euid(), &reads_as(&foreign)),
             Err(own.clone()),
             "a FUSE mount with {options} is refused at its mount point"
         );
     }
+    // The kernel reports a server-backed FUSE mount as `fuse` or `fuseblk`, optionally followed
+    // by a dot and a subtype. `fusectl` exposes the kernel's FUSE control interface.
+    for (kind, served) in [
+        ("fuse", true),
+        ("fuseblk", true),
+        ("fuse.sshfs", true),
+        ("fuseblk.ntfs", true),
+        ("fusectl", false),
+        ("fusex", false),
+        ("fuseblkx", false),
+        ("xfuse", false),
+        ("tmpfs", false),
+    ] {
+        let table = ext4.clone() + &mount_line(own, kind, &format!("rw,user_id={other}"));
+        let expected = if served {
+            Err(own.clone())
+        } else {
+            Ok(own.clone())
+        };
+        assert_eq!(
+            checked_on(own, euid(), &reads_as(&table)),
+            expected,
+            "another account's mount of type {kind} at the base"
+        );
+    }
     let above = ext4.clone() + &fuse_line(&private, &format!("rw,user_id={other}"));
     assert_eq!(
-        checked_on(own, euid(), Some(&above)),
+        checked_on(own, euid(), &reads_as(&above)),
         Err(private.clone()),
         "a FUSE mount above the base is refused at its mount point"
     );
     let beside = ext4.clone() + &fuse_line(&own.join("beside"), &format!("rw,user_id={other}"));
     assert_eq!(
-        checked_on(own, euid(), Some(&beside)),
+        checked_on(own, euid(), &reads_as(&beside)),
         Ok(own.clone()),
         "a FUSE mount below the base leaves the base's own chain as it is"
     );
@@ -269,9 +310,9 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
         "{ext4}36 35 0:50 / {}/a\\040b rw - fuse.sshfs s:/ rw,user_id={other}\n",
         own.display()
     );
-    fs::create_dir(own.join("a b")).unwrap();
+    dir_at(own, "a b", 0o700);
     assert_eq!(
-        checked_on(&own.join("a b"), euid(), Some(&escaped)),
+        checked_on(&own.join("a b"), euid(), &reads_as(&escaped)),
         Err(own.join("a b")),
         "an escaped mount point decodes to the entry it names"
     );
@@ -282,7 +323,7 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
         Some("1 2 3 4\n - fuse x rw\n"),
     ] {
         assert_eq!(
-            checked_on(own, euid(), broken),
+            checked_on(own, euid(), &|| broken.map(|text| text.as_bytes().to_vec())),
             Err(PathBuf::from(MOUNT_INFO)),
             "an absent or malformed mount table {broken:?} is refused"
         );
@@ -296,7 +337,7 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
         Some(&stand_in),
         euid(),
         unreached_prepare,
-        Some(&foreign),
+        &reads_as(&foreign),
     )
     .expect_err("a fallback under another account's FUSE mount is refused");
     assert!(
@@ -306,6 +347,112 @@ fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata
     assert!(
         listed(&stand_in).is_empty() && listed(&open).is_empty(),
         "the refusal makes nothing in either base"
+    );
+}
+
+/// The kernel writes a mount point's bytes into the table and escapes only space, tab, line feed
+/// and backslash, so a line can contain invalid UTF-8. [`trusted_mounts`] compares a mount point
+/// with the base byte for byte.
+#[test]
+fn a_mount_table_with_invalid_utf8_is_judged_by_its_bytes() {
+    let other = if euid() == 1 { 2 } else { 1 };
+    let beside =
+        b"22 1 259:1 / / rw - ext4 /dev/root rw\n30 22 0:30 / /mnt/q\xff rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        checked_on(Path::new("/"), euid(), &reads_as(beside)),
+        Ok(PathBuf::from("/")),
+        "another mount's name with invalid UTF-8 leaves the base as the walk judged it"
+    );
+    let point = Path::new(std::ffi::OsStr::from_bytes(b"/mnt/p\xff"));
+    let served_by = |user: u32| {
+        [
+            beside.as_slice(),
+            b"36 22 0:50 / /mnt/p\xff rw - fuse.sshfs s:/ rw,user_id=",
+            user.to_string().as_bytes(),
+            b"\n",
+        ]
+        .concat()
+    };
+    assert_eq!(
+        trusted_mounts(&point.join("base"), euid(), Some(&served_by(euid()))),
+        Ok(()),
+        "the effective user's own FUSE mount at such a name passes"
+    );
+    assert_eq!(
+        trusted_mounts(&point.join("base"), euid(), Some(&served_by(other))),
+        Err(point.to_owned()),
+        "another account's FUSE mount at such a name is refused at its mount point"
+    );
+    assert_eq!(
+        trusted_mounts(
+            Path::new("/mnt/p\u{fffd}/base"),
+            euid(),
+            Some(&served_by(other))
+        ),
+        Ok(()),
+        "the mount point is no prefix of a base that spells the byte as a replacement character"
+    );
+}
+
+fn unread_table() -> Option<Vec<u8>> {
+    panic!("the mount table was read for a base that the walk refuses")
+}
+
+/// Reading the mount table after the walk lets [`checked_on`] observe a mount that resolving the
+/// base triggered.
+#[test]
+fn the_mount_table_is_read_once_and_only_after_the_walk_accepts_the_base() {
+    let own = Own(own_dir(&private_home_base(), "scratch-order", 0o700));
+    let own = &own.0;
+    let open = dir_at(own, "open", 0o777);
+    assert_eq!(
+        checked_on(&open, euid(), &unread_table),
+        Err(open.clone()),
+        "a base that the walk refuses is refused with the table unread"
+    );
+    let reads = Cell::new(0);
+    let counted = || {
+        reads.set(reads.get() + 1);
+        Some(b"22 1 259:1 / / rw,relatime - ext4 /dev/root rw\n".to_vec())
+    };
+    assert_eq!(checked_on(own, euid(), &counted), Ok(own.clone()));
+    assert_eq!(reads.get(), 1, "an accepted base reads the table once");
+}
+
+#[test]
+fn a_fuse_mount_that_appears_while_the_fallback_is_prepared_is_refused() {
+    let own = Own(own_dir(&private_home_base(), "scratch-fresh", 0o700));
+    let own = &own.0;
+    let other = if euid() == 1 { 2 } else { 1 };
+    let ext4 = "22 1 259:1 / / rw,relatime - ext4 /dev/root rw\n";
+    let open = dir_at(own, "open", 0o777);
+    // The fixture models another account's FUSE mount appearing during fallback preparation.
+    let stand_in = dir_at(own, "home", 0o700);
+    let made = stand_in.join(HOME_BASE);
+    let mounted = ext4.to_owned() + &fuse_line(&made, &format!("rw,user_id={other}"));
+    let mounted_once_made = || {
+        Some(if made.exists() {
+            mounted.clone().into_bytes()
+        } else {
+            ext4.as_bytes().to_vec()
+        })
+    };
+    let refusal = select_on(
+        &open,
+        Some(&stand_in),
+        euid(),
+        prepare_state_dir,
+        &mounted_once_made,
+    )
+    .expect_err("a FUSE mount that appears at the prepared fallback is refused");
+    assert!(
+        !refusal.contains('\n') && refusal.contains(&*made.to_string_lossy()),
+        "one line names the refused mount point: {refusal}"
+    );
+    assert!(made.is_dir(), "premise: the fallback was prepared");
+    assert!(
+        listed(&open).is_empty(),
+        "the refusal makes nothing in the refused base"
     );
 }
 

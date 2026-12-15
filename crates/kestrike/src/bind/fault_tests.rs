@@ -1749,8 +1749,10 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
             tmpfs_or(&dir, fallback)
         });
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // `set_permissions` gives the link's target mode `0o700` regardless of the creation umask.
         let target = wrapper.join("target");
         fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&target, wrapper.join("link")).unwrap();
         let linked = tmpfs_or(&wrapper.join("link"), fallback);
         fs::remove_dir_all(&wrapper).unwrap();
