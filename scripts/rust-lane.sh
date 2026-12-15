@@ -631,7 +631,7 @@ standing() {
 # left no regular file to list fails every line.
 unheld_case() {
   local -
-  local listed changed name gap code=0 began=$SECONDS log made= linked= shown=
+  local listed changed name gap code=0 began=$SECONDS log made= opened= linked= shown=
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -639,10 +639,11 @@ unheld_case() {
   done
   rm -f "$EVIDENCE/unheld.txt"
   set -o noclobber
-  made=$(mktemp "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && { exec {log}<> "$made"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
+  made=$(mktemp -u "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] \
+    && { exec {log}> "$made"; } 2> /dev/null && opened=1
+  [ -n "$opened" ] && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
     && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
-  [ -z "$made" ] || rm -f -- "$made"
+  [ -z "$opened" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \

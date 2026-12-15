@@ -313,7 +313,7 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(
         at("$(standing)")
             < at(
-                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  made=$(mktemp \"$EVIDENCE/unheld.txt.XXXXXXXXXX\" 2> /dev/null) && { exec {log}<> \"$made\"; } 2> /dev/null \\\n"
+                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  made=$(mktemp -u \"$EVIDENCE/unheld.txt.XXXXXXXXXX\" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] \\\n    && { exec {log}> \"$made\"; } 2> /dev/null && opened=1\n"
             )
     );
     assert!(
@@ -1311,11 +1311,31 @@ fn a_log_name_replaced_during_the_read_of_a_passing_run_ends_the_lane() {
 fn an_opened_log_that_is_no_new_empty_file_ends_the_lane_ahead_of_the_run() {
     let cases = cases();
     let rows = [
-        "mkfifo -- \"$EVIDENCE/made\"",
-        "printf 'planted\\n' > \"$EVIDENCE/made\"",
+        ("mkfifo -- \"$EVIDENCE/made\"", "a FIFO"),
+        (
+            "printf 'planted\\n' > \"$EVIDENCE/made\"",
+            "a file of 1 links holding \"planted\\n\"",
+        ),
+        (
+            "ln -s -- \"$PWD/outside.txt\" \"$EVIDENCE/made\"",
+            "a link to outside.txt",
+        ),
+        (
+            "ln -- \"$PWD/outside.txt\" \"$EVIDENCE/made\"",
+            "a file of 2 links holding \"\"",
+        ),
+        (
+            "ln -s -- \"$PWD/absent.txt\" \"$EVIDENCE/made\"",
+            "a link to absent.txt",
+        ),
     ];
-    for put in rows {
+    let reason = "the lane could not open unheld.txt in the evidence for the run of the cases that \
+                  mount outside the hold";
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (put, stands) in rows {
         let before = move |scratch: &Path| {
+            fs::write(scratch.join("outside.txt"), "").expect("the outside file is written");
             stand_in(
                 scratch,
                 "mktemp",
@@ -1327,23 +1347,31 @@ fn an_opened_log_that_is_no_new_empty_file_ends_the_lane_ahead_of_the_run() {
             ..Plan::printing(output(&passing(&cases), &cases))
         };
         let lane = lane(&plan);
-        let reason = "the lane could not open unheld.txt in the evidence for the run of the cases \
-                      that mount outside the hold";
-        assert_eq!(
+        let top = format!("{}/", lane.scratch.0.display());
+        ended.push((
+            put,
             lane.ran.code,
+            lane.ran.out.clone(),
+            lane.read("calls").is_some(),
+            entry(&lane.evidence().join("unheld.txt")).replace(&top, ""),
+            entry(&lane.evidence().join("made")).replace(&top, ""),
+            lane.read("outside.txt"),
+            lane.read("absent.txt"),
+            lane.started(),
+        ));
+        expected.push((
+            put,
             Some(1),
-            "{put}: {}{}",
-            lane.ran.out,
-            lane.ran.err
-        );
-        assert_eq!(lane.ran.out, format!("::error::{reason}\n"), "{put}");
-        assert_eq!(lane.read("calls"), None, "{put}: the stand-in cargo ran");
-        assert!(
-            fs::symlink_metadata(lane.evidence().join("unheld.txt")).is_err(),
-            "{put}: an entry stands at unheld.txt"
-        );
-        assert!(!lane.started(), "the lines behind the run started");
+            format!("::error::{reason}\n"),
+            false,
+            "no entry (entity not found)".to_owned(),
+            stands.to_owned(),
+            Some(String::new()),
+            None,
+            false,
+        ));
     }
+    assert_eq!(ended, expected);
 }
 
 #[test]
