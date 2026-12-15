@@ -1,0 +1,130 @@
+use crate::samples::{Fault, LINE_LIMIT, Saturation, saturation};
+
+const HEADER: &str =
+    "{\"form\":1,\"kind\":\"ebs\",\"seed\":1,\"workload_sha256\":\"00\",\"run\":\"r\"}";
+
+fn file(lines: &[&str]) -> String {
+    let mut text = String::new();
+    for line in std::iter::once(&HEADER).chain(lines) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+fn read(text: &str) -> Result<Saturation, Fault> {
+    saturation(text.as_bytes())
+}
+
+const LOAD: [&str; 3] = [
+    "{\"phase\":\"load\",\"begin_us\":10}",
+    "[10,10,20,\"fill\",1,8192,\"acked\"]",
+    "{\"phase\":\"load\",\"end_us\":30}",
+];
+
+fn saturated(rows: &[&str]) -> String {
+    let mut lines = LOAD.to_vec();
+    lines.push("{\"phase\":\"saturation\",\"begin_us\":40}");
+    lines.extend_from_slice(rows);
+    lines.push("{\"phase\":\"saturation\",\"end_us\":90}");
+    lines.push("{\"phase\":\"restart\",\"begin_us\":95,\"command_us\":96}");
+    lines.push("[96,96,97,\"get\",1,8192,\"error\"]");
+    lines.push("{\"phase\":\"restart\",\"end_us\":99}");
+    file(&lines)
+}
+
+#[test]
+fn a_clean_file_counts_its_saturation_gets_and_hits() {
+    let text = saturated(&[
+        "[41,41,45,\"get\",1,8192,\"hit\"]",
+        "[42,42,46,\"get\",2,8192,\"miss\"]",
+        "[46,47,50,\"fill\",2,8192,\"acked\"]",
+        "[48,48,52,\"get\",1,8192,\"hit\"]",
+    ]);
+    let counted = Saturation {
+        gets: 3,
+        hits: 2,
+        errors: 0,
+        first_error: None,
+    };
+    assert_eq!(read(&text), Ok(counted));
+}
+
+#[test]
+fn an_error_get_row_of_the_saturation_is_counted_at_its_line() {
+    let text = saturated(&[
+        "[41,41,45,\"get\",1,8192,\"hit\"]",
+        "[42,42,46,\"get\",3,8192,\"error\"]",
+        "[43,43,47,\"get\",4,8192,\"error\"]",
+    ]);
+    let counted = read(&text).expect("the file reads");
+    assert_eq!((counted.gets, counted.hits, counted.errors), (3, 1, 2));
+    let line = text
+        .lines()
+        .position(|line| line.contains("3,8192,\"error\""))
+        .unwrap()
+        + 1;
+    assert_eq!(counted.first_error, Some(line as u64));
+}
+
+#[test]
+fn a_file_with_no_closed_saturation_is_refused() {
+    assert_eq!(read(&file(&LOAD)), Err(Fault::NoSaturation));
+    let mut open = LOAD.to_vec();
+    open.push("{\"phase\":\"saturation\",\"begin_us\":40}");
+    assert!(matches!(read(&file(&open)), Err(Fault::Line(..))));
+}
+
+#[test]
+fn a_cut_or_malformed_file_is_refused_at_its_line() {
+    let whole = saturated(&["[41,41,45,\"get\",1,8192,\"hit\"]"]);
+    let cut = &whole[..whole.len() - 1];
+    let last = whole.lines().count() as u64;
+    assert_eq!(
+        read(cut),
+        Err(Fault::Line(last, "a last line with no line feed"))
+    );
+    for row in [
+        "[41,41,45,\"get\",1,8192,\"hits\"]",
+        "[41,41,45,\"get\",1,8192]",
+        "[041,41,45,\"get\",1,8192,\"hit\"]",
+        "[41,41,45,\"get\",-1,8192,\"hit\"]",
+        "[41,41,45,get,1,8192,\"hit\"]",
+        "[41, 41,45,\"get\",1,8192,\"hit\"]",
+        "[41,41,45,\"get\",1,18446744073709551616,\"hit\"]",
+    ] {
+        let text = saturated(&[row]);
+        let line = text.lines().position(|line| line == row).unwrap() as u64 + 1;
+        assert_eq!(
+            read(&text),
+            Err(Fault::Line(line, "a line of no known form")),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_row_outside_a_phase_and_a_phase_opened_twice_are_refused() {
+    let outside = file(&["[41,41,45,\"get\",1,8192,\"hit\"]"]);
+    assert_eq!(read(&outside), Err(Fault::Line(2, "a row outside a phase")));
+    let twice = format!("{}{}\n", saturated(&[]), LOAD[0]);
+    let line = twice.lines().count() as u64;
+    let what = "a phase that opens inside a phase or a second time";
+    assert_eq!(read(&twice), Err(Fault::Line(line, what)));
+}
+
+#[test]
+fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
+    let text = saturated(&[]).replacen("{\"form\":1,", "{\"form\":2,", 1);
+    assert_eq!(read(&text), Err(Fault::Line(1, "a header of another form")));
+    let long = format!(
+        "[41,41,45,\"get\",1,8192,\"hit\"]{}",
+        " ".repeat(LINE_LIMIT)
+    );
+    let text = saturated(&[&long]);
+    let line = text.lines().position(|line| line == long).unwrap() as u64 + 1;
+    assert_eq!(
+        read(&text),
+        Err(Fault::Line(line, "a line above the limit"))
+    );
+}

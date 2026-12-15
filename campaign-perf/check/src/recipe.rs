@@ -1,0 +1,129 @@
+//! [`SECTION`] identifies the recipe section containing the measure build line.
+
+pub(crate) const SECTION: &str = "## A later build of the kind";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Assignment {
+    pub(crate) name: String,
+    pub(crate) value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The count of headings [`SECTION`] where the recipe holds none or several.
+    Section(usize),
+    /// The count of measure build lines where the section holds none or several.
+    Lines(usize),
+    /// If an assignment value contains a character outside `[A-Za-z0-9.,:/+_-]`, `Value` carries the
+    /// 1-based recipe line number where the measure build line begins.
+    Value(usize),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Section(count) => {
+                write!(f, "holds the heading {SECTION:?} {count} times, not once")
+            }
+            Self::Lines(count) => write!(
+                f,
+                "holds {count} measure build lines in its section {SECTION:?}, not one"
+            ),
+            Self::Value(line) => write!(
+                f,
+                "line {line}: the measure build line assigns a value with a character outside A-Z a-z 0-9 . , : / + _ -"
+            ),
+        }
+    }
+}
+
+/// Returns the assignments of the section's one measure build line, in their order on the line.
+pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal> {
+    let lines: Vec<&str> = text.lines().collect();
+    let headings: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at] == SECTION)
+        .collect();
+    let [heading] = headings.as_slice() else {
+        return Err(Refusal::Section(headings.len()));
+    };
+    let end = (heading + 1..lines.len())
+        .find(|&at| lines[at].starts_with("## "))
+        .unwrap_or(lines.len());
+    let mut found = Vec::new();
+    let mut fenced = false;
+    let mut at = heading + 1;
+    while at < end {
+        let opening = at;
+        if lines[at].trim_start().starts_with("```") {
+            fenced = !fenced;
+            at += 1;
+            continue;
+        }
+        let mut logical = String::new();
+        while let Some(body) = lines[at]
+            .strip_suffix('\\')
+            .filter(|_| fenced && at + 1 < end)
+        {
+            logical.push_str(body);
+            at += 1;
+        }
+        logical.push_str(lines[at]);
+        at += 1;
+        if fenced && let Some(assignments) = measure_line(&logical) {
+            let owned: Vec<String> = assignments.into_iter().map(str::to_owned).collect();
+            found.push((opening + 1, owned));
+        }
+    }
+    match found.as_slice() {
+        [(line, assignments)] => assignments
+            .iter()
+            .map(|token| assignment(token).ok_or(Refusal::Value(*line)))
+            .collect(),
+        _ => Err(Refusal::Lines(found.len())),
+    }
+}
+
+/// Returns the assignment tokens of `logical` where it is a measure build line.
+fn measure_line(logical: &str) -> Option<Vec<&str>> {
+    let command = logical.trim_start();
+    let command = capture(command).unwrap_or(command);
+    let tokens: Vec<&str> = command.split_ascii_whitespace().collect();
+    let count = tokens.iter().take_while(|token| named(token)).count();
+    let (assignments, rest) = tokens.split_at(count);
+    let measured = !assignments.is_empty()
+        && rest.starts_with(&["cargo", "test"])
+        && rest.windows(2).any(|pair| pair == ["-p", "kestrike"])
+        && ["--lib", "--release", "--no-run"]
+            .iter()
+            .all(|argument| rest.contains(argument));
+    measured.then(|| assignments.to_vec())
+}
+
+/// Strips a leading capture `name="$(`, the form the recipe gives a command whose output it keeps.
+fn capture(command: &str) -> Option<&str> {
+    let (name, rest) = command.split_once("=\"$(")?;
+    identifier(name).then_some(rest)
+}
+
+fn named(token: &str) -> bool {
+    token
+        .split_once('=')
+        .is_some_and(|(name, _)| identifier(name))
+}
+
+fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn assignment(token: &str) -> Option<Assignment> {
+    let (name, value) = token.split_once('=')?;
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".,:/+_-".contains(&byte);
+    (identifier(name) && !value.is_empty() && value.bytes().all(plain)).then(|| Assignment {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    })
+}

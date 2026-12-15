@@ -1,0 +1,93 @@
+use crate::recipe::{Assignment, Refusal, SECTION, measure_assignments};
+
+fn recipe(block: &str) -> String {
+    format!("# Recipe\n\n{SECTION}\n\nText.\n\n```bash\n{block}\n```\n\n## The kind's receipt\n")
+}
+
+fn tick(value: &str) -> Assignment {
+    Assignment {
+        name: "TICK".to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+#[test]
+fn the_one_measure_line_gives_its_assignments_through_a_capture_and_a_continuation() {
+    let text = recipe(
+        "lane=\"$(cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"\n\
+         measured=\"$(TICK=shipped OTHER=1 cargo test -v --locked -p kestrike --lib --release --no-run \\\n  \
+         2>&1 | units)\"",
+    );
+    let other = Assignment {
+        name: "OTHER".to_owned(),
+        value: "1".to_owned(),
+    };
+    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped"), other]));
+}
+
+#[test]
+fn a_release_build_with_no_assignment_is_no_measure_line() {
+    let text = recipe(
+        "release=\"$(cargo test --locked -p kestrike --lib --release --no-run \\\n  2>&1 | built)\"\n\
+         TICK=shipped cargo test -p kestrike --lib --release --no-run",
+    );
+    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped")]));
+}
+
+#[test]
+fn a_section_with_no_measure_line_is_refused() {
+    let text = recipe("cargo test --locked -p kestrike --lib --release --no-run");
+    assert_eq!(measure_assignments(&text), Err(Refusal::Lines(0)));
+    let refusal = Refusal::Lines(0).to_string();
+    assert!(refusal.contains("0 measure build lines"), "{refusal}");
+}
+
+#[test]
+fn a_section_with_two_measure_lines_is_refused() {
+    let line = "TICK=shipped cargo test -p kestrike --lib --release --no-run";
+    let text = recipe(&format!("{line}\n{line}"));
+    assert_eq!(measure_assignments(&text), Err(Refusal::Lines(2)));
+}
+
+#[test]
+fn a_measure_line_outside_the_section_or_its_fences_is_not_read() {
+    let line = "TICK=shipped cargo test -p kestrike --lib --release --no-run";
+    let text = format!(
+        "```bash\n{line}\n```\n{SECTION}\n{line}\n```bash\n{line}\n```\n## Next\n```bash\n{line}\n```\n"
+    );
+    assert_eq!(measure_assignments(&text), Ok(vec![tick("shipped")]));
+}
+
+#[test]
+fn a_value_the_shell_would_expand_is_refused_with_its_line() {
+    let text = recipe("TICK=$HOME cargo test -p kestrike --lib --release --no-run");
+    let line = text
+        .lines()
+        .position(|line| line.starts_with("TICK="))
+        .unwrap()
+        + 1;
+    assert_eq!(measure_assignments(&text), Err(Refusal::Value(line)));
+}
+
+#[test]
+fn a_recipe_with_no_section_or_two_is_refused() {
+    assert_eq!(measure_assignments("# Recipe\n"), Err(Refusal::Section(0)));
+    let twice = format!("{}{}", recipe(""), recipe(""));
+    assert_eq!(measure_assignments(&twice), Err(Refusal::Section(2)));
+}
+
+#[test]
+fn the_repository_s_recipe_assigns_the_measure_tick_once() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md"
+    );
+    let text = std::fs::read_to_string(path).expect("the recipe reads");
+    let assignments = measure_assignments(&text).expect("the recipe holds one measure build line");
+    let [found] = assignments.as_slice() else {
+        panic!("the measure build line holds {assignments:?}");
+    };
+    assert!(found.name.starts_with("KESTRIKE_MEASURE_"), "{found:?}");
+    assert!(found.name.ends_with("_RUN"), "{found:?}");
+    assert_eq!(found.value, "shipped");
+}
