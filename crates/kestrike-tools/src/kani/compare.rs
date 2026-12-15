@@ -10,18 +10,22 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fmt::Display;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compared;
 use super::declaration::{Declaration, declaration_with_unlisted};
-use crate::genmc::refusal::{Error, read_json, tool_failure};
+use super::evidence::{Entry, Evidence};
+use crate::genmc::input::parse_json;
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::PathError;
 use crate::paths::pure_bytes;
 use crate::python::{int, int_text, repr, str_of, truthy, type_name};
-use crate::rust_text::utf8_text;
-use crate::text::Text;
+use crate::rust_text::utf8_decoded;
+use crate::text::{Text, newlines};
 
 /// One check of an export: function, category, description, file, line, column and status, each
 /// as the export holds it.
@@ -214,7 +218,14 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
 /// reports a harness twice, holds an undeclared harness or holds none. A declared release that
 /// [`super::COMPARED`] does not record is [`Error::Key`].
 pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, Run>, Error> {
-    let data = read_json(path)?;
+    let unreadable =
+        |error: &dyn Display| tool_failure(format!("unreadable {}: {error}", path.display()));
+    let bytes = arm_file(path, |error| unreadable(&error))?;
+    let text = String::from_utf8(bytes).map_err(|error| unreadable(&error.utf8_error()))?;
+    let data = match parse_json(&newlines(text)) {
+        Err(Error::Value(error)) => return Err(unreadable(&error)),
+        parsed => parsed?,
+    };
     let (kani, cbmc, harnesses) = read_export(path, &data).map_err(|unread| match unread {
         Unread::Shape(error) => tool_failure(format!(
             "{} is no `cargo kani --export-json` file: {error}",
@@ -348,6 +359,29 @@ fn in_evidence(evidence: &Path, name: &str) -> PathBuf {
     )))
 }
 
+fn arm_file(path: &Path, unread: impl FnOnce(io::Error) -> Error) -> Result<Vec<u8>, Error> {
+    let (Some(name), Some(directory)) = (path.file_name(), path.parent()) else {
+        return Err(tool_failure(format!(
+            "{} names no file of an evidence directory",
+            path.display()
+        )));
+    };
+    match Evidence::new(directory).take(name) {
+        Ok(Entry::File { bytes, .. }) => Ok(bytes),
+        Ok(Entry::Absent) => Err(unread(io::Error::from_raw_os_error(libc::ENOENT))),
+        Ok(Entry::Irregular) => Err(tool_failure(format!(
+            "{} is no regular file",
+            Text::from_os(name)
+        ))),
+        Ok(Entry::Digest { .. }) => Err(Error::Runtime(format!(
+            "the bytes of {} were taken",
+            Text::from_os(name)
+        ))),
+        Err(Error::Os(error)) => Err(unread(error)),
+        Err(refused) => Err(refused),
+    }
+}
+
 /// `compared_runs` gives the harness names of a recorded comparison and the paths of its two
 /// exports, `compare-without.json` and `compare-with.json` in `evidence`.
 ///
@@ -379,7 +413,10 @@ fn compared_run(
     arm: &str,
 ) -> Result<(Vec<String>, PathBuf), Error> {
     let named = in_evidence(evidence, &format!("compare-{arm}.argv"));
-    let text = utf8_text(&named).map_err(|error| tool_failure(error.to_string()))?;
+    let bytes = arm_file(&named, |error| {
+        tool_failure(PathError::new(&named, error).to_string())
+    })?;
+    let text = utf8_decoded(&named, bytes).map_err(|error| tool_failure(error.to_string()))?;
     let argv: Vec<String> = Text::from(text.as_str())
         .splitlines()
         .iter()
@@ -453,17 +490,16 @@ fn compared_run(
         )));
     }
     let recorded = in_evidence(evidence, &format!("compare-{arm}.exit"));
-    let code = fs::read(&recorded)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-            int_text(&Text::from(text.as_str()).strip().to_string())
-        });
-    let code = code.map_err(|error| {
+    let no_code = |error: &dyn Display| {
         tool_failure(format!(
             "the run {arm} the cbmc arguments records no exit code: {error}"
         ))
-    })?;
+    };
+    let bytes = arm_file(&recorded, |error| no_code(&error))?;
+    let code = String::from_utf8(bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|text| int_text(&Text::from(text.as_str()).strip().to_string()))
+        .map_err(|error| no_code(&error))?;
     if code != Integer::from(0u64) {
         return Err(tool_failure(format!(
             "the run {arm} the cbmc arguments exited {code}; a harness that runs out of memory or \

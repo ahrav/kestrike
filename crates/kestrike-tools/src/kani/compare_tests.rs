@@ -1,15 +1,19 @@
 use std::fmt::Debug;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{compare, compared_runs, exported};
+use crate::genmc::case::tests::{in_time, socket_at};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Value, parse};
 use crate::kani::declaration::declaration_with_unlisted;
+use crate::kani::evidence::READ_BOUND;
 use crate::kani::{EXPECTED, INVENTORY, VERUS};
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::mkfifo;
 use crate::restart::{rerun, started_again};
 
 const DECLARATION: &str = r#"{"kani": "0.68.0", "package": "kestrike",
@@ -997,5 +1001,81 @@ fn a_package_that_is_no_string_matches_no_recorded_word() {
         assert!(found.starts_with(&head), "{found}");
         let named = format!("not cargo kani -p {word} --exact with its harnesses");
         assert!(found.contains(&named), "{found}");
+    }
+}
+
+const ARM_FILES: [(&str, &str); 6] = [
+    ("without", "json"),
+    ("without", "argv"),
+    ("without", "exit"),
+    ("with", "json"),
+    ("with", "argv"),
+    ("with", "exit"),
+];
+
+fn equal_runs(arm: &str, kind: &str) -> (Comparison, String, PathBuf) {
+    let comparison = Comparison::new();
+    let all = base();
+    let runs: &[Harness] = &[("m::a", "Success", &all)];
+    comparison.record(runs, runs);
+    assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
+    let name = format!("compare-{arm}.{kind}");
+    let path = comparison.evidence.join(&name);
+    (comparison, name, path)
+}
+
+#[test]
+fn a_link_at_an_arm_file_is_refused_with_the_files_name() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        let kept = comparison.top.join(&name);
+        fs::rename(&path, &kept).expect("the arm file moves out of the evidence directory");
+        symlink(&kept, &path).expect("the link is made");
+        assert_eq!(
+            refused(comparison.compared()),
+            format!("{name} is a symbolic link in the evidence directory")
+        );
+    }
+}
+
+/// A blocking read-only open waits until a writer opens the FIFO.
+#[test]
+fn a_fifo_without_a_writer_at_an_arm_file_is_refused_at_once() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        fs::remove_file(&path).expect("the arm file is removed");
+        mkfifo(&path);
+        let (top, evidence) = (comparison.top.clone(), comparison.evidence.clone());
+        let found = in_time(move || compare(&top, &evidence));
+        assert_eq!(refused(found), format!("{name} is no regular file"));
+    }
+}
+
+#[test]
+fn a_directory_or_a_socket_at_an_arm_file_is_refused_with_the_files_name() {
+    let directory = |path: &Path| fs::create_dir(path).expect("the directory is made");
+    let planted: [&dyn Fn(&Path); 2] = [&directory, &socket_at];
+    for (arm, kind) in ARM_FILES {
+        for plant in planted {
+            let (comparison, name, path) = equal_runs(arm, kind);
+            fs::remove_file(&path).expect("the arm file is removed");
+            plant(&path);
+            assert_eq!(
+                refused(comparison.compared()),
+                format!("{name} is no regular file")
+            );
+        }
+    }
+}
+
+#[test]
+fn an_arm_file_above_the_read_bound_is_refused_with_the_files_name() {
+    for (arm, kind) in ARM_FILES {
+        let (comparison, name, path) = equal_runs(arm, kind);
+        let file = fs::File::create(&path).expect("the arm file is emptied");
+        file.set_len(READ_BOUND + 1).expect("the arm file is sized");
+        let found = refused(comparison.compared());
+        let head: String = found.chars().take(200).collect();
+        assert_eq!(head, format!("{name} is larger than {READ_BOUND} bytes"));
     }
 }
