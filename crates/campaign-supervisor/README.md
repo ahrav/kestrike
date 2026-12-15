@@ -1238,7 +1238,7 @@ ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
 ROOT/runs/N/          seeds/, wK/, wK.stderr, merge/, merge.stderr, merge.txt,
-                      run.json
+                      discards/, run.json
 ```
 
 A run goes through these steps:
@@ -1488,9 +1488,14 @@ stop before or during the rerun, or a failure of another build's run).
 `revision`, `toolchain`, `cargo`, `environment`, `dirty` and `untracked`,
 and both argument lists; the record of a failure that another build's
 run left omits those six build fields. A repeat of a key raises its count in
-`fuzz.json` and adds no line. After intake, each corpus file with the
-failing input's bytes is removed, since it would end every worker that
-loads it. Triage a finding as
+`fuzz.json` and adds no line. At intake, each corpus file with the
+failing input's bytes leaves the corpus for `runs/N/discards/`, in the
+directory of the failure's run, since it would end every worker that
+loads it. A running worker can still hold such a file open and write to
+it. So the run decides each held file once its workers have ended: it
+removes a file that still holds the failing input's bytes and moves a
+file with other bytes back into the corpus. A run killed before that
+leaves the held files in `discards/`. Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.
 

@@ -134,8 +134,9 @@ pub(crate) use self::host::{
 };
 pub use self::host::{
     append_host, canonical_host, create_dir, create_dirs, create_host, lexical, list_host,
-    moved_host, open_host, present_host, private_dir, read_host, regular_files, remove_host,
-    remove_tree, rename_host, replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
+    moved_between, moved_host, open_host, present_host, private_dir, read_host, regular_files,
+    remove_host, remove_tree, rename_host, replace_host, subdirectories, sync_parent, trim_host,
+    vacant_entry,
 };
 pub use self::host::{names_host, typed_host};
 pub use self::name::Name;

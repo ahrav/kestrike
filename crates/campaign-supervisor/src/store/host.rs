@@ -1187,19 +1187,31 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
 /// `to` of the same directory. Both names resolve relative to one open
 /// handle of `dir`.
 pub fn moved_host(dir: &Path, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    let spelled = |name: &OsStr| {
-        let bytes = name.as_encoded_bytes();
-        let refused = || io::Error::from(io::ErrorKind::InvalidInput);
-        if bytes.contains(&b'/') {
-            return Err(refused());
-        }
-        CString::new(bytes).map_err(|_| refused())
-    };
     let (from, to) = (spelled(from)?, spelled(to)?);
     let held = HeldDir::open(dir)?;
     step::call(Step::Rename, || {
         sys::rename(&held.0, &from, &held.0, &to, true)
     })
+}
+
+/// Renames the entry `from` of the host directory `dir` to the vacant name
+/// `to` of the host directory `into`. Each name resolves relative to an
+/// open handle of its directory.
+pub fn moved_between(dir: &Path, from: &OsStr, into: &Path, to: &OsStr) -> io::Result<()> {
+    let (from, to) = (spelled(from)?, spelled(to)?);
+    let (held, into) = (HeldDir::open(dir)?, HeldDir::open(into)?);
+    step::call(Step::Rename, || {
+        sys::rename(&held.0, &from, &into.0, &to, true)
+    })
+}
+
+fn spelled(name: &OsStr) -> io::Result<CString> {
+    let bytes = name.as_encoded_bytes();
+    let refused = || io::Error::from(io::ErrorKind::InvalidInput);
+    if bytes.contains(&b'/') {
+        return Err(refused());
+    }
+    CString::new(bytes).map_err(|_| refused())
 }
 
 /// [`HeldDir::moved`] and [`HeldDir::exchanged`] resolve entry names

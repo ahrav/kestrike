@@ -17,6 +17,12 @@
 //! files as a repeat: each such kill raises the key's count one past its
 //! failures, and the directory and the line stay exact.
 //!
+//! A corpus copy of the failing input leaves its corpus for `discards/`
+//! in the directory of the failure's run. [`Session::watched`] calls
+//! [`Session::settled`] once its threads have joined: `settled` removes
+//! a copy whose contents still have the input's length and digest, and
+//! returns a copy with other contents to its corpus.
+//!
 //! A filing removes the files of its own input and leaves the file
 //! libFuzzer wrote for another, which a merge's processes can leave in
 //! their shared directory. [`Session::drained`] files such a directory
@@ -358,7 +364,91 @@ pub(super) fn caught(base: &Path, filed: &Filed) -> Result<bool, Error> {
 /// [`discarded`] compares corpus entries under names with this suffix.
 const MOVED: &str = ".intake";
 
-/// Removes each file of `corpus/` and `corpus.new/` under `base` whose
+const ASIDE: &str = "discards";
+
+struct Aside {
+    corpus: PathBuf,
+    name: OsString,
+    kept: PathBuf,
+    entry: OsString,
+    length: u64,
+    digest: Digest,
+}
+
+impl Aside {
+    /// Removes the held entry if its contents match the stored length and
+    /// digest. Otherwise the entry returns to `corpus` as `name`, or as
+    /// `name` with [`MOVED`] appended if `name` is occupied.
+    fn settled(&self) -> Result<(), Error> {
+        let path = self.kept.join(&self.entry);
+        let gone = || held(io::ErrorKind::NotFound.into());
+        let mut opened = opened_entry(&path)?.ok_or_else(gone)?;
+        let bound = self.length.saturating_add(1);
+        let unchanged = opened.len() == self.length
+            && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
+        drop(opened);
+        if unchanged {
+            return crate::store::remove_host(&path).map_err(held);
+        }
+        let given =
+            |to: &OsStr| crate::store::moved_between(&self.kept, &self.entry, &self.corpus, to);
+        match given(&self.name) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let mut moved = self.name.clone();
+                moved.push(MOVED);
+                given(&moved).map_err(held)
+            }
+            given => given.map_err(held),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Discards {
+    aside: Vec<Aside>,
+    held: u64,
+}
+
+struct Hold<'a> {
+    dir: PathBuf,
+    session: u64,
+    discards: &'a mut Discards,
+}
+
+impl<'a> Hold<'a> {
+    fn under(run: &Path, session: u64, discards: &'a mut Discards) -> Self {
+        Self {
+            dir: run.join(ASIDE),
+            session,
+            discards,
+        }
+    }
+
+    fn keep(
+        &mut self,
+        corpus: &Path,
+        name: &OsStr,
+        moved: &OsStr,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        crate::store::create_dirs(&self.dir).map_err(held)?;
+        let number = self.discards.held;
+        self.discards.held = number.saturating_add(1);
+        let entry = OsString::from(format!("{}-{number}", self.session));
+        crate::store::moved_between(corpus, moved, &self.dir, &entry).map_err(held)?;
+        self.discards.aside.push(Aside {
+            corpus: corpus.to_owned(),
+            name: name.to_owned(),
+            kept: self.dir.clone(),
+            entry,
+            length: bytes.len() as u64,
+            digest: Digest::of(bytes),
+        });
+        Ok(())
+    }
+}
+
+/// Moves into `hold` each file of `corpus/` and `corpus.new/` under `base` whose
 /// contents match the failing input `bytes`, then removes `owned` in its
 /// order. A
 /// file of other bytes stays: it is another input's, or no failure's. A
@@ -372,6 +462,7 @@ fn discarded(
     artifacts: &Path,
     owned: &[&Path],
     bytes: Option<&[u8]>,
+    hold: &mut Hold<'_>,
 ) -> Result<(), Error> {
     present(artifacts, true).map_err(held)?;
     let corpora = ["corpus", "corpus.new"].map(|corpus| base.join(corpus));
@@ -382,7 +473,7 @@ fn discarded(
         let mut entries = names_host(corpus).map_err(held)?;
         entries.sort_unstable_by(|first, second| second.cmp(first));
         for name in &entries {
-            taken(corpus, name, bytes)?;
+            taken(corpus, name, bytes, hold)?;
         }
     }
     present(artifacts, true).map_err(held)?;
@@ -392,7 +483,7 @@ fn discarded(
         .map_err(held)
 }
 
-fn taken(corpus: &Path, name: &OsStr, bytes: &[u8]) -> Result<(), Error> {
+fn taken(corpus: &Path, name: &OsStr, bytes: &[u8], hold: &mut Hold<'_>) -> Result<(), Error> {
     let length = bytes.len() as u64;
     let sized = opened_entry(&corpus.join(name))?.is_some_and(|opened| opened.len() == length);
     if !sized {
@@ -412,10 +503,13 @@ fn taken(corpus: &Path, name: &OsStr, bytes: &[u8]) -> Result<(), Error> {
         moving => moving.map_err(held)?,
     }
     let path = corpus.join(&moved);
-    let compared = same(&path, Some(bytes));
-    if matches!(compared, Ok(true)) {
-        return crate::store::remove_host(&path).map_err(held);
-    }
+    let compared = match same(&path, Some(bytes)) {
+        Ok(true) => match hold.keep(corpus, name, &moved, bytes) {
+            Ok(()) => return Ok(()),
+            Err(error) => Err(error),
+        },
+        compared => compared,
+    };
     let back = match crate::store::moved_host(corpus, &moved, name) {
         // If `name` is occupied during restoration, `taken` preserves both
         // entries.
@@ -588,6 +682,11 @@ impl Session<'_> {
     /// other keys are filed during a rerun. Counts, the key bound with
     /// its stop, and the printed line of a new key are the root's: under
     /// another base `fuzz.json` and standard output stay as they are.
+    /// [`Filing::admitted`] files a new root key under [`OTHER`] when
+    /// `record.keys` holds at least [`KEYS`] keys distinct from [`OTHER`].
+    /// Below that count, the intake of a new root key waits on
+    /// [`Session::stored`] while those keys and the additional keys staged
+    /// at the root total at least [`KEYS`], then calls `admitted` again.
     /// `intake` reads the failing input before acquiring the record lock
     /// and retains its bytes through cleanup. If the read fails, `intake`
     /// holds the failure before incrementing its count. It compares the
@@ -685,12 +784,28 @@ impl Session<'_> {
         }
         if !(repeat && key == OTHER) {
             let discarding = self.discarding.lock();
-            let _discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
-            discarded(base, failure.artifacts, &owned, input)?;
+            let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let run = self.plan.root.join("runs").join(origin.run.to_string());
+            let mut hold = Hold::under(&run, self.number, &mut discarding);
+            discarded(base, failure.artifacts, &owned, input, &mut hold)?;
         }
         // With a pen and an input, a stop alone leaves a rerun `not run`.
         let cut = rerun == Some("not run") && pen.is_some() && found.input.is_some();
         Ok(Filed { key, rerun, cut })
+    }
+
+    pub(super) fn settled(&self) -> Result<(), Error> {
+        let discarding = self.discarding.lock();
+        let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut failed = None;
+        discarding.aside.retain(|aside| match aside.settled() {
+            Ok(()) => false,
+            Err(error) => {
+                failed.get_or_insert(error);
+                true
+            }
+        });
+        failed.map_or(Ok(()), Err)
     }
 
     /// Stages the first failure of `key` in `failures/ID.tmp`: its
