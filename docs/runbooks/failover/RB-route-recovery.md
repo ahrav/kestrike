@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -356,8 +356,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
      Behind a verified reference, attach the new record with its classification to that escalation and run the host
      reads no second time. A reference that `{escalation_owner}` denies, or acknowledges for another key, holds back
      nothing: it stays in the record marked unverified and is its current reference no longer, no later arrival
-     verifies a reference so marked, and the handler goes to act 8. A question unanswered at the Timeout's bound sets
-     no mark and leaves the reference current: the handler goes to act 8.
+     verifies a reference so marked, and the handler goes to act 8. At this act those two answers alone set the mark.
+     Every other answer inside the Timeout's bound that does not verify the reference, and a question unanswered at
+     that bound, set no mark and leave the reference current: the handler goes to act 8.
   8. Ask `{escalation_owner}` for this step's escalation under the record's key. The question accepts an escalation of
      this C1 record alone: an escalation of the same entry that another step or another guide sent, or that this step
      sent behind an unread lookup, is added to the C1 record as evidence and holds back nothing. An answer that
@@ -486,8 +487,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   read 3 is recorded as failed at that reading. Each of the Precondition's two questions to `{escalation_owner}`, act
   7's for the acknowledgment of the current reference and act 8's for this step's escalation under the record's key,
   waits for its answer up to one bound, `{answer_wait}`, and a question unanswered at that bound reads as no answer
-  and as no denial: act 7 sets no mark behind it, and act 8 leaves unknown whether an earlier escalation went out. A
-  joining handler waits the same bound for a claimed or unfinished record to hold a current reference.
+  and as no denial: act 7 sets no mark behind it, and act 8 leaves unknown whether an earlier escalation went out. An
+  answer to act 7's question inside the bound that neither verifies the reference nor denies it ends the wait and sets
+  no mark either. A joining handler waits the same bound for a claimed or unfinished record to hold a current
+  reference.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
   observation, each alarm record and handoff record that the entry's C1 record holds attached at the send and, where a
   pair the clock withholds stays a candidate, the host that wrote the checkpoint, the lineage of the retained state
