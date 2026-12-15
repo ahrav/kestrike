@@ -10409,7 +10409,7 @@ fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and
     let dir = scratch.path();
     let stand_in = |ran: &str| {
         format!(
-            "#!/bin/bash\n: > \"${ran}\"\ncase \"$1\" in\n  \
+            "#!/bin/bash\nprintf '%s\\n' \"$1\" >> \"${ran}\"\ncase \"$1\" in\n  \
              --list) echo 'storage::device::spdk::hardware_tests::cell::measure::measure: test' ;;\n  \
              --ignored) echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' ;;\n\
              esac\n"
@@ -10424,6 +10424,8 @@ fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and
     executable(&swapped, &stand_in("SWAPPED_RAN"));
     executable(&binder, "binder\n");
     let foreign = sha256_of(&std::fs::read(&swapped).unwrap());
+    let measure_sum = sha256_of(&std::fs::read(&measured).unwrap());
+    let binder_sum = sha256_of(&std::fs::read(&binder).unwrap());
     let swap = "chmod() {\n  command chmod \"$@\" || return\n  test \"$1\" = 0755 || return 0\n  \
                 turns=$((turns + 1))\n  test \"$turns\" = \"$SWAP_AT\" || return 0\n  \
                 local name=\"$staged\"\n  test \"$turns\" = 1 || name=\"$paired\"\n  \
@@ -10485,16 +10487,29 @@ fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and
             .concat();
             let (ended, output) = ran(dir, &script, &set);
             let ran_at = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
+            let read = |name: &str| std::fs::read_to_string(kind.join(name)).ok();
+            let rows = format!("{measure_sum}  measure-t-h\n{binder_sum}  bind-t-h\n");
             assert_eq!(
                 (
                     ended,
-                    row == "1" && ran_at(&held_ran),
+                    std::fs::read_to_string(&held_ran).ok(),
                     ran_at(&swapped_ran),
                     output.contains(&foreign),
                     output.lines().any(|line| line.starts_with("trees ")),
                     output.contains(said),
+                    read("pair-t-h.sha256"),
+                    read("measure-t-h.units"),
                 ),
-                (Some(1), row == "1", false, false, false, true),
+                (
+                    Some(1),
+                    Some("--list\n--ignored\n".to_owned()),
+                    false,
+                    false,
+                    false,
+                    true,
+                    Some(rows),
+                    Some(format!("{measure_sum}  codegen-units=1\n")),
+                ),
                 "block {at}, {how} swapped for another executable behind its write: the probes run \
                  the held copy, the swapped file never runs, its digest is not printed and the block \
                  ends with no receipt: {output}"
