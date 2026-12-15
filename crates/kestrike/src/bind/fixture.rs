@@ -185,7 +185,12 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 ///
 /// A panic under the guard poisons the lock. `quiet_within` recovers the guard from each poison error: a call
 /// that reads `expired` as unset continues waiting after poison recovery until the count reaches zero or
-/// `bound` elapses.
+/// `bound` elapses. The lock stays poisoned, so each subsequent caller recovers the guard from the poison
+/// error.
+///
+/// `quiet_within` uses one deadline for all condition-variable waits: wait start plus `bound`. After a wake,
+/// `quiet_within` can reacquire the lock past the deadline. If the count is then zero, `quiet_within` returns
+/// the guard.
 pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
     quiet_noting(bound, expired, || ())
 }
