@@ -199,6 +199,7 @@ impl Deploy {
             deadline_us: self.deadline_us,
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
+        self.gate.sent(action.id);
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)

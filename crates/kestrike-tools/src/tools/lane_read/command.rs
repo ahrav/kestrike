@@ -10,7 +10,7 @@ use super::declared::{
     quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
 };
 use super::listed::other_features;
-use super::unheld::unheld;
+use super::unheld::{kept, unheld};
 use crate::text::Text;
 use crate::tools::json_field::document::{Stop, finish};
 use crate::verify_receipts::LANE_SCRIPT;
@@ -24,7 +24,7 @@ usage: lane-read loom-modules | miri-controls
        lane-read build-record FILE | check-record FILE | test-executable FILE
        lane-read worker-executables FILE
        lane-read other-features WHOLE PART
-       lane-read unheld FILE";
+       lane-read unheld FILE | unheld-kept FILE SHA256";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -69,6 +69,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("worker-executables", [file]) => target_executables(file, "sim_worker"),
         ("other-features", [whole, part]) => other_features(whole, part),
         ("unheld", [file]) => unheld(OsStr::new(LANE_SCRIPT), file),
+        ("unheld-kept", [file, digest]) => kept(file, digest),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }
