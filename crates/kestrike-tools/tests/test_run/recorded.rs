@@ -2,7 +2,7 @@
 //! its stand-ins write, each step's outcome with the `artifact.json` bytes behind it, and the run
 //! directory's name and files. The document's top-level member `recorded` identifies the commit and
 //! interpreter release and stores the host's `uname` and `cpu` strings, the shared `executable` string and
-//! the stand-in's plan. A row's `library` member holds the outcome of the last step, or pairs of texts
+//! the stand-in's plan. In that `uname` and in each row's `artifact.json` `host.uname`, the marks `<node>`, `<kernel>` and `<version>` stand for the recording host's node name, kernel release and kernel version; the case writes `fixture::NODE` in place of `<node>` on both sides and compares the other two marks as text. A row's `library` member holds the outcome of the last step, or pairs of texts
 //! of `artifact.json`, that replace the recorded ones. The test gives each row its own `State`. The
 //! stand-ins replay the output bytes recorded for that row. The test holds the library to the row's
 //! outcomes, bytes, name and files.
