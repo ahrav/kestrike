@@ -1,7 +1,9 @@
 //! The words of `measure-pair` and the one command `lines`.
 //!
 //! [`ended`] gives a run's exit status with the text of its two streams and writes neither, so
-//! a refused input holds no line by construction; [`run`] writes them.
+//! a refused input holds no line by construction; [`run`] writes them. The one file [`ended`]
+//! writes is the record of `--record`, which it creates new once the input is taken, ahead of
+//! its return, so a second call with the same words meets the entry and is refused.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

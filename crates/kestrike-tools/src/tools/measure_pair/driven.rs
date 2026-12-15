@@ -77,7 +77,7 @@ pub(super) struct Driven {
 }
 
 impl Driven {
-    /// What the figures read of the file.
+    /// What the figures and the record read of the file.
     pub(super) fn run(&self) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
         let requests = staged().flat_map(|(stage, span)| {

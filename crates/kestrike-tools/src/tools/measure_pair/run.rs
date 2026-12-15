@@ -64,8 +64,10 @@ pub(super) enum Form {
     Gate { slots: u64 },
 }
 
-/// One samples file that passed its form's checks. Each span ends at or behind its begin, and
-/// each request ends at or behind the begin of its stage's span.
+/// One samples file that passed its form's checks. Each span ends at or behind its begin. In
+/// a driver's run each request stands in a stage whose span the file opens and ends between
+/// that span's begin and its end; the hit gate's run opens no span and holds each request as
+/// a steady GET.
 #[derive(Debug)]
 pub(super) struct Run {
     pub(super) form: Form,
