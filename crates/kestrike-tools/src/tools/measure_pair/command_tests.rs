@@ -375,6 +375,37 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     assert!(!path.exists(), "a refused input creates no record");
 }
 
+/// The record counts in flight for each phase a driver's file opens: a saturation phase that
+/// opens and closes with no row reads 0 there, beside 0 rows a second, and the load phase
+/// keeps its count.
+#[test]
+fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
+    let desk = Desk::new();
+    let mut driver = driver();
+    let saturation = rows(&driver, "saturation");
+    let hits = saturation.len() as u64;
+    let compared: u64 = driver[saturation.clone()]
+        .iter()
+        .map(|line| number(line, 7))
+        .sum();
+    driver.drain(saturation);
+    let last = driver.len() - 1;
+    let closing = counted(&driver[last], "hits", |all| all - hits);
+    driver[last] = counted(&closing, "compared_bytes", |all| all - compared);
+    let path = desk.path("record.json");
+    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    for (path, expected) in [
+        (&["rates"][..], r#"{"load": 64000, "saturation": 0}"#),
+        (&["in_flight", "load"], "4"),
+        (&["in_flight", "saturation"], "0"),
+    ] {
+        assert_eq!(held(&record, path), expected, "{path:?}");
+    }
+}
+
 /// The hit gate's record gives its header's `started_unix_ms` times 1,000 exactly, also where
 /// the product passes 2^64 - 1: a start of 18,446,744,073,709,552 milliseconds reads
 /// 18,446,744,073,709,552,000 microseconds.

@@ -41,6 +41,8 @@ pub(super) struct Request {
     pub(super) latency_us: u64,
     /// The first attempt less the intended send.
     pub(super) lag_us: u64,
+    /// Where the request starts to count as in flight: a driver's row's `start_us`, and a hit
+    /// gate's line's `admitted_us`.
     pub(super) start_us: u64,
     pub(super) end_us: u64,
 }

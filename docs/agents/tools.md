@@ -2954,7 +2954,10 @@ for the hit gate's form `owners` counts every row under its header's `source`),
 `sizes` (for each body size the count and the nearest-rank p50, p90, p99 and p99.9, in microseconds,
 of the steady hits and of the acknowledged steady fills, each quantile `hit_gate::quantile`), `lag_us`
 (the largest first attempt less intended send among the steady GET rows), `rates` (the rows a second
-of each closed-loop phase), `in_flight` (the largest count of requests in flight in each phase) and,
+of each closed-loop phase), `in_flight` (the largest count of requests in flight in each phase the
+file opens, a request counting from its start to the instant before its end, and 0 for a phase that
+holds no row; the hit gate's file opens no phase, and its one member `steady` counts every GET from
+its `admitted_us`) and,
 for the hit gate's form, `slots` and under `comparison` the sentence on the cell's byte comparison.
 The lines and the notes are the same with and without the word. Where the write of the record or its
 sync fails behind its creation, the tool removes the entry it created, so exit 1 leaves no record at
