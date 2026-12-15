@@ -41,7 +41,8 @@ impl Scratch {
             .open(&path)
             .unwrap();
         file.write_all(bytes).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .unwrap();
         path
     }
 
@@ -146,16 +147,21 @@ fn row(name: &str, text: String, error: ConfigError, planted: &'static str) -> R
 }
 
 /// A value outside the type of its key.
-const MISTYPED: [(&str, &str); 20] = [
+const MISTYPED: [(&str, &str); 25] = [
     ("state", "var/lib/kestrike"),
     ("state", "/run/kestrike/owner-1"),
     ("state", "/var/run/kestrike"),
+    ("state", "/var/../run/kestrike"),
+    ("state", "/var/lib/kestrike/../owner-1"),
+    ("state", "/var/lib/kestrike\0/owner-1"),
     ("keys", "owner-1.keys"),
+    ("keys", "/etc/kestrike/owner-1\0.keys"),
     ("endpoint", "4294967296"),
     ("port", "65536"),
     ("put", "11;twelve"),
     ("put", "11;"),
     ("hugepages", "dev/hugepages"),
+    ("hugepages", "/dev/huge\0pages"),
     ("no_iommu", "2"),
     ("no_iommu", "true"),
     ("registrant_max", "4294967296"),
@@ -253,6 +259,18 @@ fn rows() -> Vec<Row> {
             "",
         ),
         row(
+            "a foreign format behind a key of its own",
+            "shape=round\nformat=2\n".to_owned(),
+            ConfigError::Format,
+            "shape",
+        ),
+        row(
+            "a foreign format behind a line with no `=`",
+            "shaperound\nformat=2\n".to_owned(),
+            ConfigError::Format,
+            "shaperound",
+        ),
+        row(
             "no client",
             edited(&without("client.0"), "client.1", None),
             ConfigError::Missing(Key::Client(0)),
@@ -285,6 +303,13 @@ fn rows() -> Vec<Row> {
             client,
         ));
     }
+    // The refusal names the client by its number, not by the place of its line.
+    rows.push(row(
+        "a second client outside its type on the first line",
+        format!("client.1=12@host:4101\n{}", without("client.1")),
+        ConfigError::Value(Key::Client(1)),
+        "host",
+    ));
     for key in FIELDS {
         rows.push(row(
             &format!("a missing {key}"),
@@ -339,6 +364,26 @@ fn rows() -> Vec<Row> {
         edited(&no_client, "put", None),
         ConfigError::Missing(Key::Client(0)),
         "",
+    ));
+    // The first field of the table's order decides, absent or outside its type, and a field's refusal precedes a
+    // constructor's.
+    rows.push(row(
+        "an endpoint outside its type and a missing port",
+        edited(&with("endpoint", "x7"), "port", None),
+        ConfigError::Value(field("endpoint")),
+        "x7",
+    ));
+    rows.push(row(
+        "a missing endpoint and a port outside its type",
+        edited(&without("endpoint"), "port", Some("x7")),
+        ConfigError::Missing(field("endpoint")),
+        "x7",
+    ));
+    rows.push(row(
+        "numbers the bounds refuse and an attachment outside its type",
+        edited(&with("retry_max", "0"), "attachment", Some("attach-1")),
+        ConfigError::Value(field("attachment")),
+        "attach-1",
     ));
     rows
 }
@@ -434,6 +479,20 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     assert!(loaded.put.is_empty());
     // The file's last line needs no line feed.
     assert_eq!(Config::parse(VALID.trim_end()), Config::parse(VALID));
+    // The format line is read first wherever it stands.
+    let format_last = without("format") + "format=1\n";
+    assert_eq!(Config::parse(&format_last), Config::parse(VALID));
+    // `no_iommu=0` keeps the host off the allowlist and changes no other field.
+    let listed = Config::parse(VALID).unwrap();
+    let unlisted = Config::parse(&with("no_iommu", "0")).unwrap();
+    assert!(listed.no_iommu && !unlisted.no_iommu);
+    assert_eq!(
+        Config {
+            no_iommu: true,
+            ..unlisted
+        },
+        listed
+    );
     // A number is read by the language's integer grammar, as the device inventory's are: a sign and leading
     // zeros name the same number, in a value, in a client's key, in a client's principal and in the grant.
     let spelled = edited(&with("port", "+4000"), "endpoint", Some("007"));
@@ -557,10 +616,20 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
     let fifo = scratch.path("fifo.conf");
-    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let name = named(&fifo);
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert_eq!(load(&fifo), refused(FileError::Kind));
+    // An open of a socket fails, so `Kind` for one shows the refusal ahead of any open of the name.
+    let socket = scratch.path("socket.conf");
+    let name = named(&socket);
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(
+        unsafe { libc::mknod(name.as_ptr(), libc::S_IFSOCK | 0o600, 0) },
+        0
+    );
+    assert_eq!(load(&socket), refused(FileError::Kind));
     for (name, mode) in [
         ("group.conf", 0o640),
         ("other.conf", 0o604),
@@ -572,6 +641,8 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     // A read-only file of the owner is closed to group and others.
     let read_only = scratch.file("read-only.conf", VALID.as_bytes(), 0o400);
     assert_eq!(load(&read_only), Ok(()));
+    // The bound is 64 KiB, stated here apart from the constant the loader reads.
+    assert_eq!(FILE_BYTES, 65_536);
     let filler = |bytes: u64| {
         let mut text = VALID.as_bytes().to_vec();
         text.resize(usize::try_from(bytes).unwrap(), b'\n');

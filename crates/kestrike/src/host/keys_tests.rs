@@ -6,14 +6,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::{EPOCH, KeysError, PrincipalKeys};
+use super::{KeysError, PrincipalKeys};
 use crate::host::config::FileError;
 use crate::host::config::tests::Scratch;
-use crate::net::{KEY_LEN, KeyError, KeyRing};
+use crate::net::{KEY_LEN, KeyError, KeyRing, PeerId};
 use crate::storage::EngineBudget;
 
 /// A refusal is `Copy` and `'static`: it owns no heap buffer and borrows nothing of a key file. The table's
-/// check of each loaded refusal's `Debug` text is what shows the keys absent.
+/// check of each loaded refusal's `Debug` text against the key text its row wrote is what shows the keys absent.
 const _: fn() = || {
     fn owns_no_buffer<T: Copy + 'static>() {}
     owns_no_buffer::<KeysError>();
@@ -180,8 +180,12 @@ fn refuses_each_row(load: Load) {
             row.error
         );
         let shown = format!("{loaded:?}");
-        for principal in [11, 12, 13] {
-            assert!(!shown.contains(&digits(principal)), "{}: {shown}", row.name);
+        // What each line of the row wrote behind its principal, whole keys and malformed ones alike.
+        let texts = (row.text.lines())
+            .map(|line| line.split_once('=').map_or(line, |(_, key)| key))
+            .filter(|key| !key.is_empty());
+        for key in texts {
+            assert!(!shown.contains(key), "{}: {shown}", row.name);
         }
         assert_eq!(scratch.entries(), written, "{}", row.name);
         fs::remove_file(&path).unwrap();
@@ -214,9 +218,10 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
     let keys = PrincipalKeys::load(&path, &PEERS, &PUT).unwrap();
     keys.with_view(|view| {
+        // The key epoch is 1, stated here apart from the constant the loader reads.
         assert_eq!(
             (view.principals, view.put, view.epoch),
-            (&PEERS[..], &PUT[..], EPOCH)
+            (&PEERS[..], &PUT[..], 1)
         );
         let held: Vec<(u32, &[u8])> = view
             .entries
@@ -227,8 +232,19 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
         // The ring's load takes the view over a budget of exactly its charge, outside any engine.
         let mut budget = EngineBudget::new(KeyRing::charge(PEERS.len()));
         let ring = KeyRing::load(view.principals, view.entries, view.epoch, &mut budget).unwrap();
-        assert_eq!((ring.peers(), ring.epoch()), (2, EPOCH));
+        assert_eq!((ring.peers(), ring.epoch()), (2, 1));
         assert_eq!(ring.principal(ring.peer_of(12).unwrap()), Some(12));
+    });
+    // The peers keep the configuration's order, whatever the order of their numbers: peer 0 is principal 12.
+    let descending = PrincipalKeys::load(&path, &[12, 11], &PUT).unwrap();
+    descending.with_view(|view| {
+        assert_eq!(view.principals, [12, 11]);
+        let mut budget = EngineBudget::new(KeyRing::charge(2));
+        let ring = KeyRing::load(view.principals, view.entries, view.epoch, &mut budget).unwrap();
+        assert_eq!(
+            [ring.principal(PeerId(0)), ring.principal(PeerId(1))],
+            [Some(12), Some(11)]
+        );
     });
     // `Debug` shows the principals and no key.
     let shown = format!("{keys:?}");

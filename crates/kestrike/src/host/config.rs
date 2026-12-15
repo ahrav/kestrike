@@ -17,7 +17,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddrV4;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
@@ -41,7 +41,7 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// The open met a symbolic link it does not follow: the path's last component, or a loop of links above it.
+    /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
     /// The file cannot be opened.
     Open,
@@ -60,11 +60,23 @@ pub enum FileError {
 }
 
 /// The text of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
-/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. The rules cover the file
-/// and its own name; who may write the directories above it is the operator's to hold.
+/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. A path that names no
+/// regular file is refused unopened, so no refusal opens a device node or another special file. The rules cover
+/// the file and its own name; who may write the directories above it is the operator's to hold.
 pub(super) fn read(path: &Path) -> Result<String, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
+    }
+    // The look opens nothing. Where the name is given to another file between the look and the open, the checks
+    // on the opened file below hold the same rules.
+    let named = fs::symlink_metadata(path)
+        .map_err(|_| FileError::Open)?
+        .file_type();
+    if named.is_symlink() {
+        return Err(FileError::Link);
+    }
+    if !named.is_file() {
+        return Err(FileError::Kind);
     }
     let user = fs::metadata("/proc/self")
         .map_err(|_| FileError::Owner)?
@@ -141,7 +153,8 @@ pub struct Client {
 /// An owner's configuration. Every other value an owner needs is a constant of its caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// The absolute state directory, by its text outside `/run` and `/var/run`.
+    /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
+    /// link or a mount that leads under either root is the owner lock's directory check to refuse.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file to the file rules; the
     /// directories above it are the operator's to hold.
@@ -150,9 +163,12 @@ pub struct Config {
     pub endpoint: u32,
     /// The owner's base port.
     pub port: u16,
-    /// The clients in peer order: `client.<n>` is peer `n`.
+    /// The clients in peer order: `client.<n>` is peer `n`. The loader holds each to its type; that no two
+    /// clients share a principal is the key ring's rule, which
+    /// [`PrincipalKeys::load`](super::keys::PrincipalKeys::load) runs.
     pub clients: Vec<Client>,
-    /// The principals granted PUT.
+    /// The principals granted PUT. That each is a client and is listed once is the grant's rule, which the key
+    /// source runs behind the ring's.
     pub put: Vec<u32>,
     /// The absolute hugepage directory. The loader neither opens it nor reads its metadata.
     pub hugepages: PathBuf,
@@ -163,6 +179,8 @@ pub struct Config {
     /// The clock error the bounds were checked under, which they do not keep.
     pub clock_error_us: u64,
     pub periods: Periods,
+    /// The three sizing values are held to their type alone: their ranges are the storage constructors' to
+    /// refuse.
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
@@ -222,8 +240,14 @@ fn number<T: FromStr>(field: Field<'_>) -> Result<T, ConfigError> {
     typed(field, |text| text.parse().ok())
 }
 
+/// Whether `path` holds a `..` component, behind which its text no longer names the directories it leads through.
+fn climbs(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
+}
+
 fn absolute(text: &str) -> Option<PathBuf> {
-    Some(PathBuf::from(text)).filter(|path| path.is_absolute())
+    // No path the system takes holds a NUL byte, so such a value names no directory or file.
+    Some(PathBuf::from(text)).filter(|path| path.is_absolute() && !text.contains('\0'))
 }
 
 /// `<principal>@<ipv4>:<port>`.
@@ -345,7 +369,7 @@ impl Config {
             attachment,
         ] = std::array::from_fn(|index| (FIELDS[index], fields[index]));
         let state = typed(state, |text| {
-            absolute(text).filter(|path| !named_volatile(path))
+            absolute(text).filter(|path| !climbs(path) && !named_volatile(path))
         })?;
         let keys = typed(keys, absolute)?;
         let endpoint = number(endpoint)?;
