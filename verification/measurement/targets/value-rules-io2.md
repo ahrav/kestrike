@@ -56,9 +56,9 @@ These are the latency and throughput rows of the kind `ebs`, taken at the client
 
 What each row measures, in one candidate run of three phases on one seed:
 
-- Load: the client fills the population in a closed loop at the workload's concurrency. `fill-throughput` is the acknowledged PUT bytes a second over the phase.
+- Load: the client fills the population in a closed loop at the workload's concurrency. `fill-throughput` is the body bytes of the acknowledged PUTs a second, over the phase's span.
 - Steady: the open-loop tape at the workload's rate for `steady_s`, with hits on uniform keys of the population and the workload's share of GETs for keys outside it, each answered by a PUT. The hit-latency rows are quantiles over the hits, the large row over the hits of the large object alone, and `fill-latency-p99` over the fills.
-- Saturation: hits in a closed loop at the workload's concurrency for `saturation_s`. `hit-throughput` is the verified GET bytes a second.
+- Saturation: hits in a closed loop at the workload's concurrency for `saturation_s`. `hit-throughput` is the body bytes of the verified GETs a second, over the phase's span.
 
 A quantile is the nearest rank, the index `ceil(q * n) - 1` of the sorted values, as the repository's judges compute it. `low` and `high` of a latency line are the values at the two ranks of the 95 percent interval the repository's rank bounds give; of a throughput line, the least and the greatest of ten equal parts of the phase.
 
