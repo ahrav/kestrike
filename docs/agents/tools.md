@@ -2880,12 +2880,12 @@ and a targets file by `Targets::read` of `crates/kestrike-tools/src/measure/`, e
 the samples file up to 8 GiB, each as a regular file read whole. The tool runs on Linux, where the hit
 gate's module is built; on another system it exits 2 with `measure-pair: error: the run needs Linux`.
 
-The first line of the samples file names its form. An object whose `form` is 2 is a measuring driver's
+The first line of the samples file names its form. In either form line 1 holds at most 65,536 bytes
+ahead of its line feed and every other line at most 4,096, and a longer line is refused ahead of its
+parse, line 1 ahead of the form's reading. An object whose `form` is 2 is a measuring driver's
 file: a header, the phases `load`, `steady` and `saturation`, each between its opening and its closing
 line, with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]`, and
-a closing line of four counts. Line 1 holds at most 65,536 bytes ahead of its line feed and every other
-line at most 4,096, and a longer line is refused ahead of its parse, line 1 ahead of the form's
-reading. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
+a closing line of four counts. `read` of `crates/kestrike-tools/src/tools/measure_pair/driven.rs`
 holds each line to the form, and that file's text states the rules. `held` of `schedule.rs` beside it
 then builds the tape of the workload file and the header's seed again with `measure::tape::write` and
 refuses a file that differs from it: a header of another kind, digest or seed; load rows other than
@@ -2926,8 +2926,8 @@ acknowledged fill. The hit gate's file gives the four hit-latency lines alone, o
 stratum `hit`. Where the header's `members` holds names, every line carries them as
 `"members": {...}` ahead of its closing brace, in the header's order; beside the hit gate's file each
 `--member NAME=NUMBER` word adds one member, in the words' order, and the word is refused beside a
-driver's file. With `--targets FILE` the tool
-prints a line only for a row the targets file holds and a note for each row left out.
+driver's file. With `--targets FILE` the tool prints a line only for a row the targets file holds and
+a note for each row left out.
 
 `--record FILE` creates FILE new, ahead of the lines, and refuses an entry that stands there. The
 record is one JSON object on one line that no line reads: `form` (2, or `"hit-gate"`),
