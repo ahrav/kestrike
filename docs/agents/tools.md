@@ -478,17 +478,25 @@ refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixture
 checks the frozen writer blob ID and the row counts.
 
 A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
-`over.paths` lists taken from the commit `over.commit`: the check programs and models of the suffix,
-preserve, watermark and join families as the cold fallback's cases state them. A header's
+`over.paths` lists taken from the commit `over.commit`. Most such headers list eight paths, the check
+programs and models of the suffix, preserve, watermark and join families as the cold fallback's cases
+state them; `run_recorded.json`, `join_cli_recorded.json` and `preserve_cli_recorded.json` list
+models alone. A header's
 `over.changed` lists each of those paths whose text the recording took changed from the second
 commit's: the watermark check program, whose two drop runs clear a capture of value 1 and which
 declares the runs and mutants of the floor's generation, and the watermark model, whose floor holds
 the generation of the adopting record. No commit holds the changed check program, since the tree
 holds no Python file. `watermark_recorded.json` names both blobs in `blobs`.
-`frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` gives the changed text's blob
-for a path `over.changed` of the sweep recording lists and the second commit's blob for the other
-paths. A header's `over.rows` or `over.properties` names the rows taken again where the other rows
-keep their first recording.
+`frozen_blob` of `crates/kestrike-tools/src/quint_check/sweep_tests.rs` reads `over.blobs` of the
+sweep recording: it gives the changed text's blob for a path that recording's `over.changed` lists and
+the second commit's blob for the other paths of `over.paths`, and for every other path the blob of
+the header's `commit`. Where only some rows were taken from the overlay, the
+header names them beside `over.command`, the recorder's command for them, and the other rows keep
+their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
+the two family CLI recordings, `over.properties` names the models whose property rows
+`view_recorded.json` took again, and `over.controls` names the control rows that
+`registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
+registry that recording laid over the tree beside the paths.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
