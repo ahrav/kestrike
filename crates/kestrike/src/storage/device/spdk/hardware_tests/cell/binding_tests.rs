@@ -9948,7 +9948,7 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
 
 fn at_the_read(action: &str) -> String {
     format!(
-        "stat() {{\n  local name=\"${{!#}}\"\n  if [ \"${{name#/dev/}}\" = \"$name\" ]; then\n    \
+        "stat() {{\n  local name=\"${{!#}}\"\n  if [ \"${{name#/dev/fd/}}\" = \"$name\" ]; then\n    \
          {action} || return 1\n  fi\n  command stat \"$@\"\n}}\n"
     )
 }
@@ -10028,6 +10028,12 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     "hard",
                     "a second name given to the staged file at the check's read of the name",
                     at_the_read("ln -- \"$name\" \"$name.second\""),
+                    REFUSED_CHECK,
+                ),
+                (
+                    "replaced",
+                    "the staged file replaced by an empty regular file of one name at the check's read of the name",
+                    at_the_read(REPLACED),
                     REFUSED_CHECK,
                 ),
                 (
@@ -10114,20 +10120,84 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
             assert_eq!(
                 (ended, names, final_name),
                 (Some(0), vec![true], true),
-                "block {at}, `${name}`: fresh reads the staging name once, and a second read fails \
-                 the row: {output}"
+                "block {at}, `${name}`: fresh calls `stat` on the staging name once, and a second call \
+                 fails the row: {output}"
+            );
+            let kind = dir.join(format!("kind-{at}-{name}-twice"));
+            std::fs::create_dir(&kind).unwrap();
+            let reads = dir.join(format!("twice-{at}-{name}"));
+            let set = [
+                ("KIND", kind.as_os_str()),
+                ("MEASURED", measured.as_os_str()),
+                ("BINDER", binder.as_os_str()),
+                ("READS", reads.as_os_str()),
+            ];
+            let twice = "eval \"checked () $(declare -f fresh | tail -n +2)\"\nfresh() {\n  \
+                         checked \"$@\" || return 1\n  stat -c %i -- \"$1\" > /dev/null 2>&1 || :\n}\n";
+            let script = [options, fresh, ONCE, twice, named, staging, &renamed].concat();
+            let (_, output) = ran(dir, &script, &set);
+            let read = std::fs::read_to_string(&reads).unwrap_or_default();
+            let staged = format!("{}/{pattern}.", kind.display());
+            let names: Vec<bool> = read.lines().map(|line| line.starts_with(&staged)).collect();
+            assert_eq!(
+                names,
+                vec![true, true],
+                "block {at}, `${name}`: a fresh that calls `stat` a second time and passes over its \
+                 failure leaves two records: {output}"
+            );
+        }
+    }
+    let shared = Scratch::under(std::path::Path::new("/dev/shm"));
+    let shm = shared.path();
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let fresh = function(block, "fresh");
+        let from = block.find("\nstaged=\"$(mktemp ").expect("the staging") + 1;
+        let to = from + block[from..].find("\nchmod 0").expect("the mode") + 1;
+        let end = to + block[to..].find('\n').expect("the mode's line") + 1;
+        let staging = &block[from..end];
+        let renamed = "mv -f -T \"$staged\" \"$KIND/final\"\n";
+        let staged = format!("{}/kind-{at}", shm.display());
+        for (row, stub, code) in [
+            ("exchanged", at_the_read(EXCHANGED), Some(1)),
+            ("once", ONCE.to_owned(), Some(0)),
+        ] {
+            let kind = shm.join(format!("kind-{at}-{row}"));
+            std::fs::create_dir(&kind).unwrap();
+            let reads = shm.join(format!("reads-{at}"));
+            let set = [
+                ("KIND", kind.as_os_str()),
+                ("MEASURED", measured.as_os_str()),
+                ("BINDER", binder.as_os_str()),
+                ("VICTIM", victim.as_os_str()),
+                ("READS", reads.as_os_str()),
+            ];
+            let script = [options, fresh, &stub, named, staging, renamed].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let read = std::fs::read_to_string(&reads).unwrap_or_default();
+            let logged: Vec<bool> = read.lines().map(|line| line.starts_with(&staged)).collect();
+            let wanted = match row {
+                "once" => vec![true],
+                _ => vec![],
+            };
+            assert_eq!(
+                (ended, output.contains(REFUSED_CHECK), logged),
+                (code, code == Some(1), wanted),
+                "block {at}, a staging name under /dev/shm, {row}: the stand-in of `stat` acts on the \
+                 staging name and passes over the descriptor alone: {output}"
             );
         }
     }
 }
 
-/// `ONCE` wraps `stat`, records the first read of each name outside `/dev/` in `$READS`, and fails a second
-/// read of that name, so a check that reads a staging name twice ends its block.
+const REPLACED: &str = "rm -f -- \"$name\" && : > \"$name\"";
+
 const ONCE: &str = concat!(
-    "stat() {\n  local name=\"${!#}\"\n  if [ \"${name#/dev/}\" = \"$name\" ]; then\n",
-    "    if grep -q -x -F -- \"$name\" \"$READS\" 2>/dev/null; then\n",
-    "      printf 'a second read of %s\\n' \"$name\" >&2; return 1\n    fi\n",
-    "    printf '%s\\n' \"$name\" >> \"$READS\"\n  fi\n  command stat \"$@\"\n}\n",
+    "stat() {\n  local name=\"${!#}\" seen=0\n  if [ \"${name#/dev/fd/}\" = \"$name\" ]; then\n",
+    "    if grep -q -x -F -- \"$name\" \"$READS\" 2>/dev/null; then seen=1; fi\n",
+    "    printf '%s\\n' \"$name\" >> \"$READS\" || return 1\n",
+    "    if [ \"$seen\" = 1 ]; then printf 'a second read of %s\\n' \"$name\" >&2; return 1; fi\n",
+    "  fi\n  command stat \"$@\"\n}\n",
 );
 
 #[test]
@@ -11009,6 +11079,9 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         let exchanged = at_the_read(&format!(
             "case \"$name\" in */{pattern}.*) {EXCHANGED} ;; esac"
         ));
+        let replaced = at_the_read(&format!(
+            "case \"$name\" in */{pattern}.*) {REPLACED} ;; esac"
+        ));
         let shapes = [
             ("a link", String::new(), "ln -s", "linked", REFUSED_OPEN),
             (
@@ -11016,6 +11089,13 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
                 exchanged,
                 ":",
                 "swapped",
+                REFUSED_CHECK,
+            ),
+            (
+                "the staged file replaced by an empty regular file of one name at the check's read of the name",
+                replaced,
+                ":",
+                "replaced",
                 REFUSED_CHECK,
             ),
             ("a hard link", String::new(), "ln", "hard", REFUSED_OPEN),
@@ -11045,10 +11125,10 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
                 code == Some(1) && output.lines().any(refused) && !output.contains(&said),
                 "{how} at {staged} staging name: {output}"
             );
-            let left = if name == "hard" {
-                "victim"
-            } else {
-                "no regular file"
+            let left = match name {
+                "hard" => "victim",
+                "replaced" => "",
+                _ => "no regular file",
             };
             assert_eq!(
                 (planted_at(&planted), calls(dir)),
