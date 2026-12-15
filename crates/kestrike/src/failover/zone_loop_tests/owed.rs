@@ -737,7 +737,10 @@ fn a_hold_over_a_retirement_that_committed_nothing_ends_its_entry_and_keeps_the_
     assert!(latched.unwrap().value().held);
     let held = receipt(&cell, 1);
     let from = cell.fixture.world.events().len();
-    cell.tick();
+    let survey = cell.survey();
+    assert_eq!(witnessed(&cell), Some(false), "the held survey alone");
+    cell.actuate(&survey);
+    cell.after_actuate();
     assert_eq!(witnessed(&cell), None, "the held survey ends the entry");
     assert_eq!(writes(&cell, from), []);
     assert_eq!(receipt(&cell, 1), held);
@@ -1191,6 +1194,11 @@ fn a_survey_that_ends_a_stale_entry_admits_another_shard_s_abandon_at_the_bound(
     assert!(latched.unwrap().value().held);
     let stale = receipt(&cell, 1);
     cell.fixture.world.volume(other, error());
+    let survey = cell.survey();
+    assert_eq!(cell.zone.owed.len(), OWED_MAX, "the survey alone");
+    cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(cell.zone.owed.len(), OWED_MAX - 1, "the actuation");
     let mut steps = Vec::new();
     for _ in 0..40 {
         let step = step_of(&mut cell, 2);
