@@ -106,7 +106,13 @@ pub struct DataplaneConfig<'a> {
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port.
     pub recovery: Duration,
-    /// The deadline of the undo, the port's close, the caller's detach and the environment's finish together.
+    /// The teardown watchdog's deadline. The watchdog is armed ahead of the
+    /// undo and covers the undo, the port's close, the caller's detach and
+    /// the environment's finish. Its worker decides expiry and then asks
+    /// the supervisor to contain: a covered stage does not run once the
+    /// watchdog expired, and a finish that disarms the watchdog first
+    /// completes with nothing asked. So the deadline bounds when containment
+    /// is asked, not how long a release takes or when the call returns.
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
@@ -235,17 +241,19 @@ impl<E> StartError<E> {
 pub enum Cause<E> {
     /// The caller's stage refused its stop proof or its detach.
     Caller(E),
-    /// The count gives the number of caller leases still registered after
-    /// the caller's stop. Any remaining caller lease blocks the port's stop,
-    /// every pool's release and the undo.
+    /// The caller's stage holds this many leases of the registration behind
+    /// its stop, which gave no proof for them. The release ends ahead of
+    /// the port's stop, every pool's release and the undo.
     CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
     /// lease and nothing was asked.
     Unproven,
-    /// `outstanding` counts objects in use when `release_pool` returns the
-    /// pool.
+    /// A pool came back from its release with this report. `outstanding`
+    /// counts its objects outside its free set when it came back: buffers
+    /// the device holds and buffers the application leases alike. Zero
+    /// means the proof named another device.
     Pool { report: OpsReport, outstanding: u32 },
     /// The registration refused a stop proof, or its undo failed or was cut
     /// short by the watchdog, as the step says.
@@ -744,9 +752,15 @@ impl<P: Platform> Stages<P> for Native {
 /// lends it to `body`, and releases it when the body returns.
 ///
 /// `supervisor` is asked to contain by the port, by each recovery of the
-/// transport and by the teardown watchdog. The stages charge `budget`, which
-/// the body then gets. `caller` is the role's own stage, `()` for a client,
-/// and the body gets it too. The environment's core is the calling thread's.
+/// transport and by the teardown watchdog. The port asks on the calling
+/// thread, and the release waits for a watchdog that asked, so a release
+/// held behind an unproven stop or an expired watchdog returns only once
+/// `contain` returns: under a supervisor that parks, the call does not
+/// return. Not every held release asks: a body that took the proof of the
+/// port it handed back holds the release with nothing asked. The stages
+/// charge `budget`, which the body then gets. `caller` is the role's own
+/// stage, `()` for a client, and the body gets it too. The environment's
+/// core is the calling thread's.
 ///
 /// `_lock` is the caller's to pair with `mappings`: the lock of the state
 /// directory the mappings were read from, as
@@ -900,8 +914,10 @@ where
 /// A release stage that refused, and why.
 type Refused<E> = (ReleaseStage, Cause<E>);
 
-/// Holds the release at `stage` once the teardown deadline passed: the
-/// watchdog asked the supervisor to contain, and the stage does not run.
+/// Holds the release at `stage` once the teardown watchdog expired: its
+/// worker decided the deadline passed and asked the supervisor to contain,
+/// and the stage does not run. The check stands ahead of the stage and
+/// interrupts no call that was already admitted.
 fn in_time<E>(watchdog: &Watchdog, stage: ReleaseStage) -> Result<(), Refused<E>> {
     if watchdog.expired() {
         return Err((stage, Cause::Expired));
@@ -1055,9 +1071,9 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// The release from the caller's stop proof through the caller's detach,
     /// for `registration` and whatever else exists: the caller's stage where
     /// it `attached`, the port and its pools. Returns the teardown watchdog,
-    /// armed ahead of the undo, whose deadline also covers the port's close,
-    /// the caller's detach and the environment's finish: a stage the
-    /// deadline passed ahead of does not run.
+    /// armed ahead of the undo, which also covers the port's close, the
+    /// caller's detach and the environment's finish: a stage the watchdog
+    /// expired ahead of does not run.
     fn descend<C: CallerStage<P>>(
         &mut self,
         caller: &mut C,

@@ -46,7 +46,10 @@
 //!   which a stop and a failed start both run and which ends with the arena
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
-//!   arena stays mapped. A process starts once.
+//!   arena stays mapped. A release held behind an unproven stop or an
+//!   expired teardown watchdog returns once the supervisor's `contain`
+//!   returns, so under a supervisor that parks it does not return. A
+//!   process starts once.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state the transport retains:
 //!     each packet mempool's boxed ops state and a payload pool's
