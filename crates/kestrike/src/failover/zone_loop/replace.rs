@@ -90,7 +90,10 @@
 //!   `ForeignVolume` there on every repeat with no write, an alarm of `Reason::Step`, and its record stays short
 //!   of retired. `add_spare` names a replacement only where its record names the shard too
 //!   (NAME-UNDER-NAMED-SHARD), so the loop's naming of such a replacement refuses `ForeignVolume` the same way on
-//!   every repeat, and the loop neither names it nor flips to it. For a replacement short of active that the shard
+//!   every repeat, and the loop neither names it nor flips to it. `flip_to` activates a spare only where its record
+//!   names the shard as well, so a spare that the shard record already names and whose record names no shard is
+//!   neither flipped to nor retired: the flip, the rejection and the abandon each raise `Reason::Step` with
+//!   `ForeignVolume` on every repeat, with no store write. For a replacement short of active that the shard
 //!   record does not name spare, `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict`
 //!   with no write while it reads issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and
 //!   the abandon follow a receipt read of the same step that records the replacement as created, so they meet that
@@ -116,8 +119,11 @@
 //!   checks of the attaching host, `Reason::Spare` and the rejection read the event's host under any plan.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
-//!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
-//!   later generation raises a step conflict.
+//!   on a shard read that names the verified spare and refuses a hold it reads over that spare. It refuses
+//!   `ForeignVolume`, before any write, a spare whose record names another shard or none and a displaced volume
+//!   whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`); the step then raises
+//!   `Reason::Step` and returns its write to the tick's budget. A shard record that names another spare raises
+//!   `Reason::Spare`. A receipt at any other later generation raises a step conflict.
 //! - ABANDON-ENTRY: `abandon` follows this tick's listing of the created volume as lost under an unheld receipt, a
 //!   receipt read in the same step equal to the survey's, and the retirement of that volume by
 //!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it and otherwise retires
@@ -140,7 +146,9 @@
 //! recorded active and named by no shard; while it lists impaired or lost it counts beside every loss of the zone
 //! (CORRELATED-HOLD), and the operator retires it with `Reconciler::retire`. A rejection lasts beyond its process
 //! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
-//! retired by that record and its own listings, and names and flips it when they read clean.
+//! retired by that record and its own listings, and names and flips it when they read clean and its record names
+//! the shard. A rejected spare whose record names no shard takes no retired state, and a restarted loop's flip
+//! refuses it on that record (FLIP-ENTRY), whatever its listing then reads.
 
 use std::collections::BTreeMap;
 
@@ -880,7 +888,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the shard's owner, so it waits `Attacher`, with no write, while that host stands under a move outside the
     /// deploy gate ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)): the controller may be
     /// restarting the host, and the step flips on a tick after the move's `HostMoved`. The check reads this loop's
-    /// own gate and fences no other writer of the shard record.
+    /// own gate and fences no other writer of the shard record. `Reconciler::flip_to` returns `ForeignVolume`
+    /// before its first write (FLIP-ENTRY), so the step then returns the write it spent.
     fn promote(
         &mut self,
         gate: &StandbyGate,
@@ -898,7 +907,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match self.reconciler.flip_to(gate, shard, target, spare) {
             Ok(Flip::Flipped(_)) => {}
             Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
-            Err(error) => return (self.failed(error), None),
+            Err(error) => {
+                if matches!(error, ReconcileError::ForeignVolume) {
+                    budget.return_write();
+                }
+                return (self.failed(error), None);
+            }
         }
         match self.reconciler.retire(shard, displaced) {
             Ok(_) => {

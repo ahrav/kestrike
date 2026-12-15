@@ -1,5 +1,5 @@
-//! When a named spare's volume record has `shard = None`, both rejection and abandon raise
-//! `Reason::Step(ReconcileError::ForeignVolume)` before the loop spends a write.
+//! When a named spare's volume record has `shard = None`, the rejection, the abandon and the flip each raise
+//! `Reason::Step(ReconcileError::ForeignVolume)` with no store write, and a restarted loop does not flip to it.
 
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::ReconcileError;
@@ -117,5 +117,65 @@ fn a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit() {
     }
     assert!(admitted > 1, "the surveys admit shard 2's loss");
     assert_eq!(receipt(&cell, 2), None);
+    records_stand(&cell, spare, slot);
+}
+
+/// A loop keeps a rejection in its memory alone, and the rejected spare's record, which names no shard, takes no
+/// retired state. A restarted loop therefore holds no rejection of it, and once the foreign attachment is gone its
+/// `Replace` step reaches the flip, which refuses the spare on its record (NAME-UNDER-NAMED-SHARD). No tick flips
+/// the shard: the step raises `Step(ForeignVolume)` with no store write and no write mark, and waits `Budget` on a
+/// tick with no write left. The shard record, the spare's record and the receipt stand.
+#[test]
+fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shard() {
+    let (mut cell, spare, slot) = unnamed_spare();
+    let shard_before = cell.shard(1);
+    cell.fixture.world.attach(spare, foreign_instance());
+    assert_eq!(step_of(&mut cell, 1), REFUSED, "the foreign row's tick");
+    assert!(cell.zone.rejected.contains_key(&spare));
+    cell.fixture.world.detach(spare, foreign_instance());
+    cell.restart();
+    assert!(
+        cell.zone.rejected.is_empty(),
+        "a restarted loop holds no rejection"
+    );
+    let mut refused = 0;
+    for tick in 0..40 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let Some(step) = replace_of(&outcomes, 1) else {
+            continue;
+        };
+        assert_ne!(
+            step.replaced,
+            Some(Replaced::Flipped),
+            "tick {tick}: the restarted loop flips to the spare"
+        );
+        if (step.verdict, step.replaced) == REFUSED {
+            refused += 1;
+            assert_eq!(cell.writes_since(from), 0, "tick {tick}: the store writes");
+        }
+    }
+    assert!(refused > 1, "the restarted loop's flip refuses the spare");
+    assert!(
+        cell.zone.rejected.is_empty(),
+        "the clean listing rejects nothing"
+    );
+    let mut rows = Vec::new();
+    for writes in [0, 1] {
+        spent_writes(&mut cell, writes);
+        let from = cell.fixture.world.events().len();
+        let (verdict, replaced) = step_of(&mut cell, 1);
+        let marks = cell.zone.tried.len();
+        rows.push((verdict, replaced, cell.writes_since(from), marks));
+    }
+    assert_eq!(
+        rows,
+        [
+            (Verdict::Wait(Reason::Budget), None, 0, 0),
+            (REFUSED.0, REFUSED.1, 0, 0)
+        ],
+        "a tick with no write left and a tick with one"
+    );
+    assert_eq!(cell.shard(1), shard_before, "shard 1's record");
     records_stand(&cell, spare, slot);
 }

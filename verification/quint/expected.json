@@ -762,7 +762,7 @@
     "lookup-typecheck": {"outcome": "ok"},
     "loss-block-nameable-refuses-own-shard": {"outcome": "ok blocked", "distinct": 4815202},
     "loss-block-nameable-refuses-unnamed": {"outcome": "ok blocked", "distinct": 5032181},
-    "loss-guard-flip-refuses-foreign-spare": {"outcome": "ok guarded", "distinct": 7120024},
+    "loss-guard-flip-refuses-foreign-spare": {"outcome": "ok guarded", "distinct": 7119615},
     "loss-guard-flip-refuses-foreign-spare-reached": {"outcome": "violation unreached"},
     "loss-guard-record-name-refuses-colliding-token": {"outcome": "ok guarded", "distinct": 29},
     "loss-guard-record-name-refuses-colliding-token-reached": {"outcome": "violation unreached"},

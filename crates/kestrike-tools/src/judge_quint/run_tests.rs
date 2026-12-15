@@ -387,10 +387,13 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 ("runner", "8747df080ea10438b2836b802fe1524cc37038d0"),
                 ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
             ];
-            assert_eq!(recorded.len(), fields.len());
+            // Beside the five fields of its recording, the head holds a note that names the one model whose row
+            // holds a digest taken after `commit`.
+            assert_eq!(recorded.len(), fields.len() + 1);
             for (field, expected) in fields {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
+            assert!(string(get(recorded, "note")).contains("quint/loss.qnt"));
             continue;
         }
         let blobs = object(get(recorded, "blobs"));

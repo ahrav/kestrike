@@ -786,9 +786,14 @@ const SPARE_BELONGS: (&str, &str) = (
     "      else if (not(belongs(vrec.shard, p.shard))) done(\"foreign\")\n",
     "",
 );
-const FLIP_NAMEABLE: (&str, &str) = (
-    "      else if (not(nameable(vrec.shard, p.shard))) done(\"foreign\")\n",
+const FLIP_ACTIVATES: (&str, &str) = (
+    "      else if (not(activates(vrec.shard, p.shard))) done(\"foreign\")\n",
     "",
+);
+const FENCE_WRITE: &str = "{...s.vrecs.get(p.vol), ver: p.vver + 1}";
+const FENCE_NAMES: (&str, &str) = (
+    FENCE_WRITE,
+    "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}",
 );
 const SPARE_NAMEABLE: (&str, &str) = (
     SPARE_BELONGS.0,
@@ -1017,13 +1022,17 @@ fn mutants() -> Vec<(&'static str, &'static str, &'static str, Mutations)> {
             PROVISION_WRITE,
             "{state: PROVISIONED, ver: 1, shard: other(p.shard)}",
         )]),
-        ("flip-renames-foreign-spare", "madeKeepsShard", "created", pairs(&[SPARE_BELONGS, FLIP_NAMEABLE])),
+        ("flip-renames-foreign-spare", "madeKeepsShard", "created", pairs(&[
+            SPARE_BELONGS,
+            FLIP_ACTIVATES,
+            FENCE_NAMES,
+        ])),
         ("flip-skips-displaced-name", "flipNamesShard", "spared", vec![pair(
             "dver: if (displaced.shard == p.shard) 0 else displaced.ver",
             "dver: 0",
         )]),
         ("fence-unnames-spare", "flipNamesShard", "spared", vec![pair(
-            "{...s.vrecs.get(p.vol), shard: p.shard, ver: p.vver + 1}",
+            FENCE_WRITE,
             "{...s.vrecs.get(p.vol), shard: 0, ver: p.vver + 1}",
         )]),
         ("displace-keeps-state", "displacedLeftActive", "spared", vec![pair(
