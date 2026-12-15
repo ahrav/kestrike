@@ -5,8 +5,9 @@
 //! parent module do. Beside `KESTRIKE_MAPPINGS` it reads four environment values: `KESTRIKE_RAW_PLAN`, the file
 //! `measure-raw-pair plan` printed for the workload; `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's
 //! seed; `KESTRIKE_RAW_COMMIT`, the 40 hexadecimal digits of the commit the executable was built from; and
-//! `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the case creates the raw samples file. The
-//! prefill overwrites the first `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
+//! `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, in a directory that root and the running user
+//! alone can write, where the case creates the raw samples file. The prefill overwrites the first `volume_gib` GiB
+//! of the volume, so the volume is one the cell may wipe.
 //!
 //! The rules the case keeps:
 //!
@@ -33,9 +34,11 @@
 //! commands of the longest object. The parts `open`, `read-1`, `read`, `write-1` and `write` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
-//! tape's order, a key of the population as a read and a key above it as a write. A rate part runs for
-//! `saturation_s` at its depth, reads over the saturation section's keys and writes over the load section's, and
-//! holds its rows in the order they started, each intended at its start.
+//! tape's order, a key of the population as a read and a key above it as a write. A rate part holds its depth in
+//! flight for `saturation_s`, reads over the saturation section's keys and writes over the load section's, and
+//! holds its rows in the order they started, each intended at its start. It starts no object at or behind
+//! `saturation_s` from its begin, and its `end_us` is read behind the end of the last object in flight, so the
+//! depth holds over the first `saturation_s` of the part alone.
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -43,6 +46,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
@@ -166,8 +170,8 @@ impl Tape {
     ///
     /// # Errors
     ///
-    /// A first line that is no header of form 1, a section that does not open in the tape's order, and a row of
-    /// another form or count than its section states.
+    /// A first line that is no header of form 1, a section that does not open in the tape's order, a row of
+    /// another form or count than its section states, and a line behind the last section's rows.
     fn read(text: &str, steady_us: u64) -> Result<Self, String> {
         let mut lines = text.lines();
         let header = lines.next().unwrap_or("");
@@ -190,10 +194,13 @@ impl Tape {
             for _ in 0..count {
                 let row = lines.next().and_then(request);
                 let row = row.ok_or(format!("a row of the tape's section {name} does not read"))?;
-                if row.offset_us < steady_us {
+                if name != "open" || row.offset_us < steady_us {
                     rows.push(row);
                 }
             }
+        }
+        if lines.next().is_some() {
+            return Err("a line stands behind the tape's last section".to_owned());
         }
         let [load, open, saturation] = sections;
         Ok(Self {
@@ -268,9 +275,10 @@ struct Shape {
 impl Shape {
     /// # Errors
     ///
-    /// A plan that sets `raw_flush`, a device that holds fewer bytes than the plan's span or takes no whole
-    /// [`UNIT`] in one command, a class whose object is empty or does not fit the span, a tape row of no class,
-    /// and a queue that holds fewer commands than `concurrency` objects of the longest class take.
+    /// A plan that sets `raw_flush`, a device that holds fewer bytes than the plan's span, whose block does not
+    /// divide [`UNIT`] or that takes no whole [`UNIT`] in one command, a class whose object is empty or does not
+    /// fit the span, a tape row of no class, an object of more commands than a row counts, and a queue that
+    /// holds fewer commands than `concurrency` objects of the longest class take.
     fn of(plan: &Plan, tape: &Tape, geometry: DeviceGeometry) -> Result<Self, String> {
         if plan.raw_flush {
             return Err(
@@ -284,6 +292,12 @@ impl Shape {
                 "the device holds {} bytes, fewer than the plan's {} GiB",
                 geometry.capacity, plan.volume_gib
             ))?;
+        let sector = geometry.block_size;
+        if !UNIT.is_multiple_of(u64::from(sector)) {
+            return Err(format!(
+                "the device's block of {sector} bytes does not divide the unit"
+            ));
+        }
         let transfer = geometry.max_transfer.min(BUFFER) / UNIT as u32 * UNIT as u32;
         if transfer == 0 {
             return Err("the device takes no whole unit in one command".to_owned());
@@ -310,30 +324,27 @@ impl Shape {
             .map(|len| len.div_ceil(transfer))
             .max()
             .unwrap_or(1);
+        // A row counts its outstanding commands in the `u8` of `Stamp::left`.
+        if large_commands > u32::from(u8::MAX) {
+            return Err(format!(
+                "an object takes {large_commands} commands, more than the 255 a row counts"
+            ));
+        }
         let held = u64::from(geometry.queue_depth);
         let needed = plan.concurrency.saturating_mul(u64::from(large_commands));
-        if large_commands > 255 || needed > held {
+        if needed > held {
             return Err(format!(
-                "the driver holds {held} commands, fewer than {} objects of {large_commands} commands take, or an object takes more than 255",
+                "the driver holds {held} commands, fewer than {} objects of {large_commands} commands take",
                 plan.concurrency
             ));
         }
         Ok(Self {
-            sector: geometry.block_size,
+            sector,
             transfer,
             span,
             lengths,
             large_commands,
         })
-    }
-
-    /// The range of one object: a read at its key's start, a write at the next free start.
-    fn place(&self, request: Request, write: bool, free: &mut u64) -> (u64, u32) {
-        let len = self.lengths[request.class];
-        match write {
-            true => (write_start(free, len, self.span), len),
-            false => (read_start(request.key, len, self.span), len),
-        }
     }
 }
 
@@ -364,6 +375,8 @@ struct Rig<'d, 'a, D: Disk> {
     rows: Vec<Stamp>,
     /// The rows with a command outstanding.
     live: usize,
+    /// The next free start of a write, which every part's writes move on from.
+    write_at: u64,
     /// The clock at the last completion, or at the submit that ended an idle queue.
     heard_us: u64,
 }
@@ -406,6 +419,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             done: Vec::with_capacity(slots as usize),
             rows: stamps,
             live: 0,
+            write_at: 0,
             heard_us: 0,
         })
     }
@@ -447,9 +461,11 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             let token = CommandToken::from_raw(row * slots + u64::from(slot));
             // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
             // picked, so its buffer is this command's alone until then and no reference to the buffer's bytes
-            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block. The token
-            // names the slot, which no other outstanding command holds, and no other code submits through the
-            // driver while the case runs.
+            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block, which
+            // divides the unit every chunk is cut at. The token names the slot, which no other outstanding
+            // command holds, and no other code submits through the driver while the case runs. Each part
+            // returns with no command outstanding, and a panic ahead of that unwinds into the case's
+            // `AbortOnUnwind`, which ends the process before a buffer is acquired again or the arena unmaps.
             let taken = unsafe {
                 match write {
                     true => self.disk.submit_write(token, range, memory),
@@ -476,18 +492,16 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     }
 
     /// Submits one object, a read at its key's start or a write at the next free start, or returns `false` with
-    /// nothing submitted and `free` unmoved while the queue or the rows' storage has no room for it.
-    fn start(
-        &mut self,
-        request: Request,
-        write: bool,
-        free: &mut u64,
-        clock: &impl Fn() -> u64,
-    ) -> bool {
-        if !self.room(self.shape.lengths[request.class]) {
+    /// nothing submitted and the next free start unmoved while the queue or the rows' storage has no room for it.
+    fn start(&mut self, request: Request, write: bool, clock: &impl Fn() -> u64) -> bool {
+        let len = self.shape.lengths[request.class];
+        if !self.room(len) {
             return false;
         }
-        let (start, len) = self.shape.place(request, write, free);
+        let start = match write {
+            true => write_start(&mut self.write_at, len, self.shape.span),
+            false => read_start(request.key, len, self.shape.span),
+        };
         self.submit(write, request.class, start, len, clock);
         true
     }
@@ -558,20 +572,14 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Runs the open part: row `i` of `rows` is submitted at the first turn at or behind its intended send, the
     /// part's begin plus its offset, on which the queue has room for it, a key below `population` as a read and
     /// any other as a write. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
-    fn open(
-        &mut self,
-        population: u64,
-        rows: &[Request],
-        free: &mut u64,
-        clock: &impl Fn() -> u64,
-    ) -> (u64, u64) {
+    fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
         self.rows.clear();
         let begin_us = clock();
         let mut next = 0;
         while next < rows.len() || self.live > 0 {
             let now_us = clock();
             while next < rows.len() && begin_us + rows[next].offset_us <= now_us {
-                if !self.start(rows[next], rows[next].key >= population, free, clock) {
+                if !self.start(rows[next], rows[next].key >= population, clock) {
                     break;
                 }
                 next += 1;
@@ -590,7 +598,6 @@ impl<D: Disk> Rig<'_, '_, D> {
         section: &[Request],
         write: bool,
         depth: usize,
-        free: &mut u64,
         duration_us: u64,
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
@@ -604,7 +611,7 @@ impl<D: Disk> Rig<'_, '_, D> {
             }
             while running && self.live < depth {
                 let request = section[self.rows.len() % section.len()];
-                if !self.start(request, write, free, clock) {
+                if !self.start(request, write, clock) {
                     break;
                 }
             }
@@ -642,7 +649,9 @@ fn part(
 }
 
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
-/// rows behind the part. `shape` is [`Shape::of`] the plan, the tape and the driver's geometry.
+/// rows behind the part. `shape` is [`Shape::of`] the plan, the tape and the driver's geometry. A panic in here
+/// leaves commands outstanding, so a caller whose device writes a buffer behind the submit holds an
+/// [`AbortOnUnwind`] across the call, as the case does.
 ///
 /// # Errors
 ///
@@ -662,6 +671,7 @@ fn run<D: Disk>(
     );
     let rate_rows = plan.saturation_s.saturating_mul(ROWS_PER_SECOND);
     let rows = usize::try_from(rate_rows).unwrap_or(usize::MAX);
+    // The prefill opens a row for each command of a full queue.
     let rows = rows
         .max(tape.open.len())
         .max(disk.geometry().queue_depth as usize);
@@ -669,8 +679,7 @@ fn run<D: Disk>(
     rig.prefill(clock)?;
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     writeln!(out, "{header}").map_err(unwritten)?;
-    let mut free = 0;
-    let steady = rig.open(plan.population_objects, &tape.open, &mut free, clock);
+    let steady = rig.open(plan.population_objects, &tape.open, clock);
     part(out, ("open", 0), steady, &rig.rows, Some(&tape.open)).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
     for (name, section, write, depth) in [
@@ -679,14 +688,7 @@ fn run<D: Disk>(
         ("write-1", &tape.load, true, 1),
         ("write", &tape.load, true, plan.concurrency),
     ] {
-        let span = rig.closed(
-            section,
-            write,
-            depth as usize,
-            &mut free,
-            duration_us,
-            clock,
-        );
+        let span = rig.closed(section, write, depth as usize, duration_us, clock);
         if rig.rows.len() == rig.rows.capacity() {
             return Err(format!(
                 "the part {name} filled the storage of its {rows} rows"
@@ -732,9 +734,10 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object. The case reads its
-/// inputs and creates the samples file before it attaches the volume, and refuses a plan the driver cannot run and
-/// a volume without durable completions before the prefill. A panic while a command may be outstanding
-/// aborts the process, so every buffer the device may still write stays mapped.
+/// inputs and checks the samples path, a path with no entry in a directory no other user can write, before it
+/// attaches the volume. It refuses a plan the driver cannot run and a volume without durable completions, and
+/// behind the last of these refusals it creates the samples file, ahead of the prefill. A panic while a command
+/// may be outstanding aborts the process, so every buffer the device may still write stays mapped.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
@@ -763,7 +766,18 @@ fn the_raw_volume_is_timed() {
         samples.is_absolute(),
         "KESTRIKE_RAW_SAMPLES is an absolute path"
     );
-    let file = created(samples).expect("the samples file is created new");
+    let parent = samples.parent().unwrap_or(samples);
+    // SAFETY: reads the effective user ID.
+    let private = private_state_dir(parent, unsafe { libc::geteuid() });
+    if let Err(shared) = private {
+        panic!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        );
+    }
+    assert!(
+        samples.symlink_metadata().is_err(),
+        "KESTRIKE_RAW_SAMPLES names a path that holds an entry"
+    );
     let (lock, env) = bound();
     let depth = u32::try_from(plan.concurrency.saturating_mul(4)).unwrap_or(u32::MAX);
     let depth = depth.max(QUEUE);
@@ -784,6 +798,7 @@ fn the_raw_volume_is_timed() {
     );
     let shape =
         Shape::of(&plan, &tape, disk.geometry()).unwrap_or_else(|reason| panic!("{reason}"));
+    let file = created(samples).expect("the samples file is created new");
     let guard = AbortOnUnwind;
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;

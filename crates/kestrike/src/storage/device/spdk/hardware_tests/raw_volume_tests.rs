@@ -1,16 +1,16 @@
 //! The ordinary-lane cases of the raw volume case: its plan and tape readers, the length and offset rules, the row
 //! writer, its refusals, and every part run over the scripted driver, whose submits the cases read back.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PLAN, Plan, Request, Shape, Stamp, Tape, arena, created, length, names_a_commit, part,
+    PLAN, Plan, Request, Rig, Shape, Stamp, Tape, arena, created, length, names_a_commit, part,
     read_start, run, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{DeviceGeometry, Disk, PoolKind, SpdkDisk};
+use crate::storage::{BufferArena, DeviceGeometry, Disk, PoolKind, SpdkDisk};
 
 /// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
 const PLAN_TEXT: &str = "object_bytes 8192 15743 241011 8076
@@ -83,6 +83,9 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     );
     let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
     assert!(Plan::read(&flushed).unwrap().raw_flush);
+    let spans = PLAN_TEXT.replace("steady_s 1", "steady_s 7");
+    let spans = Plan::read(&spans.replace("saturation_s 1", "saturation_s 9")).unwrap();
+    assert_eq!((spans.steady_s, spans.saturation_s), (7, 9));
     let lines: Vec<&str> = PLAN_TEXT.lines().collect();
     for (at, name) in PLAN.iter().enumerate() {
         let mut short = lines.clone();
@@ -139,6 +142,17 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         "the rows whose offset lies below half a second"
     );
     assert_eq!((half.load.len(), half.saturation.len()), (4, 4));
+    let none = Tape::read(TAPE_TEXT, 0).unwrap();
+    assert_eq!(
+        (none.load.len(), none.open.len(), none.saturation.len()),
+        (4, 0, 4),
+        "a steady span of no length keeps the other sections whole"
+    );
+    let trailed = format!("{TAPE_TEXT}[null,\"get\",0,2,1]\n");
+    assert_eq!(
+        Tape::read(&trailed, 1_000_000).unwrap_err(),
+        "a line stands behind the tape's last section"
+    );
     for (from, to) in [
         ("{\"form\":1,", "{\"form\":2,"),
         (
@@ -182,9 +196,17 @@ fn an_object_s_range_is_its_bytes_and_metadata_rounded_up_to_the_device_s_block(
         "a whole block stays as it is"
     );
     assert_eq!(length(1, 0, 512), Some(512));
+    assert_eq!(
+        length(511, 1, 512),
+        Some(512),
+        "the metadata fills the block"
+    );
+    assert_eq!(length(512, 1, 512), Some(1024));
     assert_eq!(length(0, 0, 512), None, "an empty object has no range");
-    assert_eq!(length(u64::from(u32::MAX), 1, 512), None);
-    assert_eq!(length(u64::MAX, 1, 512), None);
+    assert_eq!(length(u64::from(u32::MAX), 2, 512), None);
+    assert_eq!(length(u64::MAX - 600, 2, 512), None);
+    assert_eq!(length(u64::MAX, 2, 512), None);
+    assert_eq!(length(4096, 0, 0), None, "a device of no block");
 }
 
 /// OFFSET: a read starts at the unit its key draws, the same for every read of the key, on a 4,096-byte start that
@@ -268,9 +290,10 @@ fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
 }
 
 /// The shape holds each class's range length and the commands of the longest: one where the transfer takes the
-/// large object, two at half that transfer. FLUSH and the other refusals name their cause before any command: a
-/// flushed plan, a span above the device, a queue below the concurrency's commands, a transfer below one unit, an
-/// object that does not fit the span, and a tape row of no class.
+/// large object, two at half that transfer, and one for an object of exactly the transfer. FLUSH and the other
+/// refusals name their cause before any command: a flushed plan, a span above the device, a block that does not
+/// divide the unit, a queue below the concurrency's commands, an object of more commands than a row counts, a
+/// transfer below one unit, an object that does not fit the span, and a tape row of no class.
 #[test]
 fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cannot_run() {
     let (read, rows) = (plan(), tape());
@@ -295,6 +318,29 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
             .large_commands,
         59
     );
+    let edged = Plan {
+        object_bytes: vec![512, 513, 262_144, 262_145],
+        metadata_bytes: vec![0; 4],
+        ..plan()
+    };
+    let edge = Shape::of(&edged, &rows, geometry(256 << 10, 8)).unwrap();
+    assert_eq!(edge.lengths, [512, 1024, 262_144, 262_656]);
+    assert_eq!(edge.large_commands, 2, "one block above the transfer");
+    let exact = Plan {
+        object_bytes: vec![512, 513, 262_144, 8192],
+        ..edged
+    };
+    let exact = Shape::of(&exact, &rows, geometry(256 << 10, 8)).unwrap();
+    assert_eq!(exact.large_commands, 1, "an object of the transfer");
+    let blocks = DeviceGeometry {
+        block_size: 4096,
+        ..geometry(256 << 10, 8)
+    };
+    let coarse = Shape::of(&read, &rows, blocks).unwrap();
+    assert_eq!(
+        (coarse.sector, &coarse.lengths[..]),
+        (4096, &[12_288, 16_384, 241_664, 8192][..])
+    );
     let refused = |plan: &Plan, tape: &Tape, geometry| Shape::of(plan, tape, geometry).unwrap_err();
     let flushed = Plan {
         raw_flush: true,
@@ -309,14 +355,39 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
         ..plan()
     };
     assert!(refused(&wide, &rows, geometry(256 << 10, 8)).contains("fewer than the plan's 2 GiB"));
-    assert!(
-        refused(&read, &rows, geometry(128 << 10, 3))
-            .contains("fewer than 2 objects of 2 commands")
+    for block_size in [0, 520, 8192] {
+        let odd = DeviceGeometry {
+            block_size,
+            ..geometry(256 << 10, 8)
+        };
+        assert_eq!(
+            refused(&read, &rows, odd),
+            format!("the device's block of {block_size} bytes does not divide the unit")
+        );
+    }
+    assert_eq!(
+        refused(&read, &rows, geometry(128 << 10, 3)),
+        "the driver holds 3 commands, fewer than 2 objects of 2 commands take"
     );
-    assert!(
-        refused(&read, &rows, geometry(256 << 10, 1))
-            .contains("fewer than 2 objects of 1 commands")
+    assert_eq!(
+        refused(&read, &rows, geometry(256 << 10, 1)),
+        "the driver holds 1 commands, fewer than 2 objects of 1 commands take"
     );
+    let long = Plan {
+        object_bytes: vec![255 * 4096 + 1, 8192, 8192, 8192],
+        metadata_bytes: vec![0; 4],
+        ..plan()
+    };
+    assert_eq!(
+        refused(&long, &rows, geometry(4096, 1024)),
+        "an object takes 256 commands, more than the 255 a row counts"
+    );
+    let longest = Plan {
+        object_bytes: vec![255 * 4096, 8192, 8192, 8192],
+        ..long
+    };
+    let longest = Shape::of(&longest, &rows, geometry(4096, 1024)).unwrap();
+    assert_eq!(longest.large_commands, 255);
     assert!(refused(&read, &rows, geometry(4095, 8)).contains("no whole unit"));
     let huge = Plan {
         object_bytes: vec![GIB],
@@ -338,33 +409,61 @@ fn stepped() -> impl Fn() -> u64 {
     move || now.replace(now.get() + 1000)
 }
 
-/// Runs the case over a scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and
-/// whose queue holds eight commands, and returns the samples text with each submit's direction, first block and
-/// block count.
-fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
+/// A [`stepped`] clock that notes in `seen`, at each read, how many submits the scripted driver has taken and how
+/// many callbacks it has run: read `n` returns `n` milliseconds, so entry `n` is what stood at that stamp.
+fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
+    let clock = stepped();
+    move || {
+        let stood = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
+        seen.borrow_mut().push(stood);
+        clock()
+    }
+}
+
+/// A scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and whose queue holds
+/// eight commands, with the arena of its eight buffers. `case` names the volume's address, one for each case.
+fn scripted(
+    case: &str,
+    max_transfer: u32,
+) -> (BufferArena<TestPlatform>, SpdkDisk<'static, Scripted>) {
     SCRIPT.take();
     let arena = arena(TestPlatform::heap(4096), 8);
     let limits = NamespaceFacts {
         max_transfer,
         ..facts()
     };
-    let address = format!("scripted:raw-volume-{max_transfer}");
+    let address = format!("scripted:raw-volume-{case}-{max_transfer}");
     let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(8).unwrap());
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(4096).unwrap());
     drop(probe);
     assert_eq!(disk.geometry().queue_depth, 8);
-    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
-    let mut out = Vec::new();
-    let inputs = (&plan(), &tape(), COMMIT);
-    run(&mut disk, &arena, shape, inputs, &stepped(), &mut out).unwrap();
-    let submits = SCRIPT.with_borrow(|script| {
+    (arena, disk)
+}
+
+/// Each submit the scripted driver took: its direction, first block and block count.
+fn submitted() -> Vec<(bool, u64, u32)> {
+    SCRIPT.with_borrow(|script| {
         let command = |submit: &super::super::super::disk_tests::Submitted| {
             (submit.write, submit.lba, submit.count)
         };
         script.submits.iter().map(command).collect()
-    });
-    (String::from_utf8(out).unwrap(), submits)
+    })
+}
+
+/// Runs the case over the [`scripted`] volume and returns the samples text with each submit.
+fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
+    let (arena, mut disk) = scripted("parts", max_transfer);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut out = Vec::new();
+    // A steady span of another length than the rate parts' second: the tape is read for its own span.
+    let longer = Plan {
+        steady_s: 3,
+        ..plan()
+    };
+    let inputs = (&longer, &tape(), COMMIT);
+    run(&mut disk, &arena, shape, inputs, &stepped(), &mut out).unwrap();
+    (String::from_utf8(out).unwrap(), submitted())
 }
 
 /// One part of a samples text: its depth, begin and end, and each row as written.
@@ -503,7 +602,12 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
         let mut firsts = Vec::new();
         for (part, (op, classes)) in read[1..].iter().zip(sections) {
             firsts.push(at);
-            assert!(part.end_us - part.begin_us >= 1_000_000, "{}", part.name);
+            let lasted = part.end_us - part.begin_us;
+            assert!(
+                (1_000_000..1_010_000).contains(&lasted),
+                "{} lasts saturation_s and the last rows' ends",
+                part.name
+            );
             assert!(
                 part.rows.len() > 100,
                 "{} holds {} rows",
@@ -548,17 +652,130 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
             reads[..],
             "the saturation section's keys"
         );
-        let mut writes: Vec<_> = large_read
-            .iter()
-            .map(|read| (true, read.1 - 1_529_096 + 40, read.2))
-            .collect();
-        writes.push((true, 512, 31));
+        let large_write: &[(bool, u64, u32)] = match large {
+            1 => &[(true, 40, 471)],
+            _ => &[(true, 40, 256), (true, 296, 215)],
+        };
+        let writes = [large_write, &[(true, 512, 31)]].concat();
         assert_eq!(
             submits[firsts[2]..firsts[2] + writes.len()],
             writes[..],
             "the next free starts"
         );
     }
+}
+
+/// SPAN and OFFSET over the scripted driver at a transfer of half the large object. Five writes of the large
+/// object, intended at the part's begin, take two commands each: four fill the queue of eight, and the fifth waits
+/// for free entries and keeps its intended send. A row's start is read before its first command is submitted and
+/// its end behind the pick that returned its last command, the first row's two commands in two picks. Commands
+/// in flight together hold buffers of their own, and the fifth write, which would pass the span's end, starts at
+/// the span's start again.
+#[test]
+fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last_command() {
+    let (arena, mut disk) = scripted("waits", 128 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let shape = Shape {
+        span: 4 * 241_664,
+        ..shape
+    };
+    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    // The first pick returns one command, the first row's first, and the next pick the seven others.
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
+    let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
+    let seen = RefCell::new(Vec::new());
+    let rows = [row(0, 9, 2); 5];
+    let span = rig.open(0, &rows, &witnessed(&seen));
+    let mut out = Vec::new();
+    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":0}
+[0,2000,8000,"write",2,"ok"]
+[0,3000,8000,"write",2,"ok"]
+[0,4000,8000,"write",2,"ok"]
+[0,5000,8000,"write",2,"ok"]
+[0,10000,11000,"write",2,"ok"]
+{"part":"open","end_us":12000}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    let stood = |read: usize| {
+        let (submits, callbacks) = seen.borrow()[read];
+        (submits - base.0, callbacks - base.1)
+    };
+    assert_eq!(
+        [stood(2), stood(3), stood(4), stood(5)],
+        [(0, 0), (2, 0), (4, 0), (6, 0)],
+        "each start is read before the row's first command is submitted"
+    );
+    assert_eq!(
+        [stood(6), stood(8)],
+        [(8, 1), (8, 8)],
+        "an end is read behind the pick: the first returned one command, the second ended the four rows"
+    );
+    assert_eq!(
+        [stood(10), stood(11)],
+        [(8, 8), (10, 10)],
+        "the fifth row started behind the others' end"
+    );
+    let object = |at: u64| [(true, at * 472, 256), (true, at * 472 + 256, 215)];
+    let writes = [object(0), object(1), object(2), object(3), object(0)].concat();
+    assert_eq!(submitted()[base.0..], writes[..], "472 blocks apart");
+    let mut held = SCRIPT.with_borrow(|script| {
+        let first = &script.submits[base.0..base.0 + 8];
+        first
+            .iter()
+            .map(|submit| submit.payload)
+            .collect::<Vec<_>>()
+    });
+    held.sort_unstable();
+    held.dedup();
+    assert_eq!(held.len(), 8, "eight commands in flight hold eight buffers");
+}
+
+/// A command that completes with another status than success makes its row an `error` row, whichever of the row's
+/// commands it is, and the rows beside it stay `ok`. A failed write of the prefill ends the run with nothing
+/// written.
+#[test]
+fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_the_run() {
+    let internal_error = 0x0006u16 << 1;
+    let (arena, mut disk) = scripted("failed", 128 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    // Three reads of the large object are six commands, completed in the order of their submits: the third, the
+    // second row's first, fails and its second succeeds.
+    SCRIPT.with_borrow_mut(|script| script.status.extend([0, 0, internal_error]));
+    let rows = [row(0, 0, 2); 3];
+    let span = rig.open(4, &rows, &stepped());
+    let mut out = Vec::new();
+    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let outcomes: Vec<&str> = text.lines().filter(|line| line.starts_with('[')).collect();
+    let expected = [
+        r#"[0,2000,5000,"read",2,"ok"]"#,
+        r#"[0,3000,5000,"read",2,"error"]"#,
+        r#"[0,4000,5000,"read",2,"ok"]"#,
+    ];
+    assert_eq!(outcomes, expected);
+    drop(rig);
+    // The prefill's first queue is eight writes of 128 KiB, and the second of them fails.
+    SCRIPT.with_borrow_mut(|script| script.status.extend([0, internal_error]));
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let refused = run(&mut disk, &arena, shape, inputs, &stepped(), &mut out).unwrap_err();
+    assert_eq!(refused, "a write of the prefill failed below byte 1048576");
+    assert!(out.is_empty(), "no header stands ahead of a failed prefill");
+}
+
+/// SPAN: a part ends the case once a minute has passed with a command outstanding and no completion. The clock
+/// steps a millisecond at each turn, and no pick of the 61,000 turns returns the read's completion.
+#[test]
+#[should_panic(expected = "a minute passed with a command outstanding and no completion")]
+fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
+    let (arena, mut disk) = scripted("patience", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 61_000]));
+    rig.open(4, &[row(0, 0, 0)], &stepped());
 }
 
 /// The samples file is created only where no entry stands: a second creation and a link at the path are refused
@@ -587,11 +804,46 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
-/// RAW-NO-CACHE: the case's file names no type of the cache's volume, storage, owner, client or session, and no
-/// command table, so nothing of the cache stands between the case and the driver.
+/// The `use` items of `text` that open with `crate` or `super`, each with its whitespace dropped.
+fn crate_uses(text: &str) -> Vec<String> {
+    let (mut items, mut item) = (Vec::new(), String::new());
+    for line in text.lines() {
+        let opens = line.starts_with("use crate::") || line.starts_with("use super::");
+        if item.is_empty() && !opens {
+            continue;
+        }
+        item.extend(line.split_whitespace());
+        if line.ends_with(';') {
+            items.push(std::mem::take(&mut item).replace(",}", "}"));
+        }
+    }
+    items
+}
+
+/// RAW-NO-CACHE: the case's file reaches the crate through its `use` items alone, which name the parent's attach
+/// and teardown, the private-directory check, the seeded generator and the driver's own types: no type of the
+/// cache's volume, storage, owner, client or session, and no command table, stands between the case and the
+/// driver.
 #[test]
 fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
+    let named = "use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use crate::bind::private_state_dir;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, completion_is_durable};
+";
+    assert_eq!(crate_uses(text), crate_uses(named));
+    let code = text.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.starts_with("//") && !line.starts_with("use ")
+    });
+    for line in code {
+        let reaches = ["crate::", "super::", "::*"];
+        assert!(
+            !reaches.iter().any(|path| line.contains(path)),
+            "raw_volume.rs reaches the crate outside its use items: {line}"
+        );
+    }
     for word in [
         "Volume",
         "Storage",
