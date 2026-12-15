@@ -1181,6 +1181,14 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
 
     assert!(!direct().unproven(&rig));
+    let registration = crate::native::registration_tests::registered(&env, &arena);
+    rig.registration = Some(registration);
+    assert!(direct().unproven(&rig), "while a registration stands");
+    let recorder = Arc::new(crate::native::registration_tests::Recorder::new());
+    let watchdog = crate::native::Watchdog::arm(Duration::from_secs(60), recorder).unwrap();
+    let registration = rig.registration.take().unwrap();
+    assert!(registration.unregister(&watchdog).is_ok());
+    assert!(!direct().unproven(&rig), "behind the registration's undo");
     rig.unstopped = true;
     assert!(direct().unproven(&rig));
     let tenured = on_device(&mut rig, &mut shipped, 5);
@@ -1188,6 +1196,10 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         tenured.stopped,
         Stopped::Unproven("rig-unstopped".to_owned())
     );
+
+    let adapter = include_str!("owner.rs");
+    let read = "    fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {\n        !rig.idle()\n    }\n";
+    assert_eq!(adapter.matches(read).count(), 1, "{read}");
 }
 
 #[test]

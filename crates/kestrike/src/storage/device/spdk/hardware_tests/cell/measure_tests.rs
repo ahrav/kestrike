@@ -2008,7 +2008,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         .unwrap();
     let stretch = &device[from..];
     let stretch = &stretch[..stretch.find("\n    }\n").unwrap()];
-    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        let Spdk {\n            registration,\n            authorities,\n            unstopped,\n            io,\n            started,\n            ..\n        } = rig;\n        self.unstopped = unstopped || registration.is_some();\n        self.io = io.or(self.io.take());\n";
+    let merge = "\n        let ended = run.stretch(&mut rig, stretch);\n        self.unstopped = !rig.idle();\n        let Spdk {\n            authorities,\n            io,\n            started,\n            ..\n        } = rig;\n        self.io = io.or(self.io.take());\n";
     at(stretch, merge);
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
