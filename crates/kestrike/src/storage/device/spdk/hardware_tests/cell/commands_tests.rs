@@ -9814,6 +9814,37 @@ fn all_sleeping(pid: u32) -> std::io::Result<bool> {
     Ok(tasks > 0)
 }
 
+/// `Sent` classifies a process-directed signal from `/proc/<pid>/status`.
+#[derive(Debug, PartialEq)]
+enum Sent {
+    /// The state is other than `Z (zombie)` and the shared pending set holds the signal.
+    Pending,
+    /// The state is other than `Z (zombie)` and the shared pending set lacks the signal.
+    Taken,
+    /// The state is `Z (zombie)`, whatever the shared pending set holds.
+    Ended,
+}
+
+/// `sent` returns `None` unless `status` holds one `State:` line and one `ShdPnd:` line of sixteen hexadecimal
+/// digits and `signal` is one of 1 to 64.
+fn sent(status: &str, signal: libc::c_int) -> Option<Sent> {
+    let one = |field: &str| {
+        let mut values = status.lines().filter_map(|line| line.strip_prefix(field));
+        let value = values.next()?;
+        values.next().is_none().then_some(value)?.strip_prefix('\t')
+    };
+    let (state, pending) = (one("State:")?, one("ShdPnd:")?);
+    let whole = pending.len() == 16 && pending.bytes().all(|digit| digit.is_ascii_hexdigit());
+    let pending = u64::from_str_radix(pending, 16).ok().filter(|_| whole)?;
+    let bit = u32::try_from(signal).ok()?.checked_sub(1)?;
+    let held = pending.checked_shr(bit)? & 1 == 1;
+    Some(match (state == "Z (zombie)", held) {
+        (true, _) => Sent::Ended,
+        (false, true) => Sent::Pending,
+        (false, false) => Sent::Taken,
+    })
+}
+
 fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: usize) -> usize {
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -9855,8 +9886,23 @@ fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: 
     let pid = libc::pid_t::try_from(pid).unwrap();
     assert!(pid > 1, "{case}: the child's number");
     // SAFETY: `pid` names the caller's unreaped child.
-    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-    assert_eq!(sent, 0, "{case}: the signal");
+    let killed = unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(killed, 0, "{case}: the signal");
+    // The poll waits for SIGTERM's shared pending bit to clear or for `State:` to report `Z (zombie)`.
+    loop {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
+        let read = status.as_deref().ok();
+        let read = read.and_then(|text| sent(text, libc::SIGTERM));
+        if matches!(read, Some(Sent::Taken | Sent::Ended)) {
+            break;
+        }
+        let waited = began.elapsed() < STALL_LIMIT;
+        assert!(
+            waited,
+            "{case}: the child's status shows the signal neither taken nor the child ended: {read:?} from {status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     PAGE
 }
 
@@ -9993,6 +10039,83 @@ fn the_stalled_case_s_stop_mark_is_a_regular_file_of_the_boot_s_bytes_or_an_abse
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert_eq!(read(fifo), Some([None, None]), "a FIFO with no writer");
+}
+
+#[test]
+fn the_stalled_case_s_signal_reads_taken_only_from_one_whole_status_whose_shared_set_lacks_it() {
+    const TERM: libc::c_int = libc::SIGTERM;
+    let status = |state: &str, shared: &str| {
+        let thread = "SigPnd:\t0000000000004000";
+        format!(
+            "Name:\tkestrike\nState:\t{state}\nTgid:\t7\n{thread}\nShdPnd:\t{shared}\nSigBlk:\t0\n"
+        )
+    };
+    let rows = [
+        ("S (sleeping)", "0000000000004000", Some(Sent::Pending)),
+        ("R (running)", "0000000000004001", Some(Sent::Pending)),
+        ("S (sleeping)", "0000000000000000", Some(Sent::Taken)),
+        ("S (sleeping)", "ffffffffffffbfff", Some(Sent::Taken)),
+        ("Z (zombie)", "0000000000004000", Some(Sent::Ended)),
+        ("Z (zombie)", "0000000000000000", Some(Sent::Ended)),
+        ("S (sleeping)", "000000000004000", None),
+        ("S (sleeping)", "00000000000004000", None),
+        ("S (sleeping)", "+000000000004000", None),
+        ("S (sleeping)", "000000000000400g", None),
+        ("S (sleeping)", "", None),
+    ];
+    for (state, shared, read) in rows {
+        let text = status(state, shared);
+        assert_eq!(sent(&text, TERM), read, "{state} {shared}");
+    }
+    let whole = status("S (sleeping)", "0000000000000000");
+    for (field, other) in [
+        ("State:", "State: Z (zombie)"),
+        ("ShdPnd:", "ShdPnd: 0000000000004000"),
+    ] {
+        let named = |line: &&str| line.starts_with(field);
+        let lacking: Vec<&str> = whole.lines().filter(|line| !named(line)).collect();
+        assert_eq!(sent(&lacking.join("\n"), TERM), None, "no {field} line");
+        let twice = format!("{whole}{}\n", whole.lines().find(named).unwrap());
+        assert_eq!(sent(&twice, TERM), None, "two {field} lines");
+        for both in [format!("{whole}{other}\n"), format!("{other}\n{whole}")] {
+            assert_eq!(sent(&both, TERM), None, "{other} beside the field's line");
+        }
+        let spaced = whole.replace(&format!("{field}\t"), &format!("{field} "));
+        assert_eq!(sent(&spaced, TERM), None, "{field} and a space");
+    }
+    let ends = status("S (sleeping)", "8000000000000001");
+    let signals = [
+        (-1, None),
+        (0, None),
+        (1, Some(Sent::Pending)),
+        (2, Some(Sent::Taken)),
+        (63, Some(Sent::Taken)),
+        (64, Some(Sent::Pending)),
+        (65, None),
+    ];
+    for (signal, read) in signals {
+        assert_eq!(sent(&ends, signal), read, "signal {signal}");
+    }
+    let own = std::fs::read_to_string("/proc/self/status").unwrap();
+    let read = sent(&own, TERM);
+    assert!(
+        matches!(read, Some(Sent::Pending | Sent::Taken)),
+        "{read:?}: {own}"
+    );
+    let source = include_str!("commands_tests.rs");
+    let driver = &source[source.find("\nfn term_behind_a_page(").unwrap()..];
+    let driver = &driver[..driver.find("\n}\n").unwrap()];
+    let order = [
+        "libc::kill(pid, libc::SIGTERM)",
+        "sent(text, libc::SIGTERM)",
+        "if matches!(read, Some(Sent::Taken | Sent::Ended)) {\n            break;",
+    ];
+    for step in order {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = order.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    assert!(driver.ends_with("\n    }\n    PAGE"), "the driver's end");
 }
 
 #[test]
