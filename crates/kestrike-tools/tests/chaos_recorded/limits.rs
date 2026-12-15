@@ -270,7 +270,7 @@ impl Image {
             ));
         }
         let (mut loads, mut end) = (Vec::new(), 0u64);
-        for line in listing.lines() {
+        for line in headers(listing)? {
             let words: Vec<_> = line.split_ascii_whitespace().collect();
             if words.first() != Some(&"LOAD") {
                 continue;
@@ -321,6 +321,70 @@ impl Image {
             page_kib: page / 1024,
         })
     }
+}
+
+/// `headers` returns the program-header lines of a `readelf -lW` listing: the lines between the
+/// column heading under `Program Headers:` and the next blank line, excluding bracketed notes
+/// such as the interpreter's.
+///
+/// # Errors
+///
+/// `headers` returns an error if the listing holds the line
+/// `There are N program headers, starting at offset M` or the line `Program Headers:` other than
+/// once, if `N` is not a decimal count, if the first word of the table's first line is not
+/// `Type`, if the number of returned rows differs from `N`, or if the listing ends before the
+/// blank line that closes the table.
+fn headers(listing: &str) -> Result<Vec<&str>, String> {
+    const TABLE: &str = "Program Headers:";
+    fn count(line: &str) -> Option<&str> {
+        let rest = line.strip_prefix("There are ")?;
+        Some(rest.split_once(" program headers, starting at offset ")?.0)
+    }
+    let counts: Vec<&str> = listing.lines().filter_map(count).collect();
+    let [count] = counts.as_slice() else {
+        return Err(format!(
+            "the listing announces its program headers {} times",
+            counts.len()
+        ));
+    };
+    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    let announced = digits.then(|| count.parse::<usize>().ok()).flatten();
+    let announced = announced.ok_or_else(|| {
+        format!("the listing announces {count:?} program headers, which is no count")
+    })?;
+    let tables = listing.lines().filter(|line| *line == TABLE).count();
+    if tables != 1 {
+        return Err(format!(
+            "the listing holds the line {TABLE:?} {tables} times"
+        ));
+    }
+    let mut table = listing.lines().skip_while(|line| *line != TABLE).skip(1);
+    let heading = table
+        .next()
+        .and_then(|line| line.split_ascii_whitespace().next());
+    if heading != Some("Type") {
+        return Err("the listing's program headers have no column heading".to_owned());
+    }
+    let (mut rows, mut closed) = (Vec::new(), false);
+    for line in table {
+        if line.trim().is_empty() {
+            closed = true;
+            break;
+        }
+        if !line.trim_start().starts_with('[') {
+            rows.push(line);
+        }
+    }
+    if rows.len() != announced {
+        return Err(format!(
+            "the listing announces {announced} program headers and holds {} of their lines",
+            rows.len()
+        ));
+    }
+    if !closed {
+        return Err("the listing ends inside its program headers".to_owned());
+    }
+    Ok(rows)
 }
 
 /// `empty_page` returns whether Linux of `release` maps the page that holds the start of a
@@ -1500,7 +1564,11 @@ fn a_tool_room_of_other_members_or_sizes_is_refused() {
 #[test]
 fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release() {
     let listing = |kind: &str, loads: &[(u64, u64, u64)]| {
-        let mut text = format!("\nElf file type is {kind}\nProgram Headers:\n");
+        let mut text = format!(
+            "\nElf file type is {kind}\nThere are {} program headers, starting at offset 64\n\n\
+             Program Headers:\n",
+            loads.len() + 1
+        );
         text.push_str("  Type  Offset  VirtAddr  PhysAddr  FileSiz  MemSiz  Flg Align\n");
         text.push_str(
             "  PHDR  0x000040 0x0000000000000040 0x0000000000000040 0x000230 0x000230 R  0x8\n",
@@ -1512,6 +1580,7 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
                  0x10000\n"
             ));
         }
+        text.push_str("\n Section to Segment mapping:\n");
         text
     };
     const PIE: &str = "DYN (Position-Independent Executable file)";
@@ -1665,5 +1734,109 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             refused.as_ref().is_err_and(|said| said.contains(fault)),
             "{fault}: {refused:?}"
         );
+    }
+}
+
+const LISTING: &str = concat!(
+    "\n",
+    "Elf file type is DYN (Position-Independent Executable file)\n",
+    "Entry point 0x139180\n",
+    "There are 12 program headers, starting at offset 64\n",
+    "\n",
+    "Program Headers:\n",
+    "  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n",
+    "  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x0002a0 0x0002a0 R   0x8\n",
+    "  INTERP         0x0002e0 0x00000000000002e0 0x00000000000002e0 0x00001b 0x00001b R   0x1\n",
+    "      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n",
+    "  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x10f940 0x10f940 R   0x10000\n",
+    "  LOAD           0x110000 0x0000000000110000 0x0000000000110000 0x10c4d64 0x10c4d64 R E 0x10000\n",
+    "  LOAD           0x11e0000 0x00000000011e0000 0x00000000011e0000 0x5c6040 0x5c6040 R   0x10000\n",
+    "  LOAD           0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x0df640 0x0df7b8 RW  0x10000\n",
+    "  DYNAMIC        0x187e920 0x000000000188e920 0x000000000188e920 0x000210 0x000210 RW  0x8\n",
+    "  NOTE           0x0002fc 0x00000000000002fc 0x00000000000002fc 0x000044 0x000044 R   0x4\n",
+    "  TLS            0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x000078 0x000110 R   0x8\n",
+    "  GNU_EH_FRAME   0x13e38d8 0x00000000013e38d8 0x00000000013e38d8 0x03eff4 0x03eff4 R   0x4\n",
+    "  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10\n",
+    "  GNU_RELRO      0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x0d5358 0x0d5358 R   0x1\n",
+    "\n",
+    " Section to Segment mapping:\n",
+    "  Segment Sections...\n",
+    "   00     \n",
+    "   01     .interp \n",
+);
+
+#[test]
+fn a_listing_cut_short_of_its_announced_program_headers_is_refused() {
+    let read = |text: &str| Image::read(text, 0x1000, "6.12.0").map(|read| read.sizes);
+    let whole = Sizes {
+        kept_kib: 25_076,
+        span_kib: 25_196,
+    };
+    assert_eq!(read(LISTING), Ok(whole));
+    let until = |mark: &str| {
+        let at = LISTING.find(mark).expect("the listing holds the mark");
+        LISTING[..at + mark.len()].to_owned()
+    };
+    assert_eq!(read(&until("0x0d5358 0x0d5358 R   0x1\n\n")), Ok(whole));
+    let announced = "There are 12 program headers, starting at offset 64\n";
+    for (text, fault) in [
+        (
+            until("0x10f940 0x10f940 R   0x10000\n"),
+            "the listing announces 12 program headers and holds 3 of their lines",
+        ),
+        (
+            until("0x0df640 0x0df7b8 RW  0x10000\n"),
+            "the listing announces 12 program headers and holds 6 of their lines",
+        ),
+        (
+            until("  GNU_RELRO      0x17aaca8 0x00000000017baca8"),
+            "the listing ends inside its program headers",
+        ),
+        (
+            until("0x0d5358 0x0d5358 R   0x1\n"),
+            "the listing ends inside its program headers",
+        ),
+        (
+            until("Entry point 0x139180\n"),
+            "the listing announces its program headers 0 times",
+        ),
+        (
+            format!("{LISTING}{announced}"),
+            "the listing announces its program headers 2 times",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are +12 "),
+            "the listing announces \"+12\" program headers, which is no count",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are  "),
+            "the listing announces \"\" program headers, which is no count",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are 13 "),
+            "the listing announces 13 program headers and holds 12 of their lines",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are 11 "),
+            "the listing announces 11 program headers and holds 12 of their lines",
+        ),
+        (
+            until(announced),
+            "the listing holds the line \"Program Headers:\" 0 times",
+        ),
+        (
+            format!("{LISTING}Program Headers:\n"),
+            "the listing holds the line \"Program Headers:\" 2 times",
+        ),
+        (
+            until("Program Headers:\n"),
+            "the listing's program headers have no column heading",
+        ),
+        (
+            LISTING.replace("  Type           Offset", "  Kind           Offset"),
+            "the listing's program headers have no column heading",
+        ),
+    ] {
+        assert_eq!(read(&text), Err(fault.to_owned()), "{text}");
     }
 }
