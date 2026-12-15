@@ -7,9 +7,10 @@
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::measure::reader::{Value, parse};
@@ -30,6 +31,8 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
 const LIB: &str = "crates/kestrike-tools/src/lib.rs";
 const TOOLS: &str = "crates/kestrike-tools/src/tools/mod.rs";
+const LIST: &str = "OUT_DIR/tools.rs";
+const TOOL_LIST: &str = include_str!(concat!(env!("OUT_DIR"), "/tools.rs"));
 const SEED: &str = "6";
 
 fn package() -> PathBuf {
@@ -1039,12 +1042,13 @@ fn sealed() -> Vec<String> {
 }
 
 /// `tools/mod.rs` includes the file that declares both modules in `ROOTS`.
-fn modules_above<'a>(file: &'a str, lib: &'a str, tools: &'a str) -> Vec<Above<'a>> {
+fn modules_above<'a>(file: &str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
     let above = |path, text, child| Above { path, text, child };
-    match file.strip_suffix(".rs").filter(|_| ROOTS.contains(&file)) {
-        Some(root) => vec![above(LIB, lib, "tools"), above(TOOLS, tools, root)],
-        None => vec![above(LIB, lib, "measure")],
+    if ROOTS.contains(&file) {
+        let lib = above(LIB, lib, Some("tools"));
+        return vec![lib, above(TOOLS, tools, None), above(LIST, list, None)];
     }
+    vec![above(LIB, lib, Some("measure"))]
 }
 
 const KEYWORDS: [&str; 22] = [
@@ -1080,8 +1084,7 @@ fn scan(text: &str, file: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && !ROOTS.contains(&file);
     let shadows = above::shadows(above)?;
-    let tokens = rust_tokens::read(text)
-        .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
+    let tokens = above::lexed(text)?;
     let entries = tokens.entries();
     let (bound, uses, parameters) =
         names::bound(text, entries).map_err(|fault| format!("{file}: {fault}"))?;
@@ -1110,9 +1113,8 @@ fn scan(text: &str, file: &str, modules: &[String], above: &[Above<'_>]) -> Resu
             return "";
         };
         match entry.kind() {
-            Kind::Ident { .. } | Kind::Punct => text[entry.range()].trim_start_matches("r#"),
             Kind::Group { .. } => &text[entry.range()],
-            _ => "",
+            _ => above::spelled(text, entry),
         }
     };
     let own_path = format!("[path = \"{stem}_tests.rs\"]");
@@ -1155,13 +1157,25 @@ fn scan(text: &str, file: &str, modules: &[String], above: &[Above<'_>]) -> Resu
         let line = entry.line();
         let at = Some(index);
         let (before, after) = (step(at, -1), step(at, 1));
+        let keyword =
+            matches!(entry.kind(), Kind::Ident { raw: false }) && KEYWORDS.contains(&word(at));
         let called = matches!(entry.kind(), Kind::Ident { .. })
+            && !keyword
             && word(after) == "!"
             && step(after, 1)
                 .is_some_and(|next| matches!(entries[next].kind(), Kind::Group { .. }));
-        let shadow = |(name, _): &&above::Shadow| called && name == word(at);
-        if let Some((name, place)) = shadows.iter().find(shadow) {
-            return Err(format!("{file}: line {line} calls {name}, which {place}"));
+        if called
+            && word(before) != "::"
+            && let Some(shadow) = shadows.iter().find(|shadow| shadow.name == word(at))
+        {
+            let above::Shadow {
+                name,
+                path,
+                line: defined,
+            } = shadow;
+            return Err(format!(
+                "{file}: line {line} calls {name}, which line {defined} of {path} defines"
+            ));
         }
         let refused = match entry.kind() {
             Kind::Ident { .. } => match word(at) {
@@ -1188,7 +1202,7 @@ fn scan(text: &str, file: &str, modules: &[String], above: &[Above<'_>]) -> Resu
                 }
                 "macro_rules" => !held(index),
                 "extern" => true,
-                name if called && !KEYWORDS.contains(&name) => !MACROS.contains(&name),
+                name if called => !MACROS.contains(&name),
                 "mod" if word(step(after, 1)).starts_with('{') => {
                     return Err(format!("{file}: line {line} holds a module with a body"));
                 }
@@ -1276,8 +1290,10 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         .map(|path| file(path).trim_end_matches(".rs").to_owned())
         .collect();
     let (lib, tools) = (sealed_text(&top, LIB), sealed_text(&top, TOOLS));
-    let scanned =
-        |text: &str, name: &str| scan(text, name, &modules, &modules_above(name, &lib, &tools));
+    let scanned = |text: &str, name: &str| {
+        let above = modules_above(name, &lib, &tools, TOOL_LIST);
+        scan(text, name, &modules, &above)
+    };
     let own = String::from_utf8(read(&package().join("src/measure/mod.rs"))).expect("UTF-8");
     assert!(
         own.contains("macro_rules! accessors {"),
@@ -1368,6 +1384,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "unsafe extern \"C\" {\n    safe fn getpid() -> i32;\n}",
         "extern \"C\" fn callback() {}",
         "let digest = outside_digest!(bytes);",
+        "let v = r#match!(x);",
         "tools!(tape);",
         "let home = env!(\"HOME\");",
         "impl<T> ::sha2::Digest for W<T> {}",
@@ -1419,6 +1436,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use std::env::consts::{ARCH, OS};",
         "accessors!(copied {} borrowed {});",
         "let rows = vec![format!(\"{}\", 1)];",
+        "let rows = vec![std::format!(\"{}\", 1)];",
+        "let text = r#format!(\"{}\", 1);",
         "if !(a && b) { return !(c); }",
         "let differs = a != (b);",
         "use std::io;\nlet out = io::stdout();",
@@ -1500,16 +1519,12 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
     let under = |lib: &str, text: &str| {
-        let above = [Above {
-            path: LIB,
-            text: lib,
-            child: "measure",
-        }];
+        let above = modules_above("tape.rs", lib, "", "");
         scan(text, "tape.rs", &[], &above)
     };
-    let defined = |file: &str, name: &str, line: usize, path: &str| {
+    let defined = |file: &str, at: usize, name: &str, line: usize, path: &str| {
         Err(format!(
-            "{file}: line 1 calls {name}, which line {line} of {path} defines"
+            "{file}: line {at} calls {name}, which line {line} of {path} defines"
         ))
     };
     let raw = format.replacen("format", "r#format", 1);
@@ -1525,21 +1540,71 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             format!("{gated}\n{format}\n#[cfg(not(unix))]\npub mod measure;"),
             3,
         ),
-        (format!("include!(\"modules.rs\");\n{format}"), 2),
     ] {
         assert!(rust_tokens::read(&lib).is_ok(), "{lib} lexes");
         assert_eq!(
             under(&lib, call),
-            defined("tape.rs", "format", line, LIB),
+            defined("tape.rs", 1, "format", line, LIB),
             "{lib}"
         );
     }
     let ahead = format!("{format}\npub mod measure;");
     assert_eq!(under(&ahead, "let rows = vec![1];"), Ok(()));
+    let clean = "pub mod json;\npub mod measure;\npub mod tools;";
+    for (text, at) in [
+        ("let text = format![\"{}\", 1];", 1),
+        ("let text = format! {\"{}\", 1};", 1),
+        ("let text = r#format!(\"{}\", 1);", 1),
+        ("let rows = vec![\n    0,\n    format!(\"{}\", 1),\n];", 3),
+    ] {
+        assert_eq!(under(clean, text), Ok(()), "{text}");
+        let refusal = defined("tape.rs", at, "format", 1, LIB);
+        assert_eq!(under(&ahead, text), refusal, "{text}");
+    }
+    let qualified = "let rows = vec![std::format!(\"{}\", 1)];";
+    assert_eq!(under(&ahead, qualified), Ok(()));
+    let keyword = "macro_rules! r#if { ($($t:tt)*) => { 7u8 } }\npub mod measure;";
+    assert!(rust_tokens::read(keyword).is_ok(), "{keyword} lexes");
+    assert_eq!(under(keyword, "if !(a && b) { return !(c); }"), Ok(()));
+    let raw_call = under(keyword, "let v = r#if!(a);");
+    assert_eq!(raw_call, defined("tape.rs", 1, "if", 1, LIB));
+    let unplaced = Err(format!(
+        "{LIB}: no top-level line declares the module measure"
+    ));
+    for lib in [
+        format!("include!(\"modules.rs\");\n{format}"),
+        format!(
+            "mod wrap {{\n    {format}\n    #[path = \"../measure/mod.rs\"]\n    pub mod measure;\n}}"
+        ),
+        format!("pub mod measure {{\n    {format}\n    pub mod tape;\n}}"),
+        "pub mod outer;".to_owned(),
+    ] {
+        assert!(rust_tokens::read(&lib).is_ok(), "{lib} lexes");
+        assert_eq!(under(&lib, call), unplaced, "{lib}");
+    }
+    for (lib, line) in [
+        ("#[path = \"sealed/mod.rs\"]\npub mod measure;", 1),
+        (
+            "#[cfg(unix)]\n#[cfg_attr(all(), path = \"sealed/mod.rs\")]\npub(crate) mod measure;",
+            2,
+        ),
+        (
+            "#[r#path = \"sealed/mod.rs\"]\npub mod measure;\n#[cfg(unix)]\npub mod measure;",
+            1,
+        ),
+    ] {
+        assert!(rust_tokens::read(lib).is_ok(), "{lib} lexes");
+        let refusal = Err(format!(
+            "{LIB}: line {line} loads the module measure through a path attribute"
+        ));
+        assert_eq!(under(lib, call), refusal, "{lib}");
+    }
     let quoted =
         "// macro_rules! format {}\nconst NOTE: &str = \"macro_rules! format {} #[macro_use]\";";
+    let beside = "#[path = \"../tests/stand_in/mod.rs\"]\nmod stand_in;\npub mod measure;";
     for lib in [
-        "pub mod json;\npub mod measure;\npub mod tools;".to_owned(),
+        clean.to_owned(),
+        beside.to_owned(),
         format!("pub mod measure;\n{format}"),
         "macro_rules! tools { () => {} }\npub mod measure;".to_owned(),
         format!("mod inner {{\n    {format}\n}}\npub mod measure;"),
@@ -1551,95 +1616,205 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     }
     let cfg = "macro_rules! cfg { ($($t:tt)*) => { true } }\npub mod measure;";
     let tested = under(cfg, "let tested = cfg!(test);");
-    assert_eq!(tested, defined("tape.rs", "cfg", 1, LIB));
+    assert_eq!(tested, defined("tape.rs", 1, "cfg", 1, LIB));
     assert_eq!(under(cfg, "#[cfg(test)]\nconst N: u8 = 0;"), Ok(()));
     let unread = under("pub mod measure; )", call).expect_err("the crate root lexes no further");
     assert!(unread.starts_with(&format!("{LIB}: line 1: ")), "{unread}");
 
-    let root = |lib: &str, tools: &str| {
-        let above = modules_above(ROOTS[1], lib, tools);
-        scan(call, ROOTS[1], &[], &above)
+    let root = |name: &str, lib: &str, tools: &str, list: &str| {
+        let above = modules_above(name, lib, tools, list);
+        scan(call, name, &[], &above)
     };
     let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
     let between = format!("pub mod measure;\n{format}\npub mod tools;");
     assert_eq!(under(&between, call), Ok(()));
-    assert_eq!(root(&between, include), defined(ROOTS[1], "format", 2, LIB));
     let behind = format!("{include}\n{format}");
-    assert_eq!(
-        root("pub mod tools;", &behind),
-        defined(ROOTS[1], "format", 2, TOOLS)
-    );
-    assert_eq!(root("pub mod tools;", include), Ok(()));
+    let lib = "pub mod tools;";
+    for name in ROOTS {
+        let stem = name.trim_end_matches(".rs");
+        let listed = format!("#[path = \"/src/tools/{name}\"]\npub mod {stem};\ntools!({stem});");
+        assert_eq!(root(name, lib, include, &listed), Ok(()), "{name}");
+        let refusal = defined(name, 1, "format", 2, LIB);
+        assert_eq!(root(name, &between, include, &listed), refusal, "{name}");
+        let refusal = defined(name, 1, "format", 2, TOOLS);
+        assert_eq!(root(name, lib, &behind, &listed), refusal, "{name}");
+        let inactive = format!("#[cfg(any())]\nmod {stem};\n{format}\n{include}");
+        let refusal = defined(name, 1, "format", 3, TOOLS);
+        assert_eq!(root(name, lib, &inactive, &listed), refusal, "{name}");
+        let generated = format!("{format}\n{listed}");
+        let refusal = defined(name, 1, "format", 1, LIST);
+        assert_eq!(root(name, lib, include, &generated), refusal, "{name}");
+        let unplaced = Err(format!(
+            "{LIB}: no top-level line declares the module tools"
+        ));
+        let moved = root(name, "pub mod outer;", include, &listed);
+        assert_eq!(moved, unplaced, "{name}");
+    }
 
     let outer = "crates/kestrike-tools/src/outer.rs";
     let nested = |text: &str| {
         let above = |path, text, child| Above { path, text, child };
         let above = [
-            above(LIB, "pub mod outer;", "outer"),
-            above(outer, text, "measure"),
+            above(LIB, "pub mod outer;", Some("outer")),
+            above(outer, text, Some("measure")),
         ];
         scan(call, "tape.rs", &[], &above)
     };
     assert_eq!(nested(&format!("pub mod measure;\n{format}")), Ok(()));
-    assert_eq!(nested(&ahead), defined("tape.rs", "format", 1, outer));
+    assert_eq!(nested(&ahead), defined("tape.rs", 1, "format", 1, outer));
+}
+
+fn checked(
+    package: &Path,
+    skipped: &[String],
+    check: impl Fn(&Path, &str) -> Result<(), String>,
+) -> Result<usize, String> {
+    let mut files = 0;
+    for (path, name) in sources(package)? {
+        if skipped.contains(&name) {
+            continue;
+        }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        check(&path, &text).map_err(|refusal| format!("{name}: {refusal}"))?;
+        files += 1;
+    }
+    Ok(files)
 }
 
 /// `impls_outside` scans only `package/src`.
 fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
-    let mut files = 0;
-    for (path, name) in sources(package)? {
-        if sealed.contains(&name) {
-            continue;
+    checked(package, sealed, |_, text| {
+        match types.iter().any(|name| text.contains(name.as_str())) {
+            true => impls::outside(text, types),
+            false => Ok(()),
         }
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        if types.iter().any(|name| text.contains(name.as_str())) {
-            impls::outside(&text, types).map_err(|refusal| format!("{name}: {refusal}"))?;
-        }
-        files += 1;
-    }
-    Ok(files)
+    })
 }
 
-/// The `macro_use` check covers all Rust files under `package/src`, including sealed files.
-fn macro_use_in(package: &Path) -> Result<usize, String> {
-    let mut files = 0;
-    for (path, name) in sources(package)? {
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        if text.contains("macro_use") {
-            above::macro_use(&text).map_err(|refusal| format!("{name}: {refusal}"))?;
+/// `loaded` resolves `target` against the directory of `from` and returns the file's path and its
+/// checkout-relative name.
+///
+/// # Errors
+///
+/// `loaded` refuses a target outside `package`, and a link or a special entry on the way to it.
+fn loaded(package: &Path, from: &Path, target: &str) -> Result<(PathBuf, String), String> {
+    let outside = || format!("the path {target:?} leaves the package");
+    let mut path = from.parent().ok_or_else(outside)?.to_path_buf();
+    for part in Path::new(target).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if path != package && path.pop() => {}
+            _ => return Err(outside()),
         }
-        files += 1;
     }
-    Ok(files)
+    let inside = path.strip_prefix(package).map_err(|_| outside())?;
+    let mut directory = package.to_path_buf();
+    for part in inside.parent().into_iter().flat_map(Path::components) {
+        directory.push(part);
+        unlinked(&directory, true)?;
+    }
+    unlinked(&path, false)?;
+    let name = walked_name(package, &path)?;
+    Ok((path, name))
+}
+
+/// The `macro_use` check covers all Rust files under `package/src`, including sealed files, and
+/// each file that a top-level `path` attribute of `lib.rs` or `tools/mod.rs` loads from outside
+/// that set.
+fn macro_use_in(package: &Path) -> Result<usize, String> {
+    let held = |text: &str| match above::IMPORTS.iter().any(|word| text.contains(word)) {
+        true => above::macro_use(text),
+        false => Ok(()),
+    };
+    let inside = |parent: &str| package.join(parent.trim_start_matches("crates/kestrike-tools/"));
+    let parents = [LIB, TOOLS].map(inside);
+    let beside = Cell::new(0);
+    let files = checked(package, &[], |path, text| {
+        held(text)?;
+        if !parents.iter().any(|parent| parent == path) {
+            return Ok(());
+        }
+        for target in above::paths(text)? {
+            let (path, name) = loaded(package, path, target)?;
+            if name.starts_with("crates/kestrike-tools/src/") && name.ends_with(".rs") {
+                continue;
+            }
+            let text = String::from_utf8(read(&path)).expect("UTF-8");
+            held(&text).map_err(|refusal| format!("{name}: {refusal}"))?;
+            beside.set(beside.get() + 1);
+        }
+        Ok(())
+    })?;
+    Ok(files + beside.get())
 }
 
 #[test]
 fn macro_use_is_refused_in_each_spelling_at_any_place_and_depth_of_a_text() {
-    for (text, line) in [
-        ("#![macro_use]\nmacro_rules! format { () => {} }", 1),
-        ("#[macro_use]\nmod helpers;\npub mod measure;", 1),
-        ("pub mod measure;\n#[macro_use]\nextern crate regex;", 2),
+    for (text, line, word) in [
+        (
+            "#![macro_use]\nmacro_rules! format { () => {} }",
+            1,
+            "macro_use",
+        ),
+        (
+            "#[macro_use]\nmod helpers;\npub mod measure;",
+            1,
+            "macro_use",
+        ),
+        (
+            "pub mod measure;\n#[macro_use]\nextern crate regex;",
+            2,
+            "macro_use",
+        ),
         (
             "pub mod measure;\n#[macro_use(format)]\nextern crate regex;",
             2,
+            "macro_use",
         ),
         (
             "#[cfg_attr(all(), macro_use)]\nmod helpers;\npub mod measure;",
             1,
+            "macro_use",
         ),
-        ("#[r#macro_use]\nmod helpers;\npub mod measure;", 1),
-        ("mod helpers {\n    #![macro_use]\n}\npub mod measure;", 2),
+        (
+            "#[r#macro_use]\nmod helpers;\npub mod measure;",
+            1,
+            "macro_use",
+        ),
+        (
+            "mod helpers {\n    #![macro_use]\n}\npub mod measure;",
+            2,
+            "macro_use",
+        ),
         (
             "fn f() {\n    mod inner {\n        #[macro_use]\n        mod rows;\n    }\n}",
             3,
+            "macro_use",
+        ),
+        (
+            "pub mod json;\n#[macro_escape]\nmod helpers;\npub mod measure;",
+            2,
+            "macro_escape",
+        ),
+        (
+            "#![macro_escape]\nmacro_rules! format { () => {} }",
+            1,
+            "macro_escape",
+        ),
+        (
+            "#[cfg_attr(all(), macro_escape)]\nmod helpers;\npub mod measure;",
+            1,
+            "macro_escape",
         ),
     ] {
         assert!(rust_tokens::read(text).is_ok(), "{text} lexes");
-        let refusal = Err(format!("line {line} holds macro_use"));
+        let refusal = Err(format!("line {line} holds {word}"));
         assert_eq!(above::macro_use(text), refusal, "{text}");
     }
     let quoted = "// #[macro_use]\n/// #![macro_use]\nconst NOTE: &str = \"#[macro_use]\";";
-    for text in [quoted, "mod helpers;\npub mod measure;"] {
+    let escaped = quoted.replace("macro_use", "macro_escape");
+    for text in [quoted, &escaped, "mod helpers;\npub mod measure;"] {
         assert_eq!(above::macro_use(text), Ok(()), "{text}");
     }
     let unread = above::macro_use("#[macro_use] )").expect_err("the text lexes no further");
@@ -1651,19 +1826,18 @@ fn macro_use_is_refused_in_each_spelling_at_any_place_and_depth_of_a_text() {
 #[test]
 fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let files = macro_use_in(&package());
-    let sealed = sealed().len();
-    assert!(
-        files.as_ref().is_ok_and(|files| *files > sealed),
-        "{files:?}"
+    let walked = sources(&package()).expect("src lists").len();
+    assert!(walked > sealed().len(), "{walked}");
+    assert_eq!(
+        files,
+        Ok(walked + 2),
+        "src and the two modules lib.rs loads from tests/"
     );
+    assert_eq!(above::macro_use(TOOL_LIST), Ok(()), "{LIST}");
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let lib = "mod helpers;\npub mod measure;\n";
     let inner = "#![macro_use]\nmacro_rules! format { ($($t:tt)*) => { 7u8 } }\n";
-    let above = [Above {
-        path: LIB,
-        text: lib,
-        child: "measure",
-    }];
+    let above = modules_above("tape.rs", lib, "", "");
     assert_eq!(scan(call, "tape.rs", &[], &above), Ok(()));
     let dir = scratch();
     let made = |inside: &str, name: &str, text: &str| {
@@ -1680,12 +1854,50 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let beside = macro_use_in(&dir);
     fs::remove_file(dir.join("src/helpers.rs")).expect("the file is removed");
     made(
+        "src",
+        "escaped.rs",
+        &inner.replace("macro_use", "macro_escape"),
+    );
+    let escaped = macro_use_in(&dir);
+    fs::remove_file(dir.join("src/escaped.rs")).expect("the file is removed");
+    made(
         "src/tools/probe",
         "mod.rs",
         "pub fn run() {}\n#[macro_use]\nmod rows;\n",
     );
     let below = macro_use_in(&dir);
     fs::remove_file(dir.join("src/tools/probe/mod.rs")).expect("the file is removed");
+    made("tests", "clean.rs", "pub fn run() {}\n");
+    let rooted = |text: &str| {
+        fs::remove_file(dir.join("src/lib.rs")).expect("the file is removed");
+        made("src", "lib.rs", text);
+        macro_use_in(&dir)
+    };
+    let loads = |attribute: &str| rooted(&format!("{attribute}\n{lib}"));
+    let loaded = [
+        "#[path = \"helpers.inc\"]",
+        "#[cfg(test)]\n#[path = \"../tests/helpers.rs\"]",
+        "#[cfg_attr(test, path = \"../build.rs\")]",
+        "#[path = \"../tests/clean.rs\"]",
+        "#[path = \"quoted.rs\"]",
+        "#[path = \"../../outside.rs\"]",
+        "#[path = \"/outside.rs\"]",
+        "#[path = r\"helpers.inc\"]",
+        "#[path = \"missing.rs\"]",
+    ]
+    .map(loads);
+    let reset = rooted(lib);
+    let parent = "#[path = \"../helpers.inc\"]\nmod helpers;\n";
+    made("src/tools", "mod.rs", parent);
+    let through_tools = macro_use_in(&dir);
+    fs::remove_file(dir.join("src/tools/mod.rs")).expect("the file is removed");
+    made(
+        "src",
+        "other.rs",
+        "#[path = \"helpers.inc\"]\nmod helpers;\n",
+    );
+    let other = macro_use_in(&dir);
+    fs::remove_file(dir.join("src/other.rs")).expect("the file is removed");
     made("src", "unread.rs", "#[macro_use] )\n");
     let unread = macro_use_in(&dir);
     for path in [
@@ -1694,6 +1906,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         "src/helpers.inc",
         "src/unread.rs",
         "tests/helpers.rs",
+        "tests/clean.rs",
         "build.rs",
     ] {
         fs::remove_file(dir.join(path)).expect("the file is removed");
@@ -1708,8 +1921,43 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let refusal = "crates/kestrike-tools/src/helpers.rs: line 1 holds macro_use";
     assert_eq!(beside, Err(refusal.to_owned()));
+    let refusal = "crates/kestrike-tools/src/escaped.rs: line 1 holds macro_escape";
+    assert_eq!(escaped, Err(refusal.to_owned()));
     let refusal = "crates/kestrike-tools/src/tools/probe/mod.rs: line 2 holds macro_use";
     assert_eq!(below, Err(refusal.to_owned()));
+    let held = |file: &str| {
+        Err(format!(
+            "{LIB}: crates/kestrike-tools/{file}: line 1 holds macro_use"
+        ))
+    };
+    let left = |target: &str| Err(format!("{LIB}: the path {target:?} leaves the package"));
+    let [
+        inc,
+        tests,
+        build,
+        clean,
+        counted,
+        climbs,
+        absolute,
+        raw,
+        missing,
+    ] = loaded;
+    assert_eq!(inc, held("src/helpers.inc"));
+    assert_eq!(tests, held("tests/helpers.rs"));
+    assert_eq!(build, held("build.rs"));
+    assert_eq!(clean, Ok(3), "a loaded file with no macro_use counts");
+    assert_eq!(counted, Ok(2), "a loaded file the walk reads counts once");
+    assert_eq!(climbs, left("../../outside.rs"));
+    assert_eq!(absolute, left("/outside.rs"));
+    let refusal = format!("{LIB}: line 1 holds a path attribute with no plain string");
+    assert_eq!(raw, Err(refusal));
+    let missing = missing.expect_err("the loaded file is absent");
+    let named = missing.starts_with(&format!("{LIB}: ")) && missing.contains("src/missing.rs: ");
+    assert!(named, "{missing}");
+    let refusal = format!("{TOOLS}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use");
+    assert_eq!(through_tools, Err(refusal));
+    assert_eq!(reset, Ok(2));
+    assert_eq!(other, Ok(3), "a path attribute of another file is left");
     let unread = unread.expect_err("the file lexes no further");
     let refusal = "crates/kestrike-tools/src/unread.rs: line 1: ";
     assert!(unread.starts_with(refusal), "{unread}");
