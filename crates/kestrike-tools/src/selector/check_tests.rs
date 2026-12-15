@@ -2283,6 +2283,65 @@ fn a_failover_keeper_s_path_with_a_parent_step_is_a_problem() {
     assert_eq!(found, expected);
 }
 
+#[test]
+fn a_second_path_mount_of_a_failover_keeper_s_file_is_a_problem() {
+    let rows = [
+        (
+            "reconcile_tests.rs",
+            "#[path = \"creation_replay_tests.rs\"]\npub(in crate::failover) mod creation_replay;\n",
+            "#[path = \"creation_replay_tests.rs\"]\nmod again;\n",
+            "creation_replay_tests.rs",
+            "creation_replay",
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"loss_replay_tests.rs\"]\nmod loss_replay;\n",
+            "#[cfg(test)]\n#[path = \"./loss_replay_tests.rs\"]\nmod again;\n",
+            "loss_replay_tests.rs",
+            "loss_replay",
+        ),
+        (
+            "planned/request.rs",
+            "#[cfg(test)]\n#[path = \"request_tests.rs\"]\nmod tests;\n",
+            "#[cfg(test)]\n#[path = \"request_tests.rs\"]\nmod again;\n",
+            "planned/request_tests.rs",
+            "tests",
+        ),
+        (
+            "reconcile_tests.rs",
+            "#[path = \"standbys_replay_tests.rs\"]\nmod standbys_replay;\n",
+            "#[cfg_attr(test, path = \"standbys_replay_tests.rs\")]\nmod again;\n",
+            "standbys_replay_tests.rs",
+            "standbys_replay",
+        ),
+    ];
+    let keepers: Vec<&str> = rows.iter().map(|(_, _, _, keeper, _)| *keeper).collect();
+    let path_mounted: Vec<&str> = super::FAILOVER_LIBRARY
+        .iter()
+        .filter(|(file, prefix)| {
+            *prefix != format!("failover::{}::", super::stem(file).replace('/', "::"))
+        })
+        .map(|(file, _)| *file)
+        .collect();
+    assert_eq!(keepers, path_mounted);
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (parent, line, second, keeper, name) in rows {
+        let link =
+            format!("{parent} declares the keeper {name} under another name through #[path]");
+        for to in [format!("{line}{second}"), format!("{second}{line}")] {
+            found.push((
+                to.clone(),
+                failover_edit(&scratch, &failover, parent, line, &to),
+            ));
+            expected.push((to, vec![unmounted(keeper, &link)]));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
 fn nested_modules(depth: usize) -> String {
     format!("{}{}\n", "mod deep {".repeat(depth), "}".repeat(depth))
 }

@@ -2119,8 +2119,11 @@ fn unread_path(shown: &str, name: &str) -> Text {
     )
 }
 
-fn declaration(lines: &[Line], name: &str, base: &str, module: &str) -> Declaration {
-    let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
+fn default_files(module: &str) -> [String; 2] {
+    [format!("{module}.rs"), format!("{module}/mod.rs")]
+}
+
+fn declaration(lines: &[Line], name: &str, base: &str, files: &[String]) -> Declaration {
     let mut renamed = false;
     for line in lines
         .iter()
@@ -2163,7 +2166,8 @@ fn mount(
         .parent()
         .map(Path::to_string_lossy)
         .unwrap_or_default();
-    Ok(match declaration(lines, name, &beside, module) {
+    let files = default_files(module);
+    Ok(match declaration(lines, name, &beside, &files) {
         Declaration::One(at) if lines[at].file => refusal(&lines[at].attributes).and_then(keeper),
         Declaration::One(_) | Declaration::Absent => Some(holds_no_line(&shown, name)),
         Declaration::Renamed => keeper(" under another name through #[path]"),
@@ -2252,7 +2256,13 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         } else {
             segments[..depth].join("/").into()
         };
-        let at = match declaration(lines, name, &base, &module) {
+        let last = depth + 1 == segments.len();
+        let mut files = default_files(&module).to_vec();
+        let by_name = files.iter().any(|named| named == file);
+        if last && !by_name {
+            files.push(file.to_owned());
+        }
+        let at = match declaration(lines, name, &base, &files) {
             Declaration::Absent => return Ok(Mount::Absent(failed.unwrap_or_else(absent))),
             Declaration::Renamed => {
                 let renamed = keeper(" under another name through #[path]");
@@ -2267,13 +2277,10 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
             }
             Declaration::One(at) => at,
         };
-        let (line, last) = (&lines[at], depth + 1 == segments.len());
+        let line = &lines[at];
         if last && !line.file {
             return Ok(Mount::Absent(failed.unwrap_or_else(absent)));
         }
-        let by_name = [format!("{module}.rs"), format!("{module}/mod.rs")]
-            .iter()
-            .any(|named| named == file);
         let refused = if gated || line.inner_cfg {
             Some(UNREAD_LINE)
         } else if !last {
