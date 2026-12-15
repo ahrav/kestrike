@@ -220,9 +220,9 @@ the command requires cell-record
 to hold the file it wrote, moves it to cell-record.withdrawn and removes it there where it is
 still that file. Whatever that removal returns, it removes its own file at cell-record.tmp the
 same way. Behind both removals it syncs the directory, says that the installed entry is removed
-again, and exits 1. Where a removal or that sync fails in turn, or the command has left the
-call ahead of that sync, it says that cell-record may stand, and it names cell-record.tmp where
-that file's removal failed. It reads the identity of the entry at cell-record ahead of the
+again, and exits 1. Where a removal or that sync fails in turn, or the withdrawal stops ahead of
+that sync, it says that cell-record may stand, and it names cell-record.tmp where that file's
+removal failed. It reads the identity of the entry at cell-record ahead of the
 directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
 command reads as another writer's stays as it is: the command says that the name holds another
 file and exits 1. An entry that takes a name between that reading and the command's move of
