@@ -17,12 +17,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::tools::native_install::prefix::LISTED;
 use regex::Regex;
 
 use crate::fis_support::absent;
@@ -229,9 +231,14 @@ fn stand_in_pkg_config(lane: &Lane) {
 }
 
 fn scratch_crate(lane: &Lane) -> PathBuf {
-    let krate = lane.path("crate");
+    let krate = lane.path("crates/spdk-sys");
     made(&krate.join("native"));
     copied(&top().join(INSTALL), &krate.join("native/install.sh"));
+    made(&lane.path("scripts"));
+    linked(
+        &top().join("scripts/tool.sh"),
+        &lane.path("scripts/tool.sh"),
+    );
     let digest = format!("#!/usr/bin/env bash\necho {HEADER_DIGEST}\n");
     executable(&krate.join("native/header-digest.sh"), &digest);
     made(&krate.join("src/generated/installs"));
@@ -492,6 +499,9 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     written(&hook, "trap() { :; }\n");
     let scratch = lane.path("build-tmp");
     made(&scratch);
+    let resolved = fs::canonicalize(lane.dir())
+        .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
+        .join("install");
     let build = |env: &[(&str, &OsStr)]| {
         let mut command = lane.command("bash");
         command
@@ -499,7 +509,7 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
             .arg("build")
             .arg(&install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+            .env("SPDK_PKG_CONFIG_PATH", resolved.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch)
             .env("STUB_INSTALL", &staged)
             .env("STUB_PREFIX", &install)
@@ -509,6 +519,24 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let fails = ("STUB_CLONE_FAILS", OsStr::new("1"));
     let untrapped = ("BASH_ENV", hook.as_os_str());
     let none: Vec<OsString> = Vec::new();
+    let spelled = resolved.as_os_str().as_bytes();
+    if !spelled.iter().all(|byte| LISTED.as_bytes().contains(byte)) {
+        let step = build(&[]);
+        assert_eq!(step.code, Some(1), "{}", step.stderr);
+        assert!(
+            step.stderr.contains(" holds the byte `"),
+            "the lane's directory {} holds a byte outside the tool's list, so the build is \
+             refused for that byte: {}",
+            resolved.display(),
+            step.stderr
+        );
+        assert_eq!(
+            entries(&scratch),
+            none,
+            "TMPDIR holds the refused build's tree"
+        );
+        return;
+    }
     let step = build(&[fails]);
     assert_ne!(step.code, Some(0), "{}", step.stderr);
     assert_eq!(
@@ -533,9 +561,15 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         "TMPDIR holds the recorded build's tree"
     );
     let inputs = read(&install.join("share/spdk-sys/build-inputs.txt"));
-    let shown = install.display();
+    let shown = resolved.display();
     let options = format!("configure --prefix={shown}\nconfigure --target-arch=stub\n");
     assert!(inputs.contains(&options), "{inputs}");
+    let named = format!("prefix {} resolves to {shown}\n", install.display());
+    assert_eq!(
+        inputs.ends_with(&named),
+        install.as_os_str() != resolved.as_os_str(),
+        "{inputs}"
+    );
     let recorded = read(&record);
     let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     assert!(recorded.contains(&source), "{recorded}");
