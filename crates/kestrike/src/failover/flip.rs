@@ -11,7 +11,7 @@
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
 //! the binding; [`designated`] names a standby and keeps every other field; [`label_pending`] and
 //! [`label_committed`] keep `(g, owner, E)` and change only the label. So every tenure writer either keeps `(g, E)`
-//! and changes only the standby or the label, or raises `(g, E)` in
+//! or raises `(g, E)` in
 //! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
