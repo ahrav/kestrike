@@ -2979,9 +2979,20 @@ fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
 }
 
 fn restored_inside_an_expiry_behind_a_retry(deadline: Option<u64>, used: bool) -> (History, OpId) {
+    restored_inside_an_expiry_behind_a_covered_retry(deadline, used, None)
+}
+
+fn restored_inside_an_expiry_behind_a_covered_retry(
+    deadline: Option<u64>,
+    used: bool,
+    cover: Option<u64>,
+) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
-    let first = s.begin_publish(K, A, BODY, Some(1));
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    if cover.is_some() {
+        first.set_version(1);
+    }
     s.close_custody(first, timed_out);
     if used {
         let open = s.begin_lookup(K, ClockSample::Seconds(0));
@@ -2994,7 +3005,10 @@ fn restored_inside_an_expiry_behind_a_retry(deadline: Option<u64>, used: bool) -
     s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
     if let Some(deadline) = deadline {
-        let retry = s.begin_publish(K, A, BODY, Some(deadline));
+        let mut retry = s.begin_publish(K, A, BODY, Some(deadline));
+        if cover.is_some() {
+            retry.set_version(2);
+        }
         s.close_custody(retry, timed_out);
     }
     let expiry = s.begin_expire(K, A, 1);
@@ -3003,6 +3017,14 @@ fn restored_inside_an_expiry_behind_a_retry(deadline: Option<u64>, used: bool) -
     s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
     s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
     s.restore(K, A, THIRD_CUT);
+    if let Some(version) = cover {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    }
     let hit = s.lookup(K, HIT, Some(A));
     s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
     (s.finish(), hit)
@@ -3077,6 +3099,49 @@ fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
         unexpected.push(format!("a retry the expiry can remove: {supplied:?}"));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_cover_at_the_hit_rules_out_the_retry_that_would_supply_the_removal() {
+    let covered = |version: u64| {
+        let (served, hit) =
+            restored_inside_an_expiry_behind_a_covered_retry(Some(1), false, Some(version));
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the warm tenure's retry");
+        let expiry = (rows.iter())
+            .find(|row| row.kind == ActionKind::Expire)
+            .expect("the expiry");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .expect("the restore");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(1)));
+        assert!(retry.custody_end < expiry.invoked);
+        assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+        assert_eq!(expiry.sample(), Some(1));
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        let cover = Cover::Range {
+            lo: version,
+            hi: version,
+        };
+        assert_eq!(invalidation.covers, Some(cover));
+        assert!(!invalidation.evidence.is_recovery());
+        assert!(invalidation.responded < lookup.invoked);
+        assert_eq!(invalidation.tenure.or(lookup.tenure), None);
+        (served, hit)
+    };
+    let (served, hit) = covered(2);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let supplied = check(&covered(3).0);
+    assert!(matches!(supplied, Verdict::Pass(_)), "{supplied:?}");
 }
 
 fn restored_twice_across_two_expiries(third: bool) -> (History, OpId) {
