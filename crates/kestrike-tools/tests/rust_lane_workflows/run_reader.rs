@@ -92,6 +92,10 @@ fn a_key_the_run_reader_cannot_read_is_refused() {
         ),
         ("      - <<: *first", "<<: *first"),
         ("      - name: two\n        run.x: y", "run.x: y"),
+        (
+            "      - run:bash scripts/rust-lane.sh fis --planted",
+            "run:bash scripts/rust-lane.sh fis --planted",
+        ),
     ] {
         assert_eq!(
             behind(planted),
@@ -380,6 +384,56 @@ fn a_credit_step_in_a_job_s_block_scalar_supplies_no_command() {
     assert!(message.contains("miri has one credit step"), "{message}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_credit_reader_refuses_a_line_it_cannot_place_and_a_credit_command_of_a_refused_form() {
+    let refused = |text: &str| {
+        std::panic::catch_unwind(|| workflow::credit(text, "miri"))
+            .expect_err("the credit step is refused")
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let head = "name: x\njobs:\n  miri:\n    steps:\n";
+    let credit = "      - name: Obligation receipt and credit\n";
+    let flow = format!("{head}{credit}        run: bash scripts/real.sh\n      - {{run: true}}\n");
+    assert_eq!(
+        refused(&flow),
+        format!(
+            "{}: Some(\"a step of a flow or alias form\"): {{run: true}}",
+            workflow::WORKFLOW
+        )
+    );
+    for (run, refusal, text) in [
+        (
+            "\"bash scripts/real.sh\"",
+            "the run value opens with a YAML indicator",
+            "\"bash scripts/real.sh\"",
+        ),
+        (
+            "|\n          bash scripts/real.sh",
+            "the run block is no `>-` block",
+            "bash scripts/real.sh",
+        ),
+        (
+            "bash\n          scripts/real.sh",
+            "the run value continues on a deeper line",
+            "bash scripts/real.sh",
+        ),
+    ] {
+        let planted = format!("{head}{credit}        run: {run}\n");
+        assert_eq!(
+            refused(&planted),
+            format!("miri's credit step: {refusal}: {text}"),
+            "{run}"
+        );
+    }
+    let noted = format!(
+        "{head}      - name: Obligation receipt and credit # the receipt\n        run: bash scripts/real.sh # note\n"
+    );
+    assert_eq!(workflow::credit(&noted, "miri"), "bash scripts/real.sh");
+}
+
 #[test]
 fn a_document_start_line_opens_the_workflow() {
     let text = "---\njobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
@@ -414,6 +468,101 @@ fn a_value_another_job_holds_leaves_one_job_s_lanes_readable() {
     assert_eq!(
         command(text),
         Err("a run value the reader cannot read, the run value opens with a YAML indicator: \"echo done\"".to_owned())
+    );
+    let flow = concat!(
+        "jobs:\n  other:\n    steps:\n      - {run: bash scripts/rust-lane.sh fis --planted}\n",
+        "  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        job_lane_commands(flow, "fis").map(|commands| commands.find("fis").map(str::to_owned)),
+        Err(
+            "a step the run reader cannot place, a step of a flow or alias form: \
+             {run: bash scripts/rust-lane.sh fis --planted}"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_key_left_of_its_mapping_s_first_key_is_refused() {
+    let job =
+        "jobs:\n  fis:\n      env: x\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(command(job), Err(format!("{UNKEYED}: steps:")));
+    let jobs = concat!(
+        "jobs:\n    other:\n      steps:\n        - run: bash scripts/rust-lane.sh toolchains\n",
+        "  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(command(jobs), Err(format!("{UNKEYED}: fis:")));
+    let step = concat!(
+        "jobs:\n  fis:\n    steps:\n      - name: one\n",
+        "       run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        command(step),
+        Err(format!("{UNKEYED}: run: bash scripts/rust-lane.sh fis"))
+    );
+}
+
+#[test]
+fn a_repeated_jobs_key_job_name_or_steps_key_is_read_again() {
+    let fis = "bash scripts/rust-lane.sh fis";
+    let planted = format!("{fis} --planted");
+    let job =
+        |name: &str, command: &str| format!("  {name}:\n    steps:\n      - run: {command}\n");
+    for twice in [
+        format!("jobs:\n{}jobs:\n{}", job("a", fis), job("b", &planted)),
+        format!("jobs:\n{}{}", job("fis", fis), job("fis", &planted)),
+        format!(
+            "jobs:\n{}    steps:\n      - run: {planted}\n",
+            job("fis", fis)
+        ),
+    ] {
+        assert_eq!(command(&twice), Err(SECOND_START.to_owned()), "{twice}");
+    }
+    for later in [
+        format!("jobs:\n{}jobs:\n{}", job("a", "true"), job("fis", fis)),
+        format!("jobs:\n{}{}", job("fis", "true"), job("fis", fis)),
+        format!(
+            "jobs:\n{}    steps:\n      - run: {fis}\n",
+            job("fis", "true")
+        ),
+    ] {
+        assert_eq!(command(&later), Ok(Some(fis.to_owned())), "{later}");
+    }
+}
+
+#[test]
+fn a_jobs_key_or_a_job_with_a_value_behind_its_colon_is_refused() {
+    let other =
+        "a step the run reader cannot place, a jobs key or a job with a value behind its colon";
+    let sound = "jobs:\n  a:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    for (text, tail) in [
+        (
+            "jobs: {fis: {steps: [{run: bash scripts/rust-lane.sh fis}]}}\n".to_owned(),
+            "{fis: {steps: [{run: bash scripts/rust-lane.sh fis}]}}",
+        ),
+        (
+            "jobs: &jobs\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n"
+                .to_owned(),
+            "&jobs",
+        ),
+        (
+            format!(
+                "{sound}  fis: {{steps: [{{run: bash scripts/rust-lane.sh fis --planted}}]}}\n"
+            ),
+            "{steps: [{run: bash scripts/rust-lane.sh fis --planted}]}",
+        ),
+        (format!("{sound}  fis: *a\n"), "*a"),
+    ] {
+        assert_eq!(command(&text), Err(format!("{other}: {tail}")), "{text}");
+    }
+    let noted = concat!(
+        "jobs: # the lanes\n  fis: # the lane\n",
+        "    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        command(noted),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
     );
 }
 
