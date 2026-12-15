@@ -19,7 +19,7 @@ use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
     Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
-    held, mappings_path, moved, serial_admitted, spawn_quiet,
+    Scripted, held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SysfsKernel};
@@ -3631,6 +3631,72 @@ fn a_local_release_stays_in_the_handoff_it_created_when_a_link_takes_the_name() 
     assert_eq!(listing(&created), Vec::<std::ffi::OsString>::new());
     assert_eq!(handed.cell.record(), None);
     drop(handed.cell.lock());
+}
+
+/// After the state-path check, a local kind's release reads the stop mark, hands off and removes its record in the directory its owner lock holds. A replacement directory at the state path keeps its stop mark and its handoff entry.
+#[test]
+fn a_local_release_behind_a_re_pointed_state_path_stays_in_the_locked_directory() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let scratch = state.parent().unwrap().to_owned();
+    let (aside, planted) = (scratch.join("aside"), scratch.join("planted"));
+    std::fs::create_dir_all(planted.join(HANDOFF)).unwrap();
+    std::fs::write(planted.join(HANDOFF).join("mappings"), "kept").unwrap();
+    std::fs::write(planted.join("cell-unstopped"), &handed.boot).unwrap();
+    let (path, moved_to) = (state.clone(), aside.clone());
+    HANDING.set(Some(Box::new(move |reached| {
+        if reached == Handing::Checked && !moved_to.exists() {
+            std::fs::rename(&path, &moved_to).unwrap();
+            std::fs::rename(&planted, &path).unwrap();
+        }
+    })));
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    HANDING.set(None);
+    assert_eq!(released.as_ref(), Ok(&handed.recorded));
+    let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
+    let locked = names(&["bind.lock"]);
+    assert_eq!(listing(&aside), locked, "the locked directory");
+    let kept = names(&[HANDOFF, "cell-unstopped"]);
+    assert_eq!(listing(&state), kept, "the directory at the path");
+    let mark = std::fs::read(state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, handed.boot.as_bytes(), "the mark planted at the path");
+    assert_eq!(listing(&state.join(HANDOFF)), names(&["mappings"]));
+    let copy = std::fs::read(state.join(HANDOFF).join("mappings")).unwrap();
+    assert_eq!(copy, b"kept", "the copy planted at the path");
+    assert_eq!(handed.device().2, "\n", "the saved override");
+    let free = freed(|| OwnerLock::acquire(&aside).map_err(|_| "the owner lock".to_owned()));
+    drop(free.unwrap());
+}
+
+#[test]
+fn a_local_release_re_pointed_at_a_failed_unlink_keeps_its_record_by_the_copy_in_the_locked_directory()
+ {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let (aside, record) = (state.with_file_name("aside"), handed.cell.record());
+    let (path, moved_to) = (state.clone(), aside.clone());
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink && !moved_to.exists() {
+            std::fs::rename(&path, &moved_to).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+    };
+    let failed = vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+    let release = || freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    let (released, _) = scripted(failed, Box::new(at_the_unlink), release);
+    let refused = released.unwrap_err();
+    assert!(
+        refused.starts_with("release: mappings failed: "),
+        "{refused}"
+    );
+    let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
+    let kept = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), kept, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    assert_eq!(listing(&state), names(&[]), "the directory at the path");
+    assert_eq!(handed.device().2, "\n", "the saved override");
 }
 
 /// The read ahead of the owner's serve and of stop's first unit stop needs the host's instance: with that identity unread it refuses a record it would otherwise admit and leaves the record's bytes in place.
