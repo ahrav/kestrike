@@ -1365,14 +1365,18 @@ A run goes through these steps:
    where that party puts a file at `corpus.new/`. Where
    its record is published, the next start ends with exit 4 where a
    directory stands at `corpus.old/` or at `corpus.new/`, or where
-   `corpus/` gives another directory or none. A write that is killed
-   behind its publication, or that fails at the root's sync behind a
-   check of the published name that passed, leaves the record standing
-   until a power loss, which can take the record's rename back. A write
+   `corpus/` gives another directory or none. A kill behind the
+   rename leaves the entry the rename put at `corpus.swap`: the record,
+   unless another file took the staged name. A write that fails at the
+   root's sync behind a check of the published name that passed leaves
+   the record standing while `corpus.swap` still names it. In both, no
+   root sync made the rename durable, and a power loss can take it
+   back. A write
    whose check of the published name fails leaves what stands at
    `corpus.swap` then: the record where the check's read alone failed,
    another file where one took the staged or the published name, and
-   none where the name is vacant; the next start reads that entry as
+   none where the name is vacant; no root sync follows, so a power loss
+   can take that rename back too, and the next start reads that entry as
    it reads any record. One that fails ahead
    of its publication, at the removal of a staged file a cut left, at the staged
    file's create, write or sync or at its rename, leaves no record at
@@ -1394,7 +1398,8 @@ A run goes through these steps:
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its
    record, move the directory to keep to `corpus/` and every other
-   corpus directory out of the root, then remove `corpus.swap`: a start
+   entry at a corpus name, files and symlinks included, out of the
+   root, then remove `corpus.swap`: a start
    with no record removes a directory at `corpus.old/` beside
    `corpus/`. It makes `findings.jsonl`
    and the key counts agree with the
