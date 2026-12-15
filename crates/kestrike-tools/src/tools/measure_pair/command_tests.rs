@@ -119,7 +119,9 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
 /// no targets file, and a note for each of the five others; with a targets file of no row it
 /// prints no line, notes all seven and exits 0. Beside the hit gate's file, which gives four
 /// rows, the same two-row file prints the one line of the four it holds and a note for each of
-/// the three others, and none for a row the form does not give.
+/// the three others, and none for a row the form does not give; a file of two of the four rows
+/// prints those two lines and a note for each of the two others; and the file of no row prints
+/// no line, notes the four and exits 0.
 #[test]
 fn a_targets_file_prints_only_the_rows_it_holds() {
     let desk = Desk::new();
@@ -161,30 +163,72 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
         let noted = at < 4 && at != 2;
         assert_eq!(left_out(&ended.err, row), noted, "{row}");
     }
+    let pair = r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p50"},{"id":"io2.hit-latency-large-p99"}]}"#;
+    let pair = desk.put("pair.json", pair);
+    let ended = desk.lines(&gate, &["--targets", pair.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.out.lines().collect::<Vec<_>>(), [kept[0], kept[3]]);
+    for (at, row) in ROWS.iter().enumerate() {
+        let noted = at == 1 || at == 2;
+        assert_eq!(left_out(&ended.err, row), noted, "{row}");
+    }
+    let ended = desk.lines(&gate, &["--targets", none.to_str().expect("UTF-8")]);
+    assert_eq!((ended.code, ended.out.as_str()), (0, ""), "{:?}", ended.err);
+    for (at, row) in ROWS.iter().enumerate() {
+        assert_eq!(left_out(&ended.err, row), at < 4, "{row}");
+    }
 }
 
 /// Each line carries the run's members behind its bounds: the header's members of a driver's
 /// file, in the header's order, and the `--member` words beside the hit gate's file, in the
-/// words' order. The word beside a driver's file is refused.
+/// words' order, wherever the words stand among the others. The members change nothing else:
+/// each line is the line of the same file without members with the members ahead of its
+/// closing brace, and the notes are the same. A name holds every byte ahead of the word's last
+/// `=`. The word beside a driver's file is refused.
 #[test]
 fn a_line_carries_the_members_the_run_names() {
     let desk = Desk::new();
-    let mut driver = driver();
+    let bare = driver();
+    let mut driver = bare.clone();
     driver[0] = driver[0].replace(r#""members":{}"#, r#""members":{"warm":1,"depth":8}"#);
     let words = ["--member", "warm=1", "--member", "depth=8"];
-    for (ended, rows) in [
-        (desk.lines(&driver, &[]), &ROWS[..]),
-        (desk.lines(&gate(), &words), &ROWS[..4]),
+    let suffix = r#", "members": {"warm": 1, "depth": 8}}"#;
+    let membered = |plain: &str, suffix: &str| -> String {
+        let lines = plain.lines().map(|line| {
+            let body = line.strip_suffix('}').expect("a line closes its object");
+            format!("{body}{suffix}\n")
+        });
+        lines.collect()
+    };
+    for (plain, ended, rows) in [
+        (desk.lines(&bare, &[]), desk.lines(&driver, &[]), &ROWS[..]),
+        (
+            desk.lines(&gate(), &[]),
+            desk.lines(&gate(), &words),
+            &ROWS[..4],
+        ),
     ] {
         assert_eq!(ended.code, 0, "{:?}", ended.err);
         assert_eq!(targets(&ended.out), kind_rows(rows));
-        for line in ended.out.lines() {
-            assert!(
-                line.ends_with(r#", "members": {"warm": 1, "depth": 8}}"#),
-                "{line}"
-            );
-        }
+        assert_eq!(ended.out, membered(&plain.out, suffix));
+        assert_eq!(ended.err, plain.err);
     }
+    let plain = desk.lines(&gate(), &[]);
+    let samples = desk.path("samples.jsonl");
+    let workload = desk.path("workload.json");
+    let mut args: Vec<OsString> = ["lines", "--member", "warm=1", "--workload"]
+        .map(OsString::from)
+        .to_vec();
+    args.push(workload.into());
+    args.extend(["--member", "depth=8", "--samples"].map(OsString::from));
+    args.push(samples.into());
+    let ended = ended(&args);
+    assert_eq!((ended.code, &ended.out), (0, &membered(&plain.out, suffix)));
+    let ended = desk.lines(&gate(), &["--member", "a=b=1"]);
+    assert_eq!(
+        ended.out,
+        membered(&plain.out, r#", "members": {"a=b": 1}}"#)
+    );
     let ended = desk.lines(&driver, &["--member", "burst=64"]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     let refusal = "--member stands beside a driver's file, whose header names its members";
@@ -523,6 +567,13 @@ fn a_command_line_outside_the_usage_exits_2() {
             "--member takes NAME=NUMBER",
         ),
         (&["lines", "--member", "=1"], "--member takes NAME=NUMBER"),
+        (&["lines", "--member"], "--member takes NAME=NUMBER"),
+        (&["lines", "--member", "a="], "--member takes NAME=NUMBER"),
+        (&["lines", "--member", "a=+5"], "--member takes NAME=NUMBER"),
+        (
+            &["lines", "--member", "a=18446744073709551616"],
+            "--member takes NAME=NUMBER",
+        ),
         (
             &["lines", "--member", "a=1", "--member", "a=2"],
             "--member names \"a\" twice",
@@ -540,7 +591,8 @@ fn a_command_line_outside_the_usage_exits_2() {
 }
 
 /// A samples file whose first line names neither form prints no line and exits 1, as an absent
-/// file does.
+/// workload file does, and as an absent samples file does beside a workload file that reads,
+/// with the unread file's path in the refusal.
 #[test]
 fn a_first_line_of_neither_form_prints_no_line() {
     let desk = Desk::new();
@@ -572,4 +624,15 @@ fn a_first_line_of_neither_form_prints_no_line() {
     ];
     let ended = ended(&absent.map(OsString::from));
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    assert!(ended.err[0].contains("absent.json\""), "{:?}", ended.err);
+    let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
+    args.extend([
+        desk.path("workload.json").into(),
+        "--samples".into(),
+        desk.path("absent.jsonl").into(),
+    ]);
+    let ended = super::ended(&args);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    assert!(ended.err[0].contains("absent.jsonl\""), "{:?}", ended.err);
+    assert!(!ended.err[0].contains("line 1"), "{:?}", ended.err);
 }
