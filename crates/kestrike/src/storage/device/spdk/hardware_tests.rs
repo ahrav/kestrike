@@ -50,6 +50,7 @@ macro_rules! unit_test {
 
 mod cell;
 mod gated;
+mod raw_volume;
 mod warm_cycle;
 
 pub(crate) use cell::owner::cpus_of;
