@@ -1061,7 +1061,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `is_lost` treats a set arm as a loss. It queries [`CommandTable::lost`] only when both `self.lost` and the arm are clear.
-    /// An unwind during a tick, `close`, or a loss query leaves the volume lost.
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
     /// `is_lost` leaves `self.lost` unchanged even when it returns `true`.

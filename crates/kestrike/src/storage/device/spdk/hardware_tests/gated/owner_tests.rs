@@ -4375,7 +4375,6 @@ struct OverSuffix {
     refusing: Tenured,
     named: crate::storage::store::Read<ShardRecord>,
     behind: crate::storage::store::Read<ShardRecord>,
-    after: crate::storage::store::Read<ShardRecord>,
     successor: Tenured,
     /// `stops` counts driver stops during `refusing`.
     stops: u32,
@@ -4426,7 +4425,6 @@ fn a_tenure_over_a_suffix(suffix: Suffix, fault: Option<crate::soak::Fault>) -> 
     let behind = shard_read(&setup);
     rig.fault = None;
     let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
-    let after = shard_read(&setup);
     let open = record(&setup, "cell-open.2");
     assert_eq!(
         open["open"],
@@ -4451,7 +4449,6 @@ fn a_tenure_over_a_suffix(suffix: Suffix, fault: Option<crate::soak::Fault>) -> 
         refusing,
         named,
         behind,
-        after,
         successor,
         stops,
         exit,
@@ -4785,25 +4782,32 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
     assert!(prior.value().checkpoint.is_some(), "premise: {prior:?}");
     let read = Operation::Read;
     let mut held = Vec::new();
-    let (dropping, reads, cleared, ordinal) = loop {
+    let (dropping, reads, (cleared, requests), ordinal) = loop {
         let nth = held.len() + 1;
         assert!(nth < 4096, "premise: a bring-up ends within 4096 reads");
         latch.set(Some(nth));
         let ordinal = nth as u64 + 1;
+        let requests = crate::soak::SHARD_WRITES.get();
         let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+        let requests = crate::soak::SHARD_WRITES.get() - requests;
         let delivered = (driver.borrow().as_ref()).map_or(0, |control| control.delivered(read));
         let behind = shard_read(&setup);
         if delivered < nth {
-            break (tenured, delivered, behind, ordinal);
+            break (tenured, delivered, (behind, requests), ordinal);
         }
         let bumped = ShardRecord {
             attempts: prior.value().attempts + 1,
             ..*prior.value()
         };
         assert_eq!(
-            (tenured.open, *behind.value(), behind.version().get()),
-            (Opened::Refused, bumped, prior.version().get() + 1),
-            "a loss latched while read {nth} is delivered leaves the tenure's bump alone, its one committed write: {tenured:?}"
+            (
+                tenured.open,
+                *behind.value(),
+                behind.version().get(),
+                requests
+            ),
+            (Opened::Refused, bumped, prior.version().get() + 1, 1),
+            "a loss latched while read {nth} is delivered leaves the tenure's bump alone, its one write request to the shard record and its one committed write: {tenured:?}"
         );
         let open = record(&setup, &format!("cell-open.{ordinal}"));
         held.push((tenured.code, open["fallback"].clone()));
@@ -4829,14 +4833,16 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
         (
             *cleared.value(),
             cleared.version().get(),
+            requests,
             &record(&setup, &format!("cell-open.{ordinal}"))["fallback"]
         ),
         (
             dropped,
             prior.version().get() + 2,
+            2,
             &serde_json::json!("dropped")
         ),
-        "control: with no loss the same bring-up commits its bump and clears the checkpoint by its one further write"
+        "control: with no loss the same bring-up commits its bump and clears the checkpoint by its one further write, two write requests to the shard record in all"
     );
     let last = held.last().expect("a bring-up delivers a read");
     assert_eq!(
@@ -4871,7 +4877,6 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             refusing,
             named,
             behind,
-            after,
             successor,
             stops,
             exit,
@@ -4924,6 +4929,7 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             assert_eq!(successor.open, Opened::Cold, "{fault:?}: {successor:?}");
             continue;
         }
+        let after = shard_read(&setup);
         assert_eq!(
             (
                 successor.open,

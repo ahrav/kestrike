@@ -2032,121 +2032,87 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
 
 #[test]
 fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_table() {
-    use std::cell::Cell;
-    use std::collections::VecDeque;
-    use std::rc::Rc;
-
-    struct Unwinds {
-        done: VecDeque<Completion>,
-        panic_after_push: Rc<Cell<bool>>,
-    }
-    // SAFETY: an accepted read touches no memory and queues its one completion; a pick pushes queued completions within the sink's limit, and when armed it unwinds after pushing them, which drops them from the device; nothing is ever stopped.
-    unsafe impl super::Disk for Unwinds {
-        fn geometry(&self) -> super::DeviceGeometry {
-            super::DeviceGeometry {
-                capacity: 1 << 20,
-                max_transfer: LEN,
-                block_size: 4096,
-                queue_depth: 4,
-            }
-        }
-        unsafe fn submit_read(
-            &mut self,
-            token: CommandToken,
-            _: DeviceRange,
-            _: super::DmaRange,
-        ) -> Result<(), SubmitRefusal> {
-            self.done.push_back(Completion {
-                token,
-                status: DeviceStatus::Kernel(LEN as i32),
-            });
-            Ok(())
-        }
-        unsafe fn submit_write(
-            &mut self,
-            _: CommandToken,
-            _: DeviceRange,
-            _: super::DmaRange,
-        ) -> Result<(), SubmitRefusal> {
-            Err(SubmitRefusal {
-                reason: RefusalReason::InvalidRange,
-                code: None,
+    for room in [4usize, 1] {
+        let (arena, _log) = arena();
+        let (mut table, control) = table(&arena, 48);
+        let tokens: Vec<CommandToken> = (0..2)
+            .map(|index| {
+                let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+                table.submit_read(buffer, block(index)).unwrap()
             })
+            .collect();
+        for token in &tokens {
+            control.post(*token);
         }
-        fn pick_completions(&mut self, sink: &mut super::CompletionSink<'_>) {
-            while let Some(done) = self.done.pop_front() {
-                if let Err(kept) = sink.push(done) {
-                    self.done.push_front(kept);
-                    break;
-                }
-            }
-            if self.panic_after_push.get() {
-                panic!("driver failure")
-            }
-        }
-        fn quiesce(&mut self) -> super::QuiesceStatus {
-            super::QuiesceStatus::Pending
-        }
+        control.unwind_next(Some(Unwind::Pushed));
+        let mut first = Vec::with_capacity(room);
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.poll(&mut first);
+        }));
+        let read = |out: &[Terminal<'_>]| -> Vec<(CommandToken, DeviceStatus)> {
+            (out.iter())
+                .map(|terminal| match terminal {
+                    Terminal::Read { token, status, .. } => (*token, *status),
+                    other => panic!("another terminal: {other:?}"),
+                })
+                .collect()
+        };
+        let done = |tokens: &[CommandToken]| -> Vec<(CommandToken, DeviceStatus)> {
+            (tokens.iter())
+                .map(|token| (*token, DeviceStatus::Kernel(LEN as i32)))
+                .collect()
+        };
+        let (pushed, kept) = tokens.split_at(room.min(tokens.len()));
+        assert!(
+            picked.is_err(),
+            "room {room}: the pick's unwind reaches the caller"
+        );
+        assert_eq!(
+            (read(&first), table.report().stale),
+            (done(pushed), 0),
+            "room {room}: the poll delivers each completion the unwound pick pushed, by its own terminal, ahead of the unwind"
+        );
+        assert_eq!(
+            (
+                table.report().admission,
+                table.recorded_loss(),
+                table.report().pending as usize
+            ),
+            (Admission::Lost, true, kept.len()),
+            "room {room}: a pick that unwinds loses the table, which keeps each command the pick did not push outstanding"
+        );
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let (buffer, refusal) = refused(table.submit_read(buffer, block(2)));
+        assert_eq!(refusal, Refusal::DeviceLost, "room {room}");
+        drop(buffer);
+        let mut second = Vec::with_capacity(4);
+        let report = table.poll(&mut second);
+        assert_eq!(
+            (read(&second), report.delivered, report.stale),
+            (done(kept), kept.len(), 0),
+            "room {room}: a later pick of the lost table delivers each completion the unwound pick kept, once, and repeats none it delivered"
+        );
+        let mut third = Vec::with_capacity(4);
+        let report = table.poll(&mut third);
+        assert_eq!(
+            (report.delivered, report.stale, third.len()),
+            (0, 0, 0),
+            "room {room}: a further poll repeats no delivered completion"
+        );
+        let report = table.report();
+        assert_eq!(
+            (report.pending, report.free_slots, report.stale),
+            (0, u32::from(DEPTH), 0),
+            "room {room}"
+        );
+        conserved(&table, &arena);
+        stop(&mut table, &control);
+        drop((first, second, third, table));
+        assert!(
+            arena.release().is_ok(),
+            "room {room}: every buffer came back with its terminal"
+        );
     }
-    let (arena, _log) = arena();
-    let armed = Rc::new(Cell::new(false));
-    let disk = Unwinds {
-        done: VecDeque::with_capacity(4),
-        panic_after_push: Rc::clone(&armed),
-    };
-    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    let tokens: Vec<CommandToken> = (0..2)
-        .map(|index| {
-            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-            table.submit_read(buffer, block(index)).unwrap()
-        })
-        .collect();
-    armed.set(true);
-    let mut out = Vec::with_capacity(4);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        table.poll(&mut out);
-    }));
-    assert!(caught.is_err(), "the pick's unwind reaches the caller");
-    armed.set(false);
-    let delivered: Vec<(CommandToken, DeviceStatus)> = (out.iter())
-        .filter_map(|terminal| match terminal {
-            Terminal::Read { token, status, .. } => Some((*token, *status)),
-            _ => None,
-        })
-        .collect();
-    let pushed: Vec<(CommandToken, DeviceStatus)> = (tokens.iter())
-        .map(|token| (*token, DeviceStatus::Kernel(LEN as i32)))
-        .collect();
-    assert_eq!(
-        (delivered, out.len()),
-        (pushed, 2),
-        "the poll delivers each completion the unwound pick pushed, by its own terminal, ahead of the unwind"
-    );
-    assert_eq!(
-        (table.report().admission, table.recorded_loss()),
-        (Admission::Lost, true),
-        "a pick that unwinds loses the table"
-    );
-    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let (buffer, refusal) = refused(table.submit_read(buffer, block(2)));
-    assert_eq!(refusal, Refusal::DeviceLost);
-    drop(buffer);
-    let mut later = Vec::with_capacity(4);
-    let report = table.poll(&mut later);
-    assert_eq!(
-        (report.delivered, report.stale, later.len()),
-        (0, 0, 0),
-        "the next poll repeats no delivered completion"
-    );
-    let report = table.report();
-    assert_eq!((report.pending, report.free_slots), (0, 4));
-    drop((out, later, table));
-    assert!(
-        arena.release().is_ok(),
-        "every buffer came back with its terminal"
-    );
 }
 
 #[test]
@@ -2170,10 +2136,17 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
         let unchecked = table.submit_reservation(report, 0).expect("a Report");
         let checked = table.submit_reservation(report, 1).expect("a Report");
         control.tick(64);
+        let raw = DeviceStatus::Nvme(0x1000);
+        assert_eq!(
+            raw.classify(4096),
+            super::Classification::Success,
+            "premise: the first Report's raw status is a success apart from the fixture's zero"
+        );
         {
             let mut registry = registry.borrow_mut();
             registry.report_check_unwinds = true;
             registry.report_check = second;
+            registry.report_status = Some(raw);
         }
         let mut out = Vec::with_capacity(4);
         let polled = table.poll(&mut out);
@@ -2202,13 +2175,13 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
             (
                 vec![
                     (read, Some(DeviceStatus::Kernel(4096)), None),
-                    (unchecked, done, Some(super::ReportError::Unchecked)),
+                    (unchecked, Some(raw), Some(super::ReportError::Unchecked)),
                     (checked, done, second),
                 ],
                 3,
                 0
             ),
-            "{second:?}: each command of the pick ends once under its device status: the Report whose check unwound as refused, and the Report behind it as its own check answered"
+            "{second:?}: each command of the pick ends once under its own device status: the Report whose check unwound as refused under the raw status its completion carried, and the Report behind it as its own check answered"
         );
         assert_eq!(
             (
@@ -2229,59 +2202,6 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
         drop((out, later, table));
         assert!(arena.release().is_ok());
     }
-}
-
-#[test]
-fn a_simulated_pick_that_unwinds_behind_a_full_sink_keeps_the_completion_it_did_not_push_for_a_later_pick()
- {
-    let (arena, _log) = arena();
-    let (mut table, control) = table(&arena, 48);
-    let tokens: Vec<CommandToken> = (0..2)
-        .map(|index| {
-            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-            table.submit_read(buffer, block(index)).unwrap()
-        })
-        .collect();
-    control.tick(64);
-    control.unwind_next(Some(Unwind::Pushed));
-    let mut first = Vec::with_capacity(1);
-    let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        table.poll(&mut first);
-    }));
-    let read = |out: &[Terminal<'_>]| -> Vec<CommandToken> {
-        (out.iter())
-            .map(|terminal| match terminal {
-                Terminal::Read { token, .. } => *token,
-                other => panic!("another terminal: {other:?}"),
-            })
-            .collect()
-    };
-    let delivered = read(&first);
-    assert!(
-        picked.is_err() && delivered.len() == 1 && tokens.contains(&delivered[0]),
-        "premise: the pick filled its one slot of room and then unwound: {delivered:?}"
-    );
-    assert_eq!(
-        (table.report().pending, table.recorded_loss()),
-        (1, true),
-        "the table delivered the pushed completion, recorded the loss and keeps the other command outstanding"
-    );
-    let mut second = Vec::with_capacity(4);
-    let report = table.poll(&mut second);
-    let rest = read(&second);
-    assert_eq!(
-        (rest.len(), report.stale, table.report().pending),
-        (1, 0, 0),
-        "a later pick of the lost table delivers the completion the unwound pick kept, once, and nothing stale"
-    );
-    assert!(
-        tokens.contains(&rest[0]) && rest[0] != delivered[0],
-        "the later pick delivers the other command: {delivered:?} then {rest:?}"
-    );
-    conserved(&table, &arena);
-    stop(&mut table, &control);
-    drop((first, second, table));
-    assert!(arena.release().is_ok());
 }
 
 #[test]

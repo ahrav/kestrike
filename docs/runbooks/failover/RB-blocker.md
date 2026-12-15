@@ -717,8 +717,8 @@ refusal before any request, a write the store denies, a hold behind the verdict)
 in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
 attempt itself unwinds, the gated owner of the cell rig ends the tenure `Rerun(Unwound)`, names the fallback `unknown`
-in its open record and puts no held status out either; the next incarnation bumps `E` over the record the store
-then holds and opens cold where the clear committed, or refuses the same load and decides again. The entry
+in its open record and puts no held status out either; a next incarnation that passes its restart's own checks
+opens cold where the clear committed, and one that reads the checkpoint still named refuses the same load and decides again. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
 `entries.load_refusal` and `entries.load_cause` beside its cold open while the volume's recovery status holds the
@@ -1003,8 +1003,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   submit it accepted or behind a pick; a closed table keeps its closed admission and records a loss its driver
   reports at a pick or ahead of its stop request apart from that admission. The table also records a loss
   where a submit's driver call unwinds, where its loss query behind an accepted submit, behind a pick or ahead
-  of its stop request unwinds, where a pick unwinds and where a Report's identity check unwinds; a pick that
-  unwinds behind its pushes delivers what it pushed before the unwind goes on. A loss query or a pick that unwound goes on into
+  of its stop request unwinds, where a pick unwinds and where a Report's identity check unwinds; behind a pick that
+  unwinds behind its pushes the table takes each completion the pick pushed, as behind a pick that returns, before the unwind goes on. A loss query or a pick that unwound goes on into
   the table's caller behind that record, and a table whose record holds a loss asks its driver for none at a
   later pick or stop request. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a

@@ -58,7 +58,7 @@ pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
 #[cfg(test)]
-pub(crate) use scripted::{FAULT, Fault};
+pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 pub use store::STORE_DIR;
 #[cfg(test)]
 pub(crate) use store::{
