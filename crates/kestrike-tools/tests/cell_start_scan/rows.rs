@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 82] = [
+pub const KINDS: [(&str, &str); 91] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -661,6 +661,70 @@ pub const KINDS: [(&str, &str); 82] = [
     (
         "fn borrowed() {\n    let g = spawn_quiet();\n    let ref g = g;\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
         "5|run",
+    ),
+    (
+        "macro_rules! nothing {\n    () => {};\n}\nfn vanished() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        nothing! {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "10|run",
+    ),
+    (
+        "fn other_value() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        pick! { n }\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        concat!(
+            "fn named() {\n    let kept = {\n        let g = spawn_quiet();\n        { 1 }\n        m! { g }\n        nothing! {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn named_gated() {\n    let kept = {\n        let g = spawn_quiet();\n        { 1 }\n        m! { g }\n        #[cfg(any())] let n = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "8|run, 17|run",
+    ),
+    (
+        concat!(
+            "fn twice() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        nothing! {}\n        #[allow(unused)] nothing! {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn behind_gate() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        nothing! {}\n        #[cfg(any())] let n = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn ahead_of_gate() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[cfg(any())] let n = 1;\n        nothing! {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn gated_stated() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[cfg(any())] nothing! {};\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "8|run, 17|run, 26|run, 34|run",
+    ),
+    (
+        concat!(
+            "fn stated() {\n    let n = {\n        let g = spawn_quiet();\n        { g }\n        nothing! {};\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed() {\n    let n = {\n        let g = spawn_quiet();\n        { 1 }\n        nothing! {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed_paren() {\n    let n = {\n        let g = spawn_quiet();\n        { 1 }\n        value!()\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed_bracket() {\n    let n = {\n        let g = spawn_quiet();\n        { 1 }\n        value![]\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed_gated() {\n    let n = {\n        let g = spawn_quiet();\n        { 1 }\n        #[cfg(any())] let m = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed_item() {\n    let n = {\n        let g = spawn_quiet();\n        { 1 }\n        #[vanish] fn later() {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "7|run|crate::exact_child, 15|run|crate::exact_child, 23|run|crate::exact_child, 31|run|crate::exact_child, 39|run|crate::exact_child, 47|run|crate::exact_child",
+    ),
+    (
+        concat!(
+            "fn ordered() {\n    crate::exact_child::run(\n        { crate::exact_child::run(id, deadline, body); id },\n        hold(spawn_quiet()),\n        body,\n    );\n}\n",
+            "fn held_first() {\n    crate::exact_child::run(\n        id,\n        hold(spawn_quiet()),\n        { crate::exact_child::run(id, deadline, body); body },\n    );\n}\n",
+        ),
+        "2|run, 3|run|crate::exact_child, 9|run, 12|run",
+    ),
+    (
+        "fn retaken() {\n    let g = spawn_quiet();\n    let kept = {\n        #[cfg(all())] let g = spawn_quiet();\n        g\n    };\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "8|run",
+    ),
+    (
+        concat!(
+            "fn paren() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        nothing!()\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn bracket() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        nothing![]\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn paren_stated() {\n    let n = {\n        let g = spawn_quiet();\n        { g }\n        nothing!();\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn bracket_stated() {\n    let n = {\n        let g = spawn_quiet();\n        { g }\n        nothing![];\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "7|run, 15|run, 23|run|crate::exact_child, 31|run|crate::exact_child",
+    ),
+    (
+        concat!(
+            "fn attributed_item() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[vanish] fn later() {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn attributed_use() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[vanish] use {::std::io};\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn plain_item() {\n    let n = {\n        let g = spawn_quiet();\n        { g }\n        fn later() {}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn attributed_let() {\n    let n = {\n        let g = spawn_quiet();\n        { g }\n        #[vanish] let m = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "7|run, 15|run, 23|run|crate::exact_child, 31|run|crate::exact_child",
     ),
 ];
 

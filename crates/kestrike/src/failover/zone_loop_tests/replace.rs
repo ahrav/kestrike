@@ -6078,7 +6078,7 @@ fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation
 
 /// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
 /// next actuation determines whether the gate holds shard 2's handoff.
-fn queue_handoff(cell: &mut Cell) {
+pub(super) fn queue_handoff(cell: &mut Cell) {
     use crate::failover::report::ExitOperation;
     use crate::failover::rollout::{Bounds, Command};
     let gate = StandbyGate::qualified();

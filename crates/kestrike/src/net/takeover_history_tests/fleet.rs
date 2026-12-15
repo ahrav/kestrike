@@ -2256,6 +2256,9 @@ impl From<Refusal> for Stopped {
 /// when `recon.incarnations` holds an entry: `Fleet::report` writes one for each reconciler actor, and
 /// `Fleet::start_hosts` builds `shape.reconcilers` of them a zone in a scenario that repairs
 /// (`Scenario::repairs`) and none in any other.
+/// In a run whose `recon.incarnations` is empty, `judge` keeps a settle row's failure and otherwise fails the
+/// settle verdict by `oracles::SETTLE_ROWS` when the sorted shard numbers of `evidence.settle` differ from
+/// `1..=config.shape.shards`.
 fn judge(
     config: &Config,
     crashes: u32,
@@ -2283,6 +2286,19 @@ fn judge(
         _ if !evidence.retention.iter().all(swept) => Verdict::Unrun(oracles::UNSWEPT),
         judged => judged,
     };
+    let mut settling: Vec<u32> = (evidence.settle.iter())
+        .map(|row| row.shard.get())
+        .collect();
+    settling.sort_unstable();
+    let by_roster = |judged: Verdict| match judged {
+        failed @ Verdict::Fail(..) => failed,
+        _ if !settling.iter().copied().eq(1..=config.shape.shards) => {
+            let shards = config.shape.shards;
+            let at = format!("settle rows of shards {settling:?} in a shape of {shards}");
+            Verdict::Fail(oracles::SETTLE_ROWS, at)
+        }
+        judged => judged,
+    };
     Verdicts {
         one_owner: oracles::one_owner(&evidence.histories, &evidence.activations),
         keeps_volume: oracles::keeps_volume(
@@ -2294,8 +2310,8 @@ fn judge(
         retained,
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
-            (true, false) => oracles::unsettled(&evidence.settle),
-            (false, false) => oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes),
+            (true, false) => by_roster(oracles::unsettled(&evidence.settle)),
+            (false, false) => by_roster(oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes)),
         },
         within_share: oracles::within_share(&evidence.host_use),
         untouched: oracles::untouched(
