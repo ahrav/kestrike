@@ -79,6 +79,41 @@ fn a_run_whose_output_read_fails_returns_the_read_s_error_and_no_output() {
     assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
 }
 
+/// A run given a standard-output bound of its own captures up to that
+/// bound and is stopped at the first byte past it, as a run with none is
+/// stopped past the envelope's. The tool prints one byte more than the
+/// envelope's bound.
+#[test]
+fn a_run_within_a_bound_of_its_own_captures_up_to_that_bound_and_no_further() {
+    let printed = LIMITS.stdout + 1;
+    let script = format!("head -c {printed} /dev/zero");
+    let run = |bound: Option<usize>| {
+        let running = Running::new(spawn_sh(&script));
+        let mut running = match bound {
+            Some(bound) => running.within(bound),
+            None => running,
+        };
+        running.feed("");
+        (running.run())
+            .map(|output| output.len())
+            .map_err(|error| error.kind())
+    };
+    assert_eq!(
+        [
+            run(None),
+            run(Some(LIMITS.stdout)),
+            run(Some(printed)),
+            run(Some(2 * LIMITS.stdout)),
+        ],
+        [
+            Err(ErrorKind::FileTooLarge),
+            Err(ErrorKind::FileTooLarge),
+            Ok(printed),
+            Ok(printed),
+        ]
+    );
+}
+
 /// Ignoring `SIGCHLD` makes the kernel release every child of this process
 /// at the child's exit.
 pub(crate) fn spawn_released_at_exit(script: &str) -> Child {

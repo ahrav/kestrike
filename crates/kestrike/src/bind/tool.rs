@@ -158,7 +158,9 @@ impl Stopped {
 }
 
 /// A started tool, its spawn time and the input it was fed; a refused run
-/// stays inside [`LIMITS`]. Dropping it before
+/// stays inside [`LIMITS`], or inside the standard-output bound
+/// [`within`](Self::within) gave it and the rest of [`LIMITS`]. Dropping
+/// it before
 /// [`finish`](super::host::Fed::finish) completes kills and reaps an
 /// unsettled tool its signal reaches and leaves every other tool as it
 /// stands.
@@ -166,6 +168,8 @@ pub(crate) struct Running {
     tool: Option<Tool>,
     started: Instant,
     input: Input,
+    /// The most standard-output bytes the run captures.
+    stdout: usize,
 }
 
 /// A started tool and what the runner knows of its process.
@@ -297,7 +301,17 @@ impl Running {
             tool: Some(Tool { child, process }),
             started,
             input: Input::default(),
+            stdout: LIMITS.stdout,
         }
+    }
+
+    /// This tool with its run capturing at most `stdout` bytes of standard
+    /// output, in the place of the bound in [`LIMITS`]; every other bound
+    /// stays. For a run that prints several listings, each of which a run
+    /// of its own holds inside [`LIMITS`].
+    pub(crate) fn within(mut self, stdout: usize) -> Self {
+        self.stdout = stdout;
+        self
     }
 
     /// Gives the tool `input` as its whole standard input: writes what the
@@ -319,14 +333,17 @@ impl Running {
         self.input.write();
     }
 
-    /// Runs the fed tool to its exit inside [`LIMITS`]: writes the input
+    /// Runs the fed tool to its exit inside [`LIMITS`], with the
+    /// standard-output bound [`within`](Self::within) set in the place of
+    /// theirs: writes the input
     /// [`feed`](Self::feed) left unwritten, closing standard input once it
     /// is written, while it captures both output streams, then waits for
     /// the exit. A tool never fed reads an empty input. A run past a bound
     /// ends in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
-    /// was observed; a run that returns on a `pidfd_open`, `poll` or
-    /// `fcntl` error keeps an unsettled tool for the drop's kill and reap.
+    /// was observed; a run that returns on a `pidfd_open`, `poll`, `fcntl`
+    /// or output read error keeps an unsettled tool for the drop's kill and
+    /// reap.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
     /// gets no further signal or wait; a bound passed while a background
@@ -340,17 +357,18 @@ impl Running {
     /// `Other` with the captured standard error for a nonzero exit, the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
-    /// an output past its bound, or a `pidfd_open`, `poll`, `fcntl`, wait or
-    /// signal error.
+    /// an output past its bound, or a `pidfd_open`, `poll`, `fcntl`, output
+    /// read, wait or signal error.
     pub(crate) fn run(&mut self) -> io::Result<String> {
         let deadline = self.started + LIMITS.total;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
         drop(tool.child.stdin.take());
-        let (stdout, stderr) = match capture(&mut tool.child, &mut self.input, deadline) {
-            Ok(captured) => captured,
-            Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
-            Err(Capture::Failed(error)) => return Err(error),
-        };
+        let (stdout, stderr) =
+            match capture(&mut tool.child, &mut self.input, deadline, self.stdout) {
+                Ok(captured) => captured,
+                Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
+                Err(Capture::Failed(error)) => return Err(error),
+            };
         let Some(status) = tool.exit(deadline)? else {
             return Err(self.stop(Bound::Deadline));
         };
@@ -523,19 +541,21 @@ enum Capture {
 }
 
 /// Writes the unsent part of `input` to `child` and drains both its output
-/// streams until every pipe closes, by `deadline`, each stream within its
-/// bound in [`LIMITS`], and returns the two streams. The write's outcome
+/// streams until every pipe closes, by `deadline`, standard output within
+/// `limit` bytes and standard error within its bound in [`LIMITS`], and
+/// returns the two streams. The write's outcome
 /// shows in [`Input::written`].
 ///
 /// # Errors
 ///
 /// `Stopped(Deadline)` at `deadline`, `Stopped(Stdout)` or
 /// `Stopped(Stderr)` for a stream past its bound, and `Failed` with the
-/// `fcntl` or `poll` error.
+/// `fcntl` or `poll` error or the error of a failed read of a stream.
 fn capture(
     child: &mut Child,
     input: &mut Input,
     deadline: Instant,
+    limit: usize,
 ) -> Result<(Vec<u8>, Vec<u8>), Capture> {
     let failed = Capture::Failed;
     let mut stdout = Pipe::new(child.stdout.take()).map_err(failed)?;
@@ -558,13 +578,7 @@ fn capture(
         if ready[0] {
             input.write();
         }
-        drain(
-            ready[1],
-            &mut stdout,
-            &mut out,
-            LIMITS.stdout,
-            Bound::Stdout,
-        )?;
+        drain(ready[1], &mut stdout, &mut out, limit, Bound::Stdout)?;
         drain(
             ready[2],
             &mut stderr,
@@ -577,13 +591,15 @@ fn capture(
 }
 
 /// Reads what `pipe` holds when `ready`, appending it to `captured`, whose
-/// capacity stays within `limit`, and closes the pipe at its end or on a
-/// read error.
+/// capacity stays within `limit`, and closes the pipe at its end.
 ///
 /// # Errors
 ///
 /// `Stopped(bound)` for a read that would carry the stream past `limit`
-/// bytes.
+/// bytes, and `Failed` with the error of a read that no retry clears: what
+/// the stream held behind it is unread, so the capture is no complete
+/// output, and a tool that had already written it all exits as it would
+/// behind a complete read.
 fn drain<T: Read>(
     ready: bool,
     pipe: &mut Pipe<T>,
@@ -608,7 +624,7 @@ fn drain<T: Read>(
             captured.extend_from_slice(&chunk[..count]);
         }
         Err(error) if blocked(&error) => {}
-        Err(_) => pipe.pipe = None,
+        Err(error) => return Err(Capture::Failed(error)),
     }
     Ok(())
 }

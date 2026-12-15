@@ -981,6 +981,9 @@ pub(super) struct FakeKernel {
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
     pub(super) processes: RefCell<Vec<usize>>,
+    /// Each run asked for with a standard-output bound of its own, in
+    /// order: the place of its process in `processes` and the bound.
+    pub(super) wide: RefCell<Vec<(usize, usize)>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1117,6 +1120,7 @@ impl FakeKernel {
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
+            wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1353,6 +1357,20 @@ impl Kernel for FakeKernel {
             drop(pending);
             action();
         }
+    }
+
+    /// The fake bounds no output: it notes the bound the run was asked
+    /// with and runs the program as [`run`](Kernel::run) does.
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let process = self.processes.borrow().len();
+        self.wide.borrow_mut().push((process, stdout));
+        self.run(program, args, input)
     }
 
     /// `-batch -` runs each input line as its own command line, after the

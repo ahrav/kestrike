@@ -30,8 +30,8 @@ use std::time::Duration;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
-    ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting,
-    link_name, replay_order,
+    ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting, held_as,
+    link_index, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -1070,7 +1070,12 @@ impl<K: Kernel> Binder<K> {
     /// rerun converges on the record: the MTU, link and address commands
     /// set or replace state, as each `route replace` does,
     /// and the route read of the rerun finds a route an earlier run appended
-    /// on the device and gives it no command. A
+    /// on the device, where the device's listing prints it in its recorded
+    /// words, and gives it no command. [`HostRoutes`] names the states in
+    /// which a rerun does not converge: an appended route the listing prints
+    /// in other words than the record's is appended again, and one that
+    /// stands behind another route of the device with no other device's
+    /// route left under its key is replaced, and the kernel refuses both. A
     /// failure under an unchanged name, or after [`NETDEV_RETURN`] reruns,
     /// fails the step with that replay's error; a lookup that finds no
     /// device fails it as `Network`.
@@ -1125,7 +1130,10 @@ impl<K: Kernel> Binder<K> {
     /// kernel gives the vacated enumerated name to the next device that
     /// reaches a driver. Every command that writes, and the route read's
     /// listing by device, therefore names the device by its
-    /// interface index, which the kernel never moves between devices. The
+    /// interface index, which stays with a device through its renames. The
+    /// kernel gives an index to another device only once the device that
+    /// held it has left the namespace, so the index names the ENI while the
+    /// ENI stays registered there, through the replay's last command. The
     /// index counts only when the device it was read from sits on the
     /// recorded function ([`Host::netdev_index_on`]);
     /// [`Self::restore_net_at`] then replays the record at that index.
@@ -1164,16 +1172,24 @@ impl<K: Kernel> Binder<K> {
     /// route: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a
-    /// line of the complete listing the reader cannot read and a read that
-    /// lists no device at `index` fail the step
-    /// behind the addresses and ahead of every route command. A failed
+    /// line of the complete listing the reader cannot read, a read whose
+    /// link lines stand out of their order or lead two lines with `index`,
+    /// a read that lists no device at `index` and one that lists another
+    /// device holding `if<index>` fail the step
+    /// behind the addresses and ahead of every route command. The read's
+    /// run captures up to [`HostRoutes::STDOUT`] bytes of output, twice the
+    /// bound of every other run, since it prints the host's link lines
+    /// beside its routes. A failed
     /// bind's rollback restores through this function as a release does.
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
     /// as an index, so the word counts only when `ip -o link show` lists no
-    /// other device holding it; a device that takes the word after that
-    /// listing and before a command takes the command. A word another device
-    /// holds fails the step as `NotFound` before any command runs.
+    /// other device holding it, and the route read judges its own link
+    /// lines the same way. A device that takes the word behind the first
+    /// listing takes the commands ahead of the route read, and one that
+    /// takes it behind the read's link lines takes the route commands. A
+    /// word another device holds at the first listing fails the step as
+    /// `NotFound` before any command runs.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1234,7 +1250,11 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
-        let shown = self.kernel.run("ip", &IP_SHOW, &shows).map_err(failed)?;
+        // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
+        let shown = self
+            .kernel
+            .run_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
+            .map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
         let routes = ordered.iter().filter_map(|route| {
             // A recorded route that stands on the device beside another route of its key gets no command.
@@ -1490,27 +1510,17 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
 /// `3: d1: <BROADCAST> ...\    altname x9\    altname if2`. A VLAN prints its
 /// lower device after its name, as `4: d0.5@d0:`. A line that does not open
 /// with an index counts as holding the word, so the check refuses what it
-/// cannot read.
+/// cannot read. The route read judges each link line of its own listing by
+/// the same two functions ([`link_index`], [`held_as`]).
 pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
     listing
         .lines()
         .filter(|line| !line.trim().is_empty())
         .any(|line| {
             let mut words = line.split_whitespace();
-            let leading = words
-                .next()
-                .and_then(|first| first.strip_suffix(':'))
-                .and_then(|first| first.parse::<u32>().ok());
-            let Some(leading) = leading else {
-                return true;
-            };
-            let name = words.next().and_then(link_name);
-            let mut altnames = Vec::new();
-            while let Some(token) = words.next() {
-                if token == "altname" {
-                    altnames.extend(words.next().map(|name| name.trim_end_matches('\\')));
-                }
+            match words.next().and_then(link_index) {
+                Some(leading) => leading != index && held_as(words, word),
+                None => true,
             }
-            leading != index && (name == Some(word) || altnames.contains(&word))
         })
 }

@@ -3570,12 +3570,13 @@ fn a_near_route_reaches_the_gateways_its_network_holds_at_its_scope() {
     }
 }
 
-/// Release's replay of a recorded route writes over a main-table route of
-/// another device under the same destination, type of service and metric,
-/// so the capture refuses beside one, whichever of its recorded routes
-/// holds that key: the first or the last destination, or the second metric
-/// of one destination. A host route under another metric, another
-/// destination or another table stays as it is.
+/// Beside a main-table route of another device under the destination, type
+/// of service and metric of a recorded route, release could restore the
+/// recorded route only by appending it behind that route, in an order no
+/// record holds, so the capture refuses beside one, whichever of its
+/// recorded routes holds that key: the first or the last destination, or
+/// the second metric of one destination. A host route under another
+/// metric, another destination or another table stays as it is.
 #[test]
 fn a_host_route_under_the_key_of_any_recorded_route_refuses_the_capture() {
     let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n\

@@ -112,26 +112,40 @@
 //! route of a second interface in the ENI's subnet does once that interface
 //! holds an address at the ENI's metric. The kernel refuses `ip route
 //! replace` of the ENI's route there with `File exists` when the ENI holds
-//! the route already, and otherwise writes the replace over the other
-//! route. So release runs no command for such a recorded route that the
-//! ENI's own listing already holds, appends one that it does not hold
-//! behind the other route, and replaces every other recorded route. It
-//! writes over no route of another device that it read; a route gained
-//! between that read and a route's command is not seen, and the command can
-//! still fail on it or write over it. Where the ENI itself holds a route
+//! the route already behind the other route, changes nothing when the
+//! ENI's route stands first, and otherwise writes the replace over the
+//! first route there. So release runs no command for such a recorded route
+//! that the ENI's own listing already holds, appends one that it does not
+//! hold behind the other route, and replaces every other recorded route. It
+//! tells the ENI's routes in the host's listing by the name the ENI's link
+//! line gives in that same read, and writes over no route it read as
+//! another device's. What it can still write over, or fail on: a route
+//! gained between that read and a route's command; a route that stood
+//! through the read while the kernel's listing left it out, as the listing
+//! of a route table that changes while it is listed can; and the route of a
+//! device that took the name the ENI gave up inside the read. A link line
+//! of the ENI whose name holds `@`, a route with a tunnel encapsulation and
+//! a type of service under a name each read toward the other device:
+//! release then appends, or runs no command, where a replace was due.
+//! Where the ENI itself holds a route
 //! under such a recorded route's destination, type of service and metric
 //! in other words than the record's, as a prefix route changed after its
 //! address made it, release appends the recorded route and the ENI keeps
 //! both; where the kernel takes the two for one route, as under a flag the
-//! record does not hold, it refuses the append and the release fails at its
-//! `network` step. A read that fails, or a line of the
-//! host's route listing that release cannot read, fails the release at its
+//! record does not hold or a protocol the host has named since the bind,
+//! it refuses the append and the release fails at its
+//! `network` step. A read that fails, a line of the
+//! host's route listing that release cannot read, or a link listing out of
+//! its order, as a link whose alias holds a newline prints one, fails the
+//! release at its
 //! `network` step before any route command, with the mappings file kept;
-//! run the release again. The read is one `ip` run inside the bounds of
-//! every tool the bind starts, 1 MiB of output and 30 seconds: a host whose
-//! links and IPv4 routes together print more fails the read on every run.
+//! run the release again. The read is one `ip` run of at most 30 seconds
+//! and 2 MiB of output, twice the output bound of every other tool the bind
+//! starts, since it prints the host's link lines beside its IPv4 routes: a
+//! host whose link lines and IPv4 routes together print more fails the read
+//! on every run.
 //! The link listing ahead of a release's first command and the route
-//! listing of a bind's capture run inside the same bounds. A failed bind
+//! listing of a bind's capture each run inside 1 MiB. A failed bind
 //! restores the ENI's network state the same way.
 //! The kernel derives the returned ENI's other entries from those
 //! addresses and the host's IPv6 settings at release: the prefix route of

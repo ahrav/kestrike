@@ -1367,9 +1367,10 @@ fn a_host_route_listed_by_its_type_alone_is_judged_as_one_listed_under_the_devic
 }
 
 /// A main-table route of another device refuses the bind when release
-/// would write over it or the bind would remove it: one under a recorded
-/// route's destination, type of service and metric, which `route replace`
-/// overwrites, and one whose `src` is an address of the device, which the
+/// could restore a recorded route only behind it or the bind would remove
+/// it: one under a recorded route's destination, type of service and
+/// metric, behind which release appends the recorded route in an order no
+/// record holds, and one whose `src` is an address of the device, which the
 /// kernel removes with the address. A multipath route of other devices is
 /// judged by the words ahead of its next hops. Every other route of another
 /// device is passed over, its local-table entries included, and so is the

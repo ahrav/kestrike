@@ -56,6 +56,27 @@ pub trait Kernel {
         self.start(program, args)?.feed(input).finish()
     }
 
+    /// Runs `program` as [`run`](Self::run) does, with `stdout` bytes as the
+    /// most standard output the run captures, where the implementation
+    /// bounds a run's output: for a run that prints several listings in one
+    /// process, each of which a run of its own holds inside the
+    /// implementation's bound. An implementation with no such bound runs
+    /// the program as `run` does.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let _ = stdout;
+        self.run(program, args, input)
+    }
+
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
     /// no earlier than `at`, so a program that acts on its input, such as
     /// `ip -batch -`, acts at or after `at`. The program starts before the
@@ -204,18 +225,22 @@ impl Fed for Running {
     /// the tool's [`Stopped`](super::tool::Stopped) record when it passed
     /// its deadline or an output bound; that tool's effect on the host is
     /// unknown, and the caller reconciles it under the binder's safety
-    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error.
+    /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
+    /// or the error of a failed read of the tool's output.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()
     }
 }
 
-impl Kernel for SysfsKernel {
-    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
-        fs::write(path, value)
-    }
-
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+impl SysfsKernel {
+    /// Starts `program`, found on [`TOOL_PATH`], with `args` and that path
+    /// as its whole environment.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a program no directory of the path holds as an
+    /// executable file, or the spawn error.
+    fn spawn(program: &str, args: &[&str]) -> io::Result<Running> {
         let path = TOOL_PATH
             .split(':')
             .map(|directory| Path::new(directory).join(program))
@@ -231,7 +256,32 @@ impl Kernel for SysfsKernel {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        Ok(Box::new(Running::new(child)))
+        Ok(Running::new(child))
+    }
+}
+
+impl Kernel for SysfsKernel {
+    fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        fs::write(path, value)
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(Box::new(Self::spawn(program, args)?))
+    }
+
+    /// The run stays inside the tool runner's bounds with `stdout` in the
+    /// place of their standard-output bound
+    /// ([`Running::within`]).
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn(program, args)?.within(stdout);
+        running.feed(input);
+        running.run()
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

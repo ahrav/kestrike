@@ -26,6 +26,7 @@ use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed, with_secondary};
 use super::eni::HostRoutes;
 use super::fixture::{ENI_BDF, ROUTE_READ};
+use super::tool::LIMITS;
 
 /// The route the fixture's bind records first: the prefix route of the
 /// ENI's one address, as `ip` lists it by device.
@@ -58,14 +59,17 @@ const LINK_LINES: &str = "5: ens5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qd
                           7: ens7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:77:77:77:77:77 brd ff:ff:ff:ff:ff:ff\\    altname enp0s7\n";
 
 /// What one release showed: its answer, whether the record stayed, the
-/// ENI's driver behind it, every command line the fake kernel ran and the
-/// count of `ip` processes that ran them.
+/// ENI's driver behind it, every command line the fake kernel ran, the
+/// count of `ip` processes that ran them, and for each run the release
+/// asked for with a standard-output bound of its own, its command lines and
+/// that bound.
 struct Released {
     answer: Result<(), String>,
     kept: bool,
     driver: Option<String>,
     runs: Vec<String>,
     processes: usize,
+    wide: Vec<(Vec<String>, usize)>,
 }
 
 impl Released {
@@ -119,14 +123,23 @@ fn released_after(
     script(&mut binder.kernel.outputs.borrow_mut());
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
+    binder.kernel.wide.borrow_mut().clear();
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
     let runs = binder.kernel.runs.borrow().clone();
+    let starts = binder.kernel.processes.borrow().clone();
+    let wide = (binder.kernel.wide.borrow().iter())
+        .map(|&(process, bound)| {
+            let end = starts.get(process + 1).copied().unwrap_or(runs.len());
+            (runs[starts[process]..end].to_vec(), bound)
+        })
+        .collect();
     Released {
         answer,
         kept: mappings_path(&fixture.state_dir()).exists(),
         driver: observed(&fixture, ENI_BDF).0,
         runs,
-        processes: binder.kernel.processes.borrow().len(),
+        processes: starts.len(),
+        wide,
     }
 }
 
@@ -435,6 +448,27 @@ fn an_appended_route_keeps_its_place_ahead_of_a_replaced_route_through_its_gatew
     );
 }
 
+/// The route read prints every link line of the host beside the two route
+/// listings, so its run alone captures up to twice the bound of a tool run:
+/// the link lines fit one bound in the restore's own link listing, and the
+/// route listings fit one in a bind's capture. Every other run of the
+/// release keeps the one bound.
+#[test]
+fn the_route_read_alone_runs_within_twice_the_bound_of_a_tool_run() {
+    let seen = released_beside(
+        &format!("{PREFIX_ROUTE} \n"),
+        &format!("{OTHER_PREFIX}{OWN_PREFIX}"),
+        &[],
+    );
+    assert_eq!(seen.answer, Ok(()), "{:?}", seen.runs);
+    assert_eq!(
+        seen.wide,
+        [(ROUTE_READ.map(String::from).to_vec(), 2 * LIMITS.stdout)],
+        "{:?}",
+        seen.runs
+    );
+}
+
 /// The verb [`HostRoutes`] gives each of `recorded` for a route read that
 /// printed `own`, the fixture's link lines and `complete`.
 fn verbs(own: &str, complete: &str, recorded: &[&str]) -> Vec<Option<&'static str>> {
@@ -536,8 +570,9 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
 /// the ENI had at its bind. Renamed `eth0`, its route under that name is
 /// its own and the recorded route is replaced; a route under the name the
 /// ENI had before, which another device has taken, is that device's, and
-/// the recorded route is appended behind it. A VLAN's link line names its
-/// lower device behind `@`, which is no part of its name.
+/// the recorded route is appended behind it. A link line that names a lower
+/// device behind `@`, as a VLAN's does, gives no name that is the ENI's
+/// alone, and every route reads as another device's.
 #[test]
 fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
     let read = |links: &str, complete: &str| {
@@ -561,7 +596,7 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
         [
             Some("replace"),
             Some("append"),
-            Some("replace"),
+            Some("append"),
             Some("append")
         ]
     );
@@ -708,6 +743,39 @@ fn a_name_that_holds_an_at_sign_tells_no_route_of_the_complete_listing_as_the_en
             read(""),
         ],
         [Some("append"), Some("append"), Some("replace")]
+    );
+}
+
+/// The read names the ENI by `if<index>`, a word `ip` reads as a device's
+/// name or altname ahead of an index. A link line of another index that
+/// shows the word, as a name or as an altname, fails the read as
+/// `NotFound`: the listing by device was then that device's. The ENI's own
+/// line may show it.
+#[test]
+fn a_route_read_whose_link_lines_show_another_device_under_the_eni_s_word_is_refused() {
+    let read = |links: &str| {
+        HostRoutes::read(&format!("{links}{OTHER_PREFIX}"), 6)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let own = LINK_LINES.replace(
+        "0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff",
+        "0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\\    altname if6",
+    );
+    assert_ne!(own, LINK_LINES, "premise: the altname stands on the ENI");
+    assert_eq!(
+        [
+            read(&own),
+            read(&LINK_LINES.replace("altname enp0s7", "altname if6")),
+            read(&LINK_LINES.replace("7: ens7:", "7: if6:")),
+            read(&LINK_LINES.replace("5: ens5:", "5: if6@ens7:")),
+        ],
+        [
+            Ok(()),
+            Err(std::io::ErrorKind::NotFound),
+            Err(std::io::ErrorKind::NotFound),
+            Err(std::io::ErrorKind::NotFound),
+        ]
     );
 }
 
