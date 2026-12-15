@@ -9,7 +9,8 @@ mod cases {
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::{Holder, Start, bounded, started_again};
+    use super::super::beside::install_beside_with;
+    use super::super::{Holder, Start, bounded, install_beside, started_again};
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
@@ -111,10 +112,11 @@ mod cases {
 
         let by_child = place.join("written-by-the-child");
         let mut holder = None;
-        install(&by_child, TEXT.as_bytes(), 0o755, |_| {
+        install_beside(&by_child, TEXT.as_bytes(), 0o755, || {
             holder = Some(Holder::forked())
         })
         .expect("the writer installs the fixture");
+        written(&by_child);
         let free = shown(start(&by_child));
         holder.expect("the holder is forked").released();
         assert_eq!(free, Ok(Some(7)));
@@ -128,6 +130,70 @@ mod cases {
         match started_again(WINDOW_AT) {
             Some(place) => window(&place),
             None => restarted(WINDOW, WINDOW_AT, "window", &[]),
+        }
+    }
+
+    fn unstepped() {
+        panic!("a step ran beside a writer that stood away from its open");
+    }
+
+    fn away(place: &Path) {
+        let file = place.join("stand-in");
+        let refused = |script: &str, limit: Duration| {
+            let refused = install_beside_with(&file, b"", 0o755, script, limit, unstepped);
+            let error = refused.expect_err("the writer stands away from its open");
+            assert!(childless(), "{script}: the refused writer is reaped");
+            assert!(
+                absent(&file),
+                "{script}: the refused writer published no file"
+            );
+            assert_eq!(fs::read_dir(place).unwrap().count(), 0, "{script}");
+            error
+        };
+        let ended = refused("exit 7", LIMIT);
+        let exited = libc::CLD_EXITED;
+        assert_eq!(
+            ended.to_string(),
+            format!("the writer ended ahead of its stop: code {exited}, status 7")
+        );
+        let elsewhere = "the stopped writer's standard output is ";
+        let rows = [
+            ("kill -STOP $$", "/dev/null"),
+            ("exec >> input; kill -STOP $$", "/input"),
+            (
+                ": > executable; exec 1< executable; kill -STOP $$",
+                "/executable",
+            ),
+        ];
+        for (script, output) in rows {
+            let text = refused(script, LIMIT).to_string();
+            let named = text.strip_prefix(elsewhere).and_then(|rest| {
+                let (path, flags) = rest.split_once(" with the flags ")?;
+                path.ends_with(output).then_some(flags)
+            });
+            let flags = named.unwrap_or_else(|| panic!("{script}: {text}"));
+            assert!(flags.starts_with("Some("), "{script}: {text}");
+        }
+        let limit = Duration::from_millis(300);
+        let began = Instant::now();
+        let late = refused("exec /bin/sleep 30", limit);
+        assert!(began.elapsed() >= limit);
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
+        assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
+    }
+
+    const AWAY: &str = "restart::writer::cases::a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it";
+    const AWAY_AT: &str = "KESTRIKE_TOOLS_WRITER_AWAY";
+
+    /// `install_beside` runs its step only beside a writer that is stopped with the staged file as
+    /// its standard output, open for writing. A writer that exits, one that stops on the null
+    /// device, on another file or on the staged file open for reading, and one that runs past the
+    /// limit each cause `install_beside_with` to return an error identifying the failed condition.
+    #[test]
+    fn a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it() {
+        match started_again(AWAY_AT) {
+            Some(place) => away(&place),
+            None => restarted(AWAY, AWAY_AT, "away", &[]),
         }
     }
 
