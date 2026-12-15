@@ -6,8 +6,9 @@
 //! an incarnation runs or a publish try is unanswered, a publish try only in answer to a refused try or to the
 //! running child's end that names an unpublished status of that incarnation, and none behind a stop request,
 //! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
-//! first backoff past the last end, at most the policy's tries a hand-over and each of them before it is
-//! abandoned, and no start behind a stop request.
+//! first backoff past the last end, or past the tick that started the ended child where the end reads earlier,
+//! at most the policy's tries a hand-over and each of them before it is abandoned, and no start behind a stop
+//! request.
 //! The judge reads rule 6 in the same run, as far as six events show it: an end is answered with a publish try
 //! or a wake unless a stop was requested or the wake's time may pass `u64::MAX`, and no exit comes without a
 //! stop request.
@@ -104,16 +105,28 @@ mod verification {
             (false, false, false, false);
         // Whether a start followed a hand-over the cell accepted.
         let mut behind = false;
-        // The time of the last end, for the wake behind it.
+        // The time the backoff behind the last end of a running child counts from, for the wake behind it.
         let mut ended_us = 0u64;
         for _ in 0..EVENTS {
             let event = event();
             let handing = matches!(core.state(), State::HandingOver { .. });
+            let started_us = match *core.state() {
+                State::Running { started_us, .. } => Some(started_us),
+                State::Idle
+                | State::HandingOver { .. }
+                | State::Backoff { .. }
+                | State::Stopping
+                | State::Stopped => None,
+            };
             let output = core.step(event);
             assert!(judge.judge(event, output).is_ok());
             let closed = handing && matches!(core.state(), State::Backoff { .. });
             match event {
-                Event::End { now_us, .. } => ended_us = now_us,
+                Event::End { now_us, .. } => {
+                    if let Some(started_us) = started_us {
+                        ended_us = now_us.max(started_us);
+                    }
+                }
                 Event::Published { accepted, .. } if closed => {
                     published |= accepted;
                     abandoned |= !accepted;
@@ -177,7 +190,7 @@ mod verification {
         let answer = Policy::new(terms, named.then_some(WAIT));
         assert!(answer.err() == stated);
         if let Ok(policy) = answer {
-            assert!(policy.terms() == terms && policy.wait().is_some() == named);
+            assert!(policy.terms() == terms && policy.wait().is_some() == (named && !inside));
             let streak: u32 = kani::any();
             let wait_us = policy.backoff_us(streak);
             assert!(terms.backoff_us <= wait_us && wait_us <= terms.cap_us && wait_us > 0);

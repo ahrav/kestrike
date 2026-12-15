@@ -31,20 +31,23 @@ fn summing(sum_us: u64) -> Terms {
     }
 }
 
-/// The constructor's table: the rule a failing row is reported under, the terms, the wait, and the error or
-/// none.
-fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
+/// What a row states of the constructor's answer: the wait the policy keeps, or the error.
+type Kept = Result<Option<Wait>, PolicyError>;
+
+/// The constructor's table: the rule a failing row is reported under, the terms, the wait they are given beside,
+/// and the constructor's answer.
+fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Kept)> {
     const SIXTY_S: u64 = 60_000_000;
     let inside = summing(SIXTY_S);
     let blank = |name, effect| Some(Wait { name, effect });
     vec![
-        (ROW, summing(10 * S), None, None),
-        (ROW, inside, None, None),
+        (ROW, summing(10 * S), None, Ok(None)),
+        (ROW, inside, None, Ok(None)),
         (
             GRACE,
             summing(SIXTY_S + 1),
             None,
-            Some(PolicyError::PastGrace),
+            Err(PolicyError::PastGrace),
         ),
         (
             GRACE,
@@ -53,7 +56,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            Some(PolicyError::PastGrace),
+            Err(PolicyError::PastGrace),
         ),
         (
             GRACE,
@@ -63,10 +66,11 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            Some(PolicyError::PastGrace),
+            Err(PolicyError::PastGrace),
         ),
-        (ROW, summing(SIXTY_S + 1), Some(WAIT), None),
-        (ROW, summing(10 * S), Some(WAIT), None),
+        (ROW, summing(SIXTY_S + 1), Some(WAIT), Ok(Some(WAIT))),
+        (ROW, summing(10 * S), Some(WAIT), Ok(None)),
+        (ROW, inside, Some(WAIT), Ok(None)),
         (
             ROW,
             Terms {
@@ -74,7 +78,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            Some(PolicyError::PastGrace),
+            Err(PolicyError::PastGrace),
         ),
         (
             ROW,
@@ -84,7 +88,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             Some(WAIT),
-            None,
+            Ok(Some(WAIT)),
         ),
         (
             ROW,
@@ -93,7 +97,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            Some(PolicyError::ZeroBackoff),
+            Err(PolicyError::ZeroBackoff),
         ),
         (
             ROW,
@@ -103,7 +107,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             Some(WAIT),
-            Some(PolicyError::ZeroBackoff),
+            Err(PolicyError::ZeroBackoff),
         ),
         (
             ROW,
@@ -112,7 +116,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            Some(PolicyError::CapBelowBackoff),
+            Err(PolicyError::CapBelowBackoff),
         ),
         (
             ROW,
@@ -121,26 +125,26 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             None,
-            None,
+            Ok(None),
         ),
         (
             ROW,
             Terms { tries: 0, ..inside },
             None,
-            Some(PolicyError::NoTry),
+            Err(PolicyError::NoTry),
         ),
-        (ROW, Terms { tries: 1, ..inside }, None, None),
+        (ROW, Terms { tries: 1, ..inside }, None, Ok(None)),
         (
             ROW,
             inside,
             blank("", WAIT.effect),
-            Some(PolicyError::Unnamed),
+            Err(PolicyError::Unnamed),
         ),
         (
             ROW,
             summing(SIXTY_S + 1),
             blank(WAIT.name, ""),
-            Some(PolicyError::Unnamed),
+            Err(PolicyError::Unnamed),
         ),
         // Rows that break two checks or more answer with the first error in the constructor's order.
         (
@@ -151,7 +155,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             blank("", ""),
-            Some(PolicyError::ZeroBackoff),
+            Err(PolicyError::ZeroBackoff),
         ),
         (
             ROW,
@@ -161,7 +165,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..inside
             },
             blank("", ""),
-            Some(PolicyError::CapBelowBackoff),
+            Err(PolicyError::CapBelowBackoff),
         ),
         (
             ROW,
@@ -170,7 +174,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..summing(SIXTY_S + 1)
             },
             blank("", ""),
-            Some(PolicyError::NoTry),
+            Err(PolicyError::NoTry),
         ),
         (
             ROW,
@@ -179,7 +183,7 @@ fn rows() -> Vec<(&'static str, Terms, Option<Wait>, Option<PolicyError>)> {
                 ..summing(SIXTY_S + 1)
             },
             None,
-            Some(PolicyError::NoTry),
+            Err(PolicyError::NoTry),
         ),
     ]
 }
@@ -199,8 +203,8 @@ fn answer(policy: Result<Policy, PolicyError>) -> Answer {
 fn table(
     new: impl Fn(Terms, Option<Wait>) -> Result<Policy, PolicyError>,
 ) -> Result<(), &'static str> {
-    (rows().into_iter()).try_for_each(|(rule, terms, wait, error)| {
-        let stated = error.map_or(Ok((terms, wait)), Err);
+    (rows().into_iter()).try_for_each(|(rule, terms, wait, kept)| {
+        let stated = kept.map(|kept| (terms, kept));
         (answer(new(terms, wait)) == stated)
             .then_some(())
             .ok_or(rule)
@@ -210,11 +214,12 @@ fn table(
 /// GRACE-SUM: the constructor admits a sum at the grace and refuses one a microsecond above it, whichever of
 /// the three bounds carries the microsecond, and a sum past `u64::MAX`; it admits either beside a named wait.
 /// It refuses a zero backoff, a cap below the first backoff, a hand-over of no try and a wait with an empty
-/// text, and a policy holds the terms and the wait it was given.
+/// text. A policy holds the terms it was given, and the wait where the sum passes the grace and none where the
+/// sum is inside it.
 #[test]
 fn the_constructor_holds_the_sum_to_the_grace_unless_the_policy_names_the_wait() {
-    for (index, (_, terms, wait, error)) in rows().into_iter().enumerate() {
-        let stated = error.map_or(Ok((terms, wait)), Err);
+    for (index, (_, terms, wait, kept)) in rows().into_iter().enumerate() {
+        let stated = kept.map(|kept| (terms, kept));
         assert_eq!(answer(Policy::new(terms, wait)), stated, "row {index}");
     }
     assert_eq!(table(Policy::new), Ok(()));
@@ -243,7 +248,7 @@ fn control_a_constructor_that_sums_the_cap_and_the_start_bound_alone_admits_a_su
             run_behind_us: 0,
             ..terms
         };
-        Policy::new(short, wait).map(|_| Policy { terms, wait })
+        Policy::new(short, wait).map(|policy| Policy { terms, ..policy })
     };
     assert_eq!(
         table(planted),

@@ -92,7 +92,7 @@ impl Model {
                 label,
                 unpublished,
             } => {
-                let (incarnation, _, served) = self.child.take()?;
+                let (incarnation, started_us, served) = self.child.take()?;
                 if self.stop == Stop::Forwarded {
                     self.stop = Stop::Done;
                     return Some(Output::Exit);
@@ -103,7 +103,13 @@ impl Model {
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
                 }
-                self.due = Some(now_us.checked_add(wait_us));
+                // An end that reads earlier than its child's start counts from the start.
+                let ended_us = if now_us < started_us {
+                    started_us
+                } else {
+                    now_us
+                };
+                self.due = Some(ended_us.checked_add(wait_us));
                 if unpublished == Some(incarnation) {
                     self.handing = Some((incarnation, 1));
                     return Some(Output::Publish { incarnation });

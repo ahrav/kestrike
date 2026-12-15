@@ -9,41 +9,31 @@
 //! next incarnation, which backoff between the first value and the cap a streak asks for, and the label a start
 //! carries.
 
-use super::link::Incarnation;
+use super::link::{ENDINGS, Incarnation};
 use super::supervise::{Event, Output, Policy};
-use crate::failover::report::{Ended, Phase};
+use crate::failover::report::Ended;
 
-/// Every phase of a status.
-pub(super) const PHASES: [Phase; 8] = [
-    Phase::Starting,
-    Phase::Recovering,
-    Phase::Held,
-    Phase::Standby,
-    Phase::Serving,
-    Phase::Withdrawn,
-    Phase::Closing,
-    Phase::Parked,
-];
+/// Every phase of a status, as the status's wire codes list them.
+pub(super) use super::link::PHASES;
 
-/// Every exit label of a child's end, and none for a death by signal.
-pub(super) const LABELS: [Option<Ended>; 9] = [
-    None,
-    Some(Ended::Stopped),
-    Some(Ended::Rerun),
-    Some(Ended::Held),
-    Some(Ended::Deposed),
-    Some(Ended::Retire),
-    Some(Ended::Refused),
-    Some(Ended::Retired),
-    Some(Ended::Fault),
-];
+/// None for a death by signal, and behind it every exit label of a child's end, as the wire codes list them.
+pub(super) const LABELS: [Option<Ended>; ENDINGS.len() + 1] = {
+    let mut labels = [None; ENDINGS.len() + 1];
+    let mut at = 0;
+    while at < ENDINGS.len() {
+        labels[at + 1] = Some(ENDINGS[at]);
+        at += 1;
+    }
+    labels
+};
 
 /// Rule 1: no start while an incarnation runs.
 pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
 /// Rule 3: every start but the first answers a tick at least the first backoff past the last end, and each wake
-/// lies from the first backoff to the cap past it.
+/// lies from the first backoff to the cap past it. An end that reads earlier than the tick that started its child
+/// counts at that tick.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 /// Rule 4: no start while a publish try is unanswered, and a publish try answers only the end of the running
 /// child or a refused try, for the status of the ended incarnation.
@@ -69,7 +59,9 @@ pub(super) struct Judge {
     last: Option<Incarnation>,
     /// Whether a started incarnation has not ended.
     running: bool,
-    /// The time of the last end, until the start that follows it.
+    /// The time of the tick the last start answered.
+    started_us: u64,
+    /// The time of the last end, and no earlier than its child's start, until the start that follows it.
     ended_us: Option<u64>,
     /// The incarnation of the status whose publish try is unanswered.
     pending: Option<Incarnation>,
@@ -89,6 +81,7 @@ impl Judge {
             tries: terms.tries,
             last,
             running: false,
+            started_us: 0,
             ended_us: None,
             pending: None,
             tried: 0,
@@ -117,7 +110,7 @@ impl Judge {
                 ..
             } if self.running => {
                 self.running = false;
-                self.ended_us = Some(now_us);
+                self.ended_us = Some(now_us.max(self.started_us));
                 self.tried = 0;
                 (owed, tryable) = (true, !self.asked && unpublished == self.last);
             }
@@ -134,7 +127,7 @@ impl Judge {
             | Event::End { .. }
             | Event::Published { .. } => {}
         }
-        // A hand-over is abandoned only behind the last of the policy's tries.
+        // A hand-over is abandoned only behind the last of the policy's tries or behind a stop request.
         if tryable && self.tried < self.tries && !matches!(output, Some(Output::Publish { .. })) {
             return Err(EACH_TRY);
         }
@@ -195,6 +188,7 @@ impl Judge {
         }
         self.last = Some(incarnation);
         self.running = true;
+        self.started_us = now_us;
         self.ended_us = None;
         Ok(())
     }

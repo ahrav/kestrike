@@ -454,6 +454,12 @@ fn early_rows() -> Vec<Row> {
             (runs(), end(u64::MAX - S + 1, held, None)),
             (core(backoff(None), 7, 1, held), None),
         ),
+        row(
+            "an end that reads earlier than its child's start backs off from the start",
+            (rules::BACKOFF, Arm::End),
+            (runs(), end(3, held, None)),
+            (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
+        ),
         stay(
             "an answer while an incarnation runs is ignored",
             (CELL, Arm::Keep),
@@ -887,7 +893,9 @@ fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
 
 /// Control of rule 3's two comparisons of time: the judge refuses a start that answers a tick one microsecond
 /// short of the first backoff past the last end, a wake at the end's own time and a wake one microsecond past
-/// the cap, and passes the same run with the wake and the start at the first backoff.
+/// the cap, and passes the same run with the wake and the start at the first backoff. Behind an end that reads
+/// earlier than its child's start it refuses a wake one first backoff past the end's reading and passes the
+/// wake one first backoff past the start.
 #[test]
 fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
     let fault = Some(Ended::Fault);
@@ -908,6 +916,12 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         );
     }
     assert_eq!(refused(&[begun, (ended, wake(13 * S))]), Ok(()));
+    let backdated = end(2 * S, fault, None);
+    assert_eq!(
+        refused(&[begun, (backdated, wake(3 * S))]),
+        Err("a backoff above zero precedes each start")
+    );
+    assert_eq!(refused(&[begun, (backdated, wake(4 * S))]), Ok(()));
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
@@ -1008,6 +1022,32 @@ fn an_end_under_the_label_its_start_carried_keeps_the_last_exit_label() {
     assert_eq!(ended, held);
     assert_eq!(run.step(end(6 * S, ended, None)), Ok(wake(8 * S)));
     assert_eq!(run.step(tick(8 * S)), Ok(start(8 * S, held)));
+}
+
+/// A child that dies by a signal before its first status ends under no label, so the restart behind it carries
+/// none, where the restart behind a start that could not be carried out keeps the label before it.
+#[test]
+fn a_death_by_signal_before_any_status_leaves_no_exit_label() {
+    let held = Some(Ended::Held);
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    assert_eq!(run.step(tick(6 * S)), Ok(start(6 * S, held)));
+    assert_eq!(run.step(end(7 * S, None, None)), Ok(wake(9 * S)));
+    assert_eq!(run.step(tick(9 * S)), Ok(start(9 * S, None)));
+    assert_eq!(run.subject.core.ended(), None);
+}
+
+/// Rule 3 behind an end that reads earlier than the tick that started its child: the backoff counts from that
+/// tick, so a tick at the start's own reading answers with the wake one first backoff past it and the tick at
+/// the wake starts the next incarnation. The judge passes every step.
+#[test]
+fn an_end_that_reads_earlier_than_its_start_backs_off_from_the_start() {
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(10 * S)), Ok(start(10 * S, None)));
+    assert_eq!(run.step(end(0, None, None)), Ok(wake(11 * S)));
+    assert_eq!(run.step(tick(10 * S)), Ok(wake(11 * S)));
+    assert_eq!(run.step(tick(11 * S)), Ok(start(11 * S, None)));
 }
 
 /// Control of rule 6's clause for a closed hand-over: the judge refuses an accepted answer to the pending try,
