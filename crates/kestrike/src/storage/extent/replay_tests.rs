@@ -569,12 +569,18 @@ fn negative_control_a_seeded_return_outside_the_models_draw_fails_at_its_state()
 
 #[test]
 fn negative_control_a_return_of_an_extent_the_replay_never_reserved_fails_at_its_state() {
-    // State 7 of fullIndexDrop records a return of start 0 and length 1 with the outcome `Alone`.
-    let joined = edited("fullIndexDrop", Driver::Faithful, |trace| {
-        trace["states"][7][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "2" });
+    // Before state 10 of fullIndexDrop, the replay holds units 4 and 5 as separate one-unit reservations. The edited return names start 4 and length 2, and the edited free set, index and drops reflect releasing both units, isolating the requirement that a release match a single reservation.
+    let spanning = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let run = |start: u64, len: u64| serde_json::json!({ "len": number(len), "start": number(start) });
+        let state = &mut trace["states"][10][STATE];
+        state["ev"]["len"] = number(2);
+        state["free"]["#set"] = [0, 1, 3, 4, 5, 6, 7].map(number).into_iter().collect();
+        state["index"]["#set"] = serde_json::json!([run(0, 2), run(3, 5)]);
+        state["drops"] = number(1);
     });
     assert_eq!(
-        joined,
-        Err("release at 7: the replay reserved no extent at 0 of length 2".into())
+        spanning,
+        Err("release at 10: the replay reserved no extent at 4 of length 2".into())
     );
 }
