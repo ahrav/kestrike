@@ -84,11 +84,11 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Runs `work` and returns its result with the bytes the calling thread requested meanwhile.
 pub fn allocated<T>(work: impl FnOnce() -> T) -> (T, usize) {
-    COUNTED.with(|counted| counted.set(Some(0)));
+    let outer = COUNTED.with(|counted| counted.replace(Some(0)));
     let result = work();
-    let bytes = COUNTED.with(|counted| counted.replace(None)).unwrap_or(0);
+    let bytes = COUNTED.with(|counted| counted.get()).unwrap_or(0);
+    COUNTED.with(|counted| counted.set(outer.map(|sum| sum.saturating_add(bytes))));
     (result, bytes)
 }
 
@@ -142,4 +142,16 @@ fn the_count_of_a_measured_thread_holds_what_it_allocated() {
     assert!(bytes >= 1 << 20, "{bytes}");
     let (_, bytes) = allocated(|| 7);
     assert_eq!(bytes, 0);
+}
+
+#[test]
+fn a_nested_measurement_adds_its_bytes_to_the_enclosing_one() {
+    let ((inner, kept), outer) = allocated(|| {
+        let first = vec![0u8; 4096];
+        let (second, inner) = allocated(|| vec![0u8; 8192]);
+        (inner, (first, second))
+    });
+    drop(kept);
+    assert!(inner >= 8192, "{inner}");
+    assert!(outer >= 4096 + 8192, "{outer}");
 }
