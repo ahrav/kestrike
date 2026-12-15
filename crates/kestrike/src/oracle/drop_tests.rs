@@ -2676,6 +2676,131 @@ fn an_unversioned_invalidation_behind_the_retrys_fill_leaves_the_capture_unvouch
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unversioned {
+    AboveTheLanding,
+    Absent,
+    BehindTheHit,
+    AheadOfTheServedCapture,
+}
+
+fn restored_above_an_unversioned_invalidation(unversioned: Unversioned) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, None);
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    if matches!(
+        unversioned,
+        Unversioned::AboveTheLanding | Unversioned::AheadOfTheServedCapture
+    ) {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
+    let later = s.begin_publish(K, A, BODY, None);
+    s.close_custody(later, timed_out);
+    s.restore(K, A, OTHER_CUT);
+    let cut = if unversioned == Unversioned::AheadOfTheServedCapture {
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+        THIRD_CUT
+    } else {
+        OTHER_CUT
+    };
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(cut));
+    s.restore(K, A, cut);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if unversioned == Unversioned::BehindTheHit {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_unversioned_invalidation_above_the_landing_tenure_leaves_the_capture_unvouched() {
+    let above = |unversioned: Unversioned| {
+        let (served, hit) = restored_above_an_unversioned_invalidation(unversioned);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [_, retry, later] = publications[..] else {
+            panic!("three publications of the member: {publications:?}");
+        };
+        let capture = (rows.iter())
+            .find(|row| row.kind == ActionKind::Captured && row.cut == Some(OTHER_CUT))
+            .expect("the capture behind the drop");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [middle, last] = restores[..] else {
+            panic!("a restore in each warm tenure: {restores:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        for publication in &publications {
+            assert!(publication.pending_effect() && publication.version.is_none());
+            assert_eq!((publication.key(), publication.label), (Some(K), Some(A)));
+        }
+        assert_eq!((log.tag(retry), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < capture.responded, "{unversioned:?}");
+        assert_eq!((log.tag(later), log.tag(middle)), (T1_THIRD, T1_THIRD));
+        assert!(later.custody_end < middle.responded, "{unversioned:?}");
+        assert_eq!((log.tag(last), log.tag(lookup)), (T1_FOURTH, T1_FOURTH));
+        assert!(last.responded < lookup.invoked, "{unversioned:?}");
+        assert_eq!(
+            last.cut,
+            Some(if unversioned == Unversioned::AheadOfTheServedCapture {
+                THIRD_CUT
+            } else {
+                OTHER_CUT
+            }),
+            "{unversioned:?}"
+        );
+        assert_eq!(
+            invalidation.is_some(),
+            unversioned != Unversioned::Absent,
+            "{unversioned:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, None, "{unversioned:?}");
+            assert!(!invalidation.evidence.is_recovery(), "{unversioned:?}");
+            let behind = unversioned == Unversioned::BehindTheHit;
+            let landed = if behind { T1_FOURTH } else { T1_THIRD };
+            assert_eq!(log.domain(invalidation), landed, "{unversioned:?}");
+            assert_eq!(lookup.responded < invalidation.invoked, behind);
+            assert_eq!(invalidation.responded < later.invoked, !behind);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = above(Unversioned::AboveTheLanding);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("AboveTheLanding: {:?}", check(&served)));
+    }
+    for vouched in [
+        Unversioned::Absent,
+        Unversioned::BehindTheHit,
+        Unversioned::AheadOfTheServedCapture,
+    ] {
+        let held = check(&above(vouched).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{vouched:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Carried {
     AheadOfTheCapture,
     BehindTheCapture,
