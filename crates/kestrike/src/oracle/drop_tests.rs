@@ -3012,6 +3012,71 @@ fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+fn restored_twice_across_two_expiries(third: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    s.expire(K, A, 1);
+    let expiry = s.begin_expire(K, A, 2);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    if third {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_that_an_earlier_removal_took_out_supplies_no_later_removal() {
+    let (served, hit) = restored_twice_across_two_expiries(false);
+    let rows = served.rows();
+    let restores: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .collect();
+    let [first, second] = restores[..] else {
+        panic!("two restores in the capturing tenure: {restores:?}");
+    };
+    let expiries: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Expire)
+        .collect();
+    let [earlier, later] = expiries[..] else {
+        panic!("two expiries in the capturing tenure: {expiries:?}");
+    };
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(first.responded < earlier.responded && earlier.responded < later.invoked);
+    assert!(later.invoked < second.responded && second.responded < later.responded);
+    assert!(later.responded < capture.responded);
+    assert_eq!((earlier.sample(), later.sample()), (Some(1), Some(2)));
+    for expiry in [earlier, later] {
+        assert!(!expiry.evidence.is_recovery() && expiry.records_event());
+    }
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (again, _) = restored_twice_across_two_expiries(true);
+    let third = (again.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(2)
+        .expect("the third restore");
+    let later = (again.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Expire)
+        .expect("the second expiry");
+    assert!(later.responded < third.responded);
+    let held = check(&again);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
 /// `T1` retains the entries from its activation of `CUT`.
 #[test]
 fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {

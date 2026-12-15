@@ -932,16 +932,16 @@ impl Member<'_> {
         let until = capture.interval().1;
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
         let removals: Vec<&Row> = (self.live.iter().copied())
-            .filter(|removal| {
-                matches!(
-                    removal.kind,
-                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
-                ) && removal.records_event()
-                    && self.names(removal)
-                    && self.log.tag(removal) == tenure
-                    && ordered(removal, capture)
-            })
+            .filter(|removal| self.removes(removal, tenure) && ordered(removal, capture))
             .collect();
+        let taken = |holder: &Row, removal: &Row| {
+            self.live.iter().any(|earlier| {
+                self.removes(earlier, tenure)
+                    && !std::ptr::eq(*earlier, removal)
+                    && ordered(holder, earlier)
+                    && ordered(earlier, removal)
+            })
+        };
         let holders = std::cell::OnceCell::new();
         let supplied = |removal: &Row, hold: &Row| {
             let holders: &Vec<&Row> = holders.get_or_init(|| {
@@ -962,7 +962,9 @@ impl Member<'_> {
                     })
                     .collect()
             });
-            (holders.iter()).any(|&other| !std::ptr::eq(other, hold) && !ordered(removal, other))
+            (holders.iter()).any(|&other| {
+                !std::ptr::eq(other, hold) && !ordered(removal, other) && !taken(other, removal)
+            })
         };
         let ends = |removal: &Row, hold: &Row| match hold.kind {
             ActionKind::Restore => {
