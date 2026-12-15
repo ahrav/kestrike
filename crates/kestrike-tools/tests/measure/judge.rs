@@ -212,7 +212,8 @@ fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
     let job = String::from_utf8(job.stdout).expect("UTF-8");
     assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
-    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(job.matches("\nsync=dsync\n").count(), 1);
+    assert_eq!(job.matches("\nfsync=1\nend_fsync=1\n").count(), 1);
 }
 
 #[test]
@@ -237,7 +238,10 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
     let with = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    let rated = "rate=1048576\niodepth=1\nruntime=2\ntime_based=1\nsync=dsync\n\n[read-rate]\n";
+    assert_eq!(with.matches(rated).count(), 1, "the rated write job");
+    assert!(with.ends_with("iodepth=1\nruntime=1\ntime_based=1\nfsync=1\nend_fsync=1\n"));
+    assert_eq!(with.matches("sync=").count(), 3);
     assert_eq!(with.matches("iodepth=1\n").count(), 2);
     let digest = |text: &str| {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
@@ -246,7 +250,8 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let stamp = format!("description=workload_sha256={}\n", digest(&flushed));
     assert_eq!(with.matches(&stamp).count(), 6);
     let unflushed = with
-        .replace("fsync=1\nend_fsync=1\n", "")
+        .replace("\nfsync=1\nend_fsync=1\n", "\n")
+        .replace("\nsync=dsync\n", "\n")
         .replacen("iodepth=1\n", "iodepth=2\n", 2)
         .replace(&digest(&flushed), &digest(&made));
     assert_eq!(unflushed, plain);
@@ -610,7 +615,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
             "The slack is two largest blocks for a byte rate over a split",
-            "a count of syncs outside its count of writes less one",
+            "under raw_flush, a write-rate job that reports a count of syncs outside its count of \
+             writes less one up to that count",
             "writes + floor(bytes / (span - least + 1)) syncs",
             "a section runs below its cap where the device is slower",
             "counted up to its seconds plus 1 ms",
@@ -656,7 +662,12 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
             "which hold only windows in which a byte completed",
-            "both write jobs then run at depth 1",
+            "Under raw_flush both write jobs run at depth 1.",
+            "write, the rated job, holds sync=dsync: fio opens DEVICE with O_DSYNC, each write \
+             completes with its data flushed, and raw-write-p99 holds the write with its flush.",
+            "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
+             behind each write and times it apart, and raw-write-rate holds the write and its \
+             sync.",
             "offsets past that take a smaller size of the split",
             "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
              their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
@@ -666,7 +677,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
             "one block for a byte rate over one size, and one request for a rate in requests",
             "The under-rate bound refuses nothing where rate times seconds is below its slack",
-            "(lat_ns.max, with the sync's under raw_flush) and 1 percent of its seconds",
+            "(lat_ns.max, with the sync's for write-rate under raw_flush) and 1 percent of its \
+             seconds",
+            "a timed job whose driven side, or the sync side of write-rate under raw_flush, \
+             reports a lat_ns whose min is above its max",
             "a timed side whose runtime is 0, above its job_runtime plus 1 ms",
             "a side that reports a short or dropped transfer, or whose undriven side reports a request",
             "a prefill whose requests do not give the span in 1 MiB blocks",

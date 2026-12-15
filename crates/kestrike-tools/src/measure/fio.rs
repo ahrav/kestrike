@@ -25,6 +25,7 @@ const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 const RELEASE: &str = "fio-3.32";
+const RATES: [&str; 2] = ["rate", "rate_iops"];
 const TABLE_MAX: u128 = 4_194_304;
 const MEAN_SCALE: u128 = 1_000_000;
 const MEAN_DECIMALS: usize = 6;
@@ -247,8 +248,8 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                     *value = "1".to_owned();
                 }
             }
-            options.push(("fsync", "1".to_owned()));
-            options.push(("end_fsync", "1".to_owned()));
+            let rated = options.iter().any(|(key, _)| RATES.contains(key));
+            options.extend(flushed(rated));
         }
         let name = name.to_owned();
         Job { name, options }
@@ -295,6 +296,13 @@ pub fn job_file(workload: &Workload) -> Result<String, Refusal> {
 }
 
 type Pairs = Vec<(&'static str, String)>;
+
+fn flushed(rated: bool) -> Pairs {
+    match rated {
+        true => vec![("sync", "dsync".to_owned())],
+        false => vec![("fsync", "1".to_owned()), ("end_fsync", "1".to_owned())],
+    }
+}
 
 fn framed(stonewall: bool, digest: &str, seconds: Option<u64>, rest: Pairs) -> Pairs {
     let mut options = Vec::new();
