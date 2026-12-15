@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
-use super::decide::{CREDITED, FAILURE};
+use super::decide::Outcome;
 use super::ledger::row;
 use crate::args::{Check, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::text::{Text, escaped};
@@ -14,9 +14,12 @@ use crate::tools::json_field::document::{Stop, finish};
 /// The ledger a row is read from, relative to the tree's top.
 const LEDGER: &str = "verification/ledger.json";
 
-/// The cargo targets of `kestrike` a row's tests build in; the first stands for a command line
-/// that names none.
-pub const TARGETS: [&str; 4] = ["lib", "storage_unit", "net_unit", "failover_unit"];
+/// The cargo target of the library's unit tests, which stands for a command line that names no
+/// target.
+const LIBRARY: &str = "lib";
+
+/// The cargo targets of `kestrike` a row's tests build in.
+pub const TARGETS: [&str; 4] = [LIBRARY, "storage_unit", "net_unit", "failover_unit"];
 
 /// The tests a row selects: full paths, matched exactly, in one cargo target of `kestrike`.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,12 +29,17 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Whether the tests build in the library's own test target.
+    pub fn library(&self) -> bool {
+        self.target == LIBRARY
+    }
+
     /// The name by which Cargo's `Running` line gives the target's test executable.
     pub fn executable(&self) -> &str {
-        match self.target.as_str() {
-            "lib" => "kestrike",
-            target => target,
+        if self.library() {
+            return "kestrike";
         }
+        &self.target
     }
 }
 
@@ -95,37 +103,44 @@ pub struct Request {
 ///
 /// The reason of a command line of another form: an unknown word, a lane other than
 /// `workspace`, a target outside the four, a test id outside `[A-Za-z0-9_:]+` or given twice, no
-/// test, and a row, lane, target or receipt given twice or, but for the target, left out.
+/// test, and a row, lane, target, receipt or `--mutant` given twice or, but for the target and
+/// `--mutant`, left out.
 pub fn request(args: &[OsString]) -> Result<Request, String> {
     let values = match Reader::new(NAME, "", "", Prefixes::Refuse, &OPTIONS).parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(text) | Parsed::Refused { text, .. } => {
-            let line = text.trim().lines().last().unwrap_or_default();
+            let reason = text.trim();
             let opening = format!("{NAME}: error: ");
-            return Err(line.strip_prefix(&opening).unwrap_or(line).to_owned());
+            return Err(reason.strip_prefix(&opening).unwrap_or(reason).to_owned());
         }
     };
     let text = |word: &OsString| word.to_string_lossy().into_owned();
-    let one = |name: &str, absent: Option<&str>| match (values.all(name), absent) {
-        ([word], _) => Ok(text(word)),
-        ([], Some(absent)) => Ok(absent.to_owned()),
-        (words, _) => Err(format!("{name} stands {} times, not once", words.len())),
+    let one = |name: &str| match values.all(name) {
+        [word] => Ok(word),
+        words => Err(format!("{name} stands {} times, not once", words.len())),
     };
     let tests: Vec<String> = values.all("--test").iter().map(text).collect();
     let twice = (1..tests.len()).find(|&at| tests[..at].contains(&tests[at]));
-    match (tests.is_empty(), twice) {
-        (true, _) => return Err("--test stands 0 times, and a row selects a test".to_owned()),
-        (_, Some(at)) => return Err(format!("--test names {} twice", tests[at])),
-        _ => {}
+    // A flag keeps no count of its occurrences, so the words themselves are counted.
+    let mutants = args.iter().filter(|word| *word == "--mutant").count();
+    let target = match values.all("--target") {
+        [] => LIBRARY.to_owned(),
+        _ => text(one("--target")?),
+    };
+    if tests.is_empty() {
+        return Err("--test stands 0 times, and a row selects a test".to_owned());
     }
-    one("--lane", None)?;
+    if let Some(at) = twice {
+        return Err(format!("--test names {} twice", tests[at]));
+    }
+    if mutants > 1 {
+        return Err(format!("--mutant stands {mutants} times, not once"));
+    }
+    one("--lane")?;
     Ok(Request {
-        row: one("row", None)?,
-        selection: Selection {
-            target: one("--target", Some(TARGETS[0]))?,
-            tests,
-        },
-        receipt: PathBuf::from(one("--receipt", None)?),
+        row: text(one("row")?),
+        selection: Selection { target, tests },
+        receipt: PathBuf::from(one("--receipt")?),
         mutant: values.flag("--mutant"),
     })
 }
@@ -138,7 +153,7 @@ pub fn request(args: &[OsString]) -> Result<Request, String> {
 ///
 /// The reason of a refusal, which leaves no receipt: a command line of another form, a ledger
 /// that cannot be read or holds no such row, and the lane word `workspace`.
-pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
+pub fn judged(top: &Path, args: &[OsString]) -> Result<(Outcome, String), String> {
     let request = request(args)?;
     let ledger = fs::read_to_string(top.join(LEDGER))
         .map_err(|error| format!("{LEDGER} cannot be read: {error}"))?;
@@ -149,12 +164,12 @@ pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
 /// `ending` is how a run that `judged` returned ends: a credited run as its line, every other
 /// verdict as its exit code behind its line, and a refusal as exit 2 with its reason, on one
 /// line, behind the tool's name on standard error.
-pub fn ending(judged: Result<(u8, String), String>) -> Result<String, Stop> {
+pub fn ending(judged: Result<(Outcome, String), String>) -> Result<String, Stop> {
     match judged {
-        Ok((CREDITED, line)) => Ok(line),
-        Ok((exit, line)) => Err(Stop::exit(exit, "").after(line)),
+        Ok((Outcome::Credited, line)) => Ok(line),
+        Ok((outcome, line)) => Err(Stop::exit(outcome.exit(), "").after(line)),
         Err(reason) => Err(Stop {
-            code: FAILURE,
+            code: Outcome::Failure.exit(),
             stdout: String::new(),
             stderr: escaped(&reason),
             named: true,

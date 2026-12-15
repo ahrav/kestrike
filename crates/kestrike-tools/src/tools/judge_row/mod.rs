@@ -26,8 +26,6 @@ mod receipt;
 mod tests;
 
 pub use command::{Request, Selection, TARGETS, ending, judged, request, run};
-pub use decide::{
-    CREDITED, Capture, FAILURE, INCOMPLETE, LIMIT, MISMATCH, Verdict, decide, outcome, pinned,
-};
+pub use decide::{Capture, Ended, LIMIT, Outcome, Verdict, decide, pinned};
 pub use ledger::{Mutant, Row, row};
 pub use receipt::{Key, Run, detail, rendered};
