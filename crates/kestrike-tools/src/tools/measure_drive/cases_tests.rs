@@ -15,4 +15,5 @@ mod samples_tests;
 mod schedule_tests;
 mod seal_tests;
 mod span_tests;
+mod stop_tests;
 mod support_tests;
