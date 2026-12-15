@@ -59,7 +59,7 @@ fn spare<T>(out: &Vec<T>) -> usize {
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
-    /// The call applies at most `terminal_burst` terminals, folds at most `validate_bytes` bytes into checksums and submits at most `submit_burst` commands.
+    /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
     /// `validate_bytes` limits how many bytes of arrived reads `serve` folds into checksums per call.
     /// It works only while `out` has at least two spare slots and pushes at most one `Chunk` and one `Done` per operation, so `out` keeps its capacity; an `out` with fewer than two spare slots gets no events and no terminal applies.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).
