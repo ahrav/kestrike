@@ -439,6 +439,52 @@ fn edited(
     replay(&trace.to_string(), driver)
 }
 
+/// With the index empty, a reservation of one unit takes the first fit at unit 0 and indexes the remainder at unit 1; the return of unit 0 joins the two units into one indexed run.
+/// `fullIndexDrop` ends with two-unit free runs at 0, 3 and 6, and its index holds the runs at 3 and 6.
+#[test]
+fn a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return() {
+    /// An appended state's action, outcome, start and length, its free units, and its indexed runs as `(start, length)`.
+    type Appended = (
+        &'static str,
+        &'static str,
+        u64,
+        u64,
+        &'static [u64],
+        &'static [(u64, u64)],
+    );
+    let rows: [Appended; 4] = [
+        ("reserve", "Indexed", 3, 2, &[0, 1, 6, 7], &[(6, 2)]),
+        ("reserve", "Indexed", 6, 2, &[0, 1], &[]),
+        ("reserve", "Fallback", 0, 1, &[1], &[(1, 1)]),
+        ("release", "Joined", 0, 1, &[0, 1], &[(0, 2)]),
+    ];
+    let extended = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        let last = trace["states"][10].clone();
+        assert_eq!(last[STATE]["drops"], number(2));
+        let states = trace["states"].as_array_mut().unwrap();
+        for (act, res, start, len, free, index) in rows {
+            let mut state = last.clone();
+            state["mbt::actionTaken"] = act.into();
+            let model = &mut state[STATE];
+            model["ev"] = serde_json::json!({ "act": act, "res": res, "start": number(start), "len": number(len) });
+            model["free"]["#set"] = free.iter().copied().map(number).collect();
+            model["index"]["#set"] = index
+                .iter()
+                .map(|&(start, len)| serde_json::json!({ "len": number(len), "start": number(start) }))
+                .collect();
+            states.push(state);
+        }
+        trace["#meta"]["extent"]["steps"] = 14.into();
+    });
+    let reached = extended.unwrap();
+    let appended: Vec<(&str, &str)> = reached[11..]
+        .iter()
+        .map(|(act, res)| (act.as_str(), res.as_str()))
+        .collect();
+    assert_eq!(appended, rows.map(|(act, res, ..)| (act, res)));
+}
+
 #[test]
 fn negative_control_a_release_no_locator_can_hold_fails_at_its_state() {
     // State 8 of fullIndexDrop records release(1, 1).
