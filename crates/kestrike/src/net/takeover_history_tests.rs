@@ -409,7 +409,8 @@ struct World {
     landings: Vec<(CutId, u64)>,
     /// The device units whose read a successor's bootstrap is lied about, each with its lie. [`serve`] arms each on
     /// the first read of a bootstrap that covers its unit ([`World::arm_lies`]) and requires the list empty behind
-    /// that bootstrap.
+    /// that bootstrap. A history lists a lie for its last successor alone: the oracle reads the lie's damage row as
+    /// lasting damage of the unit, so the row would also excuse what a later tenure lost on it.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the unit's bytes on the media at the arming ([`World::lies_spent`]).
@@ -417,14 +418,17 @@ struct World {
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
-/// unit's, which stay on the media. Both kinds are lying faults of the simulated device, outside its contract.
+/// unit's, which stay on the media. Both kinds are lying faults of the simulated device, outside its contract. The
+/// read that takes a lie covers the listed unit alone ([`World::arm_lies`]), so the lie is no wider than the unit
+/// of its damage row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Lie {
-    /// `Fault::CorruptSuccess`: every byte of the read is changed, so the read covers the listed unit alone.
+    /// `Fault::CorruptSuccess`: every byte of the read is changed.
     Corrupt,
-    /// `Fault::MisdirectedRead`: the read returns the bytes that stand `shift` units above its own range. The
-    /// history lands them there, a copy of the read's whole range that differs inside the listed unit alone.
-    Misdirected { shift: u32 },
+    /// `Fault::MisdirectedRead`: the read returns the bytes of device unit `from`, where the history landed a copy
+    /// of the listed unit that differs from it. The copy is as long as the read, so it covers the read's whole
+    /// range.
+    Misdirected { from: u32 },
 }
 
 /// When each checkpoint slot of a volume's media last took new bytes, on the clock of the shard record's store
@@ -924,49 +928,43 @@ impl World {
         self.a.media.borrow()[at..at + IO_UNIT].to_vec()
     }
 
-    /// Lists a misdirected read of checkpoint data unit `unit` of the named slot. A copy of every unit of the slot
-    /// lands on the media's last units, from the returned unit on, and the copy of `unit` differs in byte `byte`
-    /// of its counted rows alone: its header is the unit's own and passes its checks, and its payload fails the
-    /// header's chunk checksum. The listed lie answers a read inside the slot from the copy.
+    /// Lists a misdirected read of checkpoint data unit `unit` and lands the copy that the read returns on the
+    /// media's last unit, whose number it returns. That unit lies past the volume, so no command of a tenure names
+    /// it. The copy differs from `unit` in byte `byte` of its counted rows alone: its header is the unit's own and
+    /// passes its checks, and its payload fails the header's chunk checksum.
     ///
     /// # Panics
     ///
     /// When `claim_header` rejects the unit's header, the unit's payload fails the header's chunk checksum before
     /// the change or passes it behind, or `byte` lies past the unit's counted rows.
     fn lie_about_unit(&mut self, unit: u32, byte: usize) -> u32 {
-        let slot = row_unit(self.a.named, 0) - 1;
-        let units = self.a.named.units;
-        let shift = (self.a.media.borrow().len() / IO_UNIT) as u32 - units - slot;
-        for of in slot..slot + units {
-            let mut copy = self.unit(of);
-            if of == unit {
-                let (header, chunk_crc) = checked_unit(unit, &copy);
-                let checksum = |copy: &[u8]| Crc32c::detect().checksum(&copy[header..]);
-                assert_eq!(checksum(&copy), chunk_crc, "unit {unit} before its copy");
-                let filled = u32::from_le_bytes(copy[header..header + 4].try_into().unwrap());
-                let rows = filled as usize * ENTRY_BYTES;
-                assert!(
-                    byte < rows,
-                    "byte {byte} of the {filled} rows of unit {unit}"
-                );
-                copy[header + ROWS_AT + byte] ^= 0xFF;
-                assert_ne!(checksum(&copy), chunk_crc, "the copy of unit {unit}");
-            }
-            self.land(of + shift, &copy);
-        }
-        self.lies.push((unit, Lie::Misdirected { shift }));
-        slot + shift
+        let from = (self.a.media.borrow().len() / IO_UNIT) as u32 - 1;
+        let mut copy = self.unit(unit);
+        let (header, chunk_crc) = checked_unit(unit, &copy);
+        let checksum = |copy: &[u8]| Crc32c::detect().checksum(&copy[header..]);
+        assert_eq!(checksum(&copy), chunk_crc, "unit {unit} before its copy");
+        let filled = u32::from_le_bytes(copy[header..header + 4].try_into().unwrap());
+        let rows = filled as usize * ENTRY_BYTES;
+        assert!(
+            byte < rows,
+            "byte {byte} of the {filled} rows of unit {unit}"
+        );
+        copy[header + ROWS_AT + byte] ^= 0xFF;
+        assert_ne!(checksum(&copy), chunk_crc, "the copy of unit {unit}");
+        self.land(from, &copy);
+        self.lies.push((unit, Lie::Misdirected { from }));
+        from
     }
 
-    /// Arms each listed lie whose unit a read that waits on `serving`'s device covers, one lie a read, and records
-    /// the unit's damage row: the injector's row for a read that reports success over other bytes than the unit's.
+    /// Arms each listed lie whose unit a read that waits on `serving`'s device covers, and records the unit's
+    /// damage row: the injector's row for a read that reports success over other bytes than the unit's.
     /// [`serve`] calls it ahead of each round of a bootstrap, when the reads the owner submitted in the round before
     /// wait unexecuted.
     ///
     /// # Panics
     ///
-    /// When the device refuses the fault, when a corrupt read covers a second unit, and when the units a misdirected
-    /// read returns equal the read's own inside the listed unit or differ from them outside it.
+    /// When the read covers another unit beside the listed one, when a misdirected read's copy equals the unit, and
+    /// when the device refuses the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
         if self.lies.is_empty() {
             return;
@@ -974,8 +972,9 @@ impl World {
         let ready = serving.control.ready(Stage::Execute);
         let candidates = serving.control.candidates(Stage::Execute);
         for (token, candidate) in ready.into_iter().zip(candidates) {
-            // A disk candidate ends in its operation, 0 for a read, its length in 512-byte sectors and its first
-            // unit, behind its acceptance ordinal in bytes 2 to 9.
+            // A disk candidate holds its acceptance ordinal in bytes 2 to 9 and ends in its operation, 0 for a
+            // read, its length in 512-byte sectors and its first unit.
+            let ordinal = u64::from_be_bytes(candidate.0[2..10].try_into().expect("eight bytes"));
             let [.., op, long, short, high, mid, low] = candidate.0;
             let first = u32::from_be_bytes([0, high, mid, low]);
             let sectors = u32::from(u16::from_be_bytes([long, short]));
@@ -985,22 +984,17 @@ impl World {
                 continue;
             };
             let (unit, lie) = self.lies.remove(at);
+            assert_eq!(units, unit..unit + 1, "the lied read of unit {unit}");
             let fault = match lie {
-                Lie::Corrupt => {
-                    assert_eq!(units, unit..unit + 1, "the corrupt read of unit {unit}");
-                    Fault::CorruptSuccess
-                }
-                Lie::Misdirected { shift } => {
-                    for read in units.clone() {
-                        let copied = self.unit(read) == self.unit(read + shift);
-                        assert_eq!(copied, read != unit, "the copy of unit {read} for {unit}");
-                    }
-                    let source = u64::from(first + shift) * IO_UNIT as u64;
+                Lie::Corrupt => Fault::CorruptSuccess,
+                Lie::Misdirected { from } => {
+                    let copied = self.unit(from) != self.unit(unit);
+                    assert!(copied, "the copy of unit {unit} on unit {from} equals it");
+                    let source = u64::from(from) * IO_UNIT as u64;
                     Fault::MisdirectedRead { source }
                 }
             };
             serving.control.fault(token, fault);
-            let ordinal = u64::from_be_bytes(candidate.0[2..10].try_into().expect("eight bytes"));
             self.events.push(Event::Damaged { unit });
             self.lied.push((unit, ordinal, self.unit(unit)));
         }
@@ -4818,7 +4812,8 @@ enum Lying {
 /// What a root of the lying-read history draws.
 #[derive(Debug)]
 struct Drawn {
-    /// The objects of the cut: 42 to 50, so that their rows span both data units of the named slot.
+    /// The objects of the cut: 42 to 50, one more than a data unit's rows at the least, so that their rows span
+    /// both data units of the named slot.
     count: u8,
     /// The data unit of the named slot that the unit arm lies about, 1 or 2, and the byte of that unit's counted
     /// rows that differs in the copy.
@@ -4835,7 +4830,7 @@ impl Drawn {
         use crate::failover::records::UNIT_ENTRIES;
         use crate::storage::warm_sim::region;
         let mut draws = crate::storage::seeded::SplitMix64::new(root);
-        let count = 42 + draws.below(9) as u8;
+        let count = UNIT_ENTRIES as u8 + 1 + draws.below(9) as u8;
         let data = 1 + draws.below(2) as u32;
         let rows = match data {
             1 => UNIT_ENTRIES,
@@ -4856,30 +4851,32 @@ impl Drawn {
     }
 }
 
-/// The GETs a client gets admitted on a tenure whose load was refused. The client asks for a session, which the
-/// owner of such a tenure never confirms, and then for every object; a GET under no session is refused at the
-/// client before any frame, so no read returns a byte.
-fn admitted_on_a_refused_load(world: &World, serving: &mut Serving<'_>) -> usize {
+/// Whether a client is refused every GET for want of a session on a tenure whose load was refused. The client asks
+/// for a session and steps 64 rounds, in which no session activates, and then asks for every object; a GET under
+/// no session is refused at the client before any frame, so no read returns a byte.
+fn refused_for_want_of_a_session(world: &World, serving: &mut Serving<'_>) -> bool {
+    use super::client::GetRefused;
     let now = serving.step();
     serving.client.session(now);
     for _ in 0..64 {
         serving.step();
     }
     let now = serving.time();
-    let keys = world.objects.iter().map(|object| object_key(object.n));
-    let admitted = keys.filter(|key| {
-        let asked = serving.client.get(*key, 1 << 16, 1 << 20, now, 30_000_000);
-        asked.is_ok()
-    });
-    admitted.count()
+    let mut keys = world.objects.iter().map(|object| object_key(object.n));
+    serving.client.state() != SessionState::Active
+        && keys.all(|key| {
+            let asked = serving.client.get(key, 1 << 16, 1 << 20, now, 30_000_000);
+            asked == Err(GetRefused::NoSession)
+        })
 }
 
 /// C's takeover of `world` and C's tenure, under the lies the world lists and the reader's `plant`: a client asks
 /// the tenure for every object. Returns the load's outcome, its recovery report and the objects served.
 ///
-/// The steps assert what no arm of the history changes: a refused load restores nothing and admits no GET, the
-/// tenure writes no device unit and issues no command at or past `copy`, the first unit of the copy a misdirected
-/// read returns, and the record's manifest and every unit of the media stay as the takeover found them.
+/// The steps assert what no arm of the history changes: a refused load restores nothing and refuses every GET for
+/// want of a session, the tenure writes no device unit and issues no command at or past `copy`, the unit of the
+/// copy that a misdirected read returns, and the record's manifest and every unit of the media stay as the takeover
+/// found them.
 fn taken_over_under_lies(
     world: &mut World,
     plant: Option<crate::storage::checkpoint::Plant>,
@@ -4897,8 +4894,8 @@ fn taken_over_under_lies(
         let served = match outcome {
             MetadataOutcome::Open => serving.read_all(world),
             _ => {
-                let admitted = admitted_on_a_refused_load(world, serving);
-                assert_eq!(admitted, 0, "{name}: a refused load admits no GET");
+                let refused = refused_for_want_of_a_session(world, serving);
+                assert!(refused, "{name}: a refused load opens no session");
                 let restored = serving.resident().len();
                 assert_eq!(restored, 0, "{name}: a refused load restores nothing");
                 Vec::new()
@@ -4913,7 +4910,7 @@ fn taken_over_under_lies(
                 Captured::Submitted { device, .. } => device.end() > past,
                 Captured::Delivered { .. } => false,
             });
-            assert!(!named, "{name}: a command names a unit of the copy");
+            assert!(!named, "{name}: a command names the unit of the copy");
         }
         (outcome, serving.owner.recovery_report(), served)
     });
@@ -4926,8 +4923,8 @@ fn taken_over_under_lies(
 
 /// One arm of the history of a recovery read answered with success and other bytes, under `root`. The properties
 /// are `LossIsFaultLocal` of `storage::checkpoint` with row `unit-chunk` of the corruption table of
-/// `storage::recovery`, rows `block-header` and `suffix-damage` of that table, and the retention rule "a retained
-/// entry outside every damage set was lost on host loss" (`net/world_tests/narrate/rules.rs`).
+/// `storage::recovery`, rows `suffix-damage` and `attach-stale-write` of that table, and the retention rule "a
+/// retained entry outside every damage set was lost on host loss" (`net/world_tests/narrate/rules.rs`).
 ///
 /// Every arm runs C's takeover of a [`suffixed`] shard of the drawn objects whose two suffixes are certified
 /// ([`taken_over_under_lies`]), and the arms differ in the lie alone ([`Drawn`]):
@@ -4942,12 +4939,13 @@ fn taken_over_under_lies(
 /// - `UnitAllOrNothing`: the same lie under `Plant::AllOrNothing`. The load refuses and the history fails the
 ///   retention rule.
 /// - `Block`: C's read of the drawn block returns every byte changed. The load refuses `Unloadable(StaleWrite)`
-///   and installs nothing, a client is admitted no GET, and the history fails the retention rule, the verdict the
-///   history of a certified block damaged at rest asserts for the members outside the block.
+///   and installs nothing, a client is refused every GET for want of a session, and the history fails the
+///   retention rule, the verdict the history of a certified block damaged at rest asserts for the members outside
+///   the block.
 ///
-/// [`serve`] holds each lie's witness. Each arm asserts its property first, so a load that installs a lied row, or
-/// installs over a lied block, fails by the loss set or by a served byte. Returns the rule that the history's
-/// verdict names, and `None` for a history that passes.
+/// [`serve`] holds each lie's witness. Each arm asserts its property first: under the pinned roots a load that
+/// installs a lied row fails by the loss, and one that installs over a lied block fails by a served byte
+/// ([`LYING_ROOTS`]). Returns the rule that the history's verdict names, and `None` for a history that passes.
 fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
     use crate::storage::checkpoint::{Plant, UnitDamage};
     let drawn = Drawn::of(root);
@@ -4982,17 +4980,16 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
     let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
     match arm {
         Lying::Honest | Lying::Unit => {
-            let on_unit = world.rows_on(unit).map(|object| object.n);
-            let mut lost: Vec<u8> = on_unit
-                .filter(|n| arm == Lying::Unit && ![2, 3].contains(n))
-                .collect();
-            lost.sort_unstable();
-            let kept: Vec<u8> = (members.iter().copied())
-                .filter(|n| !lost.contains(n))
-                .collect();
+            // Object 2 serves from the replacement's record wherever its captured row lies, and the evicted object
+            // 3 is no member.
+            let on_unit: Vec<u8> = world.rows_on(unit).map(|object| object.n).collect();
+            let lies = |n: &u8| arm == Lying::Unit && *n != 2 && on_unit.contains(n);
+            let (lost, kept): (Vec<u8>, Vec<u8>) = members.iter().copied().partition(lies);
+            assert_eq!(lost.is_empty(), arm == Lying::Honest, "{name}: {lost:?}");
             assert_eq!(
-                served, kept,
-                "{name}: the loss is the members with a row on the lied unit: {outcome:?}, {report:?}"
+                (outcome, &served),
+                (MetadataOutcome::Open, &kept),
+                "{name}: the load opens and loses the members with a row on the lied unit: {report:?}"
             );
             for &n in lost.iter().chain(&[3]) {
                 assert!(world.missed(n), "{name}: the GET of object {n} misses");
@@ -5009,7 +5006,6 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
                 !inexact && world.served_label(2, SECOND),
                 "{name}: each hit returns its label's exact bytes, object 2 under its second label"
             );
-            assert_eq!(outcome, MetadataOutcome::Open, "{name}");
             let failed = (arm == Lying::Unit).then_some(UnitDamage::Chunk { unit: drawn.data });
             assert_eq!(
                 (report.failed_units, report.first_damage, report.installed),
@@ -5063,6 +5059,15 @@ const LYING_ROOTS: [u64; 3] = [9, 16, 73];
 #[test]
 fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuses_the_whole_load() {
     let lost = "a retained entry outside every damage set was lost on host loss";
+    let drawn = LYING_ROOTS.map(|root| {
+        let drawn = Drawn::of(root);
+        (drawn.count, drawn.data, drawn.recorded)
+    });
+    assert_eq!(
+        drawn,
+        [(46, 1, 3), (44, 2, 3), (42, 2, 2)],
+        "the pinned draws"
+    );
     for root in LYING_ROOTS {
         assert_eq!(lying_read(root, Lying::Honest), None, "root {root}");
         assert_eq!(lying_read(root, Lying::Unit), None, "root {root}");
@@ -5081,4 +5086,15 @@ fn control_a_reader_that_loads_nothing_behind_a_lied_checkpoint_unit_loses_membe
         let failed = lying_read(root, Lying::UnitAllOrNothing);
         assert_eq!(failed, Some((Obligation::Restart, lost)), "root {root}");
     }
+}
+
+/// A listed lie that no read of the bootstrap covers stops its history: the warm bootstrap reads no payload unit,
+/// so the lie is never armed and no damage row stands for a fault that did not apply.
+#[test]
+#[should_panic(expected = "the bootstrap read no unit of")]
+fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
+    let mut world = World::new(4, false);
+    let (_, payload) = world.units(1);
+    world.lies.push((payload, Lie::Corrupt));
+    serve_taken(&mut world, c_host(), |_, _, _| {});
 }

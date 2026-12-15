@@ -2550,6 +2550,7 @@
             "net::takeover_history_tests::a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set",
             "net::takeover_history_tests::a_high_water_that_falls_across_key_groups_fails_the_client_judgment",
             "net::takeover_history_tests::a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuses_the_whole_load",
+            "net::takeover_history_tests::a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history",
             "net::takeover_history_tests::a_pause_advances_true_time_and_skips_the_owner",
             "net::takeover_history_tests::a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved",
             "net::takeover_history_tests::a_published_cut_is_judged_against_its_tenures_entries_at_each_point_its_pass_can_have_walked",
