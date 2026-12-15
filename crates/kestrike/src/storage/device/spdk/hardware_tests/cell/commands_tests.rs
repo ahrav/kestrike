@@ -16030,6 +16030,8 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
     );
 }
 
+/// An entry that another writer puts at the open record's name must keep its inode and bytes, whether it arrives
+/// after the first write or during spare installation.
 #[test]
 fn a_publish_that_another_writer_s_entry_refused_gets_no_spare_and_no_removal() {
     use std::os::unix::fs::MetadataExt;

@@ -69,6 +69,7 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 pub(crate) enum Put {
     /// The write renames the record into place, as `state::publish` does.
     Replacing,
+    /// The write links the record at a vacant name, as `state::lodged_first` does.
     First,
 }
 
