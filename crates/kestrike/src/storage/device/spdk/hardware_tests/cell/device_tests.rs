@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, RecordStep, Recorded, Scripted, admitted_volume,
-    controller_of, moved,
+    controller_of, eio_on, moved,
 };
 use super::commands::within;
 use super::commands_tests::{euid, listed};
@@ -2149,15 +2149,6 @@ fn cut_with(place: usize, outcome: Scripted) -> Vec<(RecordStep, Scripted)> {
     let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
     script.push((failed, outcome));
     script
-}
-
-fn eio_on(dir: &Path) -> Scripted {
-    let meta = std::fs::metadata(dir).unwrap();
-    Scripted::ErrnoOn {
-        errno: libc::EIO,
-        device: meta.dev(),
-        inode: meta.ino(),
-    }
 }
 
 fn cut_at<T>(place: usize, observe: Box<dyn FnMut(RecordStep)>, act: impl FnOnce() -> T) -> T {
