@@ -98,7 +98,8 @@ pub(crate) enum Unconfirmed {
     Staging,
     /// The post-rename check found that the record's name referred to a different file than the one written. The
     /// rename may have installed an entry that took the staging name after the staging check, or another entry
-    /// may have taken the record's name after the rename.
+    /// may have taken the record's name after the rename. The write reports this cause in an error of kind
+    /// `Other`.
     Installed,
 }
 
@@ -369,9 +370,12 @@ impl Mappings {
     /// recording no device, a value that would forge a field, or a record
     /// [`Mappings::read`] would refuse or read as another. A failure
     /// before the rename leaves `path` unchanged. If the write fails after
-    /// creating its temporary file, the writer unlinks that file's name where
-    /// the name still links the created file, and ignores the unlink's
-    /// error. A failed
+    /// creating its staging file and before its rename call succeeds, the
+    /// writer compares the staging name's entry with the created file and,
+    /// on a match, unlinks the name in a second call and ignores the
+    /// unlink's error. If another entry takes the staging name between the
+    /// two calls, a successful unlink removes the entry occupying the
+    /// staging name at unlink time. A failed
     /// directory open or sync after the rename leaves the
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive
@@ -382,8 +386,7 @@ impl Mappings {
     /// the rename, the write returns `InvalidData`, and `path` and that
     /// file stay. Where `path` links another file than the one written
     /// behind the rename, the write runs the directory sync and returns an
-    /// error of kind `Other`: that entry stays at `path`, and the record
-    /// the rename replaced is gone.
+    /// error of kind `Other`.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         Self::write_bytes(path, self.encoded()?.as_bytes())
     }
