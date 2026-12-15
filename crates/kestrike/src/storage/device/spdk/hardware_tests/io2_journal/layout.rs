@@ -1,0 +1,174 @@
+//! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
+//!
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room.
+//! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
+
+use super::super::cell::ops::SHARDS;
+use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, delta_blocks, prefix_floor};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
+use crate::storage::device::BlockWrite;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::delta::{PART_HEADER, room_under};
+use crate::storage::{
+    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+};
+
+/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words. A fill that replaces a member appends both in one REPLACE, the widest record of a fill. Working values: a case fills a tenure planned for a count of records with that many fills, replacements among them.
+const REMOVE_BYTES: usize = 57;
+const INSERT_BYTES: usize = 72;
+
+/// The payload bytes of a block that [`blocks`] counts for no record: the block's ten bytes ahead of its first part, one more part's header where a record continues into the block, and a tail too short for a part's header and a byte.
+const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
+
+/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. A working value.
+pub(crate) const FLUSH_NS: u64 = 1;
+
+/// The blocks the tenure's log holds unwritten at once, the open one among them; an append past them is refused. A working value.
+pub(crate) const QUEUE_BLOCKS: usize = 64;
+
+/// The age of an unwritten block past which the log refuses an append, above the flush interval. A working value.
+const STALL_NS: u64 = 1 << 40;
+
+/// The extent words of the widest entry a fill of `shape` records: the rows the cell's layout counts for one key.
+fn extents(shape: &Shape) -> Result<usize, String> {
+    Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
+}
+
+/// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of the widest entry, in blocks of the narrower of the two block encodings, and one block at the least.
+pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
+    let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
+    let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
+    let bytes = records.checked_mul(record as u64);
+    let bytes = bytes.ok_or("records: the journal's bytes")?;
+    Ok(bytes.div_ceil(room as u64).max(1))
+}
+
+/// The plan of a journal tenure: the cell's shape, whose keys size the pool, the layout with its journal blocks, and the bounds the tenure's suffix opens under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub(crate) shape: Shape,
+    pub(crate) layout: Layout,
+    pub(crate) bounds: SuffixBounds,
+}
+
+impl Planned {
+    /// The plan of `shape` with `blocks` journal blocks: the cell's layout of the shape with its prefix set to its floor, `blocks` and the rounding to a root block, and the cold storage plan admitted over it. At the cell's own count of delta units the layout is the cell's.
+    pub(crate) fn new(shape: &Shape, blocks: u64) -> Result<Self, String> {
+        let standing = shape.layout()?;
+        let (slots, entries) = (u64::from(standing.slots), u64::from(standing.entries));
+        let floor = prefix_floor(slots, entries).ok_or("keys: the prefix floor")?;
+        let units = (floor.checked_add(blocks))
+            .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
+        let layout = Layout {
+            units: units.ok_or("blocks: the prefix")?,
+            ..standing
+        };
+        let journal = delta_blocks(&layout);
+        let bounds = SuffixBounds {
+            limits: SuffixLimits {
+                flush_ns: FLUSH_NS,
+                queue_blocks: QUEUE_BLOCKS,
+                oldest_ns: STALL_NS,
+                uncertified: journal,
+            },
+            step: journal,
+            margin: 0,
+        };
+        let plan = Self {
+            shape: shape.clone(),
+            layout,
+            bounds,
+        };
+        plan.configs().map(|_| plan)
+    }
+
+    /// The layout's journal blocks: the most blocks the tenure's log writes.
+    pub(crate) fn journal(&self) -> u64 {
+        delta_blocks(&self.layout)
+    }
+
+    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout.
+    fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
+        let (shape, layout) = (&self.shape, self.layout);
+        let payload = shape.payload(&layout)?;
+        let largest = shape.largest()?;
+        let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
+        let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+        volume.record.chunk_len = CHUNK_LEN;
+        let record_units = (largest / IO_UNIT) as u64 + 2;
+        volume.alloc_search_words =
+            crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
+        let values = shape.values();
+        volume.read_ops = values.read_ops;
+        volume.read_commands = values.read_commands;
+        volume.read_ahead = values.read_ahead;
+        volume.metadata_commands = values.metadata_commands;
+        volume.block_roots = shape.roots()?;
+        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
+        if let Some(cpus) = shape.cpus {
+            volume.recovery.cpus = cpus.recovery();
+        }
+        let recovery = &mut volume.recovery;
+        let window =
+            (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
+        let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
+        recovery.input_bytes = recovery.input_bytes.max(window);
+        recovery.output_bytes = recovery.output_bytes.max(output);
+        let (bodies, metadata) = (
+            shape.classes.iter().map(|class| class.body),
+            shape.classes.iter().map(|class| class.metadata),
+        );
+        let config = StorageConfig {
+            page_size: 4096,
+            engine_budget: ENGINE_BUDGET,
+            body_cap: bodies.max().unwrap_or(0),
+            metadata_cap: Some(metadata.max().unwrap_or(0)),
+            lease_limit: 2 * shape.concurrency as usize + 16,
+            object_rights: (shape.concurrency as usize + 1).max(8),
+            reader_limit: 2,
+            volume,
+        };
+        let validated = config
+            .validate()
+            .map_err(|error| format!("storage config: {error:?}"))?;
+        let limits = [slots; SHARDS];
+        let fills = [shape.concurrency.max(1) as usize; SHARDS];
+        let index = IndexConfig {
+            shards: ShardLimits::Explicit(&limits),
+            load: Ratio {
+                numerator: 1,
+                denominator: 2,
+            },
+            overflow: Ratio {
+                numerator: 1,
+                denominator: 1,
+            },
+            depth: 1,
+            batch_max: 4,
+            fills: &fills,
+        }
+        .validate(&validated)
+        .map_err(|error| format!("index config: {error:?}"))?;
+        let charges = crate::storage::StorageCharges::of(&validated, Some(&index))
+            .map_err(|error| format!("storage: {error:?}"))?;
+        let total = charges.total().ok_or("storage: the engine charge")?;
+        (validated.engine_budget().charge(total)).map_err(|error| {
+            format!("storage: {:?}", crate::storage::InitError::Envelope(error))
+        })?;
+        Ok((validated, index))
+    }
+
+    /// The storage of one tenure, on a clock that stands still at one reading.
+    pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
+        let (validated, index) = self.configs()?;
+        let placement = PlacementConfig { control_home: 0 };
+        let storage =
+            Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+                .map_err(|failure| format!("storage: {:?}", failure.error))?;
+        storage.platform.ticks(&[Some(1)]);
+        Ok(storage)
+    }
+}
