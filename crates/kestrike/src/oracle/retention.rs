@@ -38,10 +38,7 @@
 //! that cut captured, which may be nothing. A cut record is no capture: it
 //! names no entry, so a cold start after cut records alone replaces no
 //! retained cut.
-//! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
-//! [`dropped_by`] counts a `Dropped` row that records its event and carries the earlier activation's tenure and cut only when `load_cause` is `LoadCause::Saved` or `LoadCause::Limit`.
-//! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
-//! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage before the first lookup the activation answers admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
+//! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
 //! Each judged
 //! required entry activates the restart obligation. A row whose outcome
 //! carries no information records no removal, restore, capture, cut, damage
@@ -879,7 +876,7 @@ pub(crate) fn judge_retention(
     Ok(())
 }
 
-/// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage before the first lookup the activation answers admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.
+/// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage recorded at or below `activation`'s tenure, after the latest capture before `activation` and before the first lookup `activation`'s tenure answers, admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.
 fn judge_cold_start(
     rows: &[&Row],
     log: &ActivationLog,
