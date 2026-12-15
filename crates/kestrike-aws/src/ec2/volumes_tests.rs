@@ -1621,8 +1621,8 @@ fn tag(key: &str, value: &str) -> String {
 /// greatest `io2` size and at the widest number the read takes. `ListedVolume::layout` is the layout the row's
 /// one `kestrike:layout` tag holds in the text a create writes, read
 /// beside the row's other tags and with whitespace between the item's
-/// fields. The row keeps its stated layout beside a `Name` item with two
-/// `value` fields.
+/// fields. The row keeps its stated layout beside a readable `Name` item
+/// with two `value` fields.
 #[test]
 fn a_row_lists_its_capacity_in_units_and_the_layout_its_tag_states() {
     let gib = 1_u64 << 18;
@@ -1699,10 +1699,11 @@ fn a_size_outside_the_plain_numbers_of_gibibytes_leaves_the_zone_unlisted() {
 /// a layout (three or five fields, a sign, a leading zero, padding,
 /// letters, an empty field, a field one past its width, another
 /// separator). The control row with one item of that text states its
-/// layout. A layout item with two `value` fields gives its row the
-/// reading `Some(None)`, even when the next item's `key` holds
-/// `<k>Name</k>`: the zone is `Unlisted` where another copy of the
-/// volume states a layout, and the volume lists with the layout `None`
+/// layout. A readable layout item with zero or two `value` fields, of
+/// equal or differing text, gives its row the reading `Some(None)`,
+/// also beside an item whose `key` holds `<k>Name</k>`: the zone is
+/// `Unlisted` where another copy of the volume states a layout, and the
+/// volume lists with the layout `None` beside copies that state none and
 /// where every copy holds that item.
 #[test]
 fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
@@ -1727,6 +1728,9 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     let (first, second) = (tag(key, "64/3/2/1"), tag(key, "65/3/2/1"));
     let repeated =
         format!("<item><key>{key}</key><value>64/3/2/1</value><value>64/3/2/2</value></item>");
+    let equal =
+        format!("<item><key>{key}</key><value>64/3/2/1</value><value>64/3/2/1</value></item>");
+    let valueless = format!("<item><key>{key}</key></item>");
     let mut sets = vec![
         String::new(),
         "<tagSet/>".to_owned(),
@@ -1734,8 +1738,9 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
         format!("<tagSet>{cased}</tagSet>"),
         format!("<tagSet>{first}{first}</tagSet>"),
         format!("<tagSet>{first}{second}</tagSet>"),
-        format!("<tagSet><item><key>{key}</key></item></tagSet>"),
+        format!("<tagSet>{valueless}</tagSet>"),
         format!("<tagSet>{repeated}</tagSet>"),
+        format!("<tagSet>{equal}</tagSet>"),
         format!("<tagSet><item><key>{key}</key><value><v>64/3/2/1</v></value></item></tagSet>"),
     ];
     let valued = values.iter().map(|value| tag(key, value));
@@ -1747,20 +1752,20 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     let view = shaped("<size>500</size>", &format!("<tagSet>{first}</tagSet>")).unwrap();
     assert!(view[0].layout.is_some(), "the control row states a layout");
     let pages = zone_bodies();
-    let beside = format!("{repeated}<item><key><k>Name</k></key><value>x</value></item>");
-    for (copies, requests) in [
-        ([&first, &repeated, &first], 2),
-        ([&first, &first, &repeated], 3),
-        ([&first, &beside, &first], 2),
-    ] {
-        let copies = copies.map(String::as_str);
-        assert_eq!(copied(&pages, copies), unlisted(requests), "{copies:?}");
+    let unkeyed = "<item><key><k>Name</k></key><value>x</value></item>";
+    for none in [&repeated, &equal, &valueless] {
+        let beside = format!("{none}{unkeyed}");
+        for row in [none, &beside] {
+            for (copies, requests) in [([&first, row, &first], 2), ([&first, &first, row], 3)] {
+                let copies = copies.map(String::as_str);
+                assert_eq!(copied(&pages, copies), unlisted(requests), "{copies:?}");
+            }
+            let among = copied(&pages, ["", row.as_str(), ""]);
+            assert_eq!(among, unstated(), "{row} among copies that state none");
+            let every = copied(&pages, [row.as_str(); 3]);
+            assert_eq!(every, unstated(), "{row} in every copy");
+        }
     }
-    assert_eq!(
-        copied(&pages, [repeated.as_str(); 3]),
-        unstated(),
-        "every copy"
-    );
 }
 
 /// The zone is `Unlisted` for a `tagSet` that holds text, one that holds
@@ -1927,7 +1932,7 @@ fn copied(pages: &[String], copies: [&str; 3]) -> [Copies; 2] {
             let own = view.iter().filter(|row| row.volume.as_str() == COPIED);
             own.map(|row| row.layout).collect()
         };
-        (view.map(own), replay.sent().len())
+        (view.map(own), replay.count())
     })
 }
 
@@ -2042,8 +2047,9 @@ fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unl
             agrees(&none, &unlaid);
         }
         agrees(item, &first);
-        for other in [format!("{item}{unlaid}"), format!("{unlaid}{item}")] {
-            agrees(&other, &first);
+        for named in [format!("{item}{unlaid}"), format!("{unlaid}{item}")] {
+            agrees(&named, &first);
+            agrees(&named, &unlaid);
         }
     }
     for item in &unread {
