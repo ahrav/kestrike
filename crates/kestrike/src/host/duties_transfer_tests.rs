@@ -4689,7 +4689,7 @@ fn held_invalidate_cell(
     )?;
     premise(
         "the held INVALIDATEs before and after the turn that stopped mutations, the requests for the entry's page \
-         from the start of that turn on, and whether a turn acknowledged the entry",
+         from the start of that turn to the tenure's end, and whether a turn acknowledged the entry",
         (left.stop, left.acknowledged),
         (Some((1, 0, 0)), false),
     )?;
@@ -4729,7 +4729,8 @@ fn held_invalidate_cell(
         (Exit::Stopped, left.record.checkpoint, 0, 0),
     )?;
     // With the replay's exclusion off the fenced coverage is the one excluder left, in the committed arm alone;
-    // under production's replay the count is free, since either excluder may leave the entry out first.
+    // under production's replay the count is free, since either excluder may leave the invalidated object's stored
+    // entry out first.
     let by_coverage = |omitted: u64| (!excluding).then_some(omitted);
     premise(
         "the load installed the expected set and, with the replay's exclusion off, the fenced coverage omitted",
@@ -4742,7 +4743,7 @@ fn held_invalidate_cell(
 /// never acknowledged, in four cells of one scripted history. The key's object is resident and the tenure's suffix
 /// is required, so the admission removed the object and recorded the removal at or above the cut of the drain's
 /// pass before the entry was held, and the stop of mutations dropped the entry, with no request for the entry's
-/// page from that turn on.
+/// page from that turn to the tenure's end.
 ///
 /// Cells 1 and 2 run the successor's replay as production does: the successor answers missing for the key whether
 /// the coverage write committed or was dropped, and serves every other warm object with its exact bytes. Cells 3
