@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -5,7 +6,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use super::end::Line;
 use super::limit::limit;
 use super::members::live;
 use super::poll::{paused, polled};
+use crate::fixtures::close;
 use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
 pub const USAGE: &str = "usage: lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]";
@@ -61,6 +62,8 @@ pub(super) struct Kernel<'a> {
     pub(super) create: fn(&Path) -> io::Result<File>,
     /// `ended` writes the status of a reaped command to its end file.
     pub(super) ended: fn(&File, ExitStatus) -> io::Result<()>,
+    /// The writer thread calls `close` after `ended` returns.
+    pub(super) close: fn(File) -> io::Result<()>,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -75,6 +78,7 @@ impl Kernel<'static> {
         // end-file descriptor.
         create: |path| File::create_new(path),
         ended: stated,
+        close,
         say: &say,
     };
 }
@@ -280,7 +284,8 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
     file.write_all(line.text().as_bytes())
 }
 
-/// A `call` that outlasts `bound` keeps its thread until it returns or the process exits.
+/// A `call` that outlasts `bound` keeps its thread until it returns or the process exits. If
+/// `within` times out before receiving the result, the worker drops the result on its own thread.
 ///
 /// # Errors
 ///
@@ -290,7 +295,7 @@ fn within<T: Send + 'static>(
     bound: Duration,
     call: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let (handed, taken) = mpsc::channel();
+    let (handed, taken) = mpsc::sync_channel(0);
     thread::Builder::new().spawn(move || {
         let _ = handed.send(call());
     })?;
@@ -305,22 +310,40 @@ fn within<T: Send + 'static>(
     })
 }
 
-/// `EndFile` keeps the run's end file open to record the command's status.
+/// `EndFile` owns the end file until [`EndFile::written`] moves it to the writer thread. Dropping
+/// an `EndFile` that still owns the file closes it on the caller's thread.
 pub(super) struct EndFile {
-    file: Arc<File>,
+    file: Cell<Option<File>>,
     bound: Duration,
 }
 
 impl EndFile {
     fn created(kernel: &Kernel<'_>, bound: Duration, path: &Path) -> io::Result<Self> {
         let (create, path) = (kernel.create, path.to_owned());
-        let file = Arc::new(within(kernel, bound, move || create(&path))?);
-        Ok(Self { file, bound })
+        let file = within(kernel, bound, move || create(&path))?;
+        Ok(Self {
+            file: Cell::new(Some(file)),
+            bound,
+        })
     }
 
+    /// The writer thread writes, closes and then answers, so one wait of `bound` covers both
+    /// calls.
+    ///
+    /// # Errors
+    ///
+    /// `written` returns the write's error, or the close's error after a successful write. It
+    /// returns `ErrorKind::TimedOut` at `bound` and `ErrorKind::Other` after an earlier call took
+    /// the file.
     fn written(&self, kernel: &Kernel<'_>, status: ExitStatus) -> io::Result<()> {
-        let (ended, file) = (kernel.ended, Arc::clone(&self.file));
-        within(kernel, self.bound, move || ended(&file, status))
+        let file = (self.file.take())
+            .ok_or_else(|| io::Error::other("an earlier write took the end file"))?;
+        let (ended, close) = (kernel.ended, kernel.close);
+        within(kernel, self.bound, move || {
+            let wrote = ended(&file, status);
+            let closed = close(file);
+            wrote.and(closed)
+        })
     }
 }
 

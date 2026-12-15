@@ -194,9 +194,11 @@ unset COPY_PID
 # the launcher's shell alone: the build check it started runs on to its end,
 # outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
-# `--end FILE` inside two more waits of 10 seconds each for the end file, which
-# bounds the handler's wait. If the kernel holds the create or write call in an
-# uninterruptible wait, the handler can reap the tool only after the call
+# `--end FILE` after up to 10 seconds to create FILE and up to 10 more to write
+# the line and close FILE. If the tool writes
+# no line, it closes FILE at exit. That close can block indefinitely. If the
+# kernel holds a create, a write or a close of FILE in an uninterruptible
+# wait, the handler can reap the tool only after the call
 # returns. The handler waits only where its `kill` found the tool.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
@@ -252,11 +254,12 @@ trap on_signal TERM INT
 # the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
 # grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
 # With `--end FILE` the tool creates FILE ahead of the command's start and writes one line to it behind its reap
-# of the command. The tool waits up to 10 seconds on the monotonic clock for the create and up to 10 seconds for
-# the write. The tool exits 125 if either wait times out. It exits 125 as well for a
-# file it could not create and an end it read and could not write. A file that was not created starts no command.
-# If the kernel holds the create or write call in an uninterruptible wait, this shell's `wait` returns only after
-# the call returns.
+# of the command. The tool waits up to 10 seconds on the monotonic clock to create FILE and up to 10 more to write
+# the line and close FILE. The tool exits 125 if either wait times out, if it cannot create FILE, or if it cannot
+# write the command status it read. The tool starts the command only after it creates FILE.
+# If the tool writes no line, it closes FILE at exit. That close can block indefinitely. If the kernel holds a
+# create, a write or a close of FILE in an uninterruptible wait, this shell's `wait` returns only after the call
+# returns.
 deadline() {
   local code=0 started
   STARTING=1

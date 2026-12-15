@@ -10,7 +10,7 @@ use std::time::Duration;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::super::answer;
-use super::{Found, TAKEN, held, killed, said};
+use super::{Found, TAKEN, found, held, killed, said};
 use crate::paths::tests::Scratch;
 
 const COMMAND: &str =
@@ -191,6 +191,10 @@ fn the_read_takes_one_byte_more_than_the_longest_line() {
     let mut source = Counted(0);
     assert_eq!(held(&mut source), Found::Bytes(vec![b'9'; 12]));
     assert_eq!((source.0, TAKEN), (12, 12));
+    let scratch = Scratch::new("killed-taken");
+    let path = scratch.0.join("end");
+    fs::write(&path, [b'9'; 1 << 20]).expect("the end file is planted");
+    assert_eq!(found(path.as_os_str()), Found::Bytes(vec![b'9'; 12]));
 }
 
 struct Failing(Option<&'static [u8]>);
