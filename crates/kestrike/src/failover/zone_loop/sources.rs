@@ -8,7 +8,7 @@ use crate::failover::planned::REQUEST_LEN;
 use crate::failover::reconcile::{Detachable, Relisted};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
+use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
 
 /// The source returned no answer for a host's report: the transport was unreachable, the call timed out or it
 /// returned an error.
@@ -53,6 +53,27 @@ pub struct ListedVolume {
     /// The layout the volume's layout tag states, `None` for a volume that carries no such tag or whose tag states
     /// no layout. `Layout::check_listed` reads both fields (LAYOUT-LISTED in `failover::records`).
     pub layout: Option<Layout>,
+}
+
+impl ListedVolume {
+    /// `attachments_of` returns `Some` when at least one row matches `volume`, the matching attachment lists agree
+    /// up to ordering, each identifier parses as an [`InstanceId`], and every matching `InUse` row lists at least
+    /// one attachment.
+    pub(crate) fn attachments_of(listed: &[Self], volume: VolumeId) -> Option<&[String]> {
+        let rows = || listed.iter().filter(|row| row.volume == volume);
+        let first = rows().next()?;
+        let sorted = |ids: &[String]| {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids
+        };
+        let ids = sorted(&first.attachments);
+        let agree = rows().all(|row| sorted(&row.attachments) == ids);
+        let readable = ids.iter().all(|id| InstanceId::new(id).is_some());
+        let in_use = rows().any(|row| row.condition.state == ListedVolumeState::InUse);
+        let held = !in_use || !ids.is_empty();
+        (agree && readable && held).then_some(first.attachments.as_slice())
+    }
 }
 
 pub trait VolumeSource {
