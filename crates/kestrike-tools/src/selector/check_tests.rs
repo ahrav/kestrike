@@ -1104,6 +1104,19 @@ fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_i
         (format!("[[ -v {name} ]] || :\n"), false),
         (format!("uns\\\net {name}\n"), false),
         (format!("if unset {name}; then :; fi\n"), false),
+        (format!("declare -p PATH {name} >&2\n"), false),
+        (
+            format!("cat <<-'EOF'\n\tplain\n\tEOF\nunset {name}\n"),
+            false,
+        ),
+        (
+            format!("env bash -c 'export \"$1=shipped\"; exec cargo test' -u {name}\n"),
+            true,
+        ),
+        (
+            format!("cat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
+            true,
+        ),
         (format!("export unset {name}=shipped\n"), true),
         (format!("export OTHER=\\;unset {name}=shipped\n"), true),
         (format!("export OTHER=\";\"unset {name}=shipped\n"), true),

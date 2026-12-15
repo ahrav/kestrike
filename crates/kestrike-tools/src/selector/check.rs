@@ -1035,6 +1035,7 @@ fn shell_commands(bytes: &[u8]) -> Vec<Vec<Word>> {
     let mut commands = Vec::new();
     let mut command = Vec::new();
     let mut word: Option<Word> = None;
+    let mut pending: Vec<(Vec<u8>, bool)> = Vec::new();
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         at += 1;
@@ -1081,7 +1082,61 @@ fn shell_commands(bytes: &[u8]) -> Vec<Vec<Word>> {
                 }
             }
             b' ' | b'\t' => command.extend(word.take()),
-            b';' | b'&' | b'|' | b'\n' | b'(' | b')' => {
+            b'<' if bytes.get(at) == Some(&b'<') && bytes.get(at + 1) != Some(&b'<') => {
+                command.extend(word.take());
+                at += 1;
+                let strip = bytes.get(at) == Some(&b'-');
+                if strip {
+                    at += 1;
+                }
+                while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+                    at += 1;
+                }
+                let mut delimiter = Vec::new();
+                while let Some(&next) = bytes.get(at) {
+                    if matches!(
+                        next,
+                        b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>'
+                    ) {
+                        break;
+                    }
+                    at += 1;
+                    if !matches!(next, b'\'' | b'"' | b'\\') {
+                        delimiter.push(next);
+                    }
+                }
+                pending.push((delimiter, strip));
+            }
+            b'\n' => {
+                command.extend(word.take());
+                if !command.is_empty() {
+                    commands.push(std::mem::take(&mut command));
+                }
+                for (delimiter, strip) in pending.drain(..) {
+                    let mut body = Vec::new();
+                    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
+                        let end = rest.iter().position(|&next| next == b'\n');
+                        let line = &rest[..end.unwrap_or(rest.len())];
+                        at += end.map_or(rest.len(), |end| end + 1);
+                        let compared = match strip {
+                            true => &line[line.iter().take_while(|&&next| next == b'\t').count()..],
+                            false => line,
+                        };
+                        if compared == delimiter.as_slice() {
+                            break;
+                        }
+                        body.extend_from_slice(line);
+                        body.push(b'\n');
+                    }
+                    let text = |text: Vec<u8>| Word {
+                        text,
+                        single: false,
+                        other: true,
+                    };
+                    commands.push(vec![text(b"<<".to_vec()), text(body)]);
+                }
+            }
+            b';' | b'&' | b'|' | b'(' | b')' => {
                 command.extend(word.take());
                 if !command.is_empty() {
                     commands.push(std::mem::take(&mut command));
@@ -1127,9 +1182,28 @@ fn clears_only(command: &[Word], name: &[u8], tested: &regex::bytes::Regex) -> b
         match text(0) {
             Some(b"unset") => exact && at > 0,
             Some(b"set") => exact && at > 1 && text(1) == Some(b"--"),
-            Some(b"env") => exact && at > 0 && text(at - 1) == Some(b"-u"),
+            Some(b"env") => {
+                let mut option = 1;
+                let mut cleared = false;
+                while let Some(before) = text(option) {
+                    if before == b"-u" {
+                        cleared |= option + 1 == at;
+                        option += 2;
+                    } else if before.starts_with(b"-") {
+                        option += 1;
+                    } else {
+                        break;
+                    }
+                }
+                exact && cleared
+            }
             Some(b"declare" | b"typeset") => {
-                exact && at > 1 && (1..at).all(|option| text(option) == Some(b"-p"))
+                exact
+                    && text(1) == Some(b"-p")
+                    && (2..at).all(|before| {
+                        text(before)
+                            .is_some_and(|before| before == b"-p" || !before.starts_with(b"-"))
+                    })
             }
             Some(b"[[") => exact && at > 0 && matches!(text(at - 1), Some(b"-R" | b"-v")),
             Some(b"printf") => at == 1 && word.single && !word.other,
