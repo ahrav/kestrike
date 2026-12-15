@@ -3656,7 +3656,7 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
 }
 
 /// If `DirectoryOpen`, `Unlink` or `DirectorySync` returns `EIO` or `ENOENT` during the release, the restart stops
-/// at `Release` and preserves the hold.
+/// at `Release`.
 #[test]
 fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
  {
