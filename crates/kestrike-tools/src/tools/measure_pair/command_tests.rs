@@ -342,8 +342,8 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     assert_eq!(ended, desk.lines(&gate, &[]));
     let text = fs::read_to_string(&path).expect("the record stands");
     let record = json::parse(&text).expect("the record is JSON");
-    let most = flying(&gate[1..], 2);
-    assert!(most < flying(&gate[1..], 1), "a GET waits for a slot");
+    let most = flying(&gate[1..], 2, 3);
+    assert!(most < flying(&gate[1..], 1, 3), "a GET waits for a slot");
     let empty = r#"{"count": 0, "p50_us": null, "p90_us": null, "p99_us": null, "p999_us": null}"#;
     for (path, expected) in [
         (&["form"][..], r#""hit-gate""#.to_owned()),
@@ -401,6 +401,44 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
         (&["rates"][..], r#"{"load": 64000, "saturation": 0}"#),
         (&["in_flight", "load"], "4"),
         (&["in_flight", "saturation"], "0"),
+    ] {
+        assert_eq!(held(&record, path), expected, "{path:?}");
+    }
+}
+
+/// The record counts rows by the owner that answered, takes its lag from every steady GET and
+/// counts the steady phase in flight: with one steady GET answered by owner 1, one saturation
+/// GET by none and one steady miss first tried and started 50 microseconds behind its intended
+/// send, a driver's record holds the three owners, `null` first, a lag of 50, and the steady
+/// rows' own count in flight from start to end.
+#[test]
+fn the_record_counts_rows_by_owner_and_takes_its_lag_from_every_steady_get() {
+    let desk = Desk::new();
+    let mut driver = driver();
+    let steady = rows(&driver, "steady");
+    let saturation = rows(&driver, "saturation").start;
+    driver[steady.start] = with(&driver[steady.start], 9, 1);
+    driver[saturation] = with(&driver[saturation], 9, "null");
+    let missed = steady.clone().find(|at| driver[*at].contains("\"miss\""));
+    let missed = missed.expect("a steady miss");
+    let late = number(&driver[missed], 0) + 50;
+    driver[missed] = with(&with(&driver[missed], 8, late), 1, late);
+    let rows_held = driver.iter().filter(|line| line.starts_with('[')).count();
+    let path = desk.path("record.json");
+    let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    for (path, expected) in [
+        (
+            &["owners"][..],
+            format!(r#"{{"null": 1, "0": {}, "1": 1}}"#, rows_held - 2),
+        ),
+        (&["lag_us"], "50".to_owned()),
+        (
+            &["in_flight", "steady"],
+            flying(&driver[steady.clone()], 1, 2).to_string(),
+        ),
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }

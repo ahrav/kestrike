@@ -57,12 +57,12 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let moved = (0..3200).find(|i| drawn(SEED, *i) != drawn(2, *i));
     let moved = moved.expect("the two seeds draw apart");
     assert_ne!(number(2, 0), number(2, 1), "sample 1 is first tried late");
-    assert_eq!(flying(&base[1..], 2), 2, "both slots fill and no third");
-    assert!(flying(&base[1..], 1) > 2, "a GET waits for a slot");
+    assert_eq!(flying(&base[1..], 2, 3), 2, "both slots fill and no third");
+    assert!(flying(&base[1..], 1, 3) > 2, "a GET waits for a slot");
     let waited = (1..base.len()).find(|at| number(*at, 2) > number(*at, 1) + 2);
     let waited = waited.expect("a GET is admitted behind its first attempt");
     let crowded = lined(waited, 2, number(waited, 1));
-    assert_eq!(flying(&crowded[1..], 2), 3, "the GET no longer waits");
+    assert_eq!(flying(&crowded[1..], 2, 3), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";

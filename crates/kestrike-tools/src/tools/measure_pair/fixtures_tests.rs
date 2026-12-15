@@ -73,13 +73,13 @@ pub(crate) fn number(line: &str, at: usize) -> u64 {
     member(line, at).parse().expect("the member is a number")
 }
 
-/// The largest count of the hit gate's rows `lines` in flight at one instant, each from its
-/// member `start` to its `end_us`: a row is in flight from that start to the instant before
-/// its end, and the count is the most rows that hold some row's start.
-pub(crate) fn flying(lines: &[String], start: usize) -> usize {
+/// The largest count of the rows `lines` in flight at one instant, each from its member
+/// `start` to its member `end`: a row is in flight from that start to the instant before its
+/// end, and the count is the most rows that hold some row's start.
+pub(crate) fn flying(lines: &[String], start: usize, end: usize) -> usize {
     let flights: Vec<(u64, u64)> = lines
         .iter()
-        .map(|line| (number(line, start), number(line, 3)))
+        .map(|line| (number(line, start), number(line, end)))
         .collect();
     let held = |at: u64| {
         let over = flights.iter();
