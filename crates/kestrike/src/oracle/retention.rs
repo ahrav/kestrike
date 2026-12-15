@@ -527,6 +527,18 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         .map(|later| later.at)
         .filter(|&at| at > activation.at)
         .min();
+    let dropped = rows
+        .iter()
+        .filter(|row| {
+            row.kind == ActionKind::Dropped
+                && row.records_event()
+                && row.tenure == Some(tenure)
+                && row.cut == Some(cut)
+                && row.load_cause.is_some_and(LoadCause::counts)
+        })
+        .filter_map(|row| row.responded)
+        .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
+        .min()?;
     let used = rows.iter().any(|row| {
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
         let live = !row.evidence.is_recovery();
@@ -547,20 +559,7 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
             && row.records_event()
             && log.tag(row) == tenure
     });
-    if used {
-        return None;
-    }
-    rows.iter()
-        .filter(|row| {
-            row.kind == ActionKind::Dropped
-                && row.records_event()
-                && row.tenure == Some(tenure)
-                && row.cut == Some(cut)
-                && row.load_cause.is_some_and(LoadCause::counts)
-        })
-        .filter_map(|row| row.responded)
-        .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
-        .min()
+    (!used).then_some(dropped)
 }
 
 /// `behind_drop` returns the latest activation before `activation` that
@@ -873,24 +872,30 @@ pub(crate) fn judge_retention(
     log: &ActivationLog,
     activations: &mut Activations,
 ) -> Result<(), Violation> {
+    let drops = rows.iter().any(|row| row.kind == ActionKind::Dropped);
     for activation in log.activations() {
         let Some(op) = activation.op else {
             continue;
         };
         let Some(cut) = activation.cut else {
-            judge_revived(rows, log, activation)?;
+            if drops {
+                judge_revived(rows, log, activation)?;
+            }
             judge_cold_start(rows, log, activation, op)?;
             continue;
         };
-        let dropped = log.activations().iter().any(|earlier| {
-            earlier.at < activation.at
-                && earlier.cut == Some(cut)
-                && dropped_by(rows, log, earlier).is_some()
-        });
+        let dropped = drops
+            && log.activations().iter().any(|earlier| {
+                earlier.at < activation.at
+                    && earlier.cut == Some(cut)
+                    && dropped_by(rows, log, earlier).is_some()
+            });
         if dropped {
             return Err(fail(op, "host loss activated a cut no capture recorded"));
         }
-        judge_revived(rows, log, activation)?;
+        if drops {
+            judge_revived(rows, log, activation)?;
+        }
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op)?;
