@@ -1083,6 +1083,48 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         passed.extend(Some((name, rule(edit))).filter(|(_, judged)| *judged != failed));
     }
     assert!(passed.is_empty(), "{passed:#?}");
+    let cleared_twice_by_one_tenure = |report: &mut Report| {
+        replaced(report);
+        let records = versions(report);
+        let (named, cleared) = (records[records.len() - 3], records[records.len() - 1]);
+        let published = named.checkpoint.expect("the publisher's checkpoint");
+        let later = crate::failover::records::NamedCheckpoint {
+            capture: published.capture + 1,
+            ..published
+        };
+        let renamed = ShardRecord {
+            checkpoint: Some(later),
+            ..named
+        };
+        let bumped = ShardRecord {
+            attempts: cleared.attempts,
+            ..renamed
+        };
+        let emptied = hosts::emptied(&bumped);
+        assert_eq!(emptied, cleared);
+        let before = append(report, &[renamed, bumped, emptied]);
+        report.evidence.captures[FAULTED].push((later, 0, Some(before)));
+        let clearing = tenure_of(&emptied);
+        let activations = report.shards[FAULTED].activated.iter();
+        assert_eq!(
+            activations
+                .filter(|(tenure, _)| *tenure == clearing)
+                .count(),
+            1
+        );
+        report.evidence.drops.push(Dropped {
+            shard: emptied.shard,
+            tenure: clearing,
+            checkpoint: later,
+            version: before + 3,
+            cause: saved,
+        });
+    };
+    assert_eq!(
+        rule(&cleared_twice_by_one_tenure),
+        failed,
+        "two clears at two store versions under one tenure, each with its receipt"
+    );
 }
 
 #[test]

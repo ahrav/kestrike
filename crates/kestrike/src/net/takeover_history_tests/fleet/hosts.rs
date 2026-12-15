@@ -3474,8 +3474,11 @@ fn drop_of<'d>(
         return None;
     };
     let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
+    let receipts =
+        (drops.iter()).filter(|drop| drop.shard == cleared.shard && drop.tenure == tenure);
+    let once = receipts.count() == 1;
     let newest = || (ahead.iter()).all(|record| record.generation <= cleared.generation);
-    (refused && matched && drop.cause.counts() && newest()).then_some(drop)
+    (refused && matched && once && drop.cause.counts() && newest()).then_some(drop)
 }
 
 pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
