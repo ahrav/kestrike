@@ -8415,6 +8415,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "let state = held_state(&lock);",
         "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
+        "handing(Handing::Checked);",
         "marked(&state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
@@ -8436,6 +8437,8 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(release.matches("let lock").count(), 1);
+        assert_eq!(release.matches("lock.0.state_dir()").count(), 1);
+        assert_eq!(release.matches("handing(").count(), 1);
         assert_eq!(release.matches("drop(").count(), 0);
         assert_eq!(source.matches(".release(&[])").count(), 1);
         assert_eq!(source.matches("bind::Binder {").count(), 1);
@@ -8469,6 +8472,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(helpers.matches("held_state(lock)").count(), 1);
+        assert_eq!(helpers.matches("state_dir").count(), 0);
         assert_eq!(helpers.matches(".join(HANDOFF)").count(), 3);
         assert_eq!(
             helpers
@@ -8781,6 +8785,109 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
         "the directory at the path"
     );
     assert_eq!(bound.overrides(), overrides);
+}
+
+/// After checking the state path, `release` uses the locked directory for handoff writes, record removal, and the stop-mark check even if the path changes. If the directory sync after unlink fails with `EIO`, `release` reports a mappings failure and preserves the replacement handoff's `mappings` bytes. If a symlink replaces the state path, `release` still rejects the request on a stop mark in the locked directory.
+#[test]
+fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_the_locked_directory()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form hands off and reads the mark by the lock's state path");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (state, aside) = (bound.state.clone(), bound.state.with_file_name("aside"));
+    let moved = aside.clone();
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held && !moved.exists() {
+            std::fs::rename(&state, &moved).unwrap();
+            super::owner_tests::private(&state);
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || freed(|| binder.release(SERIAL, None)));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(
+        listing(&aside),
+        names(&["bind.lock"]),
+        "the locked directory"
+    );
+    assert_eq!(
+        listing(&bound.state),
+        names(&[]),
+        "the directory at the path"
+    );
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+
+    let bound = Bound::on("nvme");
+    let (state, aside) = (bound.state.clone(), bound.state.with_file_name("aside"));
+    let planted = bound.scratch.path().join("planted");
+    let other = bound.other_at(&planted.join(HANDOFF));
+    let (moved, placed) = (aside.clone(), planted.clone());
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink && !moved.exists() {
+            std::fs::rename(&state, &moved).unwrap();
+            std::fs::rename(&placed, &state).unwrap();
+        }
+    };
+    let sync = RecordStep::DirectorySync;
+    let unsynced = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None));
+    let (released, _) = scripted(unsynced, Box::new(at_the_unlink), release);
+    let refused = released.unwrap_err();
+    assert!(
+        refused.starts_with("release: mappings failed: "),
+        "{refused}"
+    );
+    assert_eq!(
+        listing(&aside),
+        names(&["bind.lock"]),
+        "the locked directory"
+    );
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    let (state, aside) = (bound.state.clone(), bound.state.with_file_name("aside"));
+    let linked = bound.scratch.path().join("linked");
+    super::owner_tests::private(&linked);
+    let before = (listing(&bound.state), bound.record(), bound.overrides());
+    let (moved, target) = (aside.clone(), linked.clone());
+    let at_the_mark = move |reached: Handing| {
+        if reached == Handing::Checked && !moved.exists() {
+            std::fs::rename(&state, &moved).unwrap();
+            symlink(&target, &state).unwrap();
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, Some(&bound.recorded)));
+    let run = || scripted(Vec::new(), Box::new(|_| {}), release);
+    let (released, reached) = handing(at_the_mark, run);
+    let refused = released.unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(refused.starts_with(unproven), "{refused}");
+    assert_eq!(reached, Vec::new(), "a record step ran");
+    assert_eq!(listing(&aside), before.0, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), before.1);
+    assert_eq!(
+        std::fs::read(aside.join("cell-unstopped")).unwrap(),
+        boot.as_bytes()
+    );
+    assert!(
+        std::fs::symlink_metadata(&bound.state)
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(listing(&linked), names(&[]), "the directory the path links");
+    assert_eq!(bound.overrides(), before.2);
 }
 
 #[test]
