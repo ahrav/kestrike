@@ -57,8 +57,6 @@ use crate::storage::{
 
 /// The unit every command starts at, in bytes.
 const UNIT: u64 = 4096;
-/// The smallest logical block the case runs on: the driver's ranges and buffer ranges are multiples of 512 bytes.
-const BLOCK_MIN: u32 = 512;
 /// The length of each arena buffer, the driver's largest command.
 const BUFFER: u32 = 256 << 10;
 /// The fewest commands the case asks the driver to hold; it asks for four for each object of the plan's
@@ -276,35 +274,36 @@ struct Shape {
 }
 
 impl Shape {
+    /// Reads the block, the longest transfer, the capacity and the queue from the geometry as the device layer's
+    /// own [`DeviceGeometry::validate`] passes it, the check of the attach path, so the shape admits no device
+    /// that check refuses.
+    ///
     /// # Errors
     ///
-    /// A plan that sets `raw_flush`, a device that holds fewer bytes than the plan's span, whose block is below
-    /// [`BLOCK_MIN`] or does not divide [`UNIT`], or that takes no whole [`UNIT`] in one command, a class whose
-    /// object is empty or does not fit the span, a tape row of no class, an object of more commands than a row
-    /// counts, and a queue that holds fewer commands than `concurrency` objects of the longest class take.
+    /// A plan that sets `raw_flush`, a geometry the device layer refuses (a block that is no power of two from
+    /// 512 to 4,096 bytes, a capacity or a largest transfer below one [`UNIT`], a queue of no command), a device
+    /// that holds fewer bytes than the plan's span, a class whose object is empty or does not fit the span, a
+    /// tape row of no class, an object of more commands than a row counts, and a queue that holds fewer commands
+    /// than `concurrency` objects of the longest class take.
     fn of(plan: &Plan, tape: &Tape, geometry: DeviceGeometry) -> Result<Self, String> {
         if plan.raw_flush {
             return Err(
                 "the plan sets raw_flush, and the driver holds no flush command".to_owned(),
             );
         }
+        let valid = geometry.validate().map_err(|refusal| {
+            format!("the device layer refuses the volume's geometry: {refusal:?}")
+        })?;
         let span = plan.volume_gib.checked_mul(1 << 30);
         let span = span
-            .filter(|span| *span <= geometry.capacity)
+            .filter(|span| *span <= valid.capacity())
             .ok_or(format!(
                 "the device holds {} bytes, fewer than the plan's {} GiB",
-                geometry.capacity, plan.volume_gib
+                valid.capacity(),
+                plan.volume_gib
             ))?;
-        let sector = geometry.block_size;
-        if sector < BLOCK_MIN || !UNIT.is_multiple_of(u64::from(sector)) {
-            return Err(format!(
-                "the device's block of {sector} bytes is below 512 bytes or does not divide the unit"
-            ));
-        }
-        let transfer = geometry.max_transfer.min(BUFFER) / UNIT as u32 * UNIT as u32;
-        if transfer == 0 {
-            return Err("the device takes no whole unit in one command".to_owned());
-        }
+        // The validated transfer is a positive multiple of the unit, as the buffer is.
+        let (sector, transfer) = (valid.block_size(), valid.max_transfer().min(BUFFER));
         let sizes = plan.object_bytes.iter().zip(&plan.metadata_bytes);
         let lengths = sizes
             .map(|(body, metadata)| {
@@ -333,7 +332,7 @@ impl Shape {
                 "an object takes {large_commands} commands, more than the 255 a row counts"
             ));
         }
-        let held = u64::from(geometry.queue_depth);
+        let held = u64::from(valid.queue_depth());
         let needed = plan.concurrency.saturating_mul(u64::from(large_commands));
         if needed > held {
             return Err(format!(

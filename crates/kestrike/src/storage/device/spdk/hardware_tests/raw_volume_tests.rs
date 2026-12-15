@@ -291,10 +291,11 @@ fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
 
 /// The shape holds each class's range length and the commands of the longest: one where the transfer takes the
 /// large object, two at half that transfer, and one for an object of exactly the transfer. FLUSH and the other
-/// refusals name their cause before any command: a flushed plan, a span above the device, a block below 512 bytes
-/// (whose ranges the driver cannot express) or one that does not divide the unit, a queue below the concurrency's
-/// commands, an object of more commands than a row counts, a
-/// transfer below one unit, an object that does not fit the span, and a tape row of no class.
+/// refusals name their cause before any command: a flushed plan, a geometry the device layer's own check refuses
+/// (a block that is no power of two from 512 to 4,096 bytes, a capacity or a transfer below one unit, a queue of
+/// no command), named ahead of the shape's own refusals and in that check's words, a span above the validated
+/// capacity, a queue below the concurrency's commands, an object of more commands than a row counts, an object
+/// that does not fit the span, and a tape row of no class.
 #[test]
 fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cannot_run() {
     let (read, rows) = (plan(), tape());
@@ -362,18 +363,48 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
         ..plan()
     };
     assert!(refused(&wide, &rows, geometry(256 << 10, 8)).contains("fewer than the plan's 2 GiB"));
+    let geometry_refused =
+        |refusal: &str| format!("the device layer refuses the volume's geometry: {refusal}");
     for block_size in [0, 256, 520, 8192] {
         let odd = DeviceGeometry {
             block_size,
             ..geometry(256 << 10, 8)
         };
-        assert_eq!(
-            refused(&read, &rows, odd),
-            format!(
-                "the device's block of {block_size} bytes is below 512 bytes or does not divide the unit"
-            )
-        );
+        let named = geometry_refused(&format!("BlockSize {{ block_size: {block_size} }}"));
+        assert_eq!(refused(&read, &rows, odd), named);
+        // The device layer's refusal stands ahead of the shape's own: the span is above this device as well.
+        assert_eq!(refused(&wide, &rows, odd), named);
     }
+    assert_eq!(
+        refused(&read, &rows, geometry(4095, 8)),
+        geometry_refused("ZeroMaxTransfer { max_transfer: 4095 }")
+    );
+    assert_eq!(
+        refused(&read, &rows, geometry(256 << 10, 0)),
+        geometry_refused("ZeroQueueDepth")
+    );
+    let tiny = DeviceGeometry {
+        capacity: 4095,
+        ..geometry(256 << 10, 8)
+    };
+    assert_eq!(
+        refused(&read, &rows, tiny),
+        geometry_refused("ZeroCapacity { capacity: 4095 }")
+    );
+    let short = DeviceGeometry {
+        capacity: GIB - 1,
+        ..geometry(256 << 10, 8)
+    };
+    assert_eq!(
+        refused(&read, &rows, short),
+        "the device holds 1073737728 bytes, fewer than the plan's 1 GiB",
+        "the capacity is the validated one, in whole units"
+    );
+    let uneven = Shape::of(&read, &rows, geometry(8191, 118)).unwrap();
+    assert_eq!(
+        uneven.transfer, 4096,
+        "the validated transfer, in whole units"
+    );
     assert_eq!(
         refused(&read, &rows, geometry(128 << 10, 3)),
         "the driver holds 3 commands, fewer than 2 objects of 2 commands take"
@@ -397,7 +428,6 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
     };
     let longest = Shape::of(&longest, &rows, geometry(4096, 1024)).unwrap();
     assert_eq!(longest.large_commands, 255);
-    assert!(refused(&read, &rows, geometry(4095, 8)).contains("no whole unit"));
     let huge = Plan {
         object_bytes: vec![GIB],
         metadata_bytes: vec![1],
@@ -828,6 +858,42 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case() {
         _ => 2000 + (1 << 32),
     };
     rig.open(4, &[row(0, 0, 0)], &clock);
+}
+
+/// SPAN: the refusal of a row longer than its stamp holds does not rest on the minute of patience. A rate part
+/// keeps two reads in flight. The first read's completion is held back while one read after another takes the
+/// second place, each completing 59.6 seconds behind the one before it with an empty pick between, so no wait
+/// reaches the minute. The first read's completion is picked more than 2^32 microseconds behind its start, and
+/// the case ends there.
+#[test]
+#[should_panic(expected = "a row lasted longer than the microseconds its stamp holds")]
+fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
+    const STEP_US: u64 = 14_900_000;
+    let (arena, mut disk) = scripted("outlasted", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut rig = Rig::new(&mut disk, &arena, shape, 128).unwrap();
+    // The picks return no completion and one completion in turn.
+    SCRIPT.with_borrow_mut(|script| script.finished.extend((0..400).map(|pick| pick % 2)));
+    let (reads, held) = (Cell::new(0u64), Cell::new(None));
+    // Read `n` returns `n` steps. Reads 0 to 2 are the part's begin, its first turn and the first row's start.
+    // At read 3, the second row's start, the first row's command leaves the scripted queue, and it returns to the
+    // queue's front at the first read that stands 2^32 microseconds behind the first row's start.
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        SCRIPT.with_borrow_mut(|script| {
+            if read == 3 {
+                held.set(script.queued.pop_front());
+            }
+            if read.saturating_sub(2) * STEP_US >= 1 << 32
+                && let Some(first) = held.take()
+            {
+                script.queued.push_front(first);
+            }
+        });
+        read * STEP_US
+    };
+    // The part's 5,000 seconds end behind the first read's completion.
+    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock);
 }
 
 /// The samples path is refused where it is relative, where its directory is one others can write, at that
