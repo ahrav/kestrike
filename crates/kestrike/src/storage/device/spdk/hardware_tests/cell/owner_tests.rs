@@ -7103,6 +7103,49 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_of_the_admitted_li
     }
 }
 
+/// When `RETIRING` identifies the kept store, removal of the live store must fail, and vice versa. Substituting a directory at the marked path between the first two mount checks must preserve both stores and both markers.
+#[test]
+fn a_removal_beside_a_store_the_retirement_marker_names_is_refused_though_a_substitute_takes_that_store_s_name_behind_its_admission()
+ {
+    let (live, kept) = (crate::soak::STORE_DIR, owner::KEPT);
+    let rows = [
+        (
+            "the live store's removal",
+            kept,
+            "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends",
+        ),
+        (
+            "the kept store's removal",
+            live,
+            "the retirement marker names the soak-store, and the kept soak-store stands until that removal ends",
+        ),
+    ];
+    for (case, marked, refused) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, b"the kept store");
+        store_at(&dir.join(live), b"the live store");
+        retiring(dir, &dir.join(marked));
+        store_at(&dir.join("other-store"), b"another directory");
+        let stores = (held_at(dir, live), held_at(dir, kept));
+        let (line, keeping) = (identity_of(&dir.join(marked)), keep_marker(dir));
+        let substitute = held_at(dir, "other-store");
+        let checks = std::cell::Cell::new(0);
+        let mounted = swapped_for_one_check(dir, marked, 1, &checks);
+        let removed = match marked == kept {
+            true => remove_store_with(dir, &mounted),
+            false => owner::remove_kept_store_with(dir, &mounted),
+        };
+        assert!(checks.get() >= 2, "premise: both swaps ran: {case}");
+        let retiring = state::read(dir, RETIRING).unwrap();
+        assert_eq!(retiring, Some(line), "the marker's line: {case}");
+        assert_eq!((held_at(dir, live), held_at(dir, kept)), stores, "{case}");
+        assert_eq!(keep_marker(dir), keeping, "{case}");
+        assert_eq!(held_at(dir, "other-store"), substitute, "{case}");
+        assert_eq!(removed, Err(Cut::new(refused)), "{case}");
+    }
+}
+
 #[test]
 fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_readers() {
     let refused = Cut::new(format!("{KEPT_REFUSED}: {}", owner::KEEPING_REFUSED));

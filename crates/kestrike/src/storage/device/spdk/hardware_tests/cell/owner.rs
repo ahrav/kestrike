@@ -1834,9 +1834,14 @@ pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
 
 /// `remove_kept_store` retires the store at the kept name that [`kept_admitted`] admits, then removes the keep marker.
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
+    remove_kept_store_with(dir, &mount_root)
+}
+
+pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
-    let (found, _) = kept_admitted(dir, &mount_root, owner)?;
-    retired(dir, KEPT, found, &mount_root)?;
+    let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
+    let (found, _) = kept_admitted(dir, mounted, owner)?;
+    retired(dir, KEPT, found, live.as_ref(), mounted)?;
     unmarked(dir, KEEPING)
 }
 
@@ -1955,36 +1960,30 @@ fn staging_admitted(dir: &Path, name: &str, what: &str) -> Result<(), Cut> {
 }
 
 pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
-    retire_owned(dir, crate::soak::STORE_DIR, mounted, owner)
+    let (_, kept, _) = store_admitted(dir, KEPT, mounted, owner)?;
+    let found = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
+    retired(dir, crate::soak::STORE_DIR, found, kept.as_ref(), mounted)
 }
 
-fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
-    retired(
-        dir,
-        name,
-        store_admitted(dir, name, mounted, owner)?,
-        mounted,
-    )
-}
-
-/// `retired` removes the staged store before the store at `name`. The state directory holds one retirement marker, so while `staged` is `None`, `live` is `Some` and the marker names the store at the other of the live and the kept name, `retired` returns a `Cut` and leaves every entry unchanged: publishing the marker for `name` would drop the record of that other removal.
+/// The live and kept stores share one retirement marker. When `staged` is `None`, `live` is `Some`, and the marker matches the `line` of `other`, the store the caller admitted at the other name, `retired` returns `Err(Cut)` before changing any entry. Publishing the marker for `name` would overwrite the other store's retirement record.
 fn retired(
     dir: &Path,
     name: &str,
     (staged, live, marker): Admitted,
+    other: Option<&Store>,
     mounted: Mounted<'_>,
 ) -> Result<(), Cut> {
-    let (other, refused) = match name == crate::soak::STORE_DIR {
-        true => (
-            KEPT,
-            "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends",
-        ),
-        false => (
-            crate::soak::STORE_DIR,
-            "the retirement marker names the soak-store, and the kept soak-store stands until that removal ends",
-        ),
+    let refused = match name == crate::soak::STORE_DIR {
+        true => {
+            "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends"
+        }
+        false => {
+            "the retirement marker names the soak-store, and the kept soak-store stands until that removal ends"
+        }
     };
-    if staged.is_none() && live.is_some() && retirement_names(dir, other, mounted)? {
+    if let (None, Some(_), Some(other)) = (&staged, &live, other)
+        && retirement(dir)?.as_deref() == Some(other.line.as_str())
+    {
         return Err(Cut::new(refused));
     }
     resumed(dir, staged, marker, mounted)?;
@@ -2172,7 +2171,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
     let superseded = earlier.as_ref().map_or("", |earlier| earlier.line.as_str());
     let keeping = format!("{}{superseded}", live.line);
     state::publish(dir, KEEPING, keeping.as_bytes()).map_err(failed)?;
-    retired(dir, KEPT, (staged, earlier, marker), mounted)?;
+    retired(dir, KEPT, (staged, earlier, marker), Some(&live), mounted)?;
     identified(dir, crate::soak::STORE_DIR, &live, mounted)?;
     state::aside(&store, &kept).map_err(failed)?;
     identified(dir, KEPT, &live, mounted)?;
@@ -2430,7 +2429,7 @@ fn recover_store_by(
             // The one retirement marker names the live store, whose removal the tenure's zeroing ends; the previous kept store and the keep marker stand until the recovery behind that removal.
             return Ok(());
         }
-        retired(dir, KEPT, found, mounted)?;
+        retired(dir, KEPT, found, live.as_ref(), mounted)?;
         return unmarked(dir, KEEPING);
     }
     let (_, replacement, _) = found;
