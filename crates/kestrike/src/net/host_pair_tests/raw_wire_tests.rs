@@ -242,16 +242,17 @@ fn a_header_holds_its_exchange_and_leaves_every_other_byte_zero() {
     header[PLACE] = 63;
     assert_eq!(stamped(&header), Some(Stamped { place: 63, ..read }));
     header[PLACE] = 0;
-    // A pinger's header holds its word at byte 32, outside the bytes the transport reads.
-    header[PINGER_AT..PINGER_AT + 4].copy_from_slice(&[0xd4, 0xc3, 0xb2, 0xa1]);
+    // A pinger's header holds its word in the eight bytes at 32, outside the bytes the transport reads.
+    let word = [0xd4, 0xc3, 0xb2, 0xa1, 0x08, 0x07, 0x06, 0x05];
+    header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&word);
     let named = Stamped {
-        pinger: 0xa1b2_c3d4,
+        pinger: 0x0506_0708_a1b2_c3d4,
         ..read
     };
     assert_eq!((stamped(&header), PINGER_AT), (Some(named), 32));
     stamp(&mut header, FILL, 1023, 0x0102_0304, 241_059);
     assert_eq!(stamped(&header), Some(named), "a stamp keeps the word");
-    header[PINGER_AT..PINGER_AT + 4].fill(0);
+    header[PINGER_AT..PINGER_AT + 8].fill(0);
     assert_eq!(header[56..58], [3, 0xff], "slot 1,023 in the wire's order");
     let rest = header[..16].iter().chain(&header[30..56]);
     assert!(rest.chain(&header[58..]).copied().all(|byte| byte == 0));
@@ -412,27 +413,46 @@ fn ends() -> (Ends, [Probe; 2]) {
     ends_over(64)
 }
 
-/// Hands `end`'s transport one bare header of `kind` on `slot` under `sequence`, of an object of `total` bytes,
-/// as the DATA datagram of `place` where it is one.
+/// Hands `end`'s transport one datagram of `kind` on `slot` under `sequence`, of an object of `total` bytes: a
+/// header alone, or as the DATA datagram of `place` the header and its place's payload.
 fn bare<'a>(
+    end: &mut End<'_, 'a, impl Datagrams<'a>>,
+    of: (u8, u32, u32),
+    (total, place): (u32, u8),
+) {
+    let before = u32::from(place) * 8192;
+    let payload = match of.0 {
+        DATA => total.saturating_sub(before).min(8192) as usize,
+        _ => 0,
+    };
+    sized(end, of, (total, place), payload);
+}
+
+/// Hands `end`'s transport one datagram of `kind` on `slot` under `sequence`, of an object of `total` bytes and
+/// of `place`, with the first `payload` bytes of the end's source behind its header.
+fn sized<'a>(
     end: &mut End<'_, 'a, impl Datagrams<'a>>,
     (kind, slot, sequence): (u8, u32, u32),
     (total, place): (u32, u8),
+    payload: usize,
 ) {
     let mut header = [0; HEADER_LEN];
     stamp(&mut header, kind, slot, sequence, total);
     header[PLACE] = place;
-    let datagram = Outgoing {
+    let mut datagram = Outgoing {
         peer: PeerId(0),
         header: &header,
         payload: [Payload::EMPTY; 2],
     };
+    if let Some(range) = end.source.source(0..payload).filter(|_| payload > 0) {
+        datagram.payload[0] = Payload::Retained(range);
+    }
     assert_eq!(end.link.send(&[datagram]), Ok(1));
 }
 
-/// The storage of `rows` rows of a part.
+/// The storage of `rows` rows of a part, each touched.
 fn storage(rows: usize) -> Vec<Stamp> {
-    Vec::with_capacity(rows)
+    vec![Stamp::default(); rows]
 }
 
 /// A clock that reads one millisecond further at each read and runs `turn` ahead of the read.
@@ -961,6 +981,63 @@ fn a_doubled_data_datagram_counts_once_on_both_ends() {
     assert_eq!(answers, [(REPLY, 5, 0), (ACK, 5, 0)]);
 }
 
+/// EXCHANGE: a datagram counts at its own length alone. A DATA datagram of its header alone, or a byte short of
+/// or over its place's payload, and a reply or an acknowledgment longer than a header, move no exchange on
+/// either end; the same datagrams at their lengths end the hit, move the fill on and bring it its
+/// acknowledgment.
+#[test]
+fn a_datagram_of_another_length_than_its_place_s_counts_for_nothing() {
+    let ((mut near, mut far), _probes) = ends();
+    let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(
+        pinger.start(false, 0, &clock),
+        "a hit of 8,192 and 48 bytes"
+    );
+    for (place, payload) in [(0, 0), (0, 8191), (1, 0), (1, 47), (1, 49), (1, 8192)] {
+        sized(&mut far, (DATA, 0, 1), (8240, place), payload);
+    }
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.end.slots[0].awaited),
+        (1, 2),
+        "six datagrams of its places at other lengths"
+    );
+    bare(&mut far, (DATA, 0, 1), (8240, 0));
+    bare(&mut far, (DATA, 0, 1), (8240, 1));
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.rows[0].lost), (0, false));
+    assert!(pinger.start(true, 0, &clock), "a fill");
+    sized(&mut far, (REPLY, 0, 2), (8240, 0), 1);
+    pinger.receive(&clock);
+    assert_eq!(pinger.end.slots[0].awaits, REPLY, "a reply of 193 bytes");
+    bare(&mut far, (REPLY, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!(pinger.end.slots[0].awaits, ACK);
+    sized(&mut far, (ACK, 0, 2), (8240, 0), 1);
+    pinger.receive(&clock);
+    assert_eq!(pinger.live, 1, "an acknowledgment of 193 bytes");
+    bare(&mut far, (ACK, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.rows[1].lost), (0, false));
+    drop(pinger);
+    // The responder: a fill's DATA datagrams at other lengths bring no acknowledgment, and at theirs one.
+    let ((mut near, mut far), probes) = ends();
+    bare(&mut near, (FILL, 5, 9), (8240, 0));
+    far.answer();
+    for (place, payload) in [(0, 0), (0, 8191), (1, 47), (1, 49)] {
+        sized(&mut near, (DATA, 5, 9), (8240, place), payload);
+    }
+    far.answer();
+    assert_eq!(*probes[1].sent.borrow(), [HEADER_LEN], "the reply alone");
+    bare(&mut near, (DATA, 5, 9), (8240, 0));
+    bare(&mut near, (DATA, 5, 9), (8240, 1));
+    far.answer();
+    let answers: Vec<_> = probes[1].stamps.borrow().clone();
+    assert_eq!(answers, [(REPLY, 5, 0), (ACK, 5, 0)]);
+}
+
 /// The responder acknowledges a fill once it has received the object's DATA datagrams of the fill's own
 /// sequence: DATA datagrams of an earlier sequence on the slot count for nothing.
 #[test]
@@ -1359,6 +1436,11 @@ fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() 
     assert!(armed.get(), "the post was left uncertain once");
     assert_eq!(probes[0].uncertain.get(), 0, "and settled by a reclaim");
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
+    // The refused request opened no row and took no sequence: each request the transport took is one row.
+    let sent = probes[0].stamps.borrow();
+    let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
+    let rows = pinger.rows.len();
+    assert_eq!((requests, pinger.sequence as usize), (rows, rows));
 }
 
 /// SPAN and EXCHANGE: a fill whose reply arrives a second behind its send is lost at the reply and sends no
@@ -1399,7 +1481,7 @@ fn a_lost_fill_sends_no_further_data_datagram() {
 #[test]
 fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
     let rows = reserved(&plan(), &tape()).unwrap();
-    assert_eq!((rows.len(), rows.capacity()), (0, 300_000));
+    assert_eq!(rows.len(), 300_000, "each row touched");
     let ((mut pinger, responder), probes) = ends();
     let mut out = Vec::new();
     let inputs = (&plan(), &tape(), COMMIT);
@@ -1460,14 +1542,14 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
     );
     assert_eq!((far.slots[0].sequence, far.slots[0].out), (8, 22));
     // A second pinger, under its own word: its first request on slot 0 is of sequence 1, below the slot's 8.
-    near.name_pinger(0xa1b2_c3d4);
+    near.name_pinger(0x0000_0001_a1b2_c3d4);
     let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
     let now = Cell::new(0);
     let clock = || now.get();
     assert!(pinger.start(false, 0, &clock), "a hit of two datagrams");
     assert_eq!(
-        pinger.end.slots[0].header[PINGER_AT..PINGER_AT + 4],
-        [0xd4, 0xc3, 0xb2, 0xa1]
+        pinger.end.slots[0].header[PINGER_AT..PINGER_AT + 8],
+        [0xd4, 0xc3, 0xb2, 0xa1, 1, 0, 0, 0]
     );
     bare(&mut far, (DATA, 0, 1), (8240, 0));
     bare(&mut far, (DATA, 0, 1), (8240, 1));
@@ -1486,8 +1568,17 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
     );
     assert_eq!(
         (far.slots[0].pinger, far.slots[0].sequence),
-        (0xa1b2_c3d4, 1)
+        (0x0000_0001_a1b2_c3d4, 1)
     );
+    drop(pinger);
+    // A third pinger, whose word differs from the second's above its low 32 bits alone, is another pinger: its
+    // request of sequence 1 is taken behind the second's of sequence 1.
+    near.name_pinger(0x0000_0002_a1b2_c3d4);
+    let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
+    assert!(pinger.start(false, 0, &clock));
+    far.answer();
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.rows[0].lost), (0, false));
     // A fill under sequence 9, and a fill of sequence 3 delivered between its DATA datagrams.
     let ((mut near, mut far), probes) = ends();
     bare(&mut near, (FILL, 1, 9), (8240, 0));
@@ -1513,11 +1604,13 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
 /// that is due more than a minute behind the one before it is no wait.
 #[test]
 fn the_open_part_ends_where_a_due_request_is_not_taken_for_a_minute_with_none_in_flight() {
-    // Each clock read stands a quarter of a second behind the one before, and `turn` runs ahead of it.
+    // Each clock read stands a quarter of a second behind the one before, and `turn` runs ahead of it. A part
+    // that reads the clock past two minutes fails the case.
     fn quarters(turn: impl Fn()) -> impl Fn() -> u64 {
-        let now = Cell::new(0);
+        let now = Cell::new(0_u64);
         move || {
             turn();
+            assert!(now.get() < 120_000_000, "the part goes on past two minutes");
             now.replace(now.get() + 250_000)
         }
     }
@@ -1542,6 +1635,19 @@ fn the_open_part_ends_where_a_due_request_is_not_taken_for_a_minute_with_none_in
     // reads the clock twice: the turn read at 61,500,000 is the last, and its start reads once more.
     assert_eq!((reads.get() - 1) * 250_000, 61_750_000);
     assert_eq!(PATIENCE_US, 60_000_000);
+    drop(far);
+    // A transport that takes nothing from the first send on: the part ends a minute behind its first turn, with
+    // no row and no datagram.
+    let ((mut near, far), probes) = ends();
+    probes[0].caps.borrow_mut().extend([0; 200]);
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+    let refused = pinger.open(4, &[row(0, 0, 0)], &quarters(|| {}));
+    assert_eq!(
+        refused.unwrap_err(),
+        "the open part's row 0 was not taken for 60 seconds with no exchange in flight"
+    );
+    assert!(pinger.rows.is_empty() && probes[0].sent.borrow().is_empty());
+    assert_eq!(probes[0].caps.borrow().len(), 200 - 121, "121 turns");
     drop(far);
     // A transport that takes nothing at its first hundred sends, fifty seconds of turns, and takes the request
     // then.
@@ -1599,9 +1705,12 @@ fn a_part_stops_at_its_storage_and_a_request_waits_for_a_free_slot() {
     let ((mut near, far), probes) = ends();
     let far = RefCell::new(far);
     let clock = stepped(|_| far.borrow_mut().answer());
-    let mut pinger = Pinger::new(&mut near, vec![8076], storage(8));
-    let (room, stood) = (pinger.rows.capacity(), pinger.rows.as_ptr());
-    assert_eq!(pinger.room, room);
+    // A storage of eight touched rows in an allocation of 64: the part runs in the eight.
+    let mut wide = Vec::with_capacity(64);
+    wide.resize(8, Stamp::default());
+    let mut pinger = Pinger::new(&mut near, vec![8076], wide);
+    let (room, held, stood) = (pinger.room, pinger.rows.capacity(), pinger.rows.as_ptr());
+    assert!(room == 8 && held >= 64, "{room} rows of {held}");
     let (begin_us, end_us) = pinger.closed(&[row(0, 0, 0)], false, 2, 1_000_000, &clock);
     assert!(end_us - begin_us >= 1_000_000, "the part lasts its second");
     assert_eq!(
@@ -1610,7 +1719,7 @@ fn a_part_stops_at_its_storage_and_a_request_waits_for_a_free_slot() {
             pinger.rows.capacity(),
             pinger.rows.as_ptr()
         ),
-        (room, room, stood),
+        (room, held, stood),
         "the storage's rows, where they stood"
     );
     assert_eq!((pinger.live, pinger.free.len()), (0, SLOTS as usize));
