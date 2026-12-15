@@ -418,8 +418,8 @@ pub(crate) mod hold {
     use crate::failover::records::NamedCheckpoint;
 
     /// What the capture seam shows the pass's hook at the head of a turn: the idle pass; the walk ended and the
-    /// encode not dispatched; the unit of this index written and read back, with units behind it and the next not
-    /// submitted; every unit read back and the Publish not submitted.
+    /// encode not dispatched; a unit that is not the stage's last written and read back, by its index, and the next
+    /// unit not submitted; every unit read back and the Publish not submitted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Stage {
         Idle,
@@ -623,6 +623,8 @@ where
 {
     /// Starts the lane thread in `scope` over `client` and `storage`, placed on `cpus`, the recovery helpers' CPU set.
     /// Under `INLINE_RECOVERY`, a test build returns an inline lane that runs each job on the submitting thread.
+    /// A test build takes the starting thread's [`hold::LANE`] hook: the lane thread it spawns holds the hook, and
+    /// an inline lane drops it.
     ///
     /// # Errors
     ///

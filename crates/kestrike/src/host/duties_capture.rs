@@ -163,7 +163,7 @@ fn held(pass: &Pass) -> bool {
         let stage = match pass {
             Pass::Idle => Stage::Idle,
             Pass::Walked { .. } => Stage::WalkDone,
-            // The first turn on unit `next`: every unit below it read back equal, and it was never staged.
+            // Unit `next` waits for its first write, and every unit below it read back equal.
             Pass::Writing {
                 unit: Unit::Write(next @ 1..),
                 retries: 0,

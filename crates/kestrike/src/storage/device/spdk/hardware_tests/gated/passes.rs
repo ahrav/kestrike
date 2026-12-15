@@ -31,9 +31,10 @@ pub(crate) const IDLE: &str = "idle";
 ///
 /// `stage` is the word of the stage the hooks last showed: [`IDLE`], or a pass instant's word. `unit` is the index
 /// of the unit written and read back at `unit-written`. `held` reads whether the pass or the lane stands held at
-/// `stage`, and `turns` counts the owner's turns that ended under that hold. `before` is the checkpoint the store
-/// named when the pass was let go, and `committed` the one the pass's Publish committed: the checkpoint its
-/// returned read names, or the one the owner's view of the shard record names in `before`'s place.
+/// `stage`, and `turns` counts the owner's turns that ended under that hold. `reached` reads whether the pass that
+/// was last let go was held at the instant's stage, and stays `true` behind a release. `before` is the checkpoint
+/// the store named when the pass was let go, and `committed` the one the pass's Publish committed: the checkpoint
+/// its returned read names, or the one the owner's view of the shard record names in `before`'s place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {
@@ -41,6 +42,7 @@ pub(crate) struct Passing {
     pub(crate) unit: Option<u32>,
     pub(crate) held: bool,
     pub(crate) turns: u64,
+    pub(crate) reached: bool,
     pub(crate) before: Option<Checkpoint>,
     pub(crate) committed: Option<Checkpoint>,
 }
@@ -74,6 +76,8 @@ struct State {
     held: bool,
     /// An ask released the hold of the pass let go.
     released: bool,
+    /// The pass that was last let go was held at the instant's stage.
+    reached: bool,
     ended: bool,
     turns: u64,
     before: Option<Checkpoint>,
@@ -89,9 +93,10 @@ impl State {
     }
 
     /// Shows the stage of `instant` and holds there where the tenure is armed with it (ONE-HOLD).
-    fn reached(&mut self, armed: Instant, instant: Instant, unit: Option<u32>) {
+    fn stands(&mut self, armed: Instant, instant: Instant, unit: Option<u32>) {
         self.shown(instant.word(), unit);
         self.held = self.published && armed == instant && !self.released;
+        self.reached |= self.held;
     }
 }
 
@@ -124,13 +129,13 @@ fn pass_hook(holds: Arc<Holds>, armed: Instant) -> hold::PassHook {
             }
             Stage::WalkDone => {
                 state.owed = false;
-                state.reached(armed, Instant::WalkDone, None);
+                state.stands(armed, Instant::WalkDone, None);
             }
-            Stage::UnitWritten(unit) => state.reached(armed, Instant::UnitWritten, Some(unit)),
+            Stage::UnitWritten(unit) => state.stands(armed, Instant::UnitWritten, Some(unit)),
             Stage::UnitsVerified => {
                 let unpublished = state.unpublished;
                 state.proved.get_or_insert(unpublished);
-                state.reached(armed, Instant::UnitsVerified, None);
+                state.stands(armed, Instant::UnitsVerified, None);
             }
         }
         state.held
@@ -151,7 +156,7 @@ fn lane_hook(holds: Arc<Holds>, armed: Instant) -> hold::LaneHook {
                 Instant::PublishCommitted
             }
         };
-        state.reached(armed, instant, None);
+        state.stands(armed, instant, None);
         let held = state.held;
         while state.held && !state.released && !state.ended {
             state = (holds.wake.wait(state)).unwrap_or_else(PoisonError::into_inner);
@@ -252,6 +257,7 @@ impl Pass {
                 }
                 (state.before, state.committed) = (named, None);
                 (state.owed, state.running, state.released) = (true, true, false);
+                state.reached = false;
                 self.recorded = false;
             }
             Want::Release => {
@@ -275,6 +281,7 @@ impl Pass {
             unit,
             held: state.held,
             turns: state.turns,
+            reached: state.reached,
             before: state.before,
             committed: state.committed,
         }

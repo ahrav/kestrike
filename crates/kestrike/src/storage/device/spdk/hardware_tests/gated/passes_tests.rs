@@ -262,6 +262,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             served.unwrap_or_else(|why| panic!("{word}: {why}: {first:?}"));
         assert_eq!(held.ask, None, "{word}: the owner records a hold unasked");
         assert!(held_at(&held, instant), "{word}: {held:?}");
+        assert!(pass(&held).reached && !pass(&let_go).reached, "{word}");
         let unit = (instant == Instant::UnitWritten).then_some(0);
         assert_eq!(pass(&held).unit, unit, "{word}: {held:?}");
         let before = pass(&let_go).before;
@@ -336,6 +337,7 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         let pass = pass(record);
         assert_eq!((pass.stage.as_str(), pass.held), (IDLE, true), "{record:?}");
         assert_eq!((pass.before, pass.committed), (None, None), "{record:?}");
+        assert!(!pass.reached, "{record:?}");
     }
     assert!(pass(&late).turns > pass(&early).turns, "{early:?} {late:?}");
     assert_eq!(first.session, late.session);
@@ -387,6 +389,10 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
             passed.unwrap_or_else(|why| panic!("{word}: {why}: {tenured:?}"));
         let (before, committed) = (pass(&held).before, pass(&published).committed);
         assert_eq!(pass(&published).before, before, "{word}: {published:?}");
+        assert!(
+            pass(&published).reached,
+            "{word}: the released pass was held at its stage: {published:?}"
+        );
         assert!(
             before.is_some() && committed != before,
             "{word}: {published:?}"
@@ -646,6 +652,7 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
         ("unit-written", Some(0), true, 2)
     );
     assert_eq!((passing.before, passing.committed), (Some(first), None));
+    assert!(passing.reached);
     assert!(pass.wanted(Want::Pass, || unreachable!("a pass let go is running")));
     assert!(
         shown(Stage::UnitWritten(0)),
@@ -663,12 +670,18 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
         "a released pass holds at no later stage"
     );
     assert!(shown(Stage::Idle), "the idle pass behind the released one");
-    assert_eq!(pass.passing(Some(second)).committed, Some(second));
+    let published = pass.passing(Some(second));
+    assert_eq!(
+        (published.committed, published.reached),
+        (Some(second), true),
+        "a release leaves the record of the hold it ended"
+    );
     assert!(
         !pass.wanted(Want::Pass, || Some(first)),
         "the view lags the last Publish"
     );
     assert!(pass.wanted(Want::Pass, || Some(second)));
+    assert!(!pass.passing(Some(second)).reached);
     assert!(!shown(Stage::Idle) && !shown(Stage::WalkDone));
     assert!(
         shown(Stage::UnitWritten(0)),
