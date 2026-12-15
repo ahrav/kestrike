@@ -812,7 +812,7 @@ impl Member<'_> {
     /// expired lookup, a restore, an expiry or an eviction selects its label
     /// uncovered, so each is also illegal where an acknowledged invalidation
     /// covers the publication before that use in every legal order
-    /// ([`Member::covers_at`]). The key model accepts a visibility end of a
+    /// ([`Member::selects_covered`]). The key model accepts a visibility end of a
     /// covered label.
     fn contradicts(&self, used: &Row, publication: &Row, tenure: Tenure) -> bool {
         let lapsed = match (used.kind, used.outcome) {
@@ -826,11 +826,18 @@ impl Member<'_> {
             }
             _ => false,
         };
-        let covered = || {
-            (self.invalidations(publication))
-                .any(|invalidation| self.covers_at(invalidation, publication, tenure, used, tenure))
-        };
-        lapsed || (used.kind != ActionKind::VisibilityEnded && covered())
+        lapsed || self.selects_covered(used, publication, tenure, tenure)
+    }
+
+    /// Whether `used`, a use of the member in tenure `at`, selects its label
+    /// uncovered where an acknowledged invalidation covers `publication`,
+    /// landed in `landing`, before `used` in every legal order
+    /// ([`Member::covers_at`]). A hit, an expired lookup, a restore, an
+    /// expiry and an eviction select their label uncovered.
+    fn selects_covered(&self, used: &Row, publication: &Row, landing: Tenure, at: Tenure) -> bool {
+        used.kind != ActionKind::VisibilityEnded
+            && (self.invalidations(publication))
+                .any(|invalidation| self.covers_at(invalidation, publication, landing, used, at))
     }
 
     /// Whether a use of the member rules out `publication` landing in
@@ -838,6 +845,9 @@ impl Member<'_> {
     /// belongs to an earlier tenure, or a use of `tenure` that
     /// [`precedes`] orders before the publication or that
     /// [`Member::contradicts`] finds illegal once the publication lands.
+    /// A later use that requires an uncovered label rules out landing
+    /// `publication` in `tenure` if every legal order places the covering
+    /// invalidation before the use ([`Member::selects_covered`]).
     fn served(&self, publication: &Row, tenure: Tenure) -> bool {
         self.live.iter().any(|used| {
             self.used(used) && {
@@ -847,6 +857,8 @@ impl Member<'_> {
                     || (used_in == tenure
                         && (self.contradicts(used, publication, tenure)
                             || precedes(self.live, used, publication, tenure, self.log)))
+                    || (used_in > tenure
+                        && self.selects_covered(used, publication, tenure, used_in))
             }
         })
     }

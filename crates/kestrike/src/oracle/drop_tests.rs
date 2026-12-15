@@ -2839,6 +2839,140 @@ fn a_cover_ahead_of_the_only_restore_the_hit_can_follow_leaves_the_hit_unexplain
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Above {
+    RestoredBehindTheCover,
+    RestoredAheadOfTheCover,
+    EvictedBehindTheCover,
+    EvictedAheadOfTheCover,
+    EvictedBehindAnotherVersion,
+}
+
+fn used_above_the_landing(above: Above) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let cover = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = match above {
+        Above::RestoredBehindTheCover | Above::RestoredAheadOfTheCover => {
+            let open = s.begin_lookup(K, ClockSample::Seconds(1));
+            if above == Above::RestoredBehindTheCover {
+                cover(&mut s, 2);
+            }
+            s.restore(K, A, OTHER_CUT);
+            if above == Above::RestoredAheadOfTheCover {
+                cover(&mut s, 2);
+            }
+            s.end_lookup(open, HIT, Some(A))
+        }
+        _ => s.lookup(K, HIT, Some(A)),
+    };
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    match above {
+        Above::EvictedBehindTheCover => {
+            cover(&mut s, 2);
+            s.evict(K, A);
+        }
+        Above::EvictedBehindAnotherVersion => {
+            cover(&mut s, 3);
+            s.evict(K, A);
+        }
+        Above::EvictedAheadOfTheCover => {
+            s.evict(K, A);
+            cover(&mut s, 2);
+        }
+        Above::RestoredBehindTheCover | Above::RestoredAheadOfTheCover => {}
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_a_use_above_the_landing_tenure_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for above in [Above::RestoredBehindTheCover, Above::EvictedBehindTheCover] {
+        let (served, hit) = used_above_the_landing(above);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Restore | ActionKind::Evict))
+            .expect("the use behind the cover");
+        assert_eq!(retry.version, Some(2), "{above:?}");
+        assert_eq!((log.tag(retry), log.tag(used)), (T1_SECOND, T1_THIRD));
+        assert_eq!(log.tag(invalidation), T1_THIRD, "{above:?}");
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(invalidation.responded < used.responded && used.records_event());
+        let restores = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .count();
+        let removals = (rows.iter())
+            .filter(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .count();
+        if above == Above::RestoredBehindTheCover {
+            assert_eq!((restores, removals), (2, 0));
+            assert!(lookup.invoked < invalidation.invoked && used.responded < lookup.responded);
+        } else {
+            assert_eq!((restores, removals), (1, 1));
+            assert!(lookup.responded < invalidation.invoked);
+        }
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{above:?}: {:?}", check(&served)));
+        }
+    }
+    for above in [
+        Above::RestoredAheadOfTheCover,
+        Above::EvictedAheadOfTheCover,
+        Above::EvictedBehindAnotherVersion,
+    ] {
+        let (served, _) = used_above_the_landing(above);
+        let rows = served.rows();
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Restore | ActionKind::Evict))
+            .expect("the use beside the cover");
+        assert_eq!(
+            invalidation.responded < used.responded,
+            above == Above::EvictedBehindAnotherVersion,
+            "{above:?}"
+        );
+        let explained = check(&served);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{above:?}: {explained:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// The expiry overlaps the capture behind the drop in real time. With `sampled`, a miss that samples a later
 /// second than the expiry responds before the capture, so the tenure's clock orders the expiry before the capture.
 fn captured_across_an_expiry(sampled: bool) -> (History, OpId) {
