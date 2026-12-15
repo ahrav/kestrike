@@ -826,7 +826,8 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
 
 /// `measure` prints `Patches: ` followed by the digest of the `sha256sum` listing for a readable
 /// patch set. It exits with status 1 and empty stdout if a patch is a directory or a FIFO with no
-/// writer, regardless of sort order, or if `native/patches` is missing or names a regular file.
+/// writer, regardless of sort order, if a patch's name has a space, if the listing of
+/// `native/patches` fails, or if `native/patches` is missing or names a regular file.
 #[test]
 fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let lane = Lane::new();
@@ -867,6 +868,24 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
             gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
         }
     }
+    let failing = lane.path("failing");
+    made(&failing);
+    let listed = "#!/usr/bin/env bash\necho patches/0002-readable.patch\nexit 1\n";
+    executable(&failing.join("find"), listed);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{path}", failing.display());
+    let step = measured(&lane, &script, &[("PATH", &path)]);
+    assert_eq!(step.code, Some(1), "a failed listing: {}", step.stdout);
+    assert_eq!(step.stdout, "", "a failed listing");
+    let reason = "install.sh: listing native/patches";
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
+    let spaced = patches.join("0004 spaced.patch");
+    written(&spaced, PATCH);
+    let step = measured(&lane, &script, &[]);
+    assert_eq!(step.code, Some(1), "a spaced name: {}", step.stdout);
+    assert_eq!(step.stdout, "", "a spaced name");
+    let reason = "install.sh: native/patches holds a patch whose name has a character outside";
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
     removed(&patches);
     for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
         if let Some(contents) = layout {

@@ -79,18 +79,25 @@ absolute() {
   done
 }
 
-listed_patches() {
+patch_names() {
+  local names
   [ -d native/patches ] && [ -r native/patches ] && [ -x native/patches ] \
     || die "native/patches is no directory this script can list"
+  names=$(cd native && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print | LC_ALL=C sort) \
+    || die "listing native/patches"
+  [ -z "$names" ] || ! grep -qvxE 'patches/[0-9A-Za-z_][0-9A-Za-z._-]*[.]patch' <<<"$names" \
+    || die "native/patches holds a patch whose name has a character outside [0-9A-Za-z._-]"
+  printf '%s' "$names"
 }
 
 patches() {
-  local listing
-  listed_patches
-  listing=$(shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do
-    [ -f "$patch" ] && sha256sum -- "$patch" || exit 1
-  done) || die "hashing the patches under native/patches"
-  [ -z "$listing" ] || listing+=$'\n'
+  local names patch line listing=
+  names=$(patch_names) || exit 1
+  for patch in $names; do
+    [ -f "native/$patch" ] && line=$(cd native && sha256sum -- "$patch") \
+      || die "hashing the patches under native/patches"
+    listing+=$line$'\n'
+  done
   printf '%s' "$listing" | sha256sum | cut -c1-64
 }
 
@@ -219,7 +226,7 @@ record() (
 )
 
 build() (
-  local prefix=$1 tree spdk dpdk option
+  local prefix=$1 tree spdk dpdk option names patch
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -239,8 +246,8 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  listed_patches
-  for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
+  names=$(patch_names)
+  for patch in $names; do
     [ -f "native/$patch" ] || die "native/$patch is no regular file"
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
