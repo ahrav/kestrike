@@ -1,12 +1,7 @@
-//! Install records and their selection. A record holds an install's target
-//! line (target, sanitizer and ordered compile flags), the digest of its
-//! headers and the generated output its headers produce, and the lineage the
-//! controlled native build records: the `Source`, `Patches`, `Build inputs`,
-//! `Compilers` and `Configure` lines and one `Archive` line per archive.
+//! An install record associates the install's header digest with the output generated from those headers and the [`Lineage`] recorded by the controlled native build.
 //! Selection normalizes the install's include root, so a relocated install
 //! matches the record of the same headers.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -27,23 +22,18 @@ const HEADER_DIGEST: &str = "Header digest: ";
 const OUTPUT: &str = "Output: ";
 /// The lineage line prefixes, in [`Lineage::values`] order. A record with a
 /// lineage holds each of them once with a nonempty value other than
-/// `unrecorded` or `stale`, and one [`ARCHIVE`] line per distinct archive.
-const LINEAGE: [&str; 5] = [
-    "Source: ",
-    "Patches: ",
-    "Build inputs: ",
-    "Compilers: ",
-    "Configure: ",
-];
-const ARCHIVE: &str = "Archive: ";
+/// `unrecorded` or `stale`.
+const LINEAGE: [&str; 3] = ["Source: ", "Patches: ", "Build inputs: "];
+/// The line prefixes of one build's measurement. The build's receipt
+/// `build.txt` holds these lines, and [`lineage`] refuses a record that
+/// holds one.
+const MEASUREMENT: [&str; 3] = ["Compilers: ", "Configure: ", "Archive: "];
 
-/// The controlled native build's record of an install: `values[i]` is the
-/// value of the `LINEAGE[i]` line, and `archives` maps each archive's file
-/// name to its sha256.
+/// The controlled native build's record of an install's inputs: `values[i]`
+/// is the value of the `LINEAGE[i]` line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Lineage {
-    pub values: [String; 5],
-    pub archives: BTreeMap<String, String>,
+    pub values: [String; 3],
 }
 
 /// One checked-in install record.
@@ -65,20 +55,21 @@ pub struct Install {
 ///
 /// # Errors
 ///
-/// When `text` holds any lineage line and:
-/// - a [`LINEAGE`] line is absent, repeated, empty, or holds `unrecorded` or `stale`;
-/// - an `Archive: ` line is other than `<64 lowercase hex>  <path>`;
-/// - two `Archive: ` lines name the same file;
-/// - no `Archive: ` line is present.
+/// [`lineage`] rejects [`MEASUREMENT`] lines because they measure a single build.
 pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
+    if let Some(prefix) = MEASUREMENT
+        .iter()
+        .find(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
+    {
+        return Err(std::format!(
+            "the record holds a `{prefix}` line, which measures one build; a lineage holds the \
+             `Source`, `Patches` and `Build inputs` lines alone, as \
+             crates/spdk-sys/native/install.sh record writes them"
+        ));
+    }
     let lines: Vec<&str> = text
         .lines()
-        .filter(|line| {
-            LINEAGE
-                .iter()
-                .chain([&ARCHIVE])
-                .any(|prefix| line.starts_with(prefix))
-        })
+        .filter(|line| LINEAGE.iter().any(|prefix| line.starts_with(prefix)))
         .collect();
     if lines.is_empty() {
         return Ok(None);
@@ -103,97 +94,7 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
             }
         }
     }
-    let mut archives = BTreeMap::new();
-    for line in lines.iter().filter_map(|line| line.strip_prefix(ARCHIVE)) {
-        let (name, digest) = archive_digest(line).ok_or_else(|| {
-            std::format!("the lineage line `{ARCHIVE}{line}` names no sha256 and file")
-        })?;
-        if archives.insert(name, digest).is_some() {
-            return Err(std::format!(
-                "the lineage line `{ARCHIVE}{line}` repeats an archive"
-            ));
-        }
-    }
-    if archives.is_empty() {
-        return Err("the lineage records no `Archive: ` line".to_string());
-    }
-    Ok(Some(Lineage { values, archives }))
-}
-
-/// The file name and sha256 of one `sha256sum` line, `<64 lowercase hex>  <path>`.
-fn archive_digest(line: &str) -> Option<(String, String)> {
-    let (digest, path) = line.split_once("  ")?;
-    let hex = digest.len() == 64
-        && digest
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let name = Path::new(path).file_name()?.to_str()?;
-    hex.then(|| (name.to_string(), digest.to_string()))
-}
-
-/// The file name and sha256 of each of `files`, from one `sha256sum` run.
-///
-/// # Errors
-///
-/// When `sha256sum` fails to start or exits nonzero, or prints a line other
-/// than `<64 lowercase hex>  <path>` or a line count other than `files.len()`.
-pub fn sha256sums(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
-    let output = std::process::Command::new("sha256sum")
-        .args(files)
-        .output()
-        .map_err(|e| std::format!("running sha256sum on the linked archives: {e}"))?;
-    if !output.status.success() {
-        return Err(std::format!(
-            "sha256sum of the linked archives: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let digests = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| archive_digest(line).ok_or_else(|| std::format!("sha256sum printed `{line}`")))
-        .collect::<Result<Vec<_>, _>>()?;
-    if digests.len() != files.len() {
-        return Err(std::format!(
-            "sha256sum named {} digests for {} archives",
-            digests.len(),
-            files.len()
-        ));
-    }
-    Ok(digests)
-}
-
-/// Checks each linked archive, as (file name, sha256), against the digest
-/// `lineage` records for it in `record`. The lineage covers every static
-/// archive of the install, so it may record archives absent from `linked`.
-///
-/// # Errors
-///
-/// Names the first linked archive that `lineage` lacks or records with a
-/// different sha256.
-pub fn check_archives(
-    record: &Path,
-    lineage: &Lineage,
-    linked: &[(String, String)],
-) -> Result<(), String> {
-    for (name, digest) in linked {
-        match lineage.archives.get(name) {
-            None => {
-                return Err(std::format!(
-                    "{} records no digest for the linked archive {name}",
-                    record.display()
-                ));
-            }
-            Some(recorded) if recorded != digest => {
-                return Err(std::format!(
-                    "the linked archive {name} has sha256 {digest}, and {} records {recorded} from its \
-                     controlled build; a changed archive needs a new controlled build record",
-                    record.display()
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    Ok(())
+    Ok(Some(Lineage { values }))
 }
 
 /// The target line an install record holds for an install of `target`

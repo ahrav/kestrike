@@ -1462,7 +1462,11 @@ Prepare the host once, as root unless a step says otherwise:
    the `configure`, `make` and `make install` commands under
    "Prerequisite install" in `crates/spdk-sys/src/lib.rs`, at the SPDK
    and DPDK commits that section names and with the native patches it
-   names applied. Step 3 sets no
+   names applied. A manual build keeps no
+   `share/spdk-sys/build-inputs.txt`, and the record's lineage names the
+   digest of that file: step 3's archive build, which compares the header
+   digest and reads the patched archives' symbols, accepts the install,
+   and `scripts/rust-lane.sh preflight` refuses it. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,

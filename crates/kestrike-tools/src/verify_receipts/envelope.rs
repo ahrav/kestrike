@@ -118,14 +118,7 @@ const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
-const LINEAGE_LINES: [&str; 6] = [
-    "Source: ",
-    "Patches: ",
-    "Build inputs: ",
-    "Compilers: ",
-    "Configure: ",
-    "Archive: ",
-];
+const LINEAGE_LINES: [&str; 3] = ["Source: ", "Patches: ", "Build inputs: "];
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)

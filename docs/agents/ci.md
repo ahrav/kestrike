@@ -1034,13 +1034,24 @@ when the step's test selection or the nightly pin changes.
   host's `-march=native` build. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
-  holds its target line, header digest and output and no lineage, as the
-  other records do: a
-  lineage names one build's archives, and the build script and the lanes
-  refuse an install that measures other archives, the stub installs of
-  `crates/kestrike-tools/tests/rust_lane_asan_qemu/` and
-  `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
-  its build's lineage into the checkout's record; leave that change
+  holds its target line, header digest and output and no lineage. A
+  record's lineage is three lines, `Source`, `Patches` and `Build inputs`:
+  the pinned SPDK and DPDK commits, the digest of the patch set under
+  `crates/spdk-sys/native/patches/` and the digest of the install's
+  `share/spdk-sys/build-inputs.txt`. The lineage names a build's inputs
+  and no archive, so each `install.sh build` of the same inputs at the
+  same prefix measures the same three lines in whatever tree it builds.
+  The measurement of one build, with its compilers, its configure
+  settings and a digest for each archive, stays in that install's
+  `share/spdk-sys/build.txt`. The lanes refuse an install whose patch set
+  or build inputs measure otherwise than its record's lineage, and the
+  build script and the lanes refuse a record that holds a `Compilers`,
+  `Configure` or `Archive` line. This record holds no lineage because the
+  lanes would then refuse an install without the recorded
+  `build-inputs.txt`, the stub installs of
+  `crates/kestrike-tools/tests/rust_lane_asan_qemu/` among them.
+  `install.sh build` ends by writing its build's lineage into the
+  checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
@@ -5454,8 +5465,10 @@ barrier job and the arm64 hardware leg keep the native install under `/usr/local
 for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
 into it. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
-of an install record's lineage, and the `spdk-sys` build script, the native
-lanes, and the envelope and receipt scripts verify it. Provision the install
+of an install record's lineage. The `spdk-sys` build script refuses a record
+whose lineage is incomplete or holds a line of one build's measurement, the
+native lanes compare the lineage with what the install measures, and the
+envelope and receipt tools bind the record's digest. Provision the install
 before a registration takes jobs; the first job that reads it fails otherwise.
 
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,

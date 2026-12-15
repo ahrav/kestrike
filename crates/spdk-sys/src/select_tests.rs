@@ -315,25 +315,13 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
     assert!(twice.contains("[\"address\", \"address\"]"), "{twice}");
 }
 
-/// The `sha256sum` digest of each file, by file name, as the build script takes it.
-fn digests(files: &[std::path::PathBuf]) -> Vec<(String, String)> {
-    crate::select::sha256sums(files).unwrap()
-}
-
-/// A record's lineage lines for `archives`, as the controlled native build writes them.
-fn lineage_text(archives: &[(String, String)]) -> String {
-    let mut text = std::format!(
-        "Target: x. Flags: -Inative\nHeader digest: {}\nOutput: o\nSource: SPDK a DPDK b\nPatches: {}\n\
-         Build inputs: {}\nCompilers: GCC: (GNU) 11.5.0\nConfigure: {}\n",
-        "1".repeat(64),
-        "2".repeat(64),
-        "3".repeat(64),
-        "4".repeat(64)
-    );
-    for (name, digest) in archives {
-        text.push_str(&std::format!("Archive: {digest}  {name}\n"));
-    }
-    text
+fn sha256(file: &Path) -> String {
+    let output = Command::new("sha256sum").arg(file).output().unwrap();
+    assert!(output.status.success(), "sha256sum {}", file.display());
+    let line = String::from_utf8(output.stdout).unwrap();
+    let digest = line.split_whitespace().next().unwrap();
+    assert_eq!(digest.len(), 64, "{line}");
+    digest.to_string()
 }
 
 fn stand_in_install(root: &Path) -> Vec<PathBuf> {
@@ -379,82 +367,98 @@ fn measured(root: &Path) -> std::process::Output {
         .unwrap()
 }
 
-/// In a temporary install, the lineage `native/install.sh measure` takes admits the archives it measured,
-/// and one archive changed while the headers stay byte for byte the same is refused, naming that archive; so
-/// is a linked archive the record does not list.
+/// `recorded_lineage` models the lineage section of an `install.sh record` result.
+fn recorded_lineage(measurement: &str) -> String {
+    let inputs: Vec<&str> = measurement
+        .lines()
+        .filter(|line| line.starts_with("Patches: ") || line.starts_with("Build inputs: "))
+        .collect();
+    std::format!("Source: SPDK a DPDK b\n{}\n", inputs.join("\n")).replace(
+        "Build inputs: unrecorded",
+        &std::format!("Build inputs: {}", "3".repeat(64)),
+    )
+}
+
+const HEAD: &str = "Target: x. Flags: -Inative\nHeader digest: 1\nOutput: o\n";
+
 #[test]
-fn a_changed_archive_under_unchanged_headers_fails_its_lineage() {
+fn a_changed_archive_under_unchanged_inputs_keeps_its_lineage() {
     let root = crate::generators_tests::scratch("install-lineage");
-    let lib = root.join("lib");
     let archives = stand_in_install(&root);
-    let header = root.join("include/spdk/version.h");
-    std::fs::write(&header, "#define SPDK_VERSION_MAJOR 25\n").unwrap();
-    let measured = measured(&root);
+    let measure = || {
+        let measured = measured(&root);
+        assert!(
+            measured.status.success(),
+            "{}",
+            String::from_utf8_lossy(&measured.stderr)
+        );
+        String::from_utf8(measured.stdout).unwrap()
+    };
+    let first = measure();
+    let (source, object) = (root.join("y.c"), root.join("y.o"));
+    std::fs::write(&source, "int y;\n").unwrap();
+    for (program, words) in [
+        (
+            "cc",
+            [
+                OsStr::new("-c"),
+                source.as_os_str(),
+                OsStr::new("-o"),
+                object.as_os_str(),
+            ]
+            .as_slice(),
+        ),
+        (
+            "ar",
+            [
+                OsStr::new("rcs"),
+                archives[1].as_os_str(),
+                object.as_os_str(),
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let made = Command::new(program).args(words).status().unwrap();
+        assert!(made.success(), "{program}");
+    }
+    let second = measure();
+    let archive_lines = |measurement: &str| -> Vec<String> {
+        let lines = measurement.lines();
+        let archives = lines.filter(|line| line.starts_with("Archive: "));
+        archives.map(ToString::to_string).collect()
+    };
+    let (before, after) = (archive_lines(&first), archive_lines(&second));
+    assert_eq!(before.len(), archives.len(), "{first}");
+    let differing: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+    assert_eq!(differing.len(), 1, "{first}{second}");
+    assert!(differing[0].0.ends_with("  librte_eal.a"), "{first}");
+    let lineage = |measurement: &str| {
+        let record = std::format!("{HEAD}{}", recorded_lineage(measurement));
+        crate::select::lineage(&record).unwrap().unwrap()
+    };
+    assert_eq!(lineage(&first), lineage(&second));
+    assert_eq!(lineage(&first).values[2], "3".repeat(64));
+    let whole = std::format!("{HEAD}Source: SPDK a DPDK b\n{first}");
+    let refused = crate::select::lineage(&whole).unwrap_err();
     assert!(
-        measured.status.success(),
-        "{}",
-        std::string::String::from_utf8_lossy(&measured.stderr)
-    );
-    let record = std::format!(
-        "Target: x. Flags: -Inative\nHeader digest: {}\nOutput: o\nSource: SPDK a DPDK b\n{}",
-        "1".repeat(64),
-        // The temporary install holds no build inputs; the controlled build's record names their digest.
-        std::string::String::from_utf8(measured.stdout)
-            .unwrap()
-            .replace(
-                "Build inputs: unrecorded",
-                &std::format!("Build inputs: {}", "3".repeat(64))
-            )
-    );
-    let lineage = crate::select::lineage(&record).unwrap().unwrap();
-    assert_eq!(
-        lineage.archives,
-        digests(&archives).into_iter().collect(),
-        "the writer's archive lines are the reader's digests"
-    );
-    let path = Path::new("installs/test");
-    assert_eq!(
-        crate::select::check_archives(path, &lineage, &digests(&archives)),
-        Ok(())
-    );
-    let headers = std::fs::read(&header).unwrap();
-    let mut tampered = std::fs::read(&archives[1]).unwrap();
-    tampered.push(0);
-    std::fs::write(&archives[1], tampered).unwrap();
-    assert_eq!(
-        std::fs::read(&header).unwrap(),
-        headers,
-        "the headers stay identical"
-    );
-    let refused = crate::select::check_archives(path, &lineage, &digests(&archives)).unwrap_err();
-    assert!(
-        refused.starts_with("the linked archive librte_eal.a has sha256"),
+        refused.contains("holds a `Compilers: ` line, which measures one build"),
         "{refused}"
-    );
-    assert!(
-        refused.contains("a changed archive needs a new controlled build record"),
-        "{refused}"
-    );
-    let extra = lib.join("librte_net_ena.a");
-    std::fs::write(&extra, "!<arch>\n").unwrap();
-    let unlisted = crate::select::check_archives(path, &lineage, &digests(&[extra])).unwrap_err();
-    assert_eq!(
-        unlisted,
-        "installs/test records no digest for the linked archive librte_net_ena.a"
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// A record without lineage lines parses with none; a partial or malformed lineage refuses the record.
 #[test]
-fn a_lineage_needs_every_line_once_and_a_digest_per_archive() {
+fn a_lineage_needs_each_of_its_three_lines_once_and_refuses_a_line_of_a_measurement() {
+    assert_eq!(crate::select::lineage(HEAD), Ok(None));
+    let (patches, inputs) = ("2".repeat(64), "3".repeat(64));
+    let lines = std::format!("Source: SPDK a DPDK b\nPatches: {patches}\nBuild inputs: {inputs}\n");
+    let whole = std::format!("{HEAD}{lines}");
+    let lineage = crate::select::lineage(&whole).unwrap().unwrap();
     assert_eq!(
-        crate::select::lineage("Target: x\nHeader digest: d\nOutput: o\n"),
-        Ok(None)
+        lineage.values,
+        ["SPDK a DPDK b".to_string(), patches, inputs.clone()]
     );
-    let archive = [("librte_eal.a".to_string(), "a".repeat(64))];
-    let whole = lineage_text(&archive);
-    assert!(crate::select::lineage(&whole).unwrap().is_some());
+    let archive = std::format!("Archive: {}  librte_eal.a\n", "a".repeat(64));
     for (broken, reason) in [
         (
             whole.replace("Source: SPDK a DPDK b\n", ""),
@@ -462,30 +466,56 @@ fn a_lineage_needs_every_line_once_and_a_digest_per_archive() {
         ),
         (whole.clone() + "Patches: x\n", "`Patches: ` 2 times"),
         (
-            whole.replace(&"a".repeat(64), "short"),
-            "names no sha256 and file",
+            whole.replace("Source: SPDK a DPDK b", "Source: "),
+            "`Source: ` is empty",
         ),
         (
-            whole.clone() + &std::format!("Archive: {}  librte_eal.a\n", "b".repeat(64)),
-            "repeats an archive",
+            whole.replace(&inputs, "unrecorded"),
+            "`Build inputs: ` names no digest",
         ),
-        (lineage_text(&[]), "records no `Archive: ` line"),
+        (
+            whole.replace(&inputs, "stale"),
+            "`Build inputs: ` names no digest",
+        ),
+        (
+            whole.clone() + "Compilers: GCC: (GNU) 11.5.0\n",
+            "holds a `Compilers: ` line, which measures one build",
+        ),
+        (
+            whole.clone() + "Configure: c\n",
+            "holds a `Configure: ` line, which measures one build",
+        ),
+        (
+            whole.clone() + &archive,
+            "holds a `Archive: ` line, which measures one build",
+        ),
+        (
+            std::format!("{HEAD}{archive}"),
+            "holds a `Archive: ` line, which measures one build",
+        ),
     ] {
         let refused = crate::select::lineage(&broken).unwrap_err();
         assert!(refused.contains(reason), "{reason}: {refused}");
     }
-    assert!(
-        crate::select::lineage(&whole.replace("Source: SPDK a DPDK b", "Source: "))
-            .unwrap_err()
-            .contains("`Source: ` is empty")
+    let root = crate::generators_tests::scratch("install-records");
+    let installs = root.join(crate::select::INSTALLS);
+    std::fs::create_dir(&installs).unwrap();
+    std::fs::write(installs.join("current"), &whole).unwrap();
+    let read = recorded(&root).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].lineage, Some(lineage));
+    std::fs::write(installs.join("measured"), whole + &archive).unwrap();
+    let refused = recorded(&root).unwrap_err().to_string();
+    let named = std::format!(
+        "{}: the record holds a `Archive: ` line",
+        installs.join("measured").display()
     );
+    assert!(refused.starts_with(&named), "{refused}");
+    std::fs::remove_dir_all(&root).unwrap();
     assert!(
-        crate::select::lineage(&whole.replace(&"a".repeat(64), &"A".repeat(64)))
-            .unwrap_err()
-            .contains("names no sha256"),
-        "sha256sum prints lowercase digests"
+        !self::installs().is_empty(),
+        "every checked-in record parses"
     );
-    assert!(!installs().is_empty(), "every checked-in record parses");
 }
 
 fn executable(dir: &Path, name: &str, body: &str) {
@@ -982,7 +1012,7 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
         let expected = if stale {
             "stale".to_string()
         } else {
-            digests(std::slice::from_ref(&inputs))[0].1.clone()
+            sha256(&inputs)
         };
         let values: Vec<&str> = stdout
             .lines()

@@ -241,8 +241,8 @@ fn an_asan_envelope_off_its_rules_leaves_the_receipt_unqualified() {
 fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs() {
     let top = top("lineage");
     let installs = top.0.join(INSTALLS);
-    // A lone carriage return ends a line, so `Archive: ` opens one.
-    let recorded = "Target: t\rArchive: a.tar\n";
+    // A lone carriage return ends a line, so `Source: ` opens one.
+    let recorded = "Target: t\rSource: SPDK a DPDK b\n";
     fs::write(installs.join("built"), recorded).unwrap();
     let digest = python::hexdigest(recorded.as_bytes());
     fs::write(top.0.join("outside"), "Target: t\n").unwrap();
@@ -264,6 +264,18 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     );
     let whole = format!(r#""{}""#, installs.join("built").display());
     assert_eq!(gaps(&top.0, &whole, &format!(r#""{digest}""#)), none);
+    for measurement in ["Compilers: c", "Configure: c", "Archive: a  liba.a"] {
+        fs::write(
+            installs.join("measured"),
+            format!("Target: t\n{measurement}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            gaps(&top.0, &quoted("measured"), r#""unrecorded""#),
+            none,
+            "{measurement}"
+        );
+    }
     assert_eq!(
         gaps(&top.0, &quoted("built"), r#""unrecorded""#),
         [format!(

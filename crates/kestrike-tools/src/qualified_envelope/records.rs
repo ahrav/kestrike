@@ -58,7 +58,7 @@ static OUTPUT: LazyLock<Regex> =
 
 /// A line of the controlled native build's lineage in an install record.
 static LINEAGE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): "));
+    LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs): "));
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";

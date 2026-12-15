@@ -41,7 +41,6 @@ use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread::{self, JoinHandle};
 
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -161,17 +160,17 @@ fn main() {
         println!("cargo::rustc-link-lib=dylib={lib}");
         let _ = writeln!(recorded, "system {lib}");
     }
-    let lineage = LineageCheck::start(&install, &libdir, &plan);
+    if install.lineage.is_none() {
+        println!(
+            "cargo::warning={} records no lineage from a controlled native build",
+            install.record.display()
+        );
+    }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
     fs::write(out.join("link-plan.txt"), recorded)
         .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
 
     let compiled = compile_shim(&out, &generated, &cflags, &libdir, sanitizer);
-    // A changed archive can also fail the shim compile's read of the PCI bus
-    // size from librte_bus_pci.a, so the lineage check reports first.
-    if let Some(lineage) = lineage {
-        lineage.finish();
-    }
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
     // installed headers' digest and the record it differs from, or the
@@ -412,52 +411,6 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
                 "several install records name `{wanted}`: {records:?}"
             ))
         }
-    }
-}
-
-/// The archive lineage check, split so the linked archives hash on their
-/// own thread while the shim compiles.
-struct LineageCheck<'a> {
-    install: &'a select::Install,
-    lineage: &'a select::Lineage,
-    digests: JoinHandle<Result<Vec<(String, String)>, String>>,
-}
-
-impl<'a> LineageCheck<'a> {
-    fn start(
-        install: &'a select::Install,
-        libdir: &Path,
-        plan: &metadata::LinkPlan,
-    ) -> Option<Self> {
-        let Some(lineage) = &install.lineage else {
-            println!(
-                "cargo::warning={} records no archive lineage from a controlled native build",
-                install.record.display()
-            );
-            return None;
-        };
-        let files: Vec<PathBuf> = plan
-            .archives
-            .iter()
-            .chain(&plan.bundled)
-            .map(|archive| libdir.join(format!("lib{archive}.a")))
-            .collect();
-        let digests = thread::spawn(move || select::sha256sums(&files));
-        Some(Self {
-            install,
-            lineage,
-            digests,
-        })
-    }
-
-    fn finish(self) {
-        let linked = self
-            .digests
-            .join()
-            .unwrap_or_else(|_| fail("the thread hashing the linked archives panicked"))
-            .unwrap_or_else(|reason| fail(&reason));
-        select::check_archives(&self.install.record, self.lineage, &linked)
-            .unwrap_or_else(|reason| fail(&reason));
     }
 }
 

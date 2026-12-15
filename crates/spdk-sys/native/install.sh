@@ -243,8 +243,8 @@ normalize_include_root() {
 
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
-  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch lineage
-  local sources source headers
+  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch measured
+  local sources source headers rows=()
   local build=$prefix/share/spdk-sys/build.txt
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
   # The one Source line select.rs (lineage) requires of a record.
@@ -280,15 +280,18 @@ record() (
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; the digest covers rte_build_config.h, which names the install's prefix, so only a build at the record's standing prefix matches; run regenerate.sh against this install, then install.sh record $prefix"
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
-  measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/lineage"
-  lineage=$(< "$scratch/lineage")
-  [ "$lineage" = "$(grep -v '^Source: ' "$build")" ] \
+  measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
+  measured=$(< "$scratch/measured")
+  [ "$measured" = "$(grep -v '^Source: ' "$build")" ] \
     || die "$prefix measures other than its controlled build recorded in $build"
-  ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
+  ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$measured" \
     || die "$prefix holds no build-inputs.txt naming every input this script names"
+  read_rows "$scratch/measured" rows
+  [[ ${rows[0]:-} =~ ^Patches:\ [0-9a-f]{64}$ && ${rows[1]:-} =~ ^Build\ inputs:\ [0-9a-f]{64}$ ]] \
+    || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
   # The complete record is assembled in scratch before the committed file is opened for writing.
   grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record"
-  printf '%s\n' "$source" "$lineage" >> "$scratch/record"
+  printf '%s\n' "$source" "${rows[0]}" "${rows[1]}" >> "$scratch/record"
   cat "$scratch/record" > "$install"
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
@@ -302,7 +305,6 @@ build() (
       --prefix=*|--libdir=*) die "the configure option $option moves the installation away from PREFIX" ;;
     esac
   done
-  # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
   prefix=$(bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
   part=$(bash ../../scripts/tool.sh native-install arm-part "$MIDR_EL1") || exit
   for variable in "${MAKE_VARIABLES[@]}"; do
