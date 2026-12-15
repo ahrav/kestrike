@@ -8,7 +8,7 @@
 //! `aws` runs the AWS CLI for the three argument lists of [`PROBES`], and reads the CLI's error line
 //! for the probe's operation when the CLI exits with 254, its status for a service response.
 //! `token-scope workflow` reads the OAuth scopes github.com reports for the credential `gh` has
-//! stored.
+//! stored. `workflow-push OWNER/NAME` pushes a branch to the named repository.
 //!
 //! The probe exits with 0 when the call went through, the dry run answered `DryRunOperation` or the
 //! token holds the scope, and with 1 when AWS refused the operation or the token lacks the scope.
@@ -26,8 +26,10 @@
 //! command's exit 0.
 
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -39,6 +41,7 @@ use crate::host_stop_controller::os_error_class;
 use crate::json::Text;
 use crate::process;
 use crate::python::is_word;
+use crate::temp_dir::{TempDirError, make_temp_dir, random_letters};
 use crate::text::{is_space, strip_str};
 
 use super::files::unflushed;
@@ -85,6 +88,30 @@ const INTEGRATION: &str = "gh: Resource not accessible by integration (HTTP 403)
 /// repository. For zero or several repositories, `installation` rejects the filter's empty output.
 const INSTALLED: &str =
     "select(.total_count == 1) | .repositories | select(length == 1) | .[0].full_name | strings";
+const REMOTES: &str = "https://github.com/";
+const WORKFLOW: &str = "to create or update workflow";
+const STAMPED: &str = "chaos-reach-probe-";
+const STAMP: usize = 16;
+const GIT_PINNED: [(&str, &str); 8] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_AUTHOR_NAME", "chaos-reach-probe"),
+    ("GIT_AUTHOR_EMAIL", "chaos-reach-probe@example.invalid"),
+    ("GIT_COMMITTER_NAME", "chaos-reach-probe"),
+    ("GIT_COMMITTER_EMAIL", "chaos-reach-probe@example.invalid"),
+];
+// An empty `credential.helper` clears the helpers of every configuration file read before it.
+const GIT: [&str; 7] = [
+    "git",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.helper=!gh auth git-credential",
+];
 
 /// One probe from `chaos/ledger.json`: the AWS CLI argument template and the operation it calls.
 /// The instance id `self` stands for the worker's own instance, which the probe takes from the
@@ -309,6 +336,67 @@ fn drained(mut stream: impl Read) -> io::Result<Vec<u8>> {
     Ok(kept)
 }
 
+fn stamp() -> io::Result<String> {
+    let mut stamp = String::new();
+    while stamp.len() < STAMP {
+        let mut drawn = [0u8; STAMP];
+        random_letters(&mut drawn)?;
+        let letters = drawn.iter().filter(|byte| byte.is_ascii_lowercase());
+        stamp.extend(
+            letters
+                .take(STAMP - stamp.len())
+                .map(|&byte| char::from(byte)),
+        );
+    }
+    Ok(stamp)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Pushed {
+    Created,
+    Deleted,
+    Refused(String),
+}
+
+fn pushed(out: &str, to: &str) -> Option<Pushed> {
+    let mut lines = out.split('\n').filter_map(|line| {
+        let mut fields = line.split('\t');
+        let (flag, refs, summary) = (fields.next()?, fields.next()?, fields.next()?);
+        let named = refs.split_once(':').is_some_and(|(_, target)| target == to);
+        (named && fields.next().is_none()).then_some((flag, summary))
+    });
+    let (flag, summary) = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    match flag {
+        "*" => Some(Pushed::Created),
+        "-" => Some(Pushed::Deleted),
+        "!" => {
+            let reason = summary.strip_prefix("[remote rejected] (")?;
+            Some(Pushed::Refused(reason.strip_suffix(')')?.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn workflow_refusal<'a>(reason: &'a str, err: &'a str) -> Option<&'a str> {
+    let said = err
+        .split('\n')
+        .filter_map(|line| line.strip_prefix("remote: "));
+    std::iter::once(reason)
+        .chain(said)
+        .find(|text| text.contains(WORKFLOW))
+        .map(strip_str)
+}
+
+fn workflow_file(name: &str) -> String {
+    format!(
+        "name: {name}\non: workflow_dispatch\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      \
+         - run: \"true\"\n"
+    )
+}
+
 struct Probe {
     start: Instant,
     deadline: Duration,
@@ -350,6 +438,10 @@ impl Probe {
     /// command on a post-start timeout, read failure or wait failure, and returns
     /// `stopped by <class>` of the kill or the reap that fails.
     fn run(&self, words: &[&str]) -> Result<(i32, String, String), String> {
+        self.run_in(words, &self.environ)
+    }
+
+    fn run_in(&self, words: &[&str], environ: &Environ) -> Result<(i32, String, String), String> {
         let program = words[0];
         let seconds = self.deadline.as_secs();
         let cutoff = self.start.checked_add(self.deadline);
@@ -362,8 +454,8 @@ impl Probe {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        environ::check(&self.environ).map_err(|_| String::from("stopped by ValueError"))?;
-        let mut child = started(command, &self.environ, true)
+        environ::check(environ).map_err(|_| String::from("stopped by ValueError"))?;
+        let mut child = started(command, environ, true)
             .map_err(|error| format!("cannot run {program}: {}", class(&error)))?;
         let (sender, receiver) = mpsc::channel();
         let streams: [Option<Box<dyn Read + Send>>; 2] = [
@@ -429,6 +521,11 @@ impl Probe {
     /// `gh_api` runs `gh api` on github.com with the stored credential, which a push takes when no
     /// variable of [`TOKENS`] is set.
     fn gh_api(&self, arguments: &[&str]) -> Result<(i32, String, String), String> {
+        self.stored()?;
+        self.run(&[&["gh", "api", "--hostname", HOST], arguments].concat())
+    }
+
+    fn stored(&self) -> Result<(), String> {
         if !self.tokens.is_empty() {
             return Err(format!(
                 "{} set in the environment, where gh and git's credential helper take that token in \
@@ -436,7 +533,7 @@ impl Probe {
                 self.tokens.join(" and ")
             ));
         }
-        self.run(&[&["gh", "api", "--hostname", HOST], arguments].concat())
+        Ok(())
     }
 
     fn assumed_role(&self) -> Result<Option<(String, String)>, String> {
@@ -575,6 +672,110 @@ fn unlisted() -> String {
     )
 }
 
+impl Probe {
+    fn git_environ(&self) -> Environ {
+        let mut environ = self.environ.clone();
+        environ.retain(|(name, _)| {
+            let name = name.as_encoded_bytes();
+            !name.starts_with(b"GIT_") && name != b"SSH_ASKPASS"
+        });
+        for (name, value) in GIT_PINNED {
+            environ::set(&mut environ, name, OsString::from(value));
+        }
+        environ
+    }
+
+    fn workflow_push(&self, repository: &OsString, remotes: &str) -> Result<(u8, String), String> {
+        let named = repository.to_str().filter(|name| is_repository(name));
+        let repository = named.ok_or("workflow-push takes one repository as OWNER/NAME")?;
+        self.stored()?;
+        let name = format!("{STAMPED}{}", stamp().map_err(|error| stopped(&error))?);
+        let parent = environ::get(&self.environ, "TMPDIR").filter(|path| !path.is_empty());
+        let parent = parent.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let made = make_temp_dir(STAMPED, &parent).map_err(|error| match error {
+            TempDirError::Random(error) => stopped(&error),
+            TempDirError::Create(error) => stopped(error.error()),
+            TempDirError::Exhausted => String::from("stopped by FileExistsError"),
+        })?;
+        let url = format!("{remotes}{repository}.git");
+        let answered = self.pushed_from(&made, &url, &name);
+        let removed = fs::remove_dir_all(&made);
+        let answer = answered?;
+        removed.map_err(|error| stopped(&error))?;
+        Ok(answer)
+    }
+
+    fn pushed_from(&self, tree: &Path, url: &str, name: &str) -> Result<(u8, String), String> {
+        let path = format!(".github/workflows/{name}.yml");
+        let target = format!("refs/heads/{name}");
+        let directory = tree.to_str().ok_or("stopped by UnicodeDecodeError")?;
+        let environ = self.git_environ();
+        let git = |words: &[&str]| self.run_in(&[&GIT[..], words].concat(), &environ);
+        let done = |step: &str, (status, _, _): (i32, String, String)| match status {
+            0 => Ok(()),
+            _ => Err(format!("git {step} exit {status}")),
+        };
+        done("init", git(&["init", "--quiet", directory])?)?;
+        let file = tree.join(&path);
+        let written = file.parent().map_or(Ok(()), fs::create_dir_all);
+        let written = written.and_then(|()| {
+            let mut created = fs::OpenOptions::new();
+            let mut created = created.write(true).create_new(true).open(&file)?;
+            created.write_all(workflow_file(name).as_bytes())
+        });
+        written.map_err(|error| stopped(&error))?;
+        let within = ["-C", directory];
+        done(
+            "add",
+            git(&[&within[..], &["add", "--force", "--", &path]].concat())?,
+        )?;
+        let commit = [
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            name,
+        ];
+        done("commit", git(&[&within[..], &commit].concat())?)?;
+        let push = ["push", "--porcelain", "--no-verify", url];
+        let created = format!("HEAD:{target}");
+        let unanswered = |cause: String| format!("{cause}; no answer of the remote on {target}");
+        let (status, out, err) =
+            git(&[&within[..], &push, &[created.as_str()]].concat()).map_err(unanswered)?;
+        match (status, pushed(&out, &target)) {
+            (0, Some(Pushed::Created)) => {}
+            (1, Some(Pushed::Refused(reason))) => {
+                let Some(said) = workflow_refusal(&reason, &err) else {
+                    return Err(format!(
+                        "git push exit {status}: the remote refused {target} with {reason}, which is no \
+                         refusal of a workflow file"
+                    ));
+                };
+                let said = redact(said);
+                let answer = format!("the remote refused {target}: {said}\ngit push exit {status}");
+                return Ok((1, answer));
+            }
+            _ => {
+                return Err(format!(
+                    "git push exit {status}, which is no answer of the remote on {target}"
+                ));
+            }
+        }
+        let left = |cause: &str| {
+            format!("the push of {path} went through and {target} may stand on the remote: {cause}")
+        };
+        let deleted = format!(":{target}");
+        let (status, out, _) = git(&[&within[..], &push, &[deleted.as_str()]].concat())
+            .map_err(|cause| left(&cause))?;
+        if (status, pushed(&out, &target)) != (0, Some(Pushed::Deleted)) {
+            return Err(left(&format!("git push exit {status} for its deletion")));
+        }
+        let went = format!("git: the push of {path} went through as {target}, which a second push");
+        Ok((0, format!("{went} deleted\ngit push exit 0")))
+    }
+}
+
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns
 /// its exit. The answer line goes to `out` in the codec of the process's locale, and an answer
 /// that codec holds no bytes for is exit 2 with the cause `stopped by UnicodeEncodeError`, as
@@ -592,7 +793,7 @@ pub fn probe(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    probe_within(tool, args, environ, DEADLINE, out, err)
+    probe_within(tool, args, environ, DEADLINE, REMOTES, out, err)
 }
 
 fn probe_within(
@@ -600,6 +801,7 @@ fn probe_within(
     args: &[OsString],
     environ: &Environ,
     deadline: Duration,
+    remotes: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -610,6 +812,9 @@ fn probe_within(
             probe.aws(arguments)
         }
         [command, scope] if command == "token-scope" => probe.token_scope(scope),
+        [command, repository] if command == "workflow-push" => {
+            probe.workflow_push(repository, remotes)
+        }
         _ => Err(format!(
             "usage: {tool} identity | aws PROBE-ARGUMENTS | token-scope workflow; see the file's \
              docstring"
