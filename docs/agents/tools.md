@@ -3019,8 +3019,8 @@ The tool holds the measuring driver, the in-process half of the end-to-end measu
 on a pair of hosts; the entry of 2026-12-15 under "What is committed" in `docs/DECISIONS.md` says why
 the tree holds it. The driver runs a kind's seeded tape against a cache through one small client
 interface, compares every returned byte with content it generates itself, and writes a samples file
-of form 2, one row for each request. A second program, outside this tool, reads that file into
-`MEASURE` lines.
+of form 2, one row for each request. Reading that file into `MEASURE` lines is the work of the
+pair's measuring command, a tool of its own; this tool reads no samples file.
 
 The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
 `samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`. They name
@@ -3037,13 +3037,19 @@ joins or leaves the directory with no change of a sealed file.
 
 The client interface (`client.rs`) is six operations. `get(token, key)` and
 `put(token, key, metadata, body)` are each answered `admitted` or `busy`; a call answered `busy`
-leaves the client with nothing of the request. `poll` is one client turn and hands over each request
+leaves the client with nothing of the request. `busy` names a lack of room that a later turn
+clears: the driver offers the call again at every turn, so a client that cannot serve a request
+admits it and hands it over as refused or failed, or the run does not end. `poll` is one client turn and hands over each request
 the turn decided as a hit with its metadata and body, a miss, published, refused or failed, with the
 index of the configured owner endpoint that answered, counted from 0, or none. `members` is a map of
 names to whole numbers, `now_us` one monotonic clock and `unix_us` the client's wall clock, both in
-microseconds. The driver offers requests between two turns alone and ends a phase when every
+microseconds. `now_us` is read at the call, since the driver stamps a request with the reading it
+takes, and it goes on while the driver takes turns with no request in flight. The driver offers requests between two turns alone and ends a phase when every
 admitted request has been decided, so a turn returns without waiting for a decision, and one later
-turn hands over each admitted request, once. A key is the tape's number. The content of key `k` (`content.rs`) is the byte stream
+turn hands over each admitted request, once. A run takes a client of its own, one that holds no
+admitted request and no decision to hand over as the run starts: the run's tokens count from 0. A
+run that stops leaves the client with the requests admitted and not yet decided, so that client
+serves no later run. A key is the tape's number. The content of key `k` (`content.rs`) is the byte stream
 whose word `j`, eight bytes in little endian, is `splitmix(splitmix(k) + j)` with wrapping addition,
 `splitmix` being the first SplitMix64 output of a state; the metadata is the stream's first bytes
 and the body the bytes behind them.
@@ -3051,10 +3057,17 @@ and the body the bytes behind them.
 `plan` prints the driver's second input beside the tape, from a workload file read by the workload
 reader: six lines, each a name, a space and its values, `run` (RUN, 1 to 64 bytes of lower-case
 letters, digits and hyphens), `object_bytes` and `metadata_bytes` (one number a class), `concurrency`,
-`steady_s` and `saturation_s`. The plan's reader takes a text only where the same six lines write it
+`steady_s` and `saturation_s`. The tool takes no value that begins with two hyphens, so a RUN that
+`plan` takes begins otherwise. The plan's reader takes a text only where the same six lines write it
 again byte for byte. The tape is the output of `measure-tape tape` for the workload and one of its
 seeds; the driver's reader takes each line in its written form alone and refuses a class the plan
-holds no size for.
+holds no size for. It holds a key to one class on the whole tape, as the tape's writer draws a class
+by the key: it refuses a GET of a key of the load under another class than that key's fill, and a
+key above the load's that is not the next new key of the open section, so a hit is compared with
+the sizes its key was put with and a GET misses where the writer planned a miss. It keeps the open
+section's first `rate * steady_s` rows and checks the rows behind them by the same rules. The reader
+holds the plan to the tape by its classes and its steady span alone: that both come from one
+workload file is the caller's to see to, and the samples file names the tape's workload.
 
 `dry` runs the driver on the stand-in client and creates the samples file at the path of
 `--samples`, which must name no entry. The stand-in (`stand_in.rs`) is an in-memory store that admits
@@ -3062,10 +3075,11 @@ every request, decides it at the next turn, steps its own clock by 1,000 microse
 the owner 0, holds no member and reads the wall clock as 0; it keeps every object of the run in
 memory, so a dry run suits a small workload. Two runs on the same plan and tape write the same
 bytes. The tool exits 0 where the plan is printed or the samples file closed, 1 where the driver
-stopped ahead of the closing line (the samples file stays as the driver wrote it) or the plan is not
-printed whole, and 2 for a usage fault, an input that is refused or unread, an entry at the path of
-`--samples` and a target other than 64-bit Linux on x86-64 or aarch64, with standard output empty
-and no file created.
+stopped ahead of the closing line or the samples file did not take every byte (the samples file
+stays as the driver wrote it) or the plan is not printed whole, and 2 for a usage fault, an input
+that is refused or unread, a samples file that is not created (an entry at the path of `--samples`,
+or a directory of that path that takes no new file) and a target other than 64-bit Linux on x86-64
+or aarch64, with standard output empty and no file created.
 
 The run has three phases and one read-back, on the sample clock, which is `now_us` less its reading
 as the driver starts. The header's `members` and `zero_unix_us` are read once at that instant.
@@ -3090,15 +3104,18 @@ turn that decided it. In `steady` a request's `attempted_us` is read ahead of it
 `load` and `saturation` `intended_us` and `attempted_us` equal `start_us`, also for a request the
 client answered `busy` first. A steady fill holds its GET's `intended_us`, the
 first offer of its PUT as `attempted_us`, the PUT's admission as `start_us` and the turn that reads
-it published as `end_us`. The driver retries no request that was refused or failed.
+it published as `end_us`. The content of a fill is generated ahead of the stamps of its call, so no
+stamp of a request holds the driver's own work. The driver retries no request that was refused or
+failed.
 
 The samples file (`samples.rs`) holds the header
 `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,...},"zero_unix_us":Z}`
 with the tape header's kind, seed and digest and the plan's run, then `load`, `steady` and
 `saturation`, each opened by `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`
 with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between.
-A phase's `end_us` is read where its last turn ends, ahead of the writing of its rows, so a phase's
-span holds none of the writer's time.
+A phase's `begin_us` is read ahead of its first turn and its `end_us` where its last turn ends, and
+every line of the phase, its opening line among them, is written behind that, so a phase's span
+holds none of the writer's time.
 `op` is `get` or `fill`, `outcome` is `hit`, `miss`, `acked`, `refused` or `error`, `bytes` is the
 body size of the key's class, `compared` is the count of returned bytes, metadata and body, that the
 driver compared for a hit and `null` otherwise, and `owner` is the index `poll` handed over or
@@ -3119,7 +3136,18 @@ writes no failed line of the phase `load`. `W` is `differs` with the first offse
 returned metadata and body differ from the content, a missing or a surplus byte counting as a
 difference, or `miss`, `refused` or `error` with `null`. A request that stops the run gets no
 row. A decision that the interface rules out (one that names no request in flight, a GET that ends
-as published, a PUT that ends as a hit or a miss) stops the run with neither last line.
+as published, a PUT that ends as a hit or a miss) stops the run with neither last line. So does a
+clock that leaves no room for a phase: where the steady phase's last intended send, or the end of
+the saturation's span, is a time the sample clock cannot read, the driver stops ahead of the phase's
+first request.
+
+Two files of cases hold what the driver takes on its readers' and its clock's word.
+`readers_tests.rs` holds the plan's reader to the one text of a plan inside its bounds and the
+tape's reader to its refusals: a key under two classes, a new key out of its order, a load with no
+fill and sections that do not fit each other. `span_tests.rs` runs the driver on the stand-in behind
+a clock of its own: with a samples writer that moves the clock at every write, each phase's stamps
+counted from its begin equal those of a run whose writer takes no time, and a clock near the top of
+its range stops the run at the opening of the steady phase and of the saturation.
 
 The cases of `crates/kestrike-tools/src/tools/measure_drive/`: `samples_tests.rs` holds the writer
 to the form's fixture lines, `command_tests.rs` runs the two commands on a workload of kind `io2`

@@ -2,12 +2,14 @@
 //! `dry` runs the driver on the stand-in client and creates the samples file of the run.
 //!
 //! `run` returns the exit status: 0 where the plan is printed or the samples file closed, 1 where
-//! the driver stopped ahead of the closing line or the plan is not printed whole, and 2 for a usage
-//! or input fault. A run that exits 2 prints nothing on standard output and creates no file.
+//! the driver stopped ahead of the closing line, the samples file did not take every byte or the
+//! plan is not printed whole, and 2 for a usage or input fault. A run that exits 2 prints nothing
+//! on standard output and creates no file.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
@@ -25,18 +27,21 @@ const USAGE: &str = "usage: measure-drive plan --workload FILE --run RUN
        measure-drive dry --plan FILE --tape FILE --samples FILE
 plan prints the measuring driver's plan of a workload file: six lines, each a name, a space and its
 values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s and
-saturation_s. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens.
+saturation_s. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens; the
+tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
-workload. The stand-in is an in-memory store that admits every request, answers it at the next turn
+workload; that the plan and the tape come from one workload file is the caller's to see to. The
+stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
 every object of the run in memory.
 A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed or the samples file closed. Exit 1 where the driver stopped ahead
-of the closing line, with the samples file left as the driver wrote it, or the plan is not printed
-whole. Exit 2 for a usage fault, an input that is refused or unread, an entry at the path of
---samples, and a target other than 64-bit Linux on x86-64 or aarch64, with standard output empty
-and no file created.";
+of the closing line or the samples file did not take every byte, with the samples file left as the
+driver wrote it, or the plan is not printed whole. Exit 2 for a usage fault, an input that is
+refused or unread, a samples file that is not created (an entry at the path of --samples, or a
+directory of that path that takes no new file), and a target other than 64-bit Linux on x86-64 or
+aarch64, with standard output empty and no file created.";
 
 enum Word {
     Plan {
@@ -127,9 +132,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             Word::Plan { workload, run } => plan(workload, run)
                 .map_err(|reason| (2, reason))
                 .and_then(|plan| {
-                    let mut out = io::stdout().lock();
-                    let printed = out.write_all(plan.text().as_bytes());
-                    let printed = printed.and_then(|()| out.flush());
+                    // The plan goes to a duplicate of the descriptor: the standard library's
+                    // handle takes a write to a descriptor that is open for no writing as done.
+                    let out = io::stdout().as_fd().try_clone_to_owned();
+                    let printed =
+                        out.and_then(|out| File::from(out).write_all(plan.text().as_bytes()));
                     printed.map_err(|error| (1, format!("the plan is not printed whole: {error}")))
                 }),
             Word::Dry {

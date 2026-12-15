@@ -43,6 +43,18 @@ pub enum Cause {
     Error,
 }
 
+impl Cause {
+    /// The failed line's `why` of the cause, with its `offset` where bytes came back.
+    pub(super) fn words(self) -> (&'static str, Option<u64>) {
+        match self {
+            Cause::Differs(offset) => ("differs", Some(offset)),
+            Cause::Miss => ("miss", None),
+            Cause::Refused => ("refused", None),
+            Cause::Error => ("error", None),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Op {
     Get,
@@ -195,12 +207,7 @@ impl<W: Write> Samples<W> {
 
     /// Writes the last line of a run that stopped at a GET and flushes the file.
     pub(super) fn failed(&mut self, phase: Phase, key: u64, cause: Cause) -> io::Result<()> {
-        let (why, offset) = match cause {
-            Cause::Differs(offset) => ("differs", Some(offset)),
-            Cause::Miss => ("miss", None),
-            Cause::Refused => ("refused", None),
-            Cause::Error => ("error", None),
-        };
+        let (why, offset) = cause.words();
         writeln!(
             self.out,
             "{{\"failed\":{{\"phase\":\"{}\",\"key\":{key},\"why\":\"{why}\",\"offset\":{}}}}}",
