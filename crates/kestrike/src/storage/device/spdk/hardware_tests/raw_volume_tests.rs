@@ -7,8 +7,8 @@ use std::cell::{Cell, RefCell};
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Shape, Stamp, Tape, arena, created, durable,
-    hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed,
+    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, arena, created, durable,
+    hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed, vacant,
     write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
@@ -748,10 +748,20 @@ type ScriptedDisk = SpdkDisk<'static, Scripted>;
 /// A scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and whose queue holds
 /// eight commands, with the arena of its eight buffers. `case` names the volume's address, one for each case.
 fn scripted(case: &str, max_transfer: u32) -> (BufferArena<TestPlatform>, ScriptedDisk) {
+    scripted_sized(case, max_transfer, 1 << 21)
+}
+
+/// A [`scripted`] volume of `sectors` blocks of 512 bytes.
+fn scripted_sized(
+    case: &str,
+    max_transfer: u32,
+    sectors: u64,
+) -> (BufferArena<TestPlatform>, ScriptedDisk) {
     SCRIPT.take();
     let arena = arena(TestPlatform::heap(4096), 8);
     let limits = NamespaceFacts {
         max_transfer,
+        sectors,
         ..facts()
     };
     let address = format!("scripted:raw-volume-{case}-{max_transfer}");
@@ -880,8 +890,10 @@ fn parts(text: &str) -> Vec<Part> {
 /// Over the scripted driver at a transfer that takes the large object whole and at half of it: the header states
 /// the block, the transfer and the large object's commands; the prefill writes the span once in order; the open
 /// part submits each tape row's range, a read at its key's start and a write at the next free start, the large
-/// object as one command or as two submitted together; the five parts stand in the file's order at their depths;
-/// and each rate part holds its section's classes in order for its second, every submit a command of one row.
+/// object as one command or as two submitted together, each row on the first turn at or behind its intended send;
+/// the five parts stand in the file's order at their depths; and each rate part holds its section's keys in order
+/// for its second: every read is its key's range, every write starts at the next free start, which moves on from
+/// the open part's writes through both write parts, and every submit is a command of one row.
 #[test]
 fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_driver() {
     for (transfer, large) in [(256u32 << 10, 1usize), (128 << 10, 2)] {
@@ -955,15 +967,37 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
             (875_000, "read", 1, "ok"),
         ];
         assert_eq!(rows, taped);
-        let sections = [
-            ("read", [2, 0, 1, 2]),
-            ("read", [2, 0, 1, 2]),
-            ("write", [2, 1, 1, 0]),
-            ("write", [2, 1, 1, 0]),
+        // On the stepped clock a row is due on a turn of its own, whose next read is its start; the first row's
+        // turn stands one read behind the part's begin.
+        let lags: Vec<u64> = open.rows.iter().map(|row| row.1 - row.0).collect();
+        assert_eq!(
+            lags,
+            [2000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
+            "each row starts on the first turn at or behind its intended send"
+        );
+        // The commands of a range of `count` blocks at `lba`, cut at the transfer.
+        let commands = |write: bool, lba: u64, count: u64| -> Vec<(bool, u64, u32)> {
+            let per = u64::from(blocks);
+            let cut = (0..count).step_by(per as usize);
+            cut.map(|at| (write, lba + at, (count - at).min(per) as u32))
+                .collect()
+        };
+        // Each class's range in blocks, and the blocks of the whole units a write of it takes.
+        let lengths: [(u64, u64); 4] = [(17, 24), (31, 32), (471, 472), (16, 16)];
+        // The saturation section's keys 0, 3, 2 and 0: each key's class and the first block its read draws.
+        let keyed: [(usize, u64); 4] = [
+            (2, 1_529_096),
+            (0, 1_454_648),
+            (1, 1_987_352),
+            (2, 1_529_096),
         ];
-        let mut firsts = Vec::new();
-        for (part, (op, classes)) in read[1..].iter().zip(sections) {
-            firsts.push(at);
+        // The load section's classes, in the order of its keys.
+        let loaded: [usize; 4] = [2, 1, 1, 0];
+        // The next free block of a write, behind the open part's writes of 16 and of 24 blocks.
+        let mut free = 40;
+        for part in &read[1..] {
+            let write = part.name.starts_with("write");
+            let op = if write { "write" } else { "read" };
             let lasted = part.end_us - part.begin_us;
             assert!(
                 (1_000_000..1_010_000).contains(&lasted),
@@ -977,21 +1011,33 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
                 part.rows.len()
             );
             for (n, row) in part.rows.iter().enumerate() {
+                let (class, lba) = match write {
+                    true => {
+                        let class = loaded[n % 4];
+                        let taken = lengths[class].1;
+                        if free + taken > GIB / 512 {
+                            free = 0;
+                        }
+                        free += taken;
+                        (class, free - taken)
+                    }
+                    false => keyed[n % 4],
+                };
                 let written = (row.0, row.3.as_str(), row.4, row.5.as_str());
                 assert_eq!(
                     written,
-                    (row.1, op, classes[n % 4], "ok"),
+                    (row.1, op, class as u64, "ok"),
                     "{} row {n}",
                     part.name
                 );
-                let commands = if row.4 == 2 { large } else { 1 };
-                let own = &submits[at..at + commands];
-                assert!(
-                    own.iter().all(|submit| submit.0 == (op == "write")),
+                let own = commands(write, lba, lengths[class].0);
+                assert_eq!(
+                    submits[at..at + own.len()],
+                    own[..],
                     "{} row {n}",
                     part.name
                 );
-                at += commands;
+                at += own.len();
             }
             let together = part.rows[1].1 < part.rows[0].2;
             assert_eq!(
@@ -1002,28 +1048,6 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
             );
         }
         assert_eq!(at, submits.len(), "every submit is a command of one row");
-        let reads = [
-            large_read,
-            &[(false, 1_454_648, 17)],
-            &[(false, 1_987_352, 31)],
-            large_read,
-        ]
-        .concat();
-        assert_eq!(
-            submits[firsts[0]..firsts[0] + reads.len()],
-            reads[..],
-            "the saturation section's keys"
-        );
-        let large_write: &[(bool, u64, u32)] = match large {
-            1 => &[(true, 40, 471)],
-            _ => &[(true, 40, 256), (true, 296, 215)],
-        };
-        let writes = [large_write, &[(true, 512, 31)]].concat();
-        assert_eq!(
-            submits[firsts[2]..firsts[2] + writes.len()],
-            writes[..],
-            "the next free starts"
-        );
     }
 }
 
@@ -1090,28 +1114,31 @@ fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last
 }
 
 /// A command that completes with another status than success makes its row an `error` row, whichever of the row's
-/// commands it is, and the rows beside it stay `ok`. A failed write of the prefill ends the run with nothing
-/// written.
+/// commands it is and however many of them fail, and the rows beside it stay `ok`. A failed write of the prefill
+/// ends the run with nothing written.
 #[test]
 fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_the_run() {
     let internal_error = 0x0006u16 << 1;
     let (arena, mut disk) = scripted("failed", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
-    // Three reads of the large object are six commands, completed in the order of their submits: the third, the
-    // second row's first, fails and its second succeeds.
-    SCRIPT.with_borrow_mut(|script| script.status.extend([0, 0, internal_error]));
-    let rows = [row(0, 0, 2); 3];
+    // Four reads of the large object are eight commands, completed in the order of their submits. The second
+    // row's first command fails, the third row's second, and both of the fourth row's.
+    let failed = [0, 0, 1, 0, 0, 1, 1, 1].map(|failed| failed * internal_error);
+    SCRIPT.with_borrow_mut(|script| script.status.extend(failed));
+    let rows = [row(0, 0, 2); 4];
     let span = rig.open(4, &rows, &stepped());
     let mut out = Vec::new();
     part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
     let text = String::from_utf8(out).unwrap();
     let outcomes: Vec<&str> = text.lines().filter(|line| line.starts_with('[')).collect();
     let expected = [
-        r#"[0,2000,5000,"read",2,"ok"]"#,
-        r#"[0,3000,5000,"read",2,"error"]"#,
-        r#"[0,4000,5000,"read",2,"ok"]"#,
+        r#"[0,2000,6000,"read",2,"ok"]"#,
+        r#"[0,3000,6000,"read",2,"error"]"#,
+        r#"[0,4000,6000,"read",2,"error"]"#,
+        r#"[0,5000,6000,"read",2,"error"]"#,
     ];
     assert_eq!(outcomes, expected);
+    assert!(SCRIPT.with_borrow(|script| script.status.is_empty()));
     drop(rig);
     // The prefill's first queue is eight writes of 128 KiB, and the second of them fails.
     SCRIPT.with_borrow_mut(|script| script.status.extend([0, internal_error]));
@@ -1225,6 +1252,177 @@ fn a_rate_part_that_filled_its_rows_ends_the_run_with_no_line_of_the_part() {
         "the rows' storage holds 7 rows, fewer than the tape's open section"
     );
     assert!(out.is_empty() && submitted().len() == base);
+}
+
+/// The prefill writes the plan's span and nothing behind it. On a volume of 2 GiB the plan's 1 GiB is 5,461
+/// writes of the transfer of 192 KiB and one of the 64 KiB that end the span, in order.
+#[test]
+fn the_prefill_writes_the_plan_s_span_alone_on_a_wider_volume() {
+    let (arena, mut disk) = scripted_sized("wider", 192 << 10, 1 << 22);
+    assert_eq!(disk.geometry().capacity, 2 * GIB);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
+    let base = submitted().len();
+    rig.prefill(&stepped()).unwrap();
+    let writes = &submitted()[base..];
+    assert_eq!(writes.len(), 5462);
+    for (at, write) in writes[..5461].iter().enumerate() {
+        assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+    }
+    assert_eq!(
+        writes[5461],
+        (true, 2_097_024, 128),
+        "the last write ends at the span's last block"
+    );
+    assert!(idle());
+}
+
+/// A rate part keeps its depth in flight behind every completion, not on its first turn alone. The picks return
+/// one completion each. At depth 2 every read or write starts while exactly one object ahead of it is in flight,
+/// turn after turn, and at depth 1 each starts behind the end of the one ahead.
+#[test]
+fn a_rate_part_keeps_its_depth_in_flight_behind_every_completion() {
+    let (arena, mut disk) = scripted("depth", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 64);
+    let section = [row(0, 3, 0)];
+    for (write, depth) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script.finished.extend(std::iter::repeat_n(1, 64));
+        });
+        rig.closed(&section, write, depth, 40_000, &stepped());
+        let spans: Vec<(u64, u64)> = rig
+            .rows
+            .iter()
+            .map(|row| (row.start_us, row.start_us + u64::from(row.span_us)))
+            .collect();
+        assert!(spans.len() >= 12, "{} rows", spans.len());
+        for (n, (start_us, _)) in spans.iter().enumerate().skip(1) {
+            let ahead = spans[..n].iter().filter(|(_, end_us)| end_us > start_us);
+            assert_eq!(
+                ahead.count(),
+                depth - 1,
+                "row {n} at depth {depth}, write {write}"
+            );
+        }
+        assert!(
+            rig.rows
+                .iter()
+                .all(|row| row.write == write && row.left == 0)
+        );
+        assert!(idle());
+    }
+}
+
+/// A completion ends the row its token names, in whatever order the completions arrive. A read of two commands
+/// and a read of one are in flight. The second read's command completes first, in a pick of its own, and fails;
+/// the first read's two commands complete in the next pick. The second row ends at the first pick as a failed row
+/// and hands back its one queue entry, and the first row ends at the second pick.
+#[test]
+fn a_completion_ends_the_row_its_token_names_in_any_order() {
+    let (arena, mut disk) = scripted("reordered", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let clock = stepped();
+    assert!(rig.start(row(0, 0, 2), false, &clock) && rig.start(row(0, 3, 0), false, &clock));
+    SCRIPT.with_borrow_mut(|script| {
+        // The scripted queue holds the three commands in the order of their submits; the last moves to its front.
+        assert_eq!(script.queued.len(), 3);
+        script.queued.rotate_right(1);
+        script.finished.extend([1, 2]);
+        script.status.push_back(0x0006u16 << 1);
+    });
+    let stamps = |rig: &Rig<'_, '_, ScriptedDisk>| {
+        let stamp = |row: &Stamp| (row.start_us, row.span_us, row.left, row.failed);
+        (
+            rig.rows.iter().map(stamp).collect::<Vec<_>>(),
+            rig.live,
+            rig.free.len(),
+        )
+    };
+    rig.poll(clock(), &clock);
+    assert_eq!(
+        stamps(&rig),
+        (vec![(0, 0, 2, false), (1000, 2000, 0, true)], 1, 6),
+        "the second row ended, and the first holds its two commands and their queue entries"
+    );
+    rig.poll(clock(), &clock);
+    assert_eq!(
+        stamps(&rig),
+        (vec![(0, 5000, 0, false), (1000, 2000, 0, true)], 0, 8)
+    );
+    assert!(idle());
+}
+
+/// A sink that keeps what the run wrote and notes, at each flush, the bytes it held and the reads the clock had
+/// made.
+struct Recorded<'c> {
+    text: Vec<u8>,
+    flushes: Vec<(usize, u64)>,
+    reads: &'c Cell<u64>,
+}
+
+impl std::io::Write for Recorded<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.push((self.text.len(), self.reads.get()));
+        Ok(())
+    }
+}
+
+/// The run flushes its sink behind the header and behind each part's closing line, and reads the clock for the
+/// next part's begin only behind that flush: read `n` of the clock returns `n` milliseconds, so the reads made at
+/// a flush are the milliseconds of the next part's begin. A sink that settles its bytes on a flush therefore holds
+/// a part's lines before the next part is timed. The samples file is such a sink: its flush hands the buffered
+/// bytes to the file.
+#[test]
+fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
+    let (arena, mut disk) = scripted("flushed", 256 << 10);
+    let reads = Cell::new(0u64);
+    let clock = || 1000 * reads.replace(reads.get() + 1);
+    let mut out = Recorded {
+        text: Vec::new(),
+        flushes: Vec::new(),
+        reads: &reads,
+    };
+    ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text);
+    // Where the header and each part end in the text, with the begin of the part behind each.
+    let mut ends = vec![text.find('\n').unwrap() + 1];
+    for part in &written {
+        let closing = format!(
+            "{{\"part\":\"{}\",\"end_us\":{}}}\n",
+            part.name, part.end_us
+        );
+        ends.push(text.find(&closing).unwrap() + closing.len());
+    }
+    assert_eq!(ends[5], text.len());
+    let begins = written.iter().map(|part| part.begin_us);
+    let expected: Vec<(usize, u64)> = ends[..5].iter().copied().zip(begins).collect();
+    let flushed: Vec<(usize, u64)> = out
+        .flushes
+        .iter()
+        .map(|(bytes, reads)| (*bytes, reads * 1000))
+        .collect();
+    assert_eq!(flushed[..5], expected[..]);
+    assert_eq!(flushed.len(), 6, "the header and five parts");
+    assert_eq!(flushed[5].0, text.len());
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-settled", 0o700);
+    let path = dir.join("volume.samples");
+    let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
+    std::io::Write::write_all(&mut settled, b"a part's lines\n").unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"",
+        "the lines stand in the buffer"
+    );
+    std::io::Write::flush(&mut settled).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"a part's lines\n");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
@@ -1343,7 +1541,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
 fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
     let (arena, mut disk) = scripted("patience", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
-    SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 61_000]));
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
     rig.open(4, &[row(0, 0, 0)], &stepped());
 }
 
@@ -1355,9 +1553,9 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
     let (arena, mut disk) = scripted("patient", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| {
-        script.finished.extend([0; 59_900]);
+        script.finished.extend(std::iter::repeat_n(0, 59_900));
         script.finished.push_back(1);
-        script.finished.extend([0; 59_900]);
+        script.finished.extend(std::iter::repeat_n(0, 59_900));
     });
     rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped());
     let rows: Vec<_> = rig
@@ -1423,44 +1621,82 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
     rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock);
 }
 
-/// The samples path is refused where it is relative, where its directory is one others can write, at that
-/// directory, and where it holds an entry; a free name in a private directory is taken.
+/// The samples path is refused where it is relative, and where its directory or a directory above a private one
+/// is one others can write, by that directory's name. Its own reading takes a path with no entry and refuses one
+/// that holds an entry, a link without a target among them, and one that is read as neither an entry nor the lack
+/// of one, below a file or under a name longer than a name may be. A host's temporary directory may lie below a
+/// directory that others own or can write, so the path's reading is asserted apart from the directories' check,
+/// and the whole check is held to both: the directories' refusal where this host has one, the reading's result
+/// where it has none.
 #[test]
-fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
-    use std::os::unix::fs::PermissionsExt;
+fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let relative = placed(std::path::Path::new("volume.samples"));
     assert_eq!(
         relative.unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-placed", 0o700);
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let shared_by = |shared: &std::path::Path| {
+        format!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        )
+    };
+    let whole = |path: &std::path::Path, read: Result<(), String>| {
+        // SAFETY: reads the effective user ID.
+        let above =
+            crate::bind::private_state_dir(path.parent().unwrap(), unsafe { libc::geteuid() });
+        above.map_err(|shared| shared_by(&shared)).and(read)
+    };
+    let entry = Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned());
     let held = dir.join("held.samples");
     std::fs::write(&held, "kept").unwrap();
-    assert!(placed(&held).is_err(), "a path that holds an entry");
-    // SAFETY: reads the effective user ID.
-    let private = crate::bind::private_state_dir(&dir, unsafe { libc::geteuid() });
-    if private.is_ok() {
-        // Where the temporary directory is private, the path's own checks are reached.
-        assert_eq!(placed(&dir.join("free.samples")), Ok(()));
-        let entry = "KESTRIKE_RAW_SAMPLES names a path that holds an entry";
-        assert_eq!(placed(&held).unwrap_err(), entry);
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("link.samples");
+    std::os::unix::fs::symlink(dir.join("absent"), &link).unwrap();
+    for (path, read) in [
+        (dir.join("free.samples"), Ok(())),
+        (held.clone(), entry.clone()),
+        (link, entry),
+    ] {
+        assert_eq!(vacant(&path), read, "{path:?}");
+        assert_eq!(placed(&path), whole(&path, read), "{path:?}");
     }
+    for path in [held.join("volume.samples"), dir.join("s".repeat(300))] {
+        let refused = vacant(&path).unwrap_err();
+        let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
+        assert!(refused.starts_with(unread), "{path:?}: {refused}");
+        assert_eq!(placed(&path), whole(&path, Err(refused)), "{path:?}");
+    }
+    let inner = dir.join("inner");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&inner)
+        .unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let refused = placed(&dir.join("volume.samples")).unwrap_err();
-    let shared = format!(
-        "KESTRIKE_RAW_SAMPLES lies under {dir:?}, which is unread or another user can write"
+    assert_eq!(
+        placed(&dir.join("volume.samples")).unwrap_err(),
+        shared_by(&dir)
     );
-    assert_eq!(refused, shared);
+    assert_eq!(
+        placed(&inner.join("volume.samples")).unwrap_err(),
+        shared_by(&dir),
+        "a private directory below a shared one"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The samples file is created only where no entry stands: a second creation and a link at the path are refused
-/// and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
+/// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
+/// at the path are refused and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]
 fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-samples", 0o700);
     let path = dir.join("volume.samples");
     drop(created(&path).expect("a path with no entry is created"));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     assert!(created(&path).is_err(), "an existing file is refused");
     let (target, link) = (dir.join("target"), dir.join("link.samples"));
     std::fs::write(&target, "kept").unwrap();

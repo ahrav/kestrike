@@ -4,10 +4,12 @@
 //! [`the_raw_volume_is_timed`] runs on the owner host, as root and alone in its process, as the volume cases of the
 //! parent module do. Beside `KESTRIKE_MAPPINGS` it reads four environment values: `KESTRIKE_RAW_PLAN`, the file
 //! `measure-raw-pair plan` printed for the workload; `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's
-//! seed; `KESTRIKE_RAW_COMMIT`, the 40 hexadecimal digits of the commit the executable was built from; and
-//! `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, in a directory that root and the running user
-//! alone can write, where the case creates the raw samples file. The prefill overwrites the first `volume_gib` GiB
-//! of the volume, so the volume is one the cell may wipe.
+//! seed; `KESTRIKE_RAW_COMMIT`, the 40 lowercase hexadecimal digits of the commit the executable was built from;
+//! and `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the case creates the raw samples file.
+//! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
+//! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
+//! private directory below a shared one, a sticky `/tmp` among them, is refused. The prefill overwrites the first
+//! `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
 //!
 //! The rules the case keeps:
 //!
@@ -46,7 +48,9 @@
 //! holds its rows in the order they started, each intended at its start. It starts an object only on a turn
 //! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
 //! that turn, and its `end_us` is read behind the end of the last object in flight, so the depth holds over the
-//! first `saturation_s` of the part alone.
+//! first `saturation_s` of the part alone. The header and each part's lines are handed to the file and synced to
+//! its device before the next part begins, so no part is timed while the samples file's own bytes are written
+//! back.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -827,8 +831,9 @@ impl<D: Disk> Rig<'_, '_, D> {
     }
 }
 
-/// Writes one part: its opening line, one row for each stamp and its closing line. A row of the open part is
-/// intended at the part's begin plus its tape row's offset, a row of a rate part at its start.
+/// Writes one part: its opening line, one row for each stamp and its closing line, and flushes `out` behind them. A
+/// row of the open part is intended at the part's begin plus its tape row's offset, a row of a rate part at its
+/// start.
 fn part(
     out: &mut impl Write,
     (name, depth): (&str, u64),
@@ -851,13 +856,15 @@ fn part(
             "[{intended_us},{start_us},{ended_us},\"{op}\",{class},\"{outcome}\"]"
         )?;
     }
-    writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")
+    writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")?;
+    out.flush()
 }
 
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
-/// rows behind the part. The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or
-/// `Err`, with no command outstanding: the prefill and each part end with their last completion picked, and every
-/// refusal stands between them.
+/// rows behind the part. `out` is flushed behind the header and behind each part, ahead of the next part's begin.
+/// The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or `Err`, with no
+/// command outstanding: the prefill and each part end with their last completion picked, and every refusal
+/// stands between them.
 ///
 /// # Errors
 ///
@@ -893,7 +900,8 @@ unsafe fn run<D: Disk>(
     }
     rig.prefill(clock)?;
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
-    writeln!(out, "{header}").map_err(unwritten)?;
+    let headed = writeln!(out, "{header}").and_then(|()| out.flush());
+    headed.map_err(unwritten)?;
     let steady = rig.open(plan.population_objects, &tape.open, clock);
     part(out, ("open", 0), steady, &rig.rows, Some(&tape.open)).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
@@ -912,7 +920,7 @@ unsafe fn run<D: Disk>(
         }
         part(out, (name, depth), span, &rig.rows, None).map_err(unwritten)?;
     }
-    out.flush().map_err(unwritten)
+    Ok(())
 }
 
 /// An arena of `count` buffers of [`BUFFER`] bytes, each the memory of one command.
@@ -931,13 +939,15 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
 }
 
-/// Checks the samples path ahead of the attach: an absolute path with no entry, in a directory that root and
-/// the running user alone can write, so no other user can replace an entry on the path before the file's
-/// creation.
+/// Checks the samples path ahead of the attach: an absolute path with no entry, whose directory and every
+/// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
+/// no other user can replace an entry on the path before the file's creation. The creation refuses an entry that
+/// stands at the path all the same.
 ///
 /// # Errors
 ///
-/// The sentence of the first check the path fails.
+/// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
+/// that another user owns or can write, and what [`vacant`] refuses.
 fn placed(samples: &Path) -> Result<(), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
@@ -950,9 +960,22 @@ fn placed(samples: &Path) -> Result<(), String> {
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
     }
+    vacant(samples)
+}
+
+/// Whether no entry stands at `samples`, read without following a link there.
+///
+/// # Errors
+///
+/// An entry at the path, a link without a target among them, and a path that is read as neither an entry nor the
+/// lack of one, as a path below a file is.
+fn vacant(samples: &Path) -> Result<(), String> {
     match samples.symlink_metadata() {
         Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
-        Err(_) => Ok(()),
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(unread) => Err(format!(
+            "KESTRIKE_RAW_SAMPLES names a path that is not read: {unread}"
+        )),
     }
 }
 
@@ -965,6 +988,21 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+/// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
+/// device holds them, so none of them is left to be written back while a later part is timed.
+struct Settled(std::io::BufWriter<std::fs::File>);
+
+impl Write for Settled {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()?;
+        self.0.get_ref().sync_data()
+    }
 }
 
 /// FLUSH: whether the attached volume's Identify data admits durable completions, by the storage layer's own check
@@ -993,7 +1031,7 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// # Errors
 ///
 /// What [`durable`] and [`Shape::of`] refuse, a samples file that is not created, what [`run`] refuses, and a
-/// samples file that is not written whole or not synced.
+/// samples file that is not synced.
 ///
 /// # Safety
 ///
@@ -1011,24 +1049,23 @@ unsafe fn timed<D: Disk>(
     let shape = Shape::of(plan, tape, disk.geometry())?;
     let file = created(samples);
     let file = file.map_err(|error| format!("the samples file is not created: {error}"))?;
-    let mut out = std::io::BufWriter::new(file);
+    let mut out = Settled(std::io::BufWriter::new(file));
     let inputs = (plan, tape, commit);
     // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
     unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
-    let file = out.into_inner();
-    let file = file.map_err(|error| format!("the samples file is not written: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("the samples file is not synced: {error}"))
+    // The run's last flush handed every byte to the file; this sync also settles the file's length.
+    let synced = out.0.get_ref().sync_all();
+    synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
 /// rate parts run against the driver alone, and the samples file holds a row for each object. The case reads its
-/// inputs, checks the samples path, a path with no entry in a directory no other user can write, and reserves the
-/// rows' storage before it attaches the volume. It refuses a volume without durable completions and a plan the
-/// driver cannot run, and behind the last of these refusals it creates the samples file, ahead of the prefill. A
-/// panic while a command may be outstanding aborts the process, so no buffer the device may still read or write
-/// is unmapped or acquired again. A refusal behind the attach returns with no command outstanding, and the case
-/// stops the controller and tears the attach down before it fails with the refusal's sentence.
+/// inputs, checks the samples path, a path with no entry below directories no other user owns or can write, and
+/// reserves the rows' storage before it attaches the volume. It refuses a volume without durable completions and
+/// a plan the driver cannot run, and behind the last of these refusals it creates the samples file, ahead of the
+/// prefill. A panic while a command may be outstanding aborts the process, so no buffer the device may still read
+/// or write is unmapped or acquired again. A refusal behind the attach returns with no command outstanding, and
+/// the case stops the controller and tears the attach down before it fails with the refusal's sentence.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
