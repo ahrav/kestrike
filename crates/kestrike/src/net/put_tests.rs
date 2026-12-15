@@ -305,8 +305,15 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    let later_buffers: Vec<_> = (0..later).map(|_| arena(16)).collect();
-    let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources)).collect();
+    // A successor's owner arena holds sixteen read-response buffers and the four receive-write buffers of `arena`, or the receive-write buffers its attach requires where those are more.
+    let later_buffers: Vec<_> = successors
+        .iter()
+        .map(|successor| {
+            let receive = attach_floor(&successor.storage).max(4);
+            crate::storage::volume_fixture::arena_with(16, receive)
+        })
+        .collect();
+    let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources.max(1))).collect();
     let later_packets: Vec<_> = (0..3 * later)
         .map(|_| super::packet::test_arena(32, 16384))
         .collect();
@@ -327,14 +334,8 @@ fn scene_incarnations(
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
     let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
-    let pools = Pools::over(&arenas, &first);
-    let scene = built(
-        &storage,
-        &pools,
-        (config, formatted),
-        (first, [sources, second_sources], put),
-        drawn.as_ref(),
-    );
+    let pools = Pools::over(&arenas, first);
+    let scene = built(&storage, &pools, (config, formatted), put, drawn.as_ref());
     let clean = [Faults::default(); 2];
     let mut links: Vec<_> = scene.nets.iter().map(Rc::clone).collect();
     let fresh = (0..later)
@@ -395,19 +396,17 @@ pub(super) fn scenes_drawn(
     put: &[u32],
     body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
 ) {
-    let (first, source_slots) = (client_config(0), [SOURCES, 0]);
     let arenas: Vec<_> = cells
         .iter()
-        .map(|(storage, _)| Arenas::new(storage, &config, source_slots))
+        .map(|(storage, _)| Arenas::new(storage, &config, [SOURCES, 0]))
         .collect();
     let pools: Vec<_> = arenas
         .iter()
-        .map(|arenas| Pools::over(arenas, &first))
+        .map(|arenas| Pools::over(arenas, client_config(0)))
         .collect();
     let mut links = Vec::new();
     let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
-        let shape = (first, source_slots, put);
-        let scene = built(storage, pools, (config, true), shape, Some(drawn));
+        let scene = built(storage, pools, (config, true), put, Some(drawn));
         links.extend(scene.nets.iter().map(Rc::clone));
         scene
     });
@@ -432,16 +431,28 @@ fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
     PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
 }
 
+/// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
+fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
+    let records: usize = storage
+        .index_geometry()
+        .map_or(0, |index| index.fills().iter().sum());
+    u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
+}
+
 /// The arenas one scene takes its memory from.
 struct Arenas {
     /// The owner's buffer arena.
     buffers: BufferArena<TestPlatform>,
     /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
     packets: [BufferArena<TestPlatform>; 4],
+    /// Client 0's source arena, of one buffer where it holds no source slot.
     sourcing: BufferArena<TestPlatform>,
+    /// The spare's source arena, sized as client 0's.
     spare_sourcing: BufferArena<TestPlatform>,
     /// Client 1's source arena, when it holds source slots.
     second_sourcing: Option<BufferArena<TestPlatform>>,
+    /// The source slots client 0 and its spare each hold, then client 1's.
+    sources: [u32; 2],
 }
 
 impl Arenas {
@@ -452,15 +463,19 @@ impl Arenas {
         [sources, second_sources]: [u32; 2],
     ) -> Self {
         Self {
-            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
+            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device; at least the count attach requires, which is the greater where the lease limit caps the fills below the fill records; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 (super::BUFFERS_PER_READ * config.request_slots).max(16),
-                (2 * storage.fill_capacity() as u32).max(4),
+                (2 * storage.fill_capacity() as u32)
+                    .max(attach_floor(storage))
+                    .max(4),
             ),
             packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
-            sourcing: arena(sources),
-            spare_sourcing: arena(sources),
+            // A pool of no buffers is refused, so the arena of a client with no source slot holds one.
+            sourcing: arena(sources.max(1)),
+            spare_sourcing: arena(sources.max(1)),
             second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
+            sources: [sources, second_sources],
         }
     }
 }
@@ -475,11 +490,13 @@ struct Pools<'m> {
     clients: [PacketPool<'m>; 3],
     /// The release sets of client 0, client 1 and the spare, in that order.
     releases: [Releases; 3],
+    /// The configuration client 0 and its spare run under.
+    first: ClientConfig,
 }
 
 impl<'m> Pools<'m> {
     /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
-    fn over(arenas: &'m Arenas, first: &ClientConfig) -> Self {
+    fn over(arenas: &'m Arenas, first: ClientConfig) -> Self {
         let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
         Self {
             arenas,
@@ -487,16 +504,17 @@ impl<'m> Pools<'m> {
             clients,
             releases: [first.caps.slots, 4, first.caps.slots]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
+            first,
         }
     }
 }
 
-/// One scene over `storage` and its own `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. `storage`, `config`, `first` and the two source-slot counts are those `pools` and its arenas were made from.
+/// One scene over `storage` and its own `memory`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. The clients run under the configuration and hold the source slots `memory` was made for; `storage` and `config` are those its arenas were made from.
 fn built<'s, 'm>(
     storage: &'s Storage<TestPlatform>,
-    pools: &'m Pools<'m>,
+    memory: &'m Pools<'m>,
     (config, formatted): (OwnerConfig, bool),
-    (first, [sources, second_sources], put): (ClientConfig, [u32; 2], &[u32]),
+    put: &[u32],
     drawn: Option<&Drawn<'_>>,
 ) -> Scene<'s, 'm> {
     let nonces = drawn.map(|drawn| drawn.nonces);
@@ -509,12 +527,14 @@ fn built<'s, 'm>(
             None => super::auth::os_entropy(bytes),
         }
     };
+    let (first, [sources, second_sources]) = (memory.first, memory.arenas.sources);
     let Pools {
         arenas,
         receive,
         clients: pools,
         releases,
-    } = pools;
+        ..
+    } = memory;
     let Arenas {
         buffers,
         sourcing,
@@ -12369,5 +12389,43 @@ fn an_owner_loss_before_the_last_write_terminal_publishes_nothing() {
             "the upload ends as the lost owner's other uploads do"
         );
         assert!(!scene.visible(5), "a lost owner published the key");
+    });
+}
+
+/// A scene's owner attaches over a storage whose fill records reach its
+/// lease limit, and serves the published object. Attach asks for one
+/// receive-write buffer more than the storage's fill records, and twice the
+/// fill capacity, which the lease limit caps, is one short of that here.
+#[test]
+fn a_scene_attaches_over_fill_records_at_the_lease_limit() {
+    let storage = crate::storage::owner_fixture::storage_filling(4, 16);
+    let records: usize = storage.index_geometry().unwrap().fills().iter().sum();
+    assert_eq!(
+        2 * storage.fill_capacity(),
+        records,
+        "the lease limit caps the fill capacity at half the fill records"
+    );
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let receive = scene
+            .buffers
+            .unwrap()
+            .config()
+            .pool(crate::storage::PoolKind::ReceiveWrite)
+            .count;
+        assert_eq!(receive as usize, records + 1);
+        assert_eq!(scene.fetch(1), payload(1000, 1));
+    });
+}
+
+/// A scene whose client 0 and its spare hold no source slot builds, and
+/// client 0 reads the published object: a client with no source slot still
+/// has a source arena, which holds one buffer, since a pool of no buffers is
+/// refused.
+#[test]
+fn a_scene_builds_for_a_client_0_with_no_source_slot() {
+    scene_with_client(OWNER, client_config(0), 0, &PRINCIPALS, |mut scene| {
+        assert!(scene.clients[0].sources().is_empty());
+        assert!(scene.spare.as_ref().unwrap().sources().is_empty());
+        assert_eq!(scene.fetch(1), payload(1000, 1));
     });
 }
