@@ -3,7 +3,6 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +16,8 @@ use super::super::{
     refuse_evidence_aliases, string, text, written,
 };
 use super::KANI;
-use super::fixture::{BatchLane, HANG};
+use super::fixture::{BatchLane, HANG, ignoring};
+use super::left::{Left, assert_own_file, assert_stopped_in_the_lock_digest};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{Run, signal, which};
@@ -612,7 +612,11 @@ fn assert_batch_ends_the_run(
         "the {profile} profile plans a batch behind batch {through}"
     );
     let row = format!("{code} at batch {through} of {profile}");
-    let step = fixture.run(profile, &ending(planned[at][0].as_str(), code, signal));
+    let ends = ending(planned[at][0].as_str(), code, signal);
+    let step = match signal {
+        Some("HUP") => fixture.run_from(&[], profile, &ends, &[libc::SIGHUP]),
+        _ => fixture.run(profile, &ends),
+    };
     assert_eq!(fixture.ran(), planned[..through], "{row}: {step:?}");
     no_survivors(fixture);
     let stopped = format!("kani-{through} exited {code}; the run stops at this batch");
@@ -875,7 +879,7 @@ fn run_record_at_a_stop(ignored: bool) {
     let planned = &fixture.scheduled;
     let mut command = fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGTERM]);
     let child = fixture.lane.start(command);
@@ -921,25 +925,12 @@ fn a_stop_during_a_drain_leaves_no_process_where_the_test_inherits_sigterm_ignor
     }
 }
 
-fn ignoring_term(command: &mut Command) {
-    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
-    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::signal(libc::SIGTERM, libc::SIG_IGN) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 fn stop_during_drain(stop: libc::c_int, ignored: bool) {
     const SIGINT_GRACE: Duration = Duration::from_millis(7500);
     let fixture = BatchLane::new();
     let mut command = fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
     if ignored {
-        ignoring_term(&mut command);
+        ignoring(&mut command, libc::SIGTERM);
     }
     defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
     let child = fixture.lane.start(command);
@@ -1117,5 +1108,95 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
             format!("{KEPT}\n"),
             "{name}: the lane wrote through the link"
         );
+    }
+}
+
+#[test]
+fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_exit_txt() {
+    const EARLIER: &str = "{\"credited\": true}\n";
+    for kind in Left::ALL {
+        let fixture = BatchLane::new();
+        let credit = fixture.evidence.join("credit.json");
+        made(&fixture.evidence);
+        written(&credit, EARLIER);
+        let command = fixture.command("pr", &[]);
+        assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, kind);
+        assert_eq!(
+            read_file(&credit),
+            EARLIER,
+            "{kind:?}: the stop arrived behind the lane function's opening removal"
+        );
+    }
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_pathname_expansion_off() {
+    assert_reused_under("noglob", &[], &[("SHELLOPTS", "noglob")]);
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_brace_expansion_off() {
+    assert_reused_under("+B", &["+B"], &[]);
+}
+
+/// With the supplied shell options, the second run must leave only its own batch files and
+/// preserve the log symlink targets.
+fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &str)]) {
+    let fixture = BatchLane::new();
+    let planned = &fixture.pr;
+    assert!(planned.len() > 1, "the pr profile plans two batches");
+    let outside = fixture.lane.path("outside");
+    made(&outside);
+    let beyond = planned
+        .len()
+        .checked_add(1)
+        .expect("the extended batch count fits");
+    let unfinished = fixture.evidence.join(format!("{RECORD}.tmp"));
+    for run in ["first", "second"] {
+        let row = format!("{option}, the {run} run");
+        let step = fixture.run_from(options, "pr", set, &[]);
+        assert_eq!(step.code, Some(0), "{row}: {step:?}");
+        assert_eq!(&fixture.ran(), planned, "{row}: {step:?}");
+        assert_eq!(
+            member(&fixture.report(&step), "code"),
+            &count(0),
+            "{row}: {step:?}"
+        );
+        assert_eq!(
+            listed_batches(&fixture),
+            expected_files(planned.len(), 1..=planned.len()),
+            "{row}: a batch file of another run stands beside this run's"
+        );
+        assert!(
+            !exists(&unfinished),
+            "{row}: an earlier run record's temporary file stands beside this run's record"
+        );
+        for name in LOGS {
+            let (kept, log) = (outside.join(name), fixture.evidence.join(name));
+            if name != "judged.txt" {
+                assert_own_file(&log, &row);
+            }
+            if run == "first" {
+                if name != "judged.txt" {
+                    fs::remove_file(&log).unwrap_or_else(|error| panic!("{row}: {name}: {error}"));
+                }
+                Left::Symbolic.plant(&kept, &log, &format!("{KEPT}\n"));
+            } else {
+                assert_eq!(
+                    read_file(&kept),
+                    format!("{KEPT}\n"),
+                    "{row}: the lane wrote through the link left at {name}"
+                );
+            }
+        }
+        if run == "first" {
+            for name in expected_files(1, 1..=1)
+                .into_iter()
+                .chain(expected_files(beyond, beyond..=beyond))
+            {
+                written(&fixture.evidence.join(name), "0\n");
+            }
+            written(&unfinished, "{}\n");
+        }
     }
 }

@@ -8,6 +8,9 @@ fi
 # With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
 # control off, so each `wait` for the tool returns at the tool's exit.
 set +m
+# The lanes name evidence files by brace expansion and by pathname expansion. `+B` leaves a brace list literal, and
+# `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
+set -B +f
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -105,6 +108,18 @@ case ${1:-} in
     fi
     ;;
 esac
+# The `kani` and `kani-compare` lanes enable `noclobber` before the script installs the stop handler's trap.
+# With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+case ${1:-} in kani | kani-compare) set -o noclobber ;; esac
+# The `kani-compare` lane owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
+# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+OWN_SUMMARY=
+if [ "${1:-}" = kani-compare ]; then
+  if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+    OWN_SUMMARY=$EVIDENCE/summary.md
+    export GITHUB_STEP_SUMMARY=/dev/null
+  fi
+fi
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -320,7 +335,14 @@ fail() {
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi
-  printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  if [ -z "${OWN_SUMMARY-}" ]; then
+    printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  elif unwritten=$(command -p rm -f -- "$OWN_SUMMARY" 2>&1); then
+    unwritten=$({ set -o noclobber; printf -- '- red: %s\n' "$1" > "$OWN_SUMMARY"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create summary.md in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no line there: $unwritten" >&2
+  fi
   exit 1
 }
 
@@ -1733,8 +1755,6 @@ kani() {
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
-  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-  set -o noclobber
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1880,14 +1900,25 @@ kani() {
 # declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
 # When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
 # from SIGKILL of the command or supervisor.
+# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
 kani_compare() {
-  local root jobs cbmc arm argv code name
+  local root jobs cbmc arm argv code name log report reason
+  local -a stale
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
+  # The lane unlinks stale evidence names before opening its outputs, so a leftover symlink, hard link or FIFO
+  # cannot redirect a write.
+  stale=("$EVIDENCE/compare.json" "$EVIDENCE/compare.txt" "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt"
+    "$EVIDENCE/provision.txt" "$EVIDENCE/judged.txt")
+  [ -z "$OWN_SUMMARY" ] || stale+=("$OWN_SUMMARY")
+  for arm in without with; do
+    stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
+      "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
+  done
+  rm -f -- "${stale[@]}"
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
-  rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
     argv=(cargo kani -p kestrike --exact)
     for name in "$@"; do
@@ -1896,16 +1927,26 @@ kani_compare() {
     argv+=(-j "$jobs" --output-format terse --target-dir "$KANI_TARGET" -Z unstable-options --export-json "$EVIDENCE/compare-$arm.json")
     [ "$arm" = without ] || argv+=(--cbmc-args "${cbmc[@]}")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/compare-$arm.argv"
+    # A log setup failure aborts the lane before the arm starts or writes `compare-$arm.exit`.
+    { exec {log}> "$EVIDENCE/compare-$arm.txt"; } 2> /dev/null && [ -f "/proc/self/fd/$log" ] \
+      || fail "the lane could not create compare-$arm.txt in the evidence as a file of its own, so the run $arm the cbmc arguments did not start"
     code=0
-    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
+    deadline --end "$EVIDENCE/compare-$arm.end" "$KANI_TOTAL" "${argv[@]}" >&"$log" 2>&1 {log}>&- || code=$?
+    exec {log}>&-
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
     [ "$code" -ne 137 ] || bash scripts/tool.sh lane-read killed "compare-$arm" "$EVIDENCE/compare-$arm.end"
     case $code in 125 | 129 | 130 | 137 | 143) break ;; esac
   done
+  # The failure message reads through `$reason` and `$report` so it uses the judge's output even if another process
+  # replaces the evidence paths.
+  { exec {report}> "$EVIDENCE/compare.json" {reason}> "$EVIDENCE/compare.txt"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$report" ] && [ -f "/proc/self/fd/$reason" ] \
+    || fail "the lane could not create compare.json and compare.txt in the evidence as files of its own, so it judged no comparison"
   code=0
-  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" >&"$report" 2>&"$reason" {report}>&- {reason}>&- || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
+  [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "/proc/self/fd/$reason") $(head -c 2000 "/proc/self/fd/$report")"
+  exec {report}>&- {reason}>&-
 }
 
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and

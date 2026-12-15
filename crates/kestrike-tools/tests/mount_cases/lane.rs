@@ -1085,6 +1085,63 @@ fn refusing_behind(
     ran_within(&mut command, scratch, Duration::from_secs(20))
 }
 
+fn refusing_with_an_owned_summary(scratch: &Path, evidence: &Path, reason: &str) -> Ran {
+    let prelude = "OWN_SUMMARY=$EVIDENCE/summary.md\n";
+    refusing_behind(scratch, evidence, reason, prelude, None).expect("fail ended within 20 seconds")
+}
+
+#[track_caller]
+fn assert_summary_line(line: Option<&str>, lead: &str, evidence: &Path) {
+    let named = evidence.join("summary.md").display().to_string();
+    assert!(
+        line.is_some_and(|line| line.starts_with(lead) && line.contains(&named)),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and_no_write() {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+        return;
+    }
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let fifo = evidence.join("summary.md");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o500))
+        .expect("the evidence directory loses its write bit");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory takes its write bit back");
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no \
+                line there: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    let status = fs::symlink_metadata(&fifo).expect("the FIFO stands");
+    assert!(status.file_type().is_fifo(), "{:?}", status.file_type());
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
+#[test]
+fn an_owned_summary_that_fail_cannot_create_ends_fail_with_its_line() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("absent");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not create summary.md in the evidence for its \
+                refusal: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    assert!(!evidence.exists(), "the evidence directory was made");
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
 pub(crate) fn entry(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Err(error) => format!("no entry ({})", error.kind()),
