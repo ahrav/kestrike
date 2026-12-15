@@ -5,11 +5,14 @@
 //! onto the returned device, and reads the host's routes between the
 //! addresses and the routes.
 //!
-//! The test binds the fixture's ENI alone (no volume) over the fixture host
+//! The replay test binds the fixture's ENI alone (no volume) over the fixture host
 //! and its fake kernel, releases it, and compares the fake kernel's command
 //! log of the release with the configuration the bind captured. It computes
 //! what it saw into plain values, lets the binder and the fixture go, and
-//! asserts last.
+//! asserts last. The case on a recorded word `ip -batch` cannot pass
+//! changes the record between the bind and the release, and judges the
+//! release's answer, the record and the command log while its fixture
+//! stands.
 
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};

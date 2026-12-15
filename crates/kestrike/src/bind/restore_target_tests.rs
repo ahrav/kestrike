@@ -19,7 +19,7 @@ use super::fixture::{
 };
 use super::host::Kernel;
 
-/// The wait between two lookup probes, and between a failed batch and its second lookup.
+/// The wait between two lookup probes, and between a failed replay and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// The first command of every restore of the fixture's ENI.
 const MTU: &str = "ip link set dev if6 mtu 9001";
@@ -109,7 +109,7 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
 
 /// Whether every command but the listings of the host's links and routes names the ENI by its
 /// interface index, the whole word behind `dev`, and one does. The listings that name no device are
-/// the link listing ahead of a batch and the last two of the route read.
+/// the link listing ahead of a replay's commands and the last two of the route read.
 fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
@@ -269,10 +269,10 @@ fn a_lookup_makes_at_most_fifty_probes_and_forty_nine_waits() {
     );
 }
 
-/// One restore runs at most 51 batches. Every batch fails at its first command and every interval
+/// One restore runs at most 51 replays. Every replay fails at its first command and every interval
 /// renames the device, so each failure is followed by one wait and a rerun under the new name; the
 /// 51st failure, after the 50th rename, is returned as the network step's error with the record
-/// kept. Each batch is a link listing and the refused command on the interface index.
+/// kept. Each replay is a link listing and the refused command on the interface index.
 #[test]
 fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     let (fixture, binder) = bound();
@@ -310,10 +310,10 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     );
 }
 
-/// A failed batch reruns only under a newly resolved name. A rename that lands while the batch
+/// A failed replay reruns only under a newly resolved name. A rename that lands while the replay
 /// fails is seen by the lookup right after it, so the rerun follows with no wait. A rename that
 /// lands during the next interval is seen by the second lookup, so the rerun follows one wait. In
-/// both the first batch stops at its refused command and the rerun completes on the same index.
+/// both the first replay stops at its refused command and the rerun completes on the same index.
 #[test]
 fn a_failed_batch_reruns_under_a_new_name_found_at_once_or_after_one_interval() {
     let renamed_before_release = |binder: &Binder<FakeKernel>, fixture: &Fixture| {
@@ -375,8 +375,8 @@ fn a_failed_batch_reruns_under_a_new_name_found_at_once_or_after_one_interval() 
     }
 }
 
-/// A batch that fails under a name the device keeps through one interval is not rerun: release
-/// returns that batch's error as the network step's after exactly one wait, and keeps the record.
+/// A replay that fails under a name the device keeps through one interval is not rerun: release
+/// returns that replay's error as the network step's after exactly one wait, and keeps the record.
 #[test]
 fn a_failed_batch_under_an_unchanged_name_returns_its_error() {
     let (fixture, binder) = bound();

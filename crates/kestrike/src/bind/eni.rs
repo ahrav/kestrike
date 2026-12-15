@@ -1469,7 +1469,7 @@ fn link_line(line: &str, netdev: &str) -> bool {
 /// device or peer behind `@`. `None` for a word no colon ends, as an
 /// address line's is. The kernel takes `@` in a device's name, and `ip`
 /// prints such a name the same way, so of a device named `a@b` this is `a`.
-fn link_name(word: &str) -> Option<&str> {
+pub(crate) fn link_name(word: &str) -> Option<&str> {
     word.strip_suffix(':')?.split('@').next()
 }
 
@@ -2589,7 +2589,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   such as one gateway route, can each read before the other writes, and
 ///   the later replace then writes over the earlier one's route.
 /// - A route of the device under a recorded key in other words than the
-///   record's, as a prefix route changed behind the address that made it,
+///   record's, which the kernel tells from the recorded route, as a prefix
+///   route changed behind the address that made it,
 ///   beside another device's route of that key: the recorded route is
 ///   appended, and the device keeps both.
 /// - A name that moves inside the read. `ip` prints each route of the
@@ -2598,14 +2599,21 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   listing by device printed a name of it first, as for a multipath route
 ///   with a next hop on the ENI. A rename of the ENI between that listing
 ///   and the link lines then leaves its routes under the earlier name, and
-///   they read as another device's; a device that takes the ENI's vacated
-///   name between the link lines and the complete listing reads as the ENI.
+///   they read as another device's; a device enumerated under the ENI's
+///   vacated name between the link lines and the complete listing reads as
+///   the ENI.
 /// - A device name that holds `@` ([`link_name`]): the ENI's routes in the
-///   complete listing read as another device's.
+///   complete listing read as another device's, and the routes of a device
+///   whose name is the ENI's up to its `@` read as the ENI's.
+/// - A recorded route that stands on the ENI under a word no record holds,
+///   as a route flagged `rt_offload` does: the strict read refuses its
+///   line, the route is appended beside another device's route of its key,
+///   and the kernel refuses the append as it refuses the replace, so the
+///   release fails at its `network` step on every run.
 ///
 /// Where the ENI's routes read as another device's, a recorded route is
 /// left alone or appended where a replace was due; where another device's
-/// read as the ENI's, it is replaced where an append was due.
+/// read as the ENI's, it is replaced where an append or no command was due.
 pub(crate) struct HostRoutes<'o> {
     /// The words of each route of the ENI's own listing that a strict read
     /// takes, as a capture records them.
@@ -2626,7 +2634,8 @@ impl<'o> HostRoutes<'o> {
     /// complete listing names each route's device by its name. The link
     /// lines stand between the two: they end the device's listing and give
     /// the name of the device at the ENI's interface index, under which
-    /// that `ip` process then prints the ENI's routes. `ip link show dev`
+    /// that `ip` process then prints the ENI's routes unless it resolved
+    /// the device's name ahead of them. `ip link show dev`
     /// reads no `if<N>` word as an index, so the lines are every device's.
     pub(crate) fn shows(device: &str) -> Option<String> {
         batch(

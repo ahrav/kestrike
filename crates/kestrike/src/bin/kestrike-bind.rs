@@ -122,7 +122,9 @@
 //! under such a recorded route's destination, type of service and metric
 //! in other words than the record's, as a prefix route changed after its
 //! address made it, release appends the recorded route and the ENI keeps
-//! both. A read that fails, or a line of the
+//! both; where the kernel takes the two for one route, as under a flag the
+//! record does not hold, it refuses the append and the release fails at its
+//! `network` step. A read that fails, or a line of the
 //! host's route listing that release cannot read, fails the release at its
 //! `network` step before any route command, with the mappings file kept;
 //! run the release again. The read is one `ip` run inside the bounds of

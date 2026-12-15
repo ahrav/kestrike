@@ -31,7 +31,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting,
-    replay_order,
+    link_name, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -1504,10 +1504,7 @@ pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
             let Some(leading) = leading else {
                 return true;
             };
-            let name = words
-                .next()
-                .and_then(|second| second.strip_suffix(':'))
-                .map(|second| second.split_once('@').map_or(second, |(name, _)| name));
+            let name = words.next().and_then(link_name);
             let mut altnames = Vec::new();
             while let Some(token) = words.next() {
                 if token == "altname" {

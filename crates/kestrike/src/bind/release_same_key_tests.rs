@@ -274,6 +274,35 @@ fn a_release_whose_every_recorded_route_stands_starts_no_route_batch() {
     assert_eq!(seen.runs[seen.runs.len() - 3..], ROUTE_READ);
 }
 
+/// A recorded route that gets no command leaves the routes behind it their
+/// commands. The second interface holds the key of the recorded prefix
+/// route alone, the state of the reproduction case, and the record holds a
+/// gateway route behind the prefix route: the release runs no command for
+/// the prefix route, which stands on the ENI, and replaces the gateway
+/// route, whose key no other route holds.
+#[test]
+fn a_route_that_stands_leaves_the_routes_behind_it_their_commands() {
+    let seen = released_recording(
+        &format!("{GATEWAY_ROUTE} \n"),
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
+        &format!("{OTHER_PREFIX}{OWN_PREFIX}"),
+        &[
+            route("replace", PREFIX_ROUTE),
+            route("append", PREFIX_ROUTE),
+        ],
+    );
+    assert_eq!(
+        (seen.answer.clone(), seen.kept, seen.route_commands()),
+        (
+            Ok(()),
+            false,
+            vec![route("replace", GATEWAY_ROUTE).as_str()]
+        ),
+        "{:?}",
+        seen.runs
+    );
+}
+
 /// A read that fails keeps the record and writes no route. Each listing of
 /// the route read fails in turn, the other device's route standing under
 /// the recorded key: the release ends at the `network` step with the record
@@ -545,6 +574,30 @@ fn a_recorded_route_without_a_key_is_replaced() {
     assert_eq!(
         verbs("", OTHER_PREFIX, &["10.0.1.0/24 metric", ""]),
         [Some("replace"), Some("replace")]
+    );
+}
+
+/// A recorded route keeps its key under a word a strict read refuses, as a
+/// record of an earlier admission rule may hold one, and under a type of
+/// service: beside another device's route of that key it is appended, and a
+/// route to the same destination with no type of service is replaced.
+#[test]
+fn a_recorded_route_holds_its_key_under_any_word_and_under_a_type_of_service() {
+    assert_eq!(
+        verbs(
+            "",
+            OTHER_PREFIX,
+            &["10.0.1.0/24 scope link metric 1003 rt_offload"]
+        ),
+        [Some("append")]
+    );
+    assert_eq!(
+        verbs(
+            "",
+            "10.0.7.0/24 tos 0x10 dev ens7 scope link \n",
+            &["10.0.7.0/24 tos 0x10 scope link", "10.0.7.0/24 scope link"]
+        ),
+        [Some("append"), Some("replace")]
     );
 }
 

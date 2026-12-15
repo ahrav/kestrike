@@ -1262,6 +1262,16 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
         net.same_configuration(first),
         "the replayed state captures as the record it was replayed from: {net:?} against {first:?}"
     );
+    for recorded in [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003",
+        "10.9.0.0/16 via 10.0.1.1",
+    ] {
+        assert!(
+            net.routes.iter().any(|route| route == recorded),
+            "premise: the record holds {recorded}: {:?}",
+            net.routes
+        );
+    }
     rebind("d0", "d0");
     ip("link add s0 type dummy
         link set s0 up
