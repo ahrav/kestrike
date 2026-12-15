@@ -9713,6 +9713,8 @@ fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
     copy
 }
 
+const STAGED: &str = "a staging file planted at the path\n";
+
 fn re_pointed_at_the_write() {
     let bound = Bound::on("nvme");
     let aside = bound.state.with_file_name("aside");
@@ -9865,6 +9867,7 @@ fn re_pointed_at_a_refused_write() {
     let planted = bound.scratch.path().join("planted");
     super::owner_tests::private(&planted);
     let other = clearable(&bound, &planted.join(HANDOFF));
+    written(planted.join(HANDOFF).join("mappings.tmp"), STAGED);
     let mut moved = re_point(&bound.state, &aside, move |path| {
         std::fs::rename(&planted, path).unwrap();
     });
@@ -9891,9 +9894,13 @@ fn re_pointed_at_a_refused_write() {
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
     let at_the_path = listing(&bound.state);
     assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
-    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    let entries = names(&["mappings", "mappings.tmp"]);
+    let planted = listing(&bound.state.join(HANDOFF));
+    assert_eq!(planted, entries, "the handoff planted at the path");
     let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
     assert_eq!(copy, other, "the copy planted at the path");
+    let staged = std::fs::read(bound.state.join(HANDOFF).join("mappings.tmp")).unwrap();
+    assert_eq!(staged, STAGED.as_bytes(), "the staging file at the path");
     assert_eq!(bound.overrides(), devices);
     drop(locked(&aside));
 }
