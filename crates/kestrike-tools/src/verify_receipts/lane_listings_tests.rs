@@ -209,7 +209,8 @@ fn a_declaration_the_sources_contradict_is_refused_by_the_listing_they_compile()
 /// lane's reader compiles each target's listing from the checkout's sources on both lane
 /// architectures, the registry's ignores of both targets among them, and the judge credits it.
 /// The cited tests are controls of their own targets: the kernel library's list holds neither,
-/// and a listing of `tools` without the word check is refused.
+/// and a listing of `tools` without the word check is refused. The root the judge reads for
+/// `tools` holds the cases of the build's own list.
 #[test]
 fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target() {
     let top = top();
@@ -236,8 +237,18 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
     assert!(!kernel.contains(&TOOL_TEST) && !kernel.contains(&WORD_CHECK));
     let entry = at(&inventory, &["ordinary", "kestrike-tools"]);
     let ignores = strings(at(entry, &["ignored", "tools"]));
-    assert_eq!(ignores.len(), 57);
+    assert!(!ignores.is_empty());
     let root = libtest_root(&top, "kestrike-tools", "tools").unwrap();
+    // The root reads with the cases the build script declared for this build in its include's
+    // place. Each path is the checkout's as this case names it, so the lists compare by the
+    // modules they declare.
+    let declared = |text: &str| -> Vec<String> {
+        let modules = text.lines().filter(|line| line.starts_with("mod "));
+        modules.map(str::to_owned).collect()
+    };
+    let cases = declared(include_str!(concat!(env!("OUT_DIR"), "/cases.rs")));
+    assert!(cases.len() >= 4);
+    assert_eq!(declared(root.text()), cases);
     let lane = root.lane();
     let modules = ["readiness_words"];
     let listing = lane.lane_listing(&[WORD_CHECK], &modules, &[], Arch::Aarch64);

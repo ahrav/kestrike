@@ -27,6 +27,9 @@ impl Prepared {
     }
 }
 
+/// The key of one walk: an id's module path, the package selector and the integration target.
+type Walk = (Option<String>, OsString, Option<String>);
+
 /// `Reader` answers [`control_text`] and [`declares_test`] for one checkout whose sources stay
 /// unchanged while it lives. It keeps the scopes of each module path and package selector once
 /// it reads them, with each scope's masked code and inline module spans, so the ids of one
@@ -38,7 +41,7 @@ impl Prepared {
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
-    scopes: HashMap<(Option<String>, OsString, Option<String>), Rc<[Prepared]>>,
+    scopes: HashMap<Walk, Rc<[Prepared]>>,
 }
 
 impl<'a> Reader<'a> {

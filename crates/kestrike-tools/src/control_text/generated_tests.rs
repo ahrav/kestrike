@@ -10,6 +10,7 @@ use std::path::Path;
 
 use super::{GENERATED, list, spliced};
 use crate::control_text::Reader;
+use crate::control_text::roots::read_source;
 use crate::paths::tests::Scratch;
 
 const TOOLS_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
@@ -86,7 +87,8 @@ fn declared_lines(generated: &str) -> String {
 
 /// The build script wrote `OUT_DIR/tools.rs` and `OUT_DIR/cases.rs` for this build of the
 /// package. The restated rule, given the package's directory as Cargo names it, writes the same
-/// module declarations byte for byte, so the reader's modules are the build's.
+/// module declarations byte for byte, and the control-text reader reads each including file with
+/// them in the include's place, so the reader's tool modules and cases are the build's own.
 #[test]
 fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkout() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -98,6 +100,10 @@ fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkou
         let declared = generated.declarations(package).unwrap();
         assert!(declared.lines().count() >= 4, "{}", generated.file);
         assert_eq!(declared, declared_lines(wrote), "{}", generated.file);
+        // The control-text reader reads the including file with those declarations in place.
+        let read = read_source(&package.join(generated.includer)).unwrap();
+        let read = read.expect("the including file reads");
+        assert!(read.contains(declared.trim_end()), "{}", generated.file);
     }
 }
 
@@ -135,6 +141,15 @@ fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone
         read.contains("pub mod alpha;") && !read.contains("include!"),
         "{read}"
     );
+    // The script writes a root as a string literal, and the walk reads a literal's text as the
+    // path, so a root that a literal would escape is refused.
+    let quoted = top.0.join("a\"b/crates").join(TOOLS).join("src/tools");
+    fs::create_dir_all(&quoted).unwrap();
+    file(&quoted, "alpha.rs");
+    let refused = spliced(TOOLS_INCLUDE.to_owned(), &quoted.join("mod.rs")).unwrap_err();
+    assert_eq!(refused.path(), quoted.join("alpha.rs"));
+    let words = refused.error().to_string();
+    assert!(words.contains("a string literal escapes"), "{words}");
     let other = top.0.join("crates/other");
     for (path, text) in [
         (other.join("src/tools/mod.rs"), TOOLS_INCLUDE.to_owned()),
@@ -308,7 +323,7 @@ const RESERVED: &str =
 
 /// Each row names one entry the build script refuses, beside the two entries of
 /// [`listed_directory`] that it takes, with the reason the script gives for it.
-const REFUSED: [(&str, Planted, &str); 9] = [
+const REFUSED: [(&str, Planted, &str); 11] = [
     ("linked.rs", Planted::LinkTo("alpha.rs"), "a link"),
     ("linked", Planted::LinkTo("beta"), "a link"),
     (
@@ -317,6 +332,8 @@ const REFUSED: [(&str, Planted, &str); 9] = [
         "a directory that holds no regular file mod.rs",
     ),
     ("Upper.rs", Planted::File, OUTSIDE),
+    ("9x.rs", Planted::File, OUTSIDE),
+    ("_x.rs", Planted::File, OUTSIDE),
     ("a-b", Planted::ModuleDirectory, OUTSIDE),
     ("fn.rs", Planted::File, RESERVED),
     ("tests", Planted::ModuleDirectory, RESERVED),
@@ -409,20 +426,27 @@ fn an_entry_the_build_script_refuses_is_refused_with_the_script_s_reason() {
 
 /// A tools package with an entry the script refuses has no build, so a lookup that reaches the
 /// including file fails with the entry's refusal, where a lookup that stops above it answers.
+/// Each list refuses the name its own including file reserves: `tests` among the tools, which is
+/// a case's name, and `tools` among the cases.
 #[test]
 fn a_refused_entry_fails_each_lookup_that_reads_its_including_file() {
     let top = planted("generated-unbuilt");
     let package = top.0.join("crates").join(TOOLS);
-    file(&package.join("src/tools"), "Upper.rs");
-    file(&package.join("tests"), "std.rs");
+    file(&package.join("src/tools"), "tests.rs");
+    module_directory(&package.join("tests"), "tools");
     let mut reader = Reader::new(&top.0);
     let tools = OsStr::new(TOOLS);
     let refused = reader.declares_test("tools::alpha::tests::holds", tools);
     let refused = refused.unwrap_err();
-    assert_eq!(refused.path(), package.join("src/tools/Upper.rs"));
+    assert_eq!(refused.path(), package.join("src/tools/tests.rs"));
     assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    assert!(words.contains("one of [\"std\", \"tests\"]"), "{words}");
     let refused = reader.control_text_from("single::holds", tools, Some("tools"));
-    assert_eq!(refused.unwrap_err().path(), package.join("tests/std.rs"));
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.path(), package.join("tests/tools"));
+    let words = refused.error().to_string();
+    assert!(words.contains("one of [\"std\", \"tools\"]"), "{words}");
     assert!(!reader.declares_test("absent::holds", tools).unwrap());
     assert!(!reader.declares_test("tools", tools).unwrap());
 }

@@ -1,4 +1,6 @@
-//! Test ids select module scopes by the declarations reachable from each crate root.
+//! Test ids select module scopes by the declarations reachable from each crate root, or from the
+//! root of one integration target. The tools crate's build script declares that crate's tool
+//! modules and cases, and `generated` reads them by the script's rule.
 
 mod cfg;
 #[cfg(test)]

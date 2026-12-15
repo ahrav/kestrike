@@ -6,8 +6,9 @@
 //! of the sources reaches no tool's module and no case of the test executable `tools`. [`spliced`]
 //! puts the declarations the script writes in the place of each of the two includes, and [`list`]
 //! restates the script's rule for the entries of one directory, with the script's own three
-//! parameters and its refusals. The row of this file under "Rules held twice" in
-//! `docs/agents/tools.md` states the pair.
+//! parameters and its refusals. The script and this file hold one rule, so an edit of either
+//! changes both: a case of this module holds the declarations to the files the script wrote for
+//! the build under test, and no case holds the keyword lists or the refusals to each other.
 
 use std::fs;
 use std::io;
@@ -24,7 +25,7 @@ use crate::rust_text::code;
 /// file under the directory as the caller names it, `<id>.rs` for a file entry and `<id>/mod.rs`
 /// for a directory entry.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Module {
+pub(super) struct Module {
     pub id: String,
     pub root: String,
 }
@@ -66,7 +67,7 @@ fn is_module_name(id: &str) -> bool {
 /// pattern, a keyword or a name of `taken`, and a file beside the directory of the same module.
 /// A `directory` whose path is outside UTF-8 is refused the same way, since the script names each
 /// root as text.
-pub(crate) fn list(directory: &Path, skip: &str, taken: &[&str]) -> Result<Vec<Module>, PathError> {
+pub(super) fn list(directory: &Path, skip: &str, taken: &[&str]) -> Result<Vec<Module>, PathError> {
     let Some(prefix) = directory.to_str() else {
         let reason = "the build script names each module's root as UTF-8 text";
         return Err(refused(directory, reason.to_owned()));

@@ -31,7 +31,7 @@
 //! unreadable document whose reason ends in the words of [`json::Error`]. [`python::repr`] formats the
 //! lists of names in a reason and preserves a code point that Unicode 13.0 leaves unassigned.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use super::input::read;
@@ -829,29 +829,42 @@ struct Witnessed<'a> {
     derived: bool,
 }
 
-/// `Lister` is one `required` target of another crate than the one a derivation reads: the tests
-/// the committed inventory lists for it and the ignores the registry holds for it. A test such a
-/// target lists belongs to that target of that crate.
+/// `Lister` is one `required` target of a crate with the tests the committed inventory lists for
+/// it. To the derivation of another crate, a test such a target lists is that target's test.
 struct Lister<'a> {
     krate: &'a Text,
     target: &'a Text,
     witnesses: &'a Value,
     tests: HashSet<&'a Text>,
-    ignored: &'a [Text],
 }
 
-impl Lister<'_> {
-    /// Whether a build for `arch` runs `test`, by this target's own ignores and `unbuilt` list.
-    fn runs(&self, test: &Text, arch: &str) -> Result<bool, Error> {
+impl<'a> Lister<'a> {
+    /// The architectures this target declares modules unbuilt for, and none for an `unbuilt`
+    /// member that is no map.
+    fn arches(&self) -> impl Iterator<Item = &'a Text> {
+        let unbuilt = match self.witnesses {
+            Value::Object(witnesses) => witnesses.get("unbuilt"),
+            _ => None,
+        };
+        let arches = match unbuilt {
+            Some(Value::Object(unbuilt)) => Some(unbuilt.iter().map(|(arch, _)| arch)),
+            _ => None,
+        };
+        arches.into_iter().flatten()
+    }
+
+    /// Whether a build for `arch` compiles `test`, by this target's own `unbuilt` list. The
+    /// target's ignores take no part: the derivation of its own crate refuses a test that the
+    /// target requires and ignores.
+    fn builds(&self, test: &Text, arch: &str) -> Result<bool, Error> {
         let prefixes = unbuilt(self.witnesses, Some(arch))?;
-        let built = !prefixes.iter().any(|prefix| test.starts_with(prefix));
-        Ok(built && !self.ignored.contains(test))
+        Ok(!prefixes.iter().any(|prefix| test.starts_with(prefix)))
     }
 }
 
 /// `listers` returns each `required` target of `crates` whose witnesses hold `tests` as a list,
 /// with the strings of that list. A crate's own derivation reports a target of another shape.
-fn listers<'a>(crates: &'a [Crate<'a>]) -> Vec<Lister<'a>> {
+fn listers<'a>(crates: &[Crate<'a>]) -> Vec<Lister<'a>> {
     let mut listers = Vec::new();
     for held in crates {
         let Some(Value::Object(required)) = held.object.get("required") else {
@@ -873,7 +886,6 @@ fn listers<'a>(crates: &'a [Crate<'a>]) -> Vec<Lister<'a>> {
                 target,
                 witnesses,
                 tests: tests.collect(),
-                ignored: held.ignored.of(target),
             });
         }
     }
@@ -918,10 +930,11 @@ fn abroad<'t, 'l>(
 /// `derived` returns the tests that catalog records contribute to `held[at]` for its job, or `None`
 /// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. A
 /// cited test that a target of `outside`, the required targets of the other crates, lists is that
-/// target's test: `derived` leaves it out, and it is runnable on an architecture by that target's own
-/// ignores and `unbuilt` list. Every other cited test is runnable on an architecture unless
-/// `ignored.of(held[at].target)` includes the test or its module is unbuilt there. For the module
-/// check, `derived` uses another target in `held` that lists the test, or falls back to `held[at]`.
+/// target's test: `derived` leaves it out, and it is runnable on an architecture unless that
+/// target's own `unbuilt` list holds its module. Every other cited test is runnable on an
+/// architecture unless `ignored.of(held[at].target)` includes the test or its module is unbuilt
+/// there. For the module check, `derived` uses another target in `held` that lists the test, or falls
+/// back to `held[at]`.
 ///
 /// # Errors
 ///
@@ -929,9 +942,11 @@ fn abroad<'t, 'l>(
 /// the job's records cite, for the first cited test that a target of `outside` and a second required
 /// target both list, and for an architecture on which a job record that cites a test has no runnable
 /// test: an architecture listed in the `unbuilt` map of a target of `held` or of a target of
-/// `outside` that lists a cited test. For a target that names a job, `derived` returns the errors of
-/// [`shaped`] for the catalog ahead of those: a fault for a catalog [`records_of`] rejects and a
-/// refusal with [`TOOL_FAILURE`] for a record [`check_shape`] fails.
+/// `outside` that lists a cited test, whose crate the refusal then names as the one that declares
+/// it. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
+/// ahead of those: a fault for a catalog [`records_of`] rejects and a refusal with [`TOOL_FAILURE`]
+/// for a record [`check_shape`] fails. `derived` returns the fault of [`unbuilt`] for a target of
+/// `outside` whose list of unbuilt modules for such an architecture is no list of strings.
 fn derived(
     scope: &Text,
     held: &[Witnessed],
@@ -982,25 +997,28 @@ fn derived(
     };
     let abroad = abroad(job, &named, outside, local)?;
     let ignores: HashSet<&Text> = ignored.of(own.target).iter().collect();
-    let mut arches = BTreeSet::new();
+    // Each architecture with the crate that declares modules unbuilt for it: the scope where one
+    // of its targets does, and otherwise the crate of the first cited test whose target does.
+    let mut arches: BTreeMap<&Text, Text> = BTreeMap::new();
     for witnessed in held {
         match witnessed.object.get("unbuilt") {
             None => {}
-            Some(Value::Object(unbuilt)) => arches.extend(unbuilt.iter().map(|(arch, _)| arch)),
+            Some(Value::Object(unbuilt)) => {
+                arches.extend(unbuilt.iter().map(|(arch, _)| (arch, scope.clone())));
+            }
             other => {
                 let place = text!("the unbuilt modules of ", witnessed.target, " in ", scope);
                 return Err(unread(place, "a map", other));
             }
         }
     }
-    for lister in abroad.values() {
-        if let Value::Object(witnesses) = lister.witnesses
-            && let Some(Value::Object(unbuilt)) = witnesses.get("unbuilt")
-        {
-            arches.extend(unbuilt.iter().map(|(arch, _)| arch));
+    for lister in named.iter().filter_map(|test| abroad.get(test)) {
+        for arch in lister.arches() {
+            let declarer = || text!("crate ", lister.krate);
+            arches.entry(arch).or_insert_with(declarer);
         }
     }
-    for arch in arches {
+    for (arch, declarer) in arches {
         let Some(name) = arch.to_str() else {
             let words = text!(scope, " declares unbuilt modules for ", arch);
             return Err(Error::Fault(text!(words, ", which holds a lone surrogate")));
@@ -1012,7 +1030,7 @@ fn derived(
         let mut runnable: HashSet<&Text> = HashSet::new();
         for &test in &named {
             let runs = match abroad.get(test) {
-                Some(lister) => lister.runs(test, name)?,
+                Some(lister) => lister.builds(test, name)?,
                 None => {
                     let holder = others.get(test).copied().unwrap_or(at);
                     let built = !prefixes[holder]
@@ -1039,7 +1057,7 @@ fn derived(
         if !bare.is_empty() {
             bare.sort_unstable();
             let words = text!(
-                scope,
+                declarer,
                 " declares unbuilt for ",
                 arch,
                 " every runnable test of the"
@@ -1061,6 +1079,9 @@ fn derived(
     Ok(Some(named.into_iter().filter(added).cloned().collect()))
 }
 
+/// `derive_witnesses` returns `required` with the tests of [`derived`] behind those of each target
+/// that names a catalog job. `outside` holds the required targets of the other crates for a crate's
+/// map, and nothing for the `asan` entry, whose targets take no part in that rule.
 fn derive_witnesses(
     scope: &Text,
     required: &Object,

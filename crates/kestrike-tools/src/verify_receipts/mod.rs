@@ -52,6 +52,7 @@ mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
+mod placement;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;

@@ -12,6 +12,8 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::declarations::{Declaration, Scan, declarations};
+#[cfg(doc)]
+use super::generated::spliced;
 use super::roots::{crate_roots, read_source, target_root};
 
 /// The root distinguishes scopes from a package's library and binary even when their text agrees;
@@ -118,6 +120,8 @@ pub(crate) enum Input {
 /// block that never closes. A missing declaration or target, an unclosed module or
 /// `cfg(any())` contributes no scope.
 /// Each scope owns its text; a new lookup reads the tree again.
+/// A file of a tools package that includes a module list of that crate's build script is read
+/// with the list's declarations in the include's place, as [`spliced`] gives them.
 ///
 /// `*` searches all packages in name order; any other selector names one directory literally
 /// under a `crates` directory, and an absent or denied `crates` yields no packages.
@@ -134,6 +138,8 @@ pub(crate) enum Input {
 /// The lookup treats a name containing a NUL as absent. A missing or non-directory `top`
 /// yields no scopes before selector validation. Discovery faults other than the absences
 /// and denials above, and faults checking or reading a root or module file, report their path.
+/// A lookup that reads such an including file of a tools package returns `InvalidData` with the
+/// path of an entry the build script refuses, and the other errors of [`spliced`].
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
     scopes_with(top, test, crate_name, &mut Declared::default())
 }

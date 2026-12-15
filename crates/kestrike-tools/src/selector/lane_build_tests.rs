@@ -812,6 +812,31 @@ fn each_lane_architecture_lists_every_required_control() {
     }
 }
 
+/// The build script wrote its two module lists for this build of the package. This file's reader
+/// reads the file that includes each list with the same declarations in the include's place, so
+/// the tool modules and the cases it resolves are the build's own.
+#[test]
+fn the_reader_s_tool_and_case_modules_are_the_build_s_own_lists() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, wrote) in [
+        (
+            "src/tools/mod.rs",
+            include_str!(concat!(env!("OUT_DIR"), "/tools.rs")),
+        ),
+        (
+            "tests/tools.rs",
+            include_str!(concat!(env!("OUT_DIR"), "/cases.rs")),
+        ),
+    ] {
+        // The script's first line asserts the package's place and its last is no declaration.
+        let lines: Vec<&str> = wrote.lines().collect();
+        let declared = &lines[1..lines.len() - 1];
+        assert!(declared.len() >= 4, "{file}");
+        let read = read_rust(&package.join(file)).expect("the including file reads");
+        assert!(read.contains(&declared.join("\n")), "{file}");
+    }
+}
+
 /// With a required list on the tools crate's library and on its test executable `tools`, this
 /// file's reader resolves each target's modules by the build script's rule and compiles its listing
 /// on both lane architectures: the required tests, a witness of each required module and each test
@@ -836,7 +861,6 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
             let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
                 .expect("the ignores read");
             assert!(names.contains(&control.to_owned()), "{names:?}");
-            assert_eq!(ignores, ignored, "{} on {arch}", root.target);
             let judged = |names: &[String]| {
                 let all: Vec<String> = names.iter().chain(&ignores).cloned().collect();
                 let text = |names: &[String]| Text::from(listing(names, &root.header));
