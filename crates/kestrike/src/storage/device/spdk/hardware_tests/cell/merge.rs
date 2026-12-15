@@ -1720,10 +1720,11 @@ pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
     std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()))
 }
 
-/// `unmarked` admits a run's directory whose earlier files the merge may remove; `built` returns the digest of
-/// the executable that runs the merge.
+/// `unmarked` admits a run's directory whose earlier files the merge may remove; `placed` reads a directory's
+/// device and inode, and `built` returns the digest of the executable that runs the merge.
 pub(crate) fn unmarked(
     state: &Path,
+    placed: &dyn Fn(&Path) -> io::Result<(u64, u64)>,
     built: &dyn Fn() -> Result<String, String>,
 ) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
@@ -1760,10 +1761,28 @@ pub(crate) fn unmarked(
     }
     let merged = of_form(record, RECORD).ok();
     let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
-    match merged.filter(Merged::written) {
-        Some(_) => Ok(()),
-        None => Err(foreign()),
+    let Some(merged) = merged.filter(Merged::written) else {
+        return Err(foreign());
+    };
+    let run = placed(state).map_err(|error| stated(format!("{:?}", error.kind())))?;
+    for (k, Keyed(unit)) in merged.units.iter().enumerate() {
+        let dir = Path::new(&unit.state);
+        match placed(dir) {
+            Ok(unit) if unit == run => {
+                return Err(stated(format!(
+                    "its {RECORD} lists the run's directory as unit {}, and a merge takes no unit of its run's directory",
+                    k + 1
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let unread = format!("its device and inode: {:?}", error.kind());
+                return Err(stated(format!("its {RECORD} lists {}", named(k, dir)(unread))));
+            }
+        }
     }
+    Ok(())
 }
 
 /// For a path ending in `name/` or `name/.`, `components` makes `name` the final component that `state_rule` checks.
@@ -1801,7 +1820,7 @@ pub(crate) fn prepared(
             }
         }
     }
-    unmarked(&given.state, built)
+    unmarked(&given.state, placed, built)
 }
 
 type Remove<'r> = dyn FnMut(&Path, &str) -> io::Result<()> + 'r;
@@ -2022,7 +2041,7 @@ pub(crate) fn command(
         }
     };
     let held = super::binding::held_state(&lock);
-    if let Err(why) = unmarked(&held, &digest).and_then(|()| cleared(&held, remove)) {
+    if let Err(why) = unmarked(&held, placed, &digest).and_then(|()| cleared(&held, remove)) {
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())

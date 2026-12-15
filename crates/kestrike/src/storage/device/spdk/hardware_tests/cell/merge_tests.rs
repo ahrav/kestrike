@@ -4658,6 +4658,12 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     changed.extend(members);
     changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
     let pair = Pair::rows();
+    let run = pair.run.path().to_str().unwrap();
+    for at in [0, 1] {
+        let mut record = merged.clone();
+        record["units"][at]["state"] = run.into();
+        changed.push((format!("unit {}'s state of the run's directory", at + 1), record));
+    }
     for (name, record) in changed {
         assert_ne!(record, merged, "{name}");
         let text = format!("{record}\n");
@@ -5053,14 +5059,15 @@ fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
     let named = format!(
         "KESTRIKE_CELL_STATE: its cell-record is of another executable ({other}) than the one that runs the merge ({EXECUTABLE}), and the merge removes the files of its own build alone"
     );
+    let identity = super::merge::identity;
     let unmarked = super::merge::unmarked;
-    assert_eq!(unmarked(pair.run.path(), &built), Err(named.clone()));
+    assert_eq!(unmarked(pair.run.path(), &identity, &built), Err(named.clone()));
     unshaped["executable_sha256"] = other.as_str().into();
     unshaped["shape"]["table_depth"] = 193.into();
     let text = format!("{unshaped}\n");
     let name = "another executable beside a shape the merging build refuses";
     refused_keeping(&pair, &text, b"earlier samples\n", name);
-    assert_eq!(unmarked(pair.run.path(), &built), Err(named), "{name}");
+    assert_eq!(unmarked(pair.run.path(), &identity, &built), Err(named), "{name}");
     unshaped["executable_sha256"] = EXECUTABLE.into();
     let text = format!("{unshaped}\n");
     refused_keeping(&pair, &text, b"earlier samples\n", "a shape the merging build refuses");
@@ -5069,11 +5076,45 @@ fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
     let failed = format!(
         "KESTRIKE_CELL_STATE: its cell-record is of the executable {other}, and the executable that runs the merge: PermissionDenied"
     );
-    assert_eq!(unmarked(pair.run.path(), &unread), Err(failed));
+    assert_eq!(unmarked(pair.run.path(), &identity, &unread), Err(failed));
     state::publish(pair.run.path(), RECORD, earlier_record().as_bytes()).unwrap();
-    assert_eq!(unmarked(pair.run.path(), &unread), Ok(()));
+    assert_eq!(unmarked(pair.run.path(), &identity, &unread), Ok(()));
     drop(pair);
     cleared_over(&merged, "the merge's own executable");
+}
+
+#[test]
+fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and_inode() {
+    use std::io::ErrorKind;
+    let merged = golden_merged();
+    let (pair, side) = (Pair::golden(), private_scratch());
+    let run = pair.run.path();
+    let link = side.path().join("run");
+    std::os::unix::fs::symlink(run, &link).unwrap();
+    let mut record = merged.clone();
+    record["units"][1]["state"] = link.to_str().unwrap().into();
+    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
+    let unmarked = super::merge::unmarked;
+    let listed = "KESTRIKE_CELL_STATE: its cell-record lists the run's directory as unit 2, and a merge takes no unit of its run's directory";
+    let identity = super::merge::identity;
+    assert_eq!(unmarked(run, &identity, &built), Err(listed.to_owned()));
+    let gone = |dir: &Path| match dir == run {
+        true => identity(dir),
+        false => Err(ErrorKind::NotFound.into()),
+    };
+    assert_eq!(unmarked(run, &gone, &built), Ok(()));
+    let unread = |dir: &Path| match dir == run {
+        true => identity(dir),
+        false => Err(ErrorKind::PermissionDenied.into()),
+    };
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let failed = format!(
+        "KESTRIKE_CELL_STATE: its cell-record lists unit 1 {state}: its device and inode: PermissionDenied"
+    );
+    assert_eq!(unmarked(run, &unread, &built), Err(failed));
+    let lost = |_: &Path| Err(ErrorKind::PermissionDenied.into());
+    let unplaced = "KESTRIKE_CELL_STATE: PermissionDenied".to_owned();
+    assert_eq!(unmarked(run, &lost, &built), Err(unplaced));
 }
 
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
@@ -5121,12 +5162,23 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
 
 #[test]
 fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_the_lock_stays() {
-    let planted: [(&str, Value); 2] = [("refusal", "".into()), ("bound_ppm", 0.into())];
+    let merged = golden_merged();
+    let planted: [(&str, Value); 3] = [
+        ("refusal", "".into()),
+        ("bound_ppm", 0.into()),
+        ("state", Value::Null),
+    ];
     for (key, value) in planted {
         let pair = Pair::golden();
         let run = pair.run.path();
         let mut changed: Value = serde_json::from_str(&earlier_record()).unwrap();
-        changed[key] = value;
+        match key {
+            "state" => {
+                changed = merged.clone();
+                changed["units"][1][key] = run.to_str().unwrap().into();
+            }
+            _ => changed[key] = value,
+        }
         let text = format!("{changed}\n");
         state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
         let units = [pair.units[0].path(), pair.units[1].path()];
