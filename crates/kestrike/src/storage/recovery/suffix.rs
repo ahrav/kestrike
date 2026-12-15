@@ -181,9 +181,10 @@ impl SuffixLog {
     /// Opens an unopened log at `suffix`, the tenure's recorded suffix whose `end` is the reserved end and whose
     /// `certified` is the certified end, over the delta region of `layout` and required history from `floor`, and
     /// returns whether admission opened. Limits with no queue block or no uncertified block, a layout with no delta
-    /// block, a stall bound at or below the flush interval, a suffix of session 0 or one certified past its start,
-    /// whose blocks this log never wrote, place the log at `suffix.start` with admission closed and leave it
-    /// unopened, still required when it was. A used log is unchanged.
+    /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
+    /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
+    /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
+    /// it was. A used log is unchanged.
     pub fn open(
         &mut self,
         (crc, shard): (Crc32c, Shard),
@@ -196,7 +197,10 @@ impl SuffixLog {
         }
         let j = blocks(layout);
         let bounded = limits.bounded() && j > 0;
-        let valid = bounded && suffix.session != 0 && suffix.certified == suffix.start;
+        let valid = bounded
+            && suffix.session != 0
+            && suffix.certified == suffix.start
+            && suffix.start >= floor;
         if valid {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);

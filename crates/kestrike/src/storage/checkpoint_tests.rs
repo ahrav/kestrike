@@ -5666,8 +5666,9 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
     }
 }
 
-/// The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the storage's
-/// attached volume admits: the recorded layout of a warm attach, and a layout over the metadata prefix of a cold one.
+/// The log maps each block to a prefix unit by the set's layout, so it opens only over a layout that passes its
+/// floor and that the storage's attached volume admits: the recorded layout of a warm attach, and a layout over the
+/// metadata prefix of a cold one.
 #[test]
 fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_before_any_request() {
     let loaded = *suffix_set(1).layout();
@@ -5684,8 +5685,14 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
         (narrow.check_floor(), wider.check_floor()),
         (Ok(()), Ok(()))
     );
+    // One entry more than the slots hold: the layout keeps the storage's units and fails its floor.
+    let unfloored = Layout {
+        entries: loaded.entries + 1,
+        ..loaded
+    };
+    assert!(unfloored.check_floor().is_err());
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for (warm, refused) in [(true, narrow), (false, wider)] {
+        for (warm, refused) in [(true, narrow), (false, wider), (false, unfloored)] {
             let attached = suffix_storage();
             attached.set_attached_pair((shard(), SESSION)).unwrap();
             if warm {
@@ -5724,5 +5731,57 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
             let control = control.map(|(_, opened)| opened);
             assert_eq!(control, Ok(true), "{write:?} {warm}: the control opens");
         }
+    }
+}
+
+/// The tenure's own Publish raises the cut into its open suffix. An opening over that record leaves the open log as
+/// it is and returns the read with `false`: the floor refusal is for a log that never opened.
+#[test]
+fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suffixs_start() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let layout = *suffix_set(1).layout();
+        let first = opened_record(shard(), 1);
+        let mut host = client(&first);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        let opened = open_suffix(
+            &mut host,
+            &mut possible,
+            current,
+            (&attached, &[]),
+            open_bounds(),
+        );
+        assert_eq!(opened.map(|(_, opened)| opened), Ok(true), "premise");
+        let own_suffix = suffix(SESSION, 40, 40, 44);
+        assert_eq!(log_state(&attached), (true, own_suffix), "premise");
+        let published = Shared::new();
+        let raised = ShardRecord {
+            attempts: 1,
+            checkpoint: Some(prior()),
+            cut: 42,
+            ancestry: crate::failover::records::Ancestry::new(&[own_suffix]).unwrap(),
+            ..record()
+        };
+        client(&published).create_shard(raised).unwrap();
+        let mut host = client(&published);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = read(&mut host);
+        assert_eq!(
+            settled_floor(&possible, current.value()),
+            Some(42),
+            "premise: the floor passed the suffix's start"
+        );
+        let before = record_state(&published, shard());
+        let again = open_suffix(
+            &mut host,
+            &mut possible,
+            (current, own()),
+            (&attached, &[]),
+            open_bounds(),
+        );
+        assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{write:?}");
+        let after = (record_state(&published, shard()), log_state(&attached));
+        assert_eq!(after, (before, (true, own_suffix)), "{write:?}");
     }
 }

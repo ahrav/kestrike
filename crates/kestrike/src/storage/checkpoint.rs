@@ -696,11 +696,12 @@ pub enum WriteRefused {
     /// checkpoint, or no suffix is of the session a certification names.
     Chain,
     /// The set's layout is not the layout the storage's attached volume writes its checkpoint units and suffix
-    /// blocks under: after a warm attach, the layout the load reads under.
+    /// blocks under (after a warm attach, the layout the load reads under), or its prefix does not hold its slots.
     Layout,
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
-    /// layout, so no warm load reads it, or the tenure's own last suffix starts below the lowest LSN a replay of the
-    /// record reads. A retry of the opening reads the same record, so its caller stops in place of retrying.
+    /// layout, so no warm load reads it, or a log that never opened would open at an own suffix that starts below
+    /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
+    /// stops in place of retrying.
     Manifest,
     /// The client returned an error. The write may have committed when the error followed a request: a refusal
     /// before any request leaves the set, and every other error keeps the write's slot in it. A Confirm, a chain
@@ -969,9 +970,9 @@ pub struct SuffixBounds {
 /// `open_suffix` propagates the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
-/// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false`, so the log maps its blocks only by a layout the attached volume admits.
+/// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and a warm load's reader accepts.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, the coordinates a warm load refuses, so a suffix is reserved and opened only over a checkpoint a warm load reads.
-/// It returns `WriteRefused::Manifest` with the log unopened, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor.
+/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. A log the tenure already opened is left as it is, with `false`, also where its own Publish raised the floor past its suffix's start.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -986,8 +987,8 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         return Err(WriteRefused::Tenure);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
-    // volume admits for its writes.
-    if !storage.admits_layout(possible.layout()) {
+    // volume admits for its writes and whose prefix holds every slot, as a warm load requires of the layout it reads.
+    if !storage.admits_layout(possible.layout()) || possible.layout().check_floor().is_err() {
         return Err(WriteRefused::Layout);
     }
     // A warm load reads the named checkpoint at its slot under the layout, so a suffix is reserved and opened only
@@ -1014,11 +1015,6 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         read = reserve_suffix(client, possible, (&read, own), suffix)?;
     }
     let last = own_last(&read);
-    // The log opens at its suffix's start and a replay reads from the record's floor, so a suffix that starts below
-    // the floor would have the log take records no replay reads.
-    if last.is_some_and(|suffix| suffix.start < suffix_floor(read.value())) {
-        return Err(WriteRefused::Manifest);
-    }
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
@@ -1027,12 +1023,18 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
                 if log.tenure().is_some_and(|pair| pair != tenure) {
-                    return false;
+                    return Ok(false);
+                }
+                // A log that never opened is placed at its suffix's start, and a replay reads from the floor, so a
+                // start below the floor would have the log take records no replay reads. A log the tenure opened
+                // keeps its place: its own Publish raises the floor past its suffix's start.
+                if log.tenure().is_none() && suffix.start < floor {
+                    return Err(WriteRefused::Manifest);
                 }
                 log.inherits(inherited);
-                log.open((Crc32c::detect(), shard), open, suffix, floor)
+                Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
             });
-            opened.unwrap_or(false)
+            opened.unwrap_or(Ok(false))?
         }
         _ => false,
     };

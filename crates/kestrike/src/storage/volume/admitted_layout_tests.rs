@@ -1,7 +1,8 @@
 //! A checkpoint unit and a suffix block take their device address from a layout alone, and a reservation holds a
-//! slot number. The volume therefore admits one layout for those writes (`Volume::admits_layout`): after a warm
-//! attach, the layout the load read the named slot and the suffix blocks under. A write under another layout over
-//! the same metadata units can land on a unit of the named checkpoint or of another slot.
+//! slot number. After a warm attach the volume therefore admits one layout for those writes
+//! (`Volume::admits_layout`): the layout the load read the named slot and the suffix blocks under. A write under
+//! another layout over the same metadata units can land on a unit of the named checkpoint or of another slot. After
+//! a cold attach the volume admits every layout over its metadata prefix, and these cases leave that rule as it is.
 //!
 //! Each history is a cold first tenure that writes its checkpoint into slot 0 under a layout of three four-unit
 //! slots, and a warm successor that loads it. Slot `k` holds prefix units `9 + 4k` to `12 + 4k`, and the delta
