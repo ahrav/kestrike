@@ -246,6 +246,20 @@ impl<T> ValidEndpointConfig<T> {
     /// }
     /// ```
     ///
+    /// The raw constructors stay inside `net`, so code outside it builds no table without its charge:
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::net::{ClientRequest, RequestTable};
+    ///
+    /// let uncharged = RequestTable::<ClientRequest>::new(4, 1, 4);
+    /// ```
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::net::{ClientRequest, RequestTable};
+    ///
+    /// let uncharged = RequestTable::<ClientRequest>::with_generation_limit(4, 1, 4, 1);
+    /// ```
+    ///
     /// # Errors
     ///
     /// `EngineBudgetExceeded` when the charge does not fit; `budget` is unchanged and nothing is allocated.
