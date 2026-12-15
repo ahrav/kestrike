@@ -475,21 +475,20 @@ fn a_block_inside_the_most_open_blocks_keeps_no_line() {
     assert_eq!(found, Text::from(expected));
 }
 
-/// The one-second budget covers the entire `unframed` call with a [`NAMED`]-byte test ID of white
-/// space ending in `x`. Both quoted payloads begin with 256 KiB of spaces; the second appends the
-/// test ID.
+/// The one-second budget of thread CPU time covers the entire `unframed` call with a
+/// [`NAMED`]-byte test ID of white space ending in `x`. Both quoted payloads begin with 256 KiB
+/// of spaces; the second appends the test ID.
 #[test]
 fn a_header_s_test_id_of_white_space_costs_a_long_line_no_more_than_its_bytes() {
     let test = format!("{}x", " ".repeat(NAMED - 1));
     let spaces = " ".repeat(256 * 1024);
     let output = format!("{}{test}\n| {spaces}\n| {spaces}{test}\n", QUOTED[0]);
-    let started = std::time::Instant::now();
-    let found = unframed(output.as_bytes(), &Text::from(TEST));
-    let taken = started.elapsed();
+    let (found, spent) =
+        crate::json::tests::with_cpu_time(|| unframed(output.as_bytes(), &Text::from(TEST)));
     assert_eq!(found, Text::from(format!("\0\n{spaces}\n\0\n\0\n")));
     assert!(
-        taken < std::time::Duration::from_secs(1),
-        "the two lines took {taken:?}"
+        spent < std::time::Duration::from_secs(1),
+        "the two lines took {spent:?} of the thread's CPU time"
     );
 }
 
