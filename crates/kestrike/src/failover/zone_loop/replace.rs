@@ -24,8 +24,18 @@
 //!   `Reason::Attempts`, and a stored receipt of another request or attempt sends nothing. A
 //!   retry of the same request and attempt waits `create_settle_us` after the loop's previous call for that pair; a
 //!   create of a later attempt waits `backoff_us(create_backoff_us, create_backoff_max_us, failures - 1)` over the
-//!   request's failed creates. A create spends one write and one call of the tick's budget.
+//!   request's failed creates. `failures` counts an attempt once where a call of it got a `Failed` create or a
+//!   confirming empty settling read, also where the raise write behind that answer commits with its reply lost.
+//!   A later call of a counted attempt that returns a volume leaves the count as it stands.
+//!   A create spends one write and one call of the tick's budget. The create step spends neither and raises
+//!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses. Its refusals include
+//!   the one `Provider::admits` gives an open receipt's layout, which the loop keeps in `Unissued` ahead of the
+//!   actuation's first step (`ZoneLoop::keep_refusals`) and asks again on each actuation. A refusal the provider
+//!   withdraws remains in effect through that actuation's steps. On the next survey, `zone_loop::plan` applies
+//!   its ordinary unit rule to the receipt (REPLACE).
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
+//!   When `create_attempt` returns before calling the provider and before attempting a store write, the step
+//!   leaves a unit of write budget available to later steps.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
 //! - SETTLE-AFTER-REFUSAL (`failover::loss`): for an issued receipt whose layout `Provider::admits` refuses,
@@ -56,13 +66,6 @@
 //!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
 //!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
 //!   budgets are spent.
-//!   Each step of a created replacement that reads the volume's health reads it from the loop's volume memory at
-//!   the actuation: these four effects and the first rejection (VERIFY-BEFORE-NAMING), which need it available,
-//!   and the abandon, which needs it lost. `ZoneLoop::observe` is the one writer of the loop's volume memory and
-//!   revokes the survey on entry (TICK-ORDER in `zone_loop::actuate`), so at every actuation the loop admits
-//!   that health is the one the survey's own `observe` derived, from the volume's listed condition and the error
-//!   run the memory keeps across listings. The four effects and the first rejection pair it with the row that
-//!   `observe` listed, and the abandon with the survey's run of complete views.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -124,25 +127,22 @@
 //! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
 //!   on that volume's record and left the record at or past active, so the retirement's check of that name holds
 //!   and it reads no receipt. It writes the volume's
-//!   retired state and the settling shard write; the volume stays attached. This loop keeps each displaced volume in
-//!   memory, across later flips of the same shard, and repeats a failed retirement at the end of each later
-//!   actuation while the shard record names another active volume, also after the directory omits the shard, when
-//!   the retry reads the shard record itself. That retry runs outside the plan, within the tick's remaining writes,
-//!   under the operator hold and the zone host hold too, and returns no `Outcome`; its errors reach the status
-//!   events. A rejection's retry runs only inside a planned step, so it waits while the directory omits its shard.
+//!   retired state and the settling shard write; the volume stays attached.
 //! - SUPERSEDED-RECEIPT: a receipt of an earlier request that still reads `Issued`, or records a created volume the
 //!   shard names in no role and whose record is short of retired, refuses the start of a later replacement with a
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
 //!   token and records the volume it made, and `Reconciler::retire` retires that volume.
 //!
-//! The create times, the displaced volumes and the rejected volumes live in this loop's memory. A restarted loop
-//! repeats an issued token at once. A displaced volume whose retirement the earlier process left unfinished stays
+//! The create times and failure counts, the kept provider refusals, the displaced volumes and the rejected volumes
+//! live in this loop's memory. A restarted loop repeats an issued token at once, counts failures from zero, and
+//! asks `Provider::admits` for an open receipt's layout ahead of its first spend. A displaced volume whose
+//! retirement the earlier process left unfinished stays
 //! recorded active and named by no shard; while it lists impaired or lost it counts beside every loss of the zone
 //! (CORRELATED-HOLD), and the operator retires it with `Reconciler::retire`. A rejection lasts beyond its process
 //! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
 //! retired by that record and its own listings, and names and flips it when they read clean.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
@@ -156,27 +156,31 @@ use crate::failover::records::{
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff_us, records};
+use crate::failover::zone_loop::actuate::{
+    Budget, Reason, Tick, Verdict, backoff_us, records, retiring,
+};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::ZoneView;
+use crate::failover::zone_loop::observe::{ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, the
-/// count of the request's calls that raised the attempt, a failed create or a settling read of zero volumes,
-/// whether the call was a settling read that listed zero volumes, and the time of the first survey after the
-/// call.
+/// count of the request's attempts that a call failed, by a `Failed` create or a confirming settling read of
+/// zero volumes, whether the call was a settling read that listed zero volumes, and the time of the first survey
+/// after the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Create {
     request: Request,
     attempt: u32,
     last_us: u64,
     failures: u32,
+    /// Whether `failures` already counts `attempt`, so a later call of the same attempt adds no failure.
+    counted: bool,
     empty: bool,
     returned_us: Option<u64>,
 }
@@ -186,6 +190,11 @@ impl Create {
     pub(super) fn stamp(&mut self, now_us: u64) {
         self.returned_us.get_or_insert(now_us.max(self.last_us));
     }
+
+    #[cfg(test)]
+    pub(super) fn failures(&self) -> u32 {
+        self.failures
+    }
 }
 
 /// Per shard, this loop's last provider call for its replacement request.
@@ -194,11 +203,12 @@ pub(crate) type Creates = BTreeMap<Shard, Create>;
 /// Per shard, the `now_us` of the last actuation in which the shard's `Replace` step spent a call.
 pub(crate) type Called = BTreeMap<Shard, u64>;
 
+/// Per shard, the request and attempt of an open receipt whose layout `Provider::admits` refused, with the refusal.
 pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
-pub(crate) type Displaced = BTreeSet<(Shard, VolumeId)>;
+pub(crate) type Displaced = BTreeMap<(Shard, VolumeId), Option<u64>>;
 
 /// The replacement volumes whose attachment listing showed a mismatch that retires, each with the trigger of its
 /// retirement, until that retirement settles.
@@ -266,6 +276,31 @@ impl<P: Provider> Provider for Sent<'_, P> {
             answer => answer,
         }
     }
+}
+
+/// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
+/// may have committed. Each of those answers starts the volume's debt on the write's host.
+fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
+    let open = |error: &StoreError| {
+        matches!(
+            error,
+            StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
+        )
+    };
+    match written {
+        Ok(_) => true,
+        Err(ReconcileError::Store(error)) => open(error),
+        Err(_) => false,
+    }
+}
+
+/// `changed` identifies errors that show a mismatch with the attach write's expected volume record: `Conflict`
+/// and the store's refusal of the exact-version condition.
+fn changed(error: &ReconcileError) -> bool {
+    matches!(
+        error,
+        ReconcileError::Conflict | ReconcileError::Store(StoreError::Refused(Refusal::Condition))
+    )
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -546,18 +581,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write_and_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
+        let confirms = last.is_some_and(|last| last.attempt == receipt.attempt && last.empty);
         let mut sent = Sent {
             provider: effects,
             reply: None,
             settled: None,
-            confirms: last.is_some_and(|last| last.attempt == receipt.attempt && last.empty),
+            confirms,
             evidenced,
         };
         let admitted = (receipt.request, receipt.attempt);
-        let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
+        let (created, wrote) = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
         if reply.is_none() && settled.is_none() {
             budget.return_call();
+            if !wrote {
+                budget.return_write();
+            }
         }
         match created {
             Err(ReconcileError::Layout(refusal))
@@ -570,15 +609,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         if reply.is_some() || settled.is_some() {
-            let raised = matches!(created, Err(ReconcileError::Create(CreateError::Failed)));
+            let raised =
+                reply == Some(Err(CreateError::Failed)) || (confirms && settled == Some(Ok(None)));
+            let prior = last.is_some_and(|last| last.attempt == receipt.attempt && last.counted);
             let failures = last
                 .map_or(0, |last| last.failures)
-                .saturating_add(u32::from(raised));
+                .saturating_add(u32::from(raised && !prior));
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
                 last_us: now_us,
                 failures,
+                counted: raised || prior,
                 empty: settled == Some(Ok(None)),
                 returned_us: None,
             };
@@ -602,11 +644,58 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (verdict, replaced)
     }
 
+    /// Asks `provider` for the layout of each pending, unheld open receipt of `view` and keeps a refusal in
+    /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
+    /// the call's budget rules and the create step read the refusal through `plan::unissuable`, and so does the next
+    /// survey's plan, which gives the receipt its step with no unit of `replacements_inflight_max`.
+    /// It returns each shard whose kept refusal the provider now admits, which `actuate` drops behind its steps.
+    pub(super) fn keep_refusals(
+        &mut self,
+        view: &ZoneView,
+        provider: &impl Provider,
+    ) -> Vec<Shard> {
+        let mut admitted = Vec::new();
+        for held in &view.shards {
+            let records = held.records.as_ref().ok().and_then(Option::as_ref);
+            let Some(receipt) = records.and_then(pending) else {
+                continue;
+            };
+            let shard = held.shard;
+            let created = receipt.layout.check_created();
+            if receipt.held || receipt.phase != Phase::Open || created.is_err() {
+                continue;
+            }
+            match provider.admits(&receipt.layout) {
+                Err(refusal) => {
+                    (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+                }
+                Ok(()) if unissuable(receipt, self.unissued.get(&shard)).is_some() => {
+                    admitted.push(shard);
+                }
+                Ok(()) => {}
+            }
+        }
+        admitted
+    }
+
+    /// The loop retains the rejection in memory until retirement settles.
+    pub(super) fn keep_rejections(&mut self, view: &ZoneView) {
+        for held in &view.shards {
+            let records = held.records.as_ref().ok().and_then(Option::as_ref);
+            if let Some((volume, mismatch)) = records.and_then(|held| retiring(view, held)) {
+                let trigger = Trigger::Attachment(mismatch);
+                self.rejected.entry(volume).or_insert(trigger);
+            }
+        }
+    }
+
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
     /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
-    /// A write that returns an error starts it too.
+    /// A write error also starts the host's debt if `may_hold` indicates the attach may have committed.
+    /// A write error that `may_hold` or `changed` admits keeps the volume due (`Memory::unread`): the volume
+    /// record may contain a committed attach event.
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -634,15 +723,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
-        let owed = (observed.shard, host);
-        self.survey.debts.owe(volume, owed, tick.now_us);
+        let held = may_hold(&written);
+        if held {
+            let (owed, max_us) = ((observed.shard, host), self.bounds.config().debt_max_us);
+            let times = (tick.surveyed_us, tick.now_us);
+            self.survey.debts.wrote(volume, owed, times, max_us);
+        }
         match written {
             Ok(_) => {
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
             Err(error) => {
-                self.survey.unread.insert(volume);
+                if held || changed(&error) {
+                    self.survey.unread.insert(volume);
+                }
                 (self.failed(error), None)
             }
         }
@@ -761,10 +856,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
         };
+        let judged = match self.reconciler.judge_spare(shard, &request) {
+            Ok(judged) => judged,
+            Err(error) => return (self.failed(error), None),
+        };
+        let held = judged.volume();
+        if held.state < VolumeState::Retired && debtor(held).is_none() {
+            return (self.conflicted(), None);
+        }
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        match self.reconciler.retire_spare(shard, &request) {
+        match self.reconciler.retire_judged(judged) {
             Ok(_) => {
                 self.rejected.remove(&volume);
                 (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected))
@@ -791,7 +894,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        self.displaced.insert((shard, displaced));
+        self.displaced.entry((shard, displaced)).or_insert(None);
         match self.reconciler.flip_to(gate, shard, target, spare) {
             Ok(Flip::Flipped(_)) => {}
             Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
@@ -806,32 +909,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// RETIRE-DISPLACED for each pair in this loop's memory whose shard record names another active volume than the
-    /// pair's displaced one: one `Reconciler::retire` of the displaced volume, within `budget`'s writes. The shard
-    /// record is the one `view` read, or, for a shard the tick's directory omits, a read of this call. A pair
-    /// leaves the memory once its retirement settles.
-    pub(super) fn retire_displaced(&mut self, view: &ZoneView, budget: &mut Budget) {
-        let pairs: Vec<(Shard, VolumeId)> = self.displaced.iter().copied().collect();
-        for (shard, volume) in pairs {
-            let listed = view.shards.iter().any(|held| held.shard == shard);
-            let active = match records(view, shard) {
-                Some(records) => Some(records.record.active),
-                None if listed => None,
-                None => self.omitted_active(shard),
-            };
-            if active.is_none_or(|active| active == volume) {
-                continue;
+    /// `retire_displaced` spends one write from `budget` per retirement attempt and requires a known active volume
+    /// distinct from `volume`.
+    pub(super) fn retire_displaced(
+        &mut self,
+        view: &ZoneView,
+        (shard, volume): (Shard, VolumeId),
+        budget: &mut Budget,
+    ) {
+        if !budget.writes_left() {
+            return;
+        }
+        let listed = view.shards.iter().any(|held| held.shard == shard);
+        let active = match records(view, shard) {
+            Some(records) => Some(records.record.active),
+            None if listed => None,
+            None => self.omitted_active(shard),
+        };
+        if active.is_none_or(|active| active == volume) || !budget.spend_write() {
+            return;
+        }
+        match self.reconciler.retire(shard, volume) {
+            Ok(_) => {
+                self.displaced.remove(&(shard, volume));
             }
-            if !budget.spend_write() {
-                return;
-            }
-            match self.reconciler.retire(shard, volume) {
-                Ok(_) => {
-                    self.displaced.remove(&(shard, volume));
-                }
-                Err(error) => {
-                    self.failed(error);
-                }
+            Err(error) => {
+                self.displaced.insert((shard, volume), Some(self.actuated));
+                self.failed(error);
             }
         }
     }
@@ -864,10 +968,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(request) = request else {
             return (self.conflicted(), None);
         };
+        let judged = match self.reconciler.judge_spare(shard, &request) {
+            Ok(judged) => judged,
+            Err(error) => return (self.failed(error), None),
+        };
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        let retired = self.reconciler.retire_spare(shard, &request);
+        let retired = self.reconciler.retire_judged(judged);
+        if retired.is_ok() {
+            self.rejected.remove(&volume);
+        }
         let abandoned = retired
             .and_then(|retired| (self.reconciler).abandon(gate, shard, observed, &retired, others));
         match abandoned {
