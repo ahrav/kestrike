@@ -9680,7 +9680,8 @@ fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_
     re_pointed_at_a_refused_write();
     re_pointed_at_a_failed_unlink();
     re_pointed_at_a_failed_unlink_of_an_unread_copy();
-    vacated_ahead_of_the_mark();
+    vacated_ahead_of_the_mark(false);
+    vacated_ahead_of_the_mark(true);
 }
 
 fn re_point(
@@ -10003,8 +10004,13 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     drop(locked(&aside));
 }
 
-fn vacated_ahead_of_the_mark() {
+fn vacated_ahead_of_the_mark(marked: bool) {
     let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    if marked {
+        std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    }
+    let stood = (listing(&bound.state), bound.record(), bound.overrides());
     let aside = bound.state.with_file_name("aside");
     let mut moved = re_point(&bound.state, &aside, |_| {});
     let vacated = move |reached: Handing| {
@@ -10014,11 +10020,27 @@ fn vacated_ahead_of_the_mark() {
     };
     let binder = bound.binder();
     let released = handing(vacated, || freed(|| binder.release(SERIAL, None)));
-    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
     let at_the_path = std::fs::symlink_metadata(&bound.state).map(|_| ());
     let at_the_path = at_the_path.map_err(|error| error.kind());
     assert_eq!(at_the_path, Err(io::ErrorKind::NotFound), "the path");
-    released_in(&bound, &aside);
+    if !marked {
+        assert_eq!(released.as_ref(), Ok(&bound.recorded));
+        released_in(&bound, &aside);
+        return;
+    }
+    let unproven = "release: a driver's stop was unproven in this boot";
+    let refused = released.as_ref().err();
+    assert!(
+        refused.is_some_and(|refused| refused.starts_with(unproven)),
+        "the locked directory's mark: {released:?}"
+    );
+    let record = std::fs::read(mappings_path(&aside)).ok();
+    let held = (listing(&aside), record, bound.overrides());
+    assert_eq!(held, stood, "the locked directory");
+    let mark = std::fs::read(aside.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, boot.as_bytes(), "the locked directory's mark");
+    drop(locked(&aside));
 }
 
 #[test]
