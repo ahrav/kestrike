@@ -716,9 +716,21 @@ fn the_judges_digest_covers_every_source_it_builds() {
     assert_eq!(judge_digest().len(), 64);
 }
 
+/// Whether an ancestor of `dir` is one that `scratch::private` refuses, as `/tmp` is.
+fn shared(dir: &Path) -> bool {
+    dir.ancestors().any(|dir| scratch::private(dir).is_err())
+}
+
 #[test]
 fn a_cargo_configuration_above_the_copy_or_in_the_cargo_home_is_refused() {
     let scratch = fresh();
+    if shared(scratch.path()) {
+        let detail = unshaped(scratch.path(), &scratch.path().join("home"))
+            .expect_err("a Cargo home under a shared TMPDIR")
+            .detail;
+        assert!(detail.contains("is writable by another user"), "{detail}");
+        return;
+    }
     let tree = scratch.path().join("a/b/tree");
     fs::create_dir_all(&tree).expect("a tree");
     let home = scratch.path().join("home");
@@ -1087,18 +1099,12 @@ fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
 
 #[test]
 fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let scratch = fresh();
     let (root, base) = (scratch.path().join("root"), scratch.path().join("base"));
     for dir in [&root, &base] {
         fs::create_dir_all(dir).expect("a directory");
     }
-    // SAFETY: `geteuid` takes no operands and cannot fail.
-    let own = unsafe { libc::geteuid() };
-    let shared = scratch.path().ancestors().any(|dir| {
-        let meta = fs::metadata(dir).expect("an ancestor");
-        (meta.uid() != 0 && meta.uid() != own) || meta.mode() & 0o022 != 0
-    });
     let refused = |base: &Path| {
         let detail = scratch::scratch_in(&root, base)
             .err()
@@ -1106,7 +1112,7 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
             .detail;
         assert!(detail.contains("is writable by another user"), "{detail}");
     };
-    if shared {
+    if shared(scratch.path()) {
         refused(&base);
         return;
     }
@@ -1134,6 +1140,23 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
         .expect_err("a Cargo home a group may write")
         .detail;
     assert!(detail.contains("is writable by another user"), "{detail}");
+    let open = base.join("open");
+    fs::create_dir(&open).expect("a directory");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("its mode");
+    fs::create_dir(open.join("home")).expect("a Cargo home");
+    for home in [open.join("home"), open.join("absent")] {
+        let detail = unshaped(&root, &home)
+            .expect_err("a Cargo home under a directory others may write")
+            .detail;
+        assert!(
+            detail.contains("open is writable by another user"),
+            "{detail}"
+        );
+    }
+    fs::remove_dir_all(&cargo).expect("the Cargo directory");
+    fs::create_dir(open.join("target")).expect("a link's target");
+    std::os::unix::fs::symlink(open.join("target"), &cargo).expect("a linked Cargo directory");
+    refused(&base);
     let detail = scratch::scratch_in(&root, &root.join("inner"))
         .err()
         .expect("a base that does not exist")

@@ -41,9 +41,28 @@ pub(crate) fn private(dir: &Path) -> Judged<()> {
     Ok(())
 }
 
-/// Makes the scratch directory under `base`. It refuses a base in the root, and a base with an
-/// ancestor, or a `.cargo` directory of an ancestor, that [`private`] refuses, since another
-/// user could then add a Cargo configuration above the copy after the judge's check of it.
+/// Applies [`private`] to `path`, resolved through its links, and to each directory above it;
+/// a `path` that does not exist is judged by its nearest existing ancestor.
+pub(crate) fn owned(path: &Path) -> Judged<()> {
+    let mut nearest = path;
+    let resolved = loop {
+        match nearest.canonicalize() {
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                nearest = nearest.parent().ok_or_else(|| {
+                    refuse(format!("{} has no existing ancestor", path.display()))
+                })?;
+            }
+            Err(error) => return Err(refuse(format!("{}: {error}", nearest.display()))),
+        }
+    };
+    resolved.ancestors().try_for_each(private)
+}
+
+/// Makes the scratch directory under `base`. It refuses a base in the root, a base with an
+/// ancestor that [`private`] refuses, and a `.cargo` entry of an ancestor that [`owned`]
+/// refuses, since another user could then add a Cargo configuration above the copy after the
+/// judge's check of it.
 pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
     let base = base
         .canonicalize()
@@ -58,7 +77,7 @@ pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
         private(dir)?;
         let cargo = dir.join(".cargo");
         if fs::symlink_metadata(&cargo).is_ok() {
-            private(&cargo)?;
+            owned(&cargo)?;
         }
     }
     let nanos = SystemTime::now()
