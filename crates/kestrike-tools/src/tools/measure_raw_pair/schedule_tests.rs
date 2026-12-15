@@ -47,14 +47,13 @@ fn the_schedule_of_the_fixture_workload_is_the_fixture_reader_s() {
         let open: Vec<_> = schedule
             .open
             .iter()
-            .map(|entry| (entry.offset_us, entry.above, entry.class))
+            .map(|entry| (entry.offset_us, entry.above, usize::from(entry.class)))
             .collect();
         assert_eq!(open, taped.open, "seed {seed}");
-        assert_eq!(
-            (schedule.load, schedule.saturation),
-            (taped.load, taped.saturation),
-            "seed {seed}"
-        );
+        let classes = |section: &[u8]| section.iter().map(|class| usize::from(*class)).collect();
+        let sections: (Vec<usize>, Vec<usize>) =
+            (classes(&schedule.load), classes(&schedule.saturation));
+        assert_eq!(sections, (taped.load, taped.saturation), "seed {seed}");
         assert_eq!(open.len(), 3000);
         assert!(
             open.iter()
