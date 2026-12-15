@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 117] = [
+pub const KINDS: [(&str, &str); 119] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -820,7 +820,7 @@ pub const KINDS: [(&str, &str); 117] = [
     ),
     (
         "head_form! name {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
-        "3|spawn_quiet, 4|.status()",
+        "1|head_form! with a name, 3|spawn_quiet, 4|.status()",
     ),
     (
         "super::binding::\nhead_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
@@ -829,6 +829,14 @@ pub const KINDS: [(&str, &str); 117] = [
     (
         "head_form! {\n/*! The cases. */\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
         "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\nhead_form! name {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n}\n",
+        "2|head_form! with a name",
+    ),
+    (
+        "super::binding::\nhead_form! name {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "2|head_form! with a name",
     ),
 ];
 

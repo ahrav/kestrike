@@ -30,6 +30,7 @@ const SPAWNS: &str = "spawn spawn_under";
 const ENTRY: &str = "run";
 const HEAD_FORM: &str = "head_form";
 const INNER: &str = "head_form! with an inner attribute";
+const NAMED: &str = "head_form! with a name";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
@@ -603,20 +604,25 @@ impl Scan {
 
 impl<'ast> Visit<'ast> for Scan {
     fn visit_file(&mut self, file: &'ast syn::File) {
-        if let [syn::Item::Macro(call @ syn::ItemMacro { ident: None, .. })] = file.items.as_slice()
+        if let [syn::Item::Macro(call)] = file.items.as_slice()
             && let Some(items) = wrapped(call)
         {
-            if !items.attrs.is_empty() {
-                if let Some(named) = call.mac.path.segments.last() {
-                    self.record(&named.ident, INNER.to_owned(), false);
+            let report = match &call.ident {
+                Some(_) => NAMED,
+                None if !items.attrs.is_empty() => INNER,
+                None => {
+                    // The outer file's inner attributes apply to the module that holds the parsed
+                    // items.
+                    for attr in &file.attrs {
+                        self.visit_attribute(attr);
+                    }
+                    return self.visit_file(&items);
                 }
-                return visit::visit_file(self, file);
+            };
+            drop(items);
+            if let Some(named) = call.mac.path.segments.last() {
+                self.record(&named.ident, report.to_owned(), false);
             }
-            // The outer file's inner attributes apply to the module that holds the parsed items.
-            for attr in &file.attrs {
-                self.visit_attribute(attr);
-            }
-            return self.visit_file(&items);
         }
         visit::visit_file(self, file);
     }

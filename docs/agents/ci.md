@@ -2794,13 +2794,18 @@ call, reads as a source of the items that the call's tokens parse to. The
 reading matches the call by its path's last segment alone: a call that the
 build resolves to another macro of that name, through a plain or glob import, a
 macro outside the directory or a binding file's re-export of another macro
-under that name, reads as items too. Where such a call's tokens parse to a file
-that opens with an inner attribute, as a `//!` line, a `/*! .. */` block or
-`#![...]`, the scan fails on
-the call, as `head_form! with an inner attribute`, and reads its tokens as any
-macro's. Rust refuses an inner attribute at the head of an item-position
-expansion, so the head form's macro cannot expand such a call, and a macro that
-places its tokens in a module can; the token reading lacks the rules that read
+under that name, reads as items too. Where such a call writes a name between
+its `!` and its tokens and those tokens parse as a file, the scan fails on the
+call, as `head_form! with a name`. Where an unnamed one's tokens parse to a
+file that opens with an inner attribute, as a `//!` line, a `/*! .. */` block
+or `#![...]`, the scan fails on the call, as
+`head_form! with an inner attribute`. It reads the tokens of either call as
+any macro's. Rust refuses a
+name on an item-position call of any macro but `macro_rules!` and an inner
+attribute at the head of an item-position expansion, so the head form's macro
+cannot expand either call. A macro that places its tokens in a module can
+expand the second, and a macro that takes the first among its own call's
+tokens can expand it to any items; the token reading lacks the rules that read
 parsed items, as the one that fails on a function an `extern` block declares.
 The head form's `head_form!`, in the
 directory's `binding.rs`, expands to its tokens, and the start form's, in
@@ -2820,8 +2825,7 @@ passes the bare name to a macro whose expansion defines a macro of that name,
 as `make!(head_form)`, writes neither sequence and counts as none. The
 scan and both cases parse a source's tokens as a file,
 so each refuses a source that opens with a shebang line. A `head_form!` call
-in any other place, under an outer attribute, with a name between its `!` and
-its tokens, or with
+in any other place, under an outer attribute or with
 tokens that fail to parse as a file's items, reads as any macro's tokens. The
 spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
