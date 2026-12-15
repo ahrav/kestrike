@@ -8136,10 +8136,55 @@ fn a_handoff_swapped_between_its_create_and_the_write_keeps_the_release_in_the_c
 }
 
 #[test]
+fn a_directory_that_replaces_the_created_handoff_ahead_of_its_open_is_held_only_while_it_is_empty()
+{
+    let _quiet = spawn_quiet();
+    for with_a_record in [true, false] {
+        let bound = Bound::on("nvme");
+        let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
+        let (aside, created) = (
+            bound.scratch.path().join("aside"),
+            bound.scratch.path().join("created"),
+        );
+        std::fs::create_dir(&aside).unwrap();
+        std::fs::set_permissions(&aside, PermissionsExt::from_mode(0o700)).unwrap();
+        let other = with_a_record.then(|| bound.other_at(&aside));
+        let (name, replacement, moved) = (handoff.clone(), aside.clone(), created.clone());
+        let swap = move |reached: Handing| {
+            if reached == Handing::Created && !moved.exists() {
+                std::fs::rename(&name, &moved).unwrap();
+                std::fs::rename(&replacement, &name).unwrap();
+            }
+        };
+        let release = || freed(|| binder.release(SERIAL, None));
+        let (released, reached) = handing(swap, || scripted(Vec::new(), Box::new(|_| {}), release));
+        assert_eq!(listing(&created), names(&[]), "{with_a_record}");
+        match other {
+            Some(other) => {
+                let refused = "release: the handoff directory: DirectoryNotEmpty";
+                assert_eq!(released, Err(refused.to_owned()));
+                assert_eq!(reached, Vec::new(), "a record step ran");
+                assert_eq!(std::fs::read(mappings_path(&handoff)).unwrap(), other);
+                assert_eq!(listing(&handoff), names(&["mappings"]));
+                assert!(bound.record().is_some());
+                assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+            }
+            None => {
+                assert_eq!(released.as_ref(), Ok(&bound.recorded));
+                assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+                assert_eq!(bound.record(), None);
+                assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+            }
+        }
+        drop(locked(&bound.state));
+    }
+}
+
+#[test]
 fn a_handoff_that_another_user_owns_or_that_others_can_write_is_refused_ahead_of_any_write() {
     use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
-    for shared in [0o770, 0o720, 0o702, 0o777] {
+    for shared in [0o770, 0o720, 0o702, 0o777, 0o750, 0o500] {
         let bound = Bound::on("nvme");
         let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
         let before = bound.record();
@@ -8265,13 +8310,20 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let skipped = |premise: &str| eprintln!("skipped: a handoff on another mount: {premise}");
+    let mut probe = std::process::Command::new("unshare");
+    probe.args(UNSHARE).arg("true");
+    match output_quiet(&mut probe) {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let said = String::from_utf8_lossy(&output.stderr);
+            return skipped(&format!("unshare refuses its namespaces: {}", said.trim()));
+        }
+        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let child = crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
-    let outcome = match child {
-        Ok(child) => child.finish(deadline),
-        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
-    };
-    let unentered = |stdout: &[String]| !stdout.iter().any(|line| line.contains(&entered(id)));
+    let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
+    let outcome = child.finish(deadline);
     match &outcome {
         Outcome::Completed { reports } if reports.contains(&passed) => {}
         Outcome::Completed { reports } => {
@@ -8280,22 +8332,20 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
                 .find_map(|line| line.strip_prefix("skipped "));
             skipped(premise.unwrap_or_else(|| panic!("{id} in a namespace child: {outcome:?}")));
         }
-        Outcome::Failed { stdout, stderr, .. } if unentered(stdout) => {
-            skipped(&format!(
-                "unshare refuses a user and mount namespace: {stderr:?}"
-            ));
-        }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
 }
 
 fn a_mounted_handoff_is_refused() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");
-    let other = bound.other_at(&aside);
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::set_permissions(&aside, PermissionsExt::from_mode(0o700)).unwrap();
+    let inode = |path: &PathBuf| std::fs::metadata(path).unwrap().ino();
     let before = bound.record();
     let path = |path: &PathBuf| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let (source, over) = (path(&aside), path(&handoff));
@@ -8314,20 +8364,26 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
     let (released, reached) = handing(bind, || scripted(Vec::new(), Box::new(|_| {}), release));
     match bound_over.get() {
         Some((true, _)) => {}
-        Some((false, kind)) => return Err(format!("the namespace refuses a bind mount: {kind:?}")),
+        Some((false, io::ErrorKind::PermissionDenied)) => {
+            return Err("the namespace refuses a bind mount".to_owned());
+        }
+        Some((false, kind)) => panic!("the bind mount failed: {kind:?}"),
         None => panic!("the release reached no create: {released:?}"),
     }
     let refused = "release: the handoff directory: ResourceBusy";
     assert_eq!(released, Err(refused.to_owned()));
     assert_eq!(reached, Vec::new(), "a record step ran");
-    let shown = names(&["mappings"]);
-    assert_eq!(listing(&handoff), shown, "the mount stands at the name");
+    assert_eq!(
+        inode(&handoff),
+        inode(&aside),
+        "the mount stands at the name"
+    );
     // SAFETY: `over` is NUL-terminated and outlives the call.
     let unmounted = unsafe { libc::umount2(over.as_ptr(), libc::MNT_DETACH) };
     assert_eq!(unmounted, 0, "umount: {}", io::Error::last_os_error());
+    assert_ne!(inode(&handoff), inode(&aside));
     assert_eq!(listing(&handoff), names(&[]));
-    assert_eq!(std::fs::read(mappings_path(&aside)).unwrap(), other);
-    assert_eq!(listing(&aside), names(&["mappings"]));
+    assert_eq!(listing(&aside), names(&[]));
     assert!(before.is_some() && bound.record() == before);
     let stands = names(&["bind.lock", HANDOFF, "mappings"]);
     assert_eq!(listing(&bound.state), stands);

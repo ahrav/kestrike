@@ -362,13 +362,23 @@ fn mount_of(file: &File) -> io::Result<u64> {
     }
 }
 
+fn handoff_own(meta: &fs::Metadata) -> bool {
+    // SAFETY: The `geteuid` contract permits an unconditional call.
+    let user = unsafe { libc::geteuid() };
+    meta.uid() == user && meta.mode() & 0o7777 == 0o700
+}
+
 fn handoff_admitted(state: &File, dir: &File) -> io::Result<()> {
     let (held, made) = (state.metadata()?, dir.metadata()?);
-    if !private_to(&made, held.uid()) {
+    if !(private_to(&made, held.uid()) && handoff_own(&made)) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if mount_of(state)? != mount_of(dir)? {
         return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    if let Some(entry) = fs::read_dir(descriptor_path(dir))?.next() {
+        entry?;
+        return Err(io::ErrorKind::DirectoryNotEmpty.into());
     }
     Ok(())
 }
@@ -386,9 +396,7 @@ pub(crate) fn handoff_cleared_with(
     mounted: &dyn Fn(&File) -> io::Result<bool>,
 ) -> io::Result<()> {
     let meta = dir.metadata()?;
-    // SAFETY: The `geteuid` contract permits an unconditional call.
-    let user = unsafe { libc::geteuid() };
-    if meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+    if !handoff_own(&meta) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if mounted(dir)? {
