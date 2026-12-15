@@ -646,8 +646,8 @@ fn started_below(
         .or_else(|| status.signal().map(|signal| 128 + signal))
         .and_then(|code| u8::try_from(code).ok());
     let outcome = Outcome {
-        stdout: read(out.as_deref()),
-        stderr: read(err.as_deref()),
+        stdout: read(out.as_ref()),
+        stderr: read(err.as_ref()),
         exit: code.unwrap_or_else(|| panic!("{}: the tool ended by {status}", text_of(row, "id"))),
     };
     (outcome, out.is_some() && err.is_some())
