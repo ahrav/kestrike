@@ -118,14 +118,44 @@ pub(super) fn id(key: &str) -> String {
     Digest::of(key.as_bytes()).to_string()
 }
 
+struct Bytes(Vec<u8>);
+
+impl Bytes {
+    fn new(bytes: Vec<u8>) -> Self {
+        #[cfg(test)]
+        HELD.with(|held| held.set(held.get() + 1));
+        Self(bytes)
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for Bytes {
+    fn drop(&mut self) {
+        HELD.with(|held| held.set(held.get().saturating_sub(1)));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Evidence {
     key: String,
     /// The worker's kept input, else, without a claim, the file
     /// libFuzzer wrote: a claim's input is the kept one alone, so a claim
     /// a cut removal left never takes another input's file.
     input: Option<PathBuf>,
-    claim: Option<Vec<u8>>,
-    bytes: Option<Vec<u8>>,
+    claim: Option<Bytes>,
+    bytes: Option<Bytes>,
     /// The directory's files in the order intake removes those of the
     /// filed input: the file the key rests on last, so a removal a kill
     /// cut leaves the same key.
@@ -133,7 +163,7 @@ struct Evidence {
     read: Vec<(PathBuf, Identity)>,
 }
 
-fn artifact(path: &Path) -> Result<Option<(Vec<u8>, Identity)>, Error> {
+fn artifact(path: &Path) -> Result<Option<(Bytes, Identity)>, Error> {
     if !present(path, false).map_err(held)? {
         return Ok(None);
     }
@@ -143,7 +173,7 @@ fn artifact(path: &Path) -> Result<Option<(Vec<u8>, Identity)>, Error> {
     if length > ARTIFACT_BOUND {
         return Err(Unreadable::Oversize.into());
     }
-    let bytes = whole(&mut opened).map_err(held)?;
+    let bytes = Bytes::new(whole(&mut opened).map_err(held)?);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if bytes.len() as u64 != length {
         return Err(Error::Held(format!(
@@ -199,11 +229,20 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 /// directory at `artifacts` and a regular file for the bundle.
 fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Error> {
     present(artifacts, true).map_err(held)?;
-    present(&artifacts.join(KEPT[1]), false).map_err(held)?;
+    let mut read = Vec::new();
+    let bundle = artifacts.join(KEPT[1]);
+    if present(&bundle, false).map_err(held)?
+        && let Some(opened) = opened_entry(&bundle)?
+    {
+        read.push((bundle, opened.identity()));
+    }
     let stated = artifacts.join(KEPT[2]);
-    let (claim, read) = match artifact(&stated)? {
-        Some((claim, identity)) => (Some(claim), vec![(stated, identity)]),
-        None => (None, Vec::new()),
+    let claim = match artifact(&stated)? {
+        Some((claim, identity)) => {
+            read.push((stated, identity));
+            Some(claim)
+        }
+        None => None,
     };
     let kept = present(&artifacts.join(KEPT[0]), false)
         .map_err(held)?
@@ -390,7 +429,7 @@ struct Aside {
 }
 
 impl Aside {
-    fn settled(&self) -> Result<(), Error> {
+    fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
         let path = self.kept.join(&self.entry);
         let gone = || held(io::ErrorKind::NotFound.into());
         let mut opened = opened_entry(&path)?.ok_or_else(gone)?;
@@ -401,17 +440,36 @@ impl Aside {
         if unchanged {
             return crate::store::remove_host(&path).map_err(held);
         }
-        given(&self.kept, &self.entry, &self.corpus, &self.name).map_err(held)
+        given(&self.kept, &self.entry, &self.corpus, &self.name, fresh).map_err(held)
     }
 }
 
-fn given(dir: &Path, entry: &OsStr, corpus: &Path, name: &OsStr) -> io::Result<()> {
-    match crate::store::moved_between(dir, entry, corpus, name) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            crate::store::moved_between(dir, entry, corpus, entry)
+const VACANT: usize = 1 << 16;
+
+fn given(
+    dir: &Path,
+    entry: &OsStr,
+    corpus: &Path,
+    name: &OsStr,
+    mut fresh: impl FnMut() -> OsString,
+) -> io::Result<()> {
+    let mut to = name.to_owned();
+    let mut own = Some(entry).filter(|own| *own != name);
+    for _ in 0..VACANT {
+        match crate::store::moved_between(dir, entry, corpus, &to) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                to = own.take().map_or_else(&mut fresh, OsStr::to_owned);
+            }
+            moved => return moved,
         }
-        given => given,
     }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn fresh(session: u64, taken: &mut u64) -> OsString {
+    let number = *taken;
+    *taken = number.saturating_add(1);
+    OsString::from(format!("intake-{session}-{number}"))
 }
 
 #[derive(Default)]
@@ -435,26 +493,17 @@ impl<'a> Hold<'a> {
         }
     }
 
-    fn fresh(&mut self) -> OsString {
-        let number = self.discards.taken;
-        self.discards.taken = number.saturating_add(1);
-        OsString::from(format!("intake-{}-{number}", self.session))
-    }
-
-    fn restored(&self, corpus: &Path) -> Result<(), Error> {
+    fn restored(&mut self, corpus: &Path) -> Result<(), Error> {
         let entries = match names_host(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(held(error)),
         };
-        let recorded = |entry: &OsString| {
-            self.discards
-                .aside
-                .iter()
-                .any(|aside| aside.entry == *entry)
-        };
+        let Discards { aside, taken } = &mut *self.discards;
+        let recorded = |entry: &OsString| aside.iter().any(|aside| aside.entry == *entry);
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
-            crate::store::moved_between(&self.dir, entry, corpus, entry).map_err(held)?;
+            let fresh = || fresh(self.session, taken);
+            given(&self.dir, entry, corpus, entry, fresh).map_err(held)?;
         }
         Ok(())
     }
@@ -498,14 +547,15 @@ fn discarded(
 }
 
 fn removed(file: &Path, read: Option<Identity>) -> Result<(), Error> {
-    if let Some(read) = read {
-        let standing = opened_entry(file).map_err(|error| {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            Error::Held(format!("the worker file {name}: {error}"))
-        })?;
-        if standing.map(|opened| opened.identity()) != Some(read) {
-            return Ok(());
-        }
+    let Some(read) = read else {
+        return Ok(());
+    };
+    let standing = opened_entry(file).map_err(|error| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        Error::Held(format!("the worker file {name}: {error}"))
+    })?;
+    if standing.map(|opened| opened.identity()) != Some(read) {
+        return Ok(());
     }
     crate::store::remove_host(file).map_err(held)
 }
@@ -517,7 +567,7 @@ fn taken(corpus: &Path, name: &OsStr, bytes: &[u8], hold: &mut Hold<'_>) -> Resu
         return Ok(());
     }
     crate::store::create_dirs(&hold.dir).map_err(held)?;
-    let entry = hold.fresh();
+    let entry = fresh(hold.session, &mut hold.discards.taken);
     match crate::store::moved_between(corpus, name, &hold.dir, &entry) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         moving => moving.map_err(held)?,
@@ -534,7 +584,8 @@ fn taken(corpus: &Path, name: &OsStr, bytes: &[u8], hold: &mut Hold<'_>) -> Resu
         });
         return Ok(());
     }
-    match (compared, given(&hold.dir, &entry, corpus, name)) {
+    let vacant = || fresh(hold.session, &mut hold.discards.taken);
+    match (compared, given(&hold.dir, &entry, corpus, name, vacant)) {
         (Ok(_), back) => back.map_err(held),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(back)) => Err(Error::Held(format!(
@@ -555,8 +606,7 @@ fn owned(
     let mut owned = Vec::new();
     for file in &found.files {
         if KEPT.iter().any(|kept| file.ends_with(kept)) || found.input.as_ref() == Some(file) {
-            let read = found.read.iter().find(|(path, _)| path == file);
-            owned.push((file.clone(), read.map(|(_, identity)| *identity)));
+            owned.push((file.clone(), None));
         } else if let Some(identity) = matched(file, bytes)? {
             owned.push((file.clone(), Some(identity)));
         }
@@ -825,6 +875,14 @@ impl Session<'_> {
             let discarding = self.discarding.lock();
             let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut hold = Hold::under(base, self.number, &mut discarding);
+            let read = |file: &PathBuf| found.read.iter().rev().find(|(path, _)| path == file);
+            let owned: Vec<_> = owned
+                .into_iter()
+                .map(|(file, copy)| {
+                    let identity = copy.or(read(&file).map(|(_, identity)| *identity));
+                    (file, identity)
+                })
+                .collect();
             let input = found.bytes.as_deref();
             discarded(base, failure.artifacts, &owned, input, &mut hold)?;
         }
@@ -837,7 +895,8 @@ impl Session<'_> {
         let discarding = self.discarding.lock();
         let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut failed = None;
-        discarding.aside.retain(|aside| match aside.settled() {
+        let Discards { aside, taken } = &mut *discarding;
+        aside.retain(|aside| match aside.settled(|| fresh(self.number, taken)) {
             Ok(()) => false,
             Err(error) => {
                 failed.get_or_insert(error);
@@ -867,7 +926,17 @@ impl Session<'_> {
         remove_tree(&staged)
             .and_then(|()| crate::store::create_dirs(&staged.join("rerun")))
             .map_err(held)?;
-        let bundle = artifact(&failure.artifacts.join(KEPT[1]))?.map(|(bytes, _)| bytes);
+        let kept = failure.artifacts.join(KEPT[1]);
+        let bundle = match artifact(&kept)? {
+            Some((bundle, identity)) => {
+                found.read.push((kept, identity));
+                Some(bundle)
+            }
+            None => {
+                found.read.retain(|(path, _)| *path != kept);
+                None
+            }
+        };
         let claim = found.claim.take();
         for (bytes, name) in [
             (found.bytes.as_deref(), "input"),

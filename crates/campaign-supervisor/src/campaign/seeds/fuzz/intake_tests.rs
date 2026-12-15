@@ -122,9 +122,15 @@ fn discarded_alone(
 ) -> Result<(), Error> {
     let mut discards = Discards::default();
     let mut hold = Hold::under(base, 0, &mut discards);
+    let standing = |file: &Path| {
+        opened_entry(file)
+            .ok()
+            .flatten()
+            .map(|file| file.identity())
+    };
     let owned: Vec<_> = owned
         .iter()
-        .map(|file| (file.to_path_buf(), None))
+        .map(|file| (file.to_path_buf(), standing(file)))
         .collect();
     discarded(base, artifacts, &owned, bytes, &mut hold)
 }
@@ -3727,4 +3733,155 @@ fn a_rerun_is_compared_with_the_bundle_staging_read() {
     let lines = findings(&plan.root);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["rerun"], "reproduced");
+}
+
+#[test]
+fn a_bundle_replaced_behind_staging_s_read_stays_in_the_worker_s_directory() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.bundle", "the bundle"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (bundle, mut replace) = (artifacts.join("first-failure.bundle"), true);
+    let replaced = bundle.clone();
+    let observe = move |step| {
+        if step == Step::Rename && std::mem::take(&mut replace) {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::write(&replaced, "another bundle of another length").unwrap();
+        }
+    };
+    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(filed.unwrap().key, "a claim");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    assert_eq!(std::fs::read(stored.join("bundle")).unwrap(), b"the bundle");
+    assert_eq!(names(&artifacts), ["first-failure.bundle"]);
+    let left_bundle = std::fs::read(&bundle).unwrap();
+    assert_eq!(left_bundle, b"another bundle of another length");
+}
+
+#[test]
+fn a_bundle_replaced_ahead_of_staging_s_read_is_staged_and_removed() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.bundle", "the bundle"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (replaced, mut replace) = (artifacts.join("first-failure.bundle"), true);
+    let observe = move |step| {
+        if step == Step::Mkdir && std::mem::take(&mut replace) {
+            std::fs::remove_file(&replaced).unwrap();
+            std::fs::write(&replaced, "another bundle of another length").unwrap();
+        }
+    };
+    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(filed.unwrap().key, "a claim");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    let staged = std::fs::read(stored.join("bundle")).unwrap();
+    assert_eq!(staged, b"another bundle of another length");
+    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+}
+
+#[test]
+fn a_claim_written_behind_the_evidence_s_read_stays_for_the_next_filing() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let (claim, mut write) = (artifacts.join("first-failure.claim"), true);
+    let written = claim.clone();
+    let observe = move |step| {
+        if step == Step::Mkdir && std::mem::take(&mut write) {
+            std::fs::write(&written, "a late claim\n").unwrap();
+        }
+    };
+    let first = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(first.unwrap().key, "worker: input without a claim");
+    assert_eq!(names(&artifacts), ["first-failure.claim"]);
+    assert_eq!(std::fs::read(&claim).unwrap(), b"a late claim\n");
+    let second = filed(&session, &artifacts).unwrap();
+    assert_eq!(second.key, "a late claim");
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
+fn a_third_discard_under_one_session_number_returns_what_the_second_left() {
+    let case = Case::new();
+    let (corpus, held) = (case.root.join("corpus"), case.root.join("corpus.intake"));
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::create_dir(&artifacts).unwrap();
+    for input in ["one", "two", "six"] {
+        std::fs::write(corpus.join(format!("copy-of-{input}")), input).unwrap();
+        let discarded = discarded_alone(&case.root, &artifacts, &[], Some(input.as_bytes()));
+        discarded.unwrap_or_else(|error| panic!("the discard of {input}: {error}"));
+    }
+    assert_eq!(names(&corpus), ["intake-0-0", "intake-0-1"]);
+    let read = |name: &str| std::fs::read(corpus.join(name)).unwrap();
+    assert_eq!(
+        (read("intake-0-0"), read("intake-0-1")),
+        (b"one".to_vec(), b"two".to_vec())
+    );
+    assert_eq!(names(&held).len(), 1);
+    let last = std::fs::read(held.join(&names(&held)[0])).unwrap();
+    assert_eq!(last, b"six");
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_rerun_s_files_are_read_with_the_input_as_the_one_buffer_held() {
+    use crate::step::Step;
+    let _processes = processes();
+    let host = Delegation::new("intake-buffers");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
+                printf one > \"$artifacts/first-failure.bundle\"\n\
+                printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
+    let single = format!("{kept}exit 1");
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, &single);
+    let _claimed = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN).unwrap();
+    let files = [
+        ("first-failure.bundle", "one"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let failure = Failure {
+        target: "campaign",
+        artifacts: &artifacts,
+        log: &artifacts.with_extension("stderr"),
+        arguments: &["--fuzz".into()],
+        killed: false,
+        memory: false,
+    };
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let staged = format!("{}.tmp/rerun/first-failure.claim", id("a claim"));
+    let rerun = plan.root.join("failures").join(staged);
+    let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = held.clone();
+    let observe = move |step| {
+        if step == Step::Read && rerun.exists() {
+            seen.borrow_mut().push(HELD.with(|held| held.get()));
+        }
+    };
+    let slot = std::sync::Mutex::new(None);
+    let filed = crate::store::fixture::observed(observe, || {
+        session.intake(&plan.root, &session.origin(), &failure, Some((&pen, &slot)))
+    });
+    assert_eq!(filed.unwrap().rerun, Some("reproduced"));
+    let held = held.borrow();
+    assert!(
+        held.len() >= 4,
+        "the rerun's claim and bundle are read: {held:?}"
+    );
+    assert!(held.iter().all(|held| *held == 1), "{held:?}");
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
 }
