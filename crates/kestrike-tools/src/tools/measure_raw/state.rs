@@ -147,6 +147,16 @@ fn removed(directory: &File, name: &str) -> io::Result<()> {
     }
 }
 
+fn linked(directory: &File, file: &File, to: &str) -> io::Result<()> {
+    let (from, to) = (named(&procfs_name(file))?, named(to)?);
+    let (at, follow) = (directory.as_raw_fd(), libc::AT_SYMLINK_FOLLOW);
+    // SAFETY: `from` and `to` are NUL-terminated strings this function owns.
+    match unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), at, to.as_ptr(), follow) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
     let (from, to) = (named(from)?, named(to)?);
     let at = Word::from(directory.as_raw_fd());
@@ -363,15 +373,28 @@ impl State {
         let foreign = || {
             format!("{name} holds another file than the one written, and that entry stays as it is")
         };
-        let moved = renamed(held, &staging, name);
+        let cleared = || match own(held, &staging, &file) {
+            Ok(true) => self.retire(&staging, &file),
+            Ok(false) => Ok(()),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        let moved = linked(held, &file, name);
         let confirmed = match (moved, go().and_then(|()| own(held, name, &file))) {
-            (Ok(()), Ok(true)) => go()
+            (Ok(()), Ok(true)) => self
+                .retire(&staging, &file)
+                .and_then(|()| go())
                 .and_then(|()| synced(held))
                 .and_then(|()| go())
                 .and_then(|()| self.stands().map_err(io::Error::other))
                 .and_then(|()| go())
                 .and_then(|()| own(held, name, &file)),
-            (Ok(()), Ok(false)) => return Err(foreign()),
+            (Ok(()), Ok(false)) => {
+                return Err(match cleared() {
+                    Ok(()) => foreign(),
+                    Err(left) => format!("{}; {staging} is not removed: {left}", foreign()),
+                });
+            }
             (Ok(()), Err(error)) | (Err(error), Ok(true)) => Err(error),
             (Err(error), Ok(false)) => return Err(unstaged(error)),
             (Err(error), Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
@@ -393,6 +416,7 @@ impl State {
             |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
         let withdrawn = self
             .retire(name, &file)
+            .and_then(|()| cleared())
             .and_then(|()| synced(held).map_err(unsynced));
         Err(match withdrawn {
             Ok(()) => format!("{name}: {error}; the installed entry is removed again"),

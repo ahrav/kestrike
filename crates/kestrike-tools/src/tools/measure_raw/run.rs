@@ -191,8 +191,10 @@ it reads there. It requires both copies to hold their admitted bytes, cell-job t
 fio-job text the workload derives, as read at that moment, no signal recorded and the limit's
 last 10 seconds unreached.
 It then publishes cell-record: one line of JSON and a line feed of at most 65,536 bytes,
-created as cell-record.tmp at mode 0600, synced, and renamed to cell-record where no entry
-stands there, with the directory synced behind the rename. The record holds form (1), run, kind
+created as cell-record.tmp at mode 0600, synced, and linked to cell-record through the
+descriptor that wrote it, where no entry stands there. The command then removes the name
+cell-record.tmp and syncs the directory. So the entry at cell-record is the file the command
+wrote, whatever entry took the name cell-record.tmp meanwhile. The record holds form (1), run, kind
 (the workload's), class, commit, tools_sha256 (of the sealed copy that ran), workload_sha256,
 targets_sha256 (null without a targets file), samples_sha256 (the SHA-256 of cell-samples), the
 receipt's job_sha256, arguments, device, output_sha256 and status, fio_version (the samples'
@@ -207,19 +209,20 @@ reads neither file and states
 each of those members as null: such a process can still write them. Where those
 members put the record above 65,536 bytes, fio_version is null, and then the five receipt
 members as well.
-Where the rename reports an error, the command reads the entry at cell-record: its own file
+Where the link reports an error, the command reads the entry at cell-record: its own file
 there is withdrawn as the next sentences state, and an entry that does not read is reported as
 one that may stand.
-Where the directory sync or the check behind the rename fails, the command requires cell-record
+Where the removal of cell-record.tmp, the directory sync or the check behind the link fails,
+the command requires cell-record
 to hold the file it wrote, moves it to cell-record.withdrawn, removes it there where it is
 still that file, says so, and exits 1. Where that removal or its sync fails in turn, it says
 that cell-record may stand. It reads the identity of the entry at cell-record ahead of the
 directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
 command reads as another writer's stays as it is: the command says that the name holds another
-file and exits 1. An entry that takes the name between that reading and the rename is moved to
-the .withdrawn name, read as another file there and moved back.
+file and exits 1. An entry that takes a name between that reading and the command's move of
+the name to its .withdrawn name is read as another file there and moved back.
 The publication of a record of exit 0 reads the recorded signals ahead of each of its steps,
-the rename included. A signal it reads there removes the file it staged or installed, and the
+the link included. A signal it reads there removes the file it staged or installed, and the
 command publishes the record of exit 1 in its place.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
@@ -234,7 +237,7 @@ fio-run for the copies; the judge's bound for the one read ahead of the judge; t
 which leaves that run's record 4 seconds; and the limit's last second for the publication and
 for the lines. A write of the lines that would start in that last second, or behind a recorded
 signal, is refused with no byte written. A call that has not returned at its bound stays
-behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a
+behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a link, a
 rename, a change of a mode and a reading of a file's or a name's status) such a call reads
 whether the command has left it or its bound has passed, and starts
 no step from then on; the removal of a file the call itself made is the one step it still

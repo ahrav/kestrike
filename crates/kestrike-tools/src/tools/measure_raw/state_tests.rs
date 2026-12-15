@@ -402,7 +402,7 @@ fn replaced(record: &Path) -> (u64, i64, i64) {
 }
 
 #[test]
-fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_again() {
+fn an_install_that_reports_an_error_with_the_record_in_place_is_withdrawn_again() {
     let scratch = Scratch::new("measure-raw-state-renamed");
     let path = directory(&scratch, "state", 0o700);
     let state = State::admitted(&path).expect("the directory is admitted");
@@ -417,11 +417,11 @@ fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_agai
     };
     let reason = state
         .publish(RECORD, b"own\n", &installed)
-        .expect_err("the command's rename finds no staged entry");
-    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        .expect_err("the name is taken at the command's own install");
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
     assert_eq!(
         reason,
-        format!("cell-record: {absent}; the installed entry is removed again")
+        format!("cell-record: {taken}; the installed entry is removed again")
     );
     assert!(names(&path).is_empty(), "{:?}", names(&path));
 
@@ -450,6 +450,59 @@ fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_agai
         [RECORD],
         "the entry the diagnostic names stands"
     );
+}
+
+#[test]
+fn an_entry_that_takes_the_staging_name_ahead_of_the_install_never_stands_at_the_record() {
+    let scratch = Scratch::new("measure-raw-state-swapped");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let (staging, other) = (path.join("cell-record.tmp"), scratch.0.join("other"));
+    let calls = std::cell::Cell::new(0_u32);
+    let replaced = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            7 => {
+                fs::write(&other, b"another writer's\n").and_then(|()| fs::rename(&other, &staging))
+            }
+            _ => Ok(()),
+        }
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &replaced)
+        .expect_err("the staged file lost its name");
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    let kept = "cell-record.tmp holds another file than the one written, and that entry stays as \
+                it is";
+    assert_eq!(
+        reason,
+        format!("cell-record: {absent}; cell-record.tmp is not removed: {kept}")
+    );
+    assert_eq!(names(&path), ["cell-record.tmp"]);
+    let stands = fs::read(&staging).expect("the entry reads");
+    assert_eq!(stands, b"another writer's\n");
+    fs::remove_file(&staging).expect("the entry is removed");
+
+    calls.set(0);
+    let aside = scratch.0.join("aside");
+    let moved = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            7 => fs::rename(&staging, &aside)
+                .and_then(|()| fs::write(&staging, b"another writer's\n")),
+            _ => Ok(()),
+        }
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &moved)
+        .expect_err("the staging name holds another file");
+    assert_eq!(
+        reason,
+        format!("cell-record: {kept}; the installed entry is removed again")
+    );
+    assert_eq!(names(&path), ["cell-record.tmp"]);
+    let stands = fs::read(&staging).expect("the entry reads");
+    assert_eq!(stands, b"another writer's\n");
 }
 
 #[test]
