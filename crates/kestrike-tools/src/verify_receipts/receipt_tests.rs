@@ -5,8 +5,6 @@
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -16,6 +14,7 @@ use std::time::Duration;
 
 use super::{COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, selection_args};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fuzz::Logs;
 use crate::verify_receipts::fuzz_tests::{Lane as FuzzLane, ROWS as FUZZ_ROWS};
@@ -465,59 +464,6 @@ fn a_completed_lane_is_judged_again_from_its_raw_files_in_the_checkout() {
     assert_eq!(line(&receipt, &["bounds", "exit"]), "0");
 }
 
-/// `Opens` watches one directory for `IN_OPEN` and `IN_CLOSE_NOWRITE`. The kernel merges an
-/// event into an identical unread event directly before it. An intervening `IN_CLOSE_NOWRITE`
-/// event keeps two `IN_OPEN` events for the same file from coalescing.
-struct Opens(File);
-
-impl Opens {
-    fn of(directory: &Path) -> Self {
-        // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        let refused = io::Error::last_os_error();
-        assert!(fd >= 0, "the kernel grants an inotify instance: {refused}");
-        // SAFETY: `fd` is an open descriptor that this function alone owns.
-        let watch = unsafe { File::from_raw_fd(fd) };
-        let path = CString::new(directory.as_os_str().as_bytes()).unwrap();
-        let mask = libc::IN_OPEN | libc::IN_CLOSE_NOWRITE;
-        // SAFETY: `path` is a NUL-terminated string that outlives the call.
-        let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), mask) };
-        let refused = io::Error::last_os_error();
-        assert!(added >= 0, "watching {}: {refused}", directory.display());
-        Self(watch)
-    }
-
-    /// `counted` drains the queue and returns the count of `IN_OPEN` events by entry name.
-    fn counted(&mut self) -> BTreeMap<String, usize> {
-        /// The bytes of an event before its name: the watch, the mask, the cookie and the
-        /// name's length, each of four bytes.
-        const HEADER: usize = 16;
-        let (mut counts, mut events) = (BTreeMap::new(), [0_u8; 4096]);
-        loop {
-            let read = match self.0.read(&mut events) {
-                Ok(0) => return counts,
-                Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return counts,
-                Err(error) => panic!("{error}"),
-            };
-            // The kernel returns whole events, each a header and its name padded with NUL bytes.
-            let mut rest = &events[..read];
-            while let Some((header, after)) = rest.split_first_chunk::<HEADER>() {
-                let [_, _, _, _, m0, m1, m2, m3, .., l0, l1, l2, l3] = *header;
-                let mask = u32::from_ne_bytes([m0, m1, m2, m3]);
-                assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "the queue kept every event");
-                let (name, after) = after.split_at(u32::from_ne_bytes([l0, l1, l2, l3]) as usize);
-                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
-                if mask & libc::IN_OPEN != 0 {
-                    let name = String::from_utf8_lossy(name).into_owned();
-                    *counts.entry(name).or_default() += 1;
-                }
-                rest = after;
-            }
-        }
-    }
-}
-
 /// `once` requires one observed `IN_OPEN` event per name and the SHA-256 of the file's bytes
 /// under the name in the receipt's `inputs`.
 fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names: &[&str]) {
@@ -544,7 +490,7 @@ fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
         ("pins.txt", "rustc 1.99.0\n"),
     ]);
     let evidence = planted.evidence();
-    let mut opens = Opens::of(&evidence);
+    let mut opens = Opens::own(&evidence);
     let receipt = planted.receipt("campaigns").unwrap();
     let opens = opens.counted();
     once(
@@ -569,7 +515,7 @@ fn a_judgment_that_ends_at_the_listings_opens_each_judged_file_once() {
         ("exit.txt", "0\n"),
     ]);
     let evidence = planted.evidence();
-    let mut opens = Opens::of(&evidence);
+    let mut opens = Opens::own(&evidence);
     let receipt = built(&top, &inventory, "workspace", None, &evidence).unwrap();
     let opens = opens.counted();
     once(&receipt, &evidence, &opens, &JUDGED);
@@ -636,7 +582,7 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     ]);
     let evidence = planted.evidence();
     let committed = read_json(&inventory).unwrap();
-    let mut opens = Opens::of(&evidence);
+    let mut opens = Opens::own(&evidence);
     let receipt = built(&top, &committed, "loom", Some("credit_model"), &evidence).unwrap();
     let opens = opens.counted();
     once(&receipt, &evidence, &opens, &JUDGED);
@@ -715,7 +661,7 @@ fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selectio
     for (job, judged) in [("fuzz", &["exit.txt"][..]), ("workspace", &JUDGED[..])] {
         let declared = format!(r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}}}"#);
         let inventory = json::parse(&declared).unwrap();
-        let mut opens = Opens::of(evidence);
+        let mut opens = Opens::own(evidence);
         let receipt = built(&top, &inventory, job, None, evidence).unwrap();
         let opens = opens.counted();
         assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
