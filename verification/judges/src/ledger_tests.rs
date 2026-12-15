@@ -37,20 +37,36 @@ fn refused(text: &str, id: &str, reason: &str) {
 
 #[test]
 fn a_row_is_read_by_its_id_with_its_judge_words_and_mutant() {
-    let other = ROW.replace("sample-geometry", "other-row");
+    let other = ROW
+        .replace("sample-geometry", "other-row")
+        .replace("workspace-judge", "loom-judge")
+        .replace(r#""old": "a", "new": "b""#, r#""old": "x", "new": "y""#);
     let scratch = written(&ledger(&[ROW, &other]));
-    let found = row(&root(&scratch), "ledger.json", "sample-geometry").expect("the row");
+    let found = row(&root(&scratch), "ledger.json", "other-row").expect("the row");
     let words: Vec<&str> = found.judge().collect();
-    assert_eq!(words[1..], ["sample-geometry", "--package", "kestrike"]);
-    let mutant = found.mutant.expect("the mutant");
     assert_eq!(
-        (
-            mutant.path.as_str(),
-            mutant.old.as_str(),
-            mutant.new.as_str()
-        ),
-        ("crates/kestrike/src/lib.rs", "a", "b")
+        words,
+        [
+            "verification/judges/loom-judge",
+            "other-row",
+            "--package",
+            "kestrike"
+        ]
     );
+    assert_eq!(
+        found.mutant,
+        Some(Mutant {
+            path: "crates/kestrike/src/lib.rs".to_owned(),
+            old: "x".to_owned(),
+            new: "y".to_owned(),
+        })
+    );
+    let first = row(&root(&scratch), "ledger.json", "sample-geometry").expect("the row");
+    assert_eq!(
+        first.judge().next(),
+        Some("verification/judges/workspace-judge")
+    );
+    assert_eq!(first.mutant.expect("the mutant").old, "a");
 }
 
 #[test]
@@ -185,12 +201,21 @@ fn a_contract_file_is_read_beneath_its_root_alone() {
     row(&tree, "near.json", "sample-geometry").expect("a link beneath the root is read");
     let far = canonical(&outside).join("ledger.json");
     std::os::unix::fs::symlink(&far, base.join("far.json")).expect("a link");
-    let away = format!("../{}/ledger.json", canonical(&outside).display());
+    let sibling = canonical(&outside);
+    let sibling = sibling
+        .file_name()
+        .expect("a name")
+        .to_str()
+        .expect("UTF-8");
+    let away = format!("../{sibling}/ledger.json");
+    std::os::unix::fs::symlink(format!("../{sibling}/ledger.json"), base.join("climb.json"))
+        .expect("a link");
     let dir = base.join("dir");
     fs::create_dir(&dir).expect("a directory");
     std::os::unix::fs::symlink(canonical(&outside), base.join("through")).expect("a link");
     for relative in [
         "far.json",
+        "climb.json",
         away.as_str(),
         "through/ledger.json",
         "dir/../../x",
@@ -208,10 +233,21 @@ fn a_contract_file_is_read_beneath_its_root_alone() {
         "tools:\n  - cargo 1.99.0\n",
     )
     .expect("a project");
-    let detail = pins(&tree, "through/project.yaml", &["cargo"])
-        .expect_err("a project outside the root")
-        .detail;
-    assert!(detail.contains("resolves outside the root"), "{detail}");
+    std::os::unix::fs::symlink(
+        format!("../{sibling}/project.yaml"),
+        base.join("climb.yaml"),
+    )
+    .expect("a link");
+    for relative in ["through/project.yaml", "climb.yaml"] {
+        let detail = pins(&tree, relative, &["cargo"])
+            .expect_err("a project outside the root")
+            .detail;
+        assert!(
+            detail.contains("resolves outside the root"),
+            "{relative}: {detail}"
+        );
+    }
+    assert!(base.join(&away).is_file());
 }
 
 #[test]
@@ -227,8 +263,18 @@ fn a_read_holds_its_limit_and_text_its_encoding() {
     );
     file.set_len(READ_LIMIT + 1)
         .expect("a sparse file over the limit");
-    let detail = read(&path).expect_err("a file over the limit").detail;
+    let (over, bytes) = allocated(|| read(&path));
+    let detail = over.expect_err("a file over the limit").detail;
     assert!(detail.contains("holds more than"), "{detail}");
+    assert!(bytes < 1 << 20, "{bytes} bytes for a file over the limit");
+    file.set_len(READ_LIMIT)
+        .expect("a sparse file at the limit");
+    let (at, bytes) = allocated(|| read(&path));
+    assert_eq!(at.expect("a file at the limit").len() as u64, READ_LIMIT);
+    assert!(
+        (bytes as u64) < READ_LIMIT + (1 << 20),
+        "{bytes} bytes for a file at the limit"
+    );
     fs::write(&path, b"tools:\n  - cargo \xff\n").expect("bytes");
     let detail = text(&path).expect_err("bytes that are not UTF-8").detail;
     assert!(detail.ends_with("is not UTF-8"), "{detail}");
@@ -286,7 +332,7 @@ fn a_tools_list_reads_comments_keys_and_items_strictly() {
         ),
         (
             "tools:\n  - cargo\u{a0}1.99.0\n  - rustc 1.99.0\n".to_owned(),
-            "is not `- <name> <version>`",
+            "other than a space or a tab",
         ),
         (
             format!(
@@ -325,4 +371,145 @@ fn a_long_tools_item_or_judge_string_is_read_without_an_entry_for_each_word() {
         "{bytes} bytes for {} bytes",
         judge.len()
     );
+}
+
+#[test]
+fn a_tools_list_keeps_each_character_of_its_lines() {
+    let read = |text: &str| project(text, &["cargo", "rustc"]);
+    let both = "  - cargo 1.99.0\n  - rustc 1.99.0\n";
+    let cases = [
+        (format!("tools:\u{a0}\n{both}"), "block form"),
+        (
+            "tools:\n  - cargo 1.99.0\u{a0}\n  - rustc 1.99.0\n".to_owned(),
+            "other than a space or a tab",
+        ),
+        (
+            "tools:\n  - cargo 1.99.0\u{3000}\n  - rustc 1.99.0\n".to_owned(),
+            "other than a space or a tab",
+        ),
+        (
+            format!("tools:\n{both}notes: x # a\rtools:\n  - loom 0.7.2\n"),
+            ":4: a line break other than a line feed",
+        ),
+        (
+            format!("tools:\r\n{both}"),
+            ":1: a line break other than a line feed",
+        ),
+        (
+            format!("tools:\n{both}notes: x\u{2028}tools:\n"),
+            "a line break other than a line feed",
+        ),
+        (
+            format!("tools:\u{c}\n{both}"),
+            "a line break other than a line feed",
+        ),
+        (
+            format!("tools:\n{both}\u{85}\n"),
+            "a line break other than a line feed",
+        ),
+    ];
+    for (text, reason) in cases {
+        let detail = read(&text).expect_err("a refused project").detail;
+        assert!(detail.contains(reason), "{text:?}: {detail}");
+    }
+}
+
+#[test]
+fn a_tool_wanted_twice_takes_its_one_pin() {
+    let found = project(
+        "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\n",
+        &["cargo", "rustc", "cargo"],
+    )
+    .expect("the pins");
+    assert_eq!(found.len(), 2);
+    assert_eq!(found["cargo"], "1.99.0");
+}
+
+#[test]
+fn many_short_tools_items_are_read_without_an_entry_of_their_own_each() {
+    let mut items = String::from("tools:\n  - cargo 1.99.0\n");
+    for number in 0..(1 << 17) {
+        items.push_str(&format!("  - t{number:x} v\n"));
+    }
+    let (found, bytes) = allocated(|| project(&items, &["cargo"]));
+    assert_eq!(found.expect("the pins")["cargo"], "1.99.0");
+    assert!(
+        bytes < 8 * items.len(),
+        "{bytes} bytes for {} bytes",
+        items.len()
+    );
+}
+
+#[test]
+fn a_document_over_its_limit_is_refused_before_its_decode() {
+    let scratch = fresh();
+    let dir = canonical(&scratch);
+    let padded = |extra: u64| {
+        let text = ledger(&[ROW]);
+        let pad = DOCUMENT_LIMIT as usize + extra as usize - text.len();
+        format!("{}{text}", " ".repeat(pad))
+    };
+    fs::write(dir.join("at.json"), padded(0)).expect("a document at the limit");
+    fs::write(dir.join("over.json"), padded(1)).expect("a document over the limit");
+    assert!(json(&dir.join("at.json")).is_ok());
+    let tree = root(&scratch);
+    assert!(row(&tree, "at.json", "sample-geometry").is_ok());
+    for detail in [
+        json(&dir.join("over.json"))
+            .expect_err("a document over")
+            .detail,
+        row(&tree, "over.json", "sample-geometry")
+            .expect_err("a ledger over")
+            .detail,
+        pins(&tree, "over.json", &["cargo"])
+            .expect_err("a project over")
+            .detail,
+    ] {
+        assert!(
+            detail.ends_with(&format!("holds more than {DOCUMENT_LIMIT} bytes")),
+            "{detail}"
+        );
+    }
+    const { assert!(DOCUMENT_LIMIT < READ_LIMIT) };
+    assert!(read(&dir.join("over.json")).is_ok());
+}
+
+#[test]
+fn a_ledger_of_another_shape_of_rows_or_mutant_is_refused() {
+    let plain = ROW.replace(
+        r#", "mutant": {"path": "crates/kestrike/src/lib.rs", "old": "a", "new": "b", "expect": "c"}"#,
+        "",
+    );
+    let scratch = written(&ledger(&[&plain]));
+    let found = row(&root(&scratch), "ledger.json", "sample-geometry").expect("a row");
+    assert!(found.mutant.is_none());
+    refused(
+        r#"{"schema": 1, "system": "kestrike", "excluded": []}"#,
+        "sample-geometry",
+        "holds no rows list",
+    );
+    refused(
+        r#"{"schema": 1, "rows": {"id": "sample-geometry"}}"#,
+        "sample-geometry",
+        "holds no rows list",
+    );
+    refused(
+        &ledger(&["7"]),
+        "sample-geometry",
+        "a row of the ledger is no object",
+    );
+    for mutant in ["null", r#""crates/x.rs""#, r#"["a", "b"]"#] {
+        let odd = format!(r#"{}, "mutant": {mutant}}}"#, plain.trim_end_matches('}'));
+        refused(&ledger(&[&odd]), "sample-geometry", "mutant is no object");
+    }
+    let scratch = written(&ledger(&[ROW]));
+    let absolute = canonical(&scratch).join("ledger.json");
+    let detail = row(
+        &root(&scratch),
+        absolute.to_str().expect("a UTF-8 path"),
+        "sample-geometry",
+    )
+    .expect_err("an absolute contract name")
+    .detail;
+    assert!(detail.contains("resolves outside the root"), "{detail}");
 }
