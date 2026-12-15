@@ -2076,6 +2076,115 @@ fn a_use_behind_the_hit_that_the_retrys_deadline_contradicts_leaves_the_hit_unex
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Later {
+    Uncovered,
+    Covered(u64),
+    CoveredBehindTheUse,
+}
+
+fn retried_ahead_of_a_later_use(later: Later, evicted: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, Some(3));
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if let Later::Covered(version) = later {
+        invalidate(&mut s, version);
+    }
+    if evicted {
+        s.evict(K, A);
+    } else {
+        let open = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.end_lookup(open, Outcome::Expired, Some(A));
+    }
+    if later == Later::CoveredBehindTheUse {
+        invalidate(&mut s, 2);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_a_later_use_that_selects_the_label_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for evicted in [false, true] {
+        let (served, hit) = retried_ahead_of_a_later_use(Later::Covered(2), evicted);
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Lookup | ActionKind::Evict))
+            .expect("the later use");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(3)));
+        assert_eq!(lookup.sample(), Some(1));
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(lookup.responded < invalidation.invoked);
+        assert!(invalidation.responded < used.responded && used.records_event());
+        if evicted {
+            assert_eq!(used.kind, ActionKind::Evict);
+        } else {
+            assert!(invalidation.responded < used.invoked);
+            assert_eq!(
+                (used.outcome, used.sample()),
+                (Some(Outcome::Expired), Some(3))
+            );
+        }
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{evicted}: {:?}", check(&served)));
+        }
+        for later in [
+            Later::Uncovered,
+            Later::Covered(1),
+            Later::Covered(3),
+            Later::CoveredBehindTheUse,
+        ] {
+            let (served, _) = retried_ahead_of_a_later_use(later, evicted);
+            let covers: Vec<_> = (served.rows().iter())
+                .filter(|row| row.kind == ActionKind::Invalidate)
+                .collect();
+            assert_eq!(covers.len(), usize::from(later != Later::Uncovered));
+            if later == Later::CoveredBehindTheUse {
+                let used = (served.rows().iter())
+                    .rfind(|row| matches!(row.kind, ActionKind::Lookup | ActionKind::Evict))
+                    .expect("the later use");
+                assert_eq!(covers[0].covers, Some(Cover::Range { lo: 2, hi: 2 }));
+                assert!(used.responded < covers[0].invoked);
+            }
+            let agreed = check(&served);
+            if !matches!(agreed, Verdict::Pass(_)) {
+                unexpected.push(format!("{evicted} {later:?}: {agreed:?}"));
+            }
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// The retry publishes `A` at version 2. `AnotherVersion` leaves that version uncovered, `BehindTheHit` covers
 /// it after the hit responds, and `TimedOut` is an invalidation whose landing is unknown. Each other variant is
 /// an acknowledged invalidation that covers version 2 before the hit.

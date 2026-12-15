@@ -679,15 +679,6 @@ impl Member<'_> {
         let ordered = |first: &Row, last: &Row, segment: Tenure| {
             precedes(self.live, first, last, segment, self.log)
         };
-        let filled_before = |invalidation: &Row| {
-            self.live.iter().any(|fill| {
-                fill.kind == ActionKind::Fill
-                    && fill.op == publication.op
-                    && fill.outcome == Some(Outcome::Acknowledged)
-                    && self.log.tag(fill) == landing
-                    && fill.responded < invalidation.invoked
-            })
-        };
         let removed = |restore: &Row| {
             self.live.iter().any(|removal| {
                 self.removes(removal, self.serving)
@@ -707,36 +698,64 @@ impl Member<'_> {
             });
             restores.all(|restore| ordered(invalidation, restore, self.serving))
         };
-        self.live.iter().any(|invalidation| {
-            if invalidation.kind != ActionKind::Invalidate
-                || invalidation.outcome != Some(Outcome::Acknowledged)
-                || invalidation.key() != publication.key()
-            {
-                return false;
-            }
+        self.invalidations(publication).any(|invalidation| {
             let landed = self.log.domain(invalidation);
-            let before_hit = || {
-                landed < self.serving
-                    || (landed == self.serving && ordered(invalidation, self.hit, landed))
-            };
-            match invalidation.covers {
-                Some(cover) => {
-                    cover.contains(publication.version)
-                        && (before_hit()
-                            || (landed == landing && ordered(invalidation, publication, landed))
-                            || (landing < landed
-                                && landed == self.serving
-                                && ahead_of_each_restore(invalidation)))
-                }
+            let named =
+                (invalidation.covers).is_some_and(|cover| cover.contains(publication.version));
+            self.covers_at(invalidation, publication, landing, self.hit, self.serving)
+                || (named
+                    && ((landed == landing && ordered(invalidation, publication, landed))
+                        || (landing < landed
+                            && landed == self.serving
+                            && ahead_of_each_restore(invalidation))))
+        })
+    }
+
+    fn invalidations<'a>(&'a self, publication: &'a Row) -> impl Iterator<Item = &'a Row> + 'a {
+        self.live.iter().copied().filter(move |invalidation| {
+            invalidation.kind == ActionKind::Invalidate
+                && invalidation.outcome == Some(Outcome::Acknowledged)
+                && invalidation.key() == publication.key()
+        })
+    }
+
+    /// Whether acknowledged `invalidation` covers `publication`, landed in
+    /// `landing`, before `bound`, a row of tenure `at`, in every legal order.
+    /// The invalidation takes effect before `bound` when it lands below `at`,
+    /// or in `at` where [`precedes`] orders it before `bound`. A cover that
+    /// names the publication's version then counts in any order against the
+    /// publication. An unversioned invalidation then counts when it takes
+    /// effect after the publication: above `landing`, or in `landing` where
+    /// [`precedes`] orders the publication before it or the publication's
+    /// acknowledged fill responded before the invalidation was invoked.
+    fn covers_at(
+        &self,
+        invalidation: &Row,
+        publication: &Row,
+        landing: Tenure,
+        bound: &Row,
+        at: Tenure,
+    ) -> bool {
+        let landed = self.log.domain(invalidation);
+        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, landed, self.log);
+        let filled_before = || {
+            self.live.iter().any(|fill| {
+                fill.kind == ActionKind::Fill
+                    && fill.op == publication.op
+                    && fill.outcome == Some(Outcome::Acknowledged)
+                    && self.log.tag(fill) == landing
+                    && fill.responded < invalidation.invoked
+            })
+        };
+        (landed < at || (landed == at && ordered(invalidation, bound)))
+            && match invalidation.covers {
+                Some(cover) => cover.contains(publication.version),
                 None => {
-                    before_hit()
-                        && (landing < landed
-                            || (landing == landed
-                                && (ordered(publication, invalidation, landed)
-                                    || filled_before(invalidation))))
+                    landing < landed
+                        || (landing == landed
+                            && (ordered(publication, invalidation) || filled_before()))
                 }
             }
-        })
     }
 
     /// Whether `publication` remains within its deadline in every legal
@@ -789,9 +808,14 @@ impl Member<'_> {
     /// deadline has passed, an expired lookup or a recorded expiry before
     /// that deadline, or a visibility end by expiry that the publication
     /// outlives ([`Member::outlives`]). A label publishes once, so the
-    /// publication's deadline judges every such use of `tenure`.
+    /// publication's deadline judges every such use of `tenure`. A hit, an
+    /// expired lookup, a restore, an expiry or an eviction selects its label
+    /// uncovered, so each is also illegal where an acknowledged invalidation
+    /// covers the publication before that use in every legal order
+    /// ([`Member::covers_at`]). The key model accepts a visibility end of a
+    /// covered label.
     fn contradicts(&self, used: &Row, publication: &Row, tenure: Tenure) -> bool {
-        match (used.kind, used.outcome) {
+        let lapsed = match (used.kind, used.outcome) {
             (ActionKind::Lookup, Some(Outcome::Hit)) => expired(publication.deadline, used.clock),
             (ActionKind::Lookup, Some(Outcome::Expired)) | (ActionKind::Expire, _) => {
                 !expired(publication.deadline, used.clock)
@@ -801,7 +825,12 @@ impl Member<'_> {
                     && self.outlives(used, publication, tenure)
             }
             _ => false,
-        }
+        };
+        let covered = || {
+            (self.invalidations(publication))
+                .any(|invalidation| self.covers_at(invalidation, publication, tenure, used, tenure))
+        };
+        lapsed || (used.kind != ActionKind::VisibilityEnded && covered())
     }
 
     /// Whether a use of the member rules out `publication` landing in
