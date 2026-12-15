@@ -2954,6 +2954,8 @@ The samples file (`samples.rs`) holds the header
 with the tape header's kind, seed and digest and the plan's run, then `load`, `steady` and
 `saturation`, each opened by `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`
 with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between.
+A phase's `end_us` is read where its last turn ends, ahead of the writing of its rows, so a phase's
+span holds none of the writer's time.
 `op` is `get` or `fill`, `outcome` is `hit`, `miss`, `acked`, `refused` or `error`, `bytes` is the
 body size of the key's class, `compared` is the count of returned bytes, metadata and body, that the
 driver compared for a hit and `null` otherwise, and `owner` is the index `poll` handed over or

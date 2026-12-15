@@ -227,6 +227,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 
     /// Opens `phase`, runs `body` with the phase's begin, and writes the rows `body` set, in
     /// their order: every row of a phase that closes, and the rows that ended where `body` stops.
+    /// The phase's end is read where `body` returns, so the span of a phase holds its turns and
+    /// none of the time its rows take to write.
     fn phase<T>(
         &mut self,
         phase: Phase,
@@ -236,11 +238,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.samples.begin(phase, begin_us)?;
         let mut rows = Vec::new();
         let ended = body(self, begin_us, &mut rows);
+        let end_us = self.now();
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
         let ended = ended?;
-        let end_us = self.now();
         self.samples.end(phase, end_us)?;
         Ok(ended)
     }
