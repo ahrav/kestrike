@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::receipt::{
-    DIGESTS, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, check_through, seed, seed_with,
+    DIGESTS, Held, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, check_held, check_through,
+    seed, seed_with,
 };
 use crate::gameday::{FileId, Standing};
 use crate::genmc::case::tests::socket_at;
@@ -617,6 +618,90 @@ fn check_judges_the_bytes_of_the_file_it_opened_where_another_file_takes_the_ent
             path.display()
         );
         fs::rename(&aside, &path).unwrap();
+    }
+}
+
+fn held_of(lock: &str, listing: &str) -> Held {
+    let (lock, listing) = (hexdigest(lock.as_bytes()), hexdigest(listing.as_bytes()));
+    Held::new(&lock, &listing).expect("two digests")
+}
+
+#[test]
+fn check_held_passes_the_digests_of_the_two_files_it_read_and_names_the_file_that_holds_another() {
+    let scratch = Scratch::new("kind-receipt-held");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    assert_eq!(check_held(&kind, &held_of(KEPT.0, KEPT.1)), Ok(()));
+    let other = |name: &str| {
+        Err(format!(
+            "{} does not hold the digest given for it",
+            kind.join(name).display()
+        ))
+    };
+    let rows = [
+        ("other-lock\n", KEPT.1, LOCK),
+        (KEPT.0, "c v2\n", LISTING),
+        (KEPT.1, KEPT.0, LOCK),
+    ];
+    for (lock, listing, named) in rows {
+        assert_eq!(
+            check_held(&kind, &held_of(lock, listing)),
+            other(named),
+            "{lock:?} and {listing:?} given"
+        );
+    }
+    fs::write(kind.join(LISTING), "c v2\n").unwrap();
+    for held in [held_of(KEPT.0, KEPT.1), held_of(KEPT.0, "c v2\n")] {
+        assert_eq!(
+            check_held(&kind, &held),
+            Err(unreceipted(&kind)),
+            "a listing that the receipt does not name is refused ahead of the given digests"
+        );
+    }
+}
+
+#[test]
+fn check_held_refuses_digests_taken_of_a_file_exchanged_ahead_of_the_check_and_taken_back() {
+    let scratch = Scratch::new("kind-receipt-held-exchange");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let aside = scratch.0.join("aside");
+    let rows = [(LOCK, "other-lock\n", KEPT.1), (LISTING, KEPT.0, "c v2\n")];
+    for (name, lock, listing) in rows {
+        let path = kind.join(name);
+        let exchanged = if name == LOCK { lock } else { listing };
+        fs::rename(&path, &aside).unwrap();
+        fs::write(&path, exchanged).unwrap();
+        let read =
+            fs::read(kind.join(LOCK)).and_then(|lock| Ok((lock, fs::read(kind.join(LISTING))?)));
+        let (read_lock, read_listing) = read.unwrap();
+        let held = Held::new(&hexdigest(&read_lock), &hexdigest(&read_listing)).unwrap();
+        fs::rename(&aside, &path).unwrap();
+        assert_eq!(check(&kind), Ok(()), "{name}: the exchange is taken back");
+        assert_eq!(
+            check_held(&kind, &held),
+            Err(format!(
+                "{} does not hold the digest given for it",
+                path.display()
+            )),
+            "{name}: the caller read the exchanged file, and the check reads the seeded one"
+        );
+    }
+}
+
+#[test]
+fn held_digests_are_two_of_64_lowercase_hexadecimal_digits_alone() {
+    let digest = hexdigest(b"x");
+    assert!(Held::new(&digest, &digest).is_some());
+    for other in [
+        &digest[1..],
+        &format!("{digest}0"),
+        &digest.to_uppercase(),
+        COMMIT,
+        "",
+    ] {
+        assert!(Held::new(other, &digest).is_none(), "{other}");
+        assert!(Held::new(&digest, other).is_none(), "{other}");
     }
 }
 

@@ -12,8 +12,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
-const USAGE: &str =
-    "usage: kind-receipt check KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
+const USAGE: &str = "usage: kind-receipt check KIND [LOCK-SHA256 LISTING-SHA256] | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
 
 struct Scratch(PathBuf);
 
@@ -148,10 +147,14 @@ fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entr
     let scratch = Scratch::new();
     let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
     let upper = lock.to_uppercase();
-    let rows: [&[&str]; 9] = [
+    let rows: [&[&str]; 13] = [
         &[],
         &["check"],
         &["check", "kind", "kind"],
+        &["check", "kind", &lock],
+        &["check", "kind", &lock, &listing, "more"],
+        &["check", "kind", &upper, &listing],
+        &["check", "kind", &lock, COMMIT],
         &["verify", "kind"],
         &["seed", "kind", COMMIT, &lock],
         &["seed", "kind", COMMIT, &lock, &listing, "more"],

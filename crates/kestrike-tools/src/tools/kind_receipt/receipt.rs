@@ -170,8 +170,36 @@ pub(super) fn check(kind: &Path) -> Result<(), String> {
     check_through(Path::new(DESCRIPTORS), kind)
 }
 
-/// `check_through` reads the receipt and the kind's two files through the paths of their descriptor numbers under `descriptors`.
+/// `Held` stores the caller's SHA-256 digests for `start-form.lock` and `closure.txt`, in that order.
+pub(super) struct Held([String; 2]);
+
+impl Held {
+    /// `new` requires two digests of 64 lowercase hexadecimal digits.
+    pub(super) fn new(lock: &str, listing: &str) -> Option<Self> {
+        (is_hex(lock) && is_hex(listing)).then(|| Self([lock.to_owned(), listing.to_owned()]))
+    }
+}
+
+/// `check_held` applies the checks from `check` and returns an error if either opened file's SHA-256 digest differs from its counterpart in `held`.
+pub(super) fn check_held(kind: &Path, held: &Held) -> Result<(), String> {
+    let read = read_through(Path::new(DESCRIPTORS), kind)?;
+    for ((shown, sum), given) in read.iter().zip(&held.0) {
+        if sum != given {
+            return Err(format!(
+                "{} does not hold the digest given for it",
+                shown.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_through(descriptors: &Path, kind: &Path) -> Result<(), String> {
+    read_through(descriptors, kind).map(drop)
+}
+
+/// `read_through` pairs `kind.join(LOCK)` and `kind.join(LISTING)` with their file digests, in that order.
+fn read_through(descriptors: &Path, kind: &Path) -> Result<[(PathBuf, String); 2], String> {
     let place = Place::of(kind)?;
     let (kind, seed) = (place.kind(), place.receipt());
     let (receipt, meta) = regular(descriptors, &place.parent, &place.receipt, &seed)?;
@@ -211,10 +239,13 @@ pub(super) fn check_through(descriptors: &Path, kind: &Path) -> Result<(), Strin
     for ((_, shown), file) in kept.iter().zip(&files) {
         sums.push(digest(file, shown)?);
     }
-    match Receipt::new(commit, &sums[0], &sums[1]) {
-        Some(wanted) if wanted.0.as_bytes() == text => Ok(()),
-        _ => Err(unreceipted()),
+    let receipted =
+        Receipt::new(commit, &sums[0], &sums[1]).is_some_and(|wanted| wanted.0.as_bytes() == text);
+    if !receipted {
+        return Err(unreceipted());
     }
+    let mut sums = sums.into_iter();
+    Ok(kept.map(|(_, shown)| (shown, sums.next().expect("one digest a file"))))
 }
 
 pub(super) fn seed(kind: &Path, receipt: &Receipt) -> Result<(), String> {
