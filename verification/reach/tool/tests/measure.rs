@@ -3090,6 +3090,39 @@ fn a_function_named_printf_leaves_the_grant_of_a_start_whole() {
     stopped_behind("printf() { :; }", "printf-function");
 }
 
+/// The trap kills the holder so Bash can reap it before the script moves its file descriptors.
+const HOLDER_ENDED: &str = "set -T\n\
+    trap 'if [[ $BASHPID == $$ && -n ${holder_PID-} && ! -e $REACH_FIXTURE/sent ]]; then\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s KILL \"$holder_PID\"\n  \
+    reach_until=$((SECONDS + 10))\n  \
+    until [[ -z ${holder_PID-} || $SECONDS -ge $reach_until ]]; do :; done\n  \
+    if [[ -z ${holder_PID-} ]]; then : > \"$REACH_FIXTURE/unset\"; fi\n\
+    fi' DEBUG";
+
+#[test]
+fn a_holder_that_bash_reaps_ahead_of_the_move_of_its_ends_ends_the_script_with_125() {
+    let mut host = Host::new("holder-ended");
+    host.ahead_of("hold", "  exec sleep 120");
+    let mut command = host.measure_behind(HOLDER_ENDED);
+    let (code, _, stderr) = within(&mut host, &mut command, 60);
+    assert!(
+        host.root.join("unset").exists(),
+        "premise: Bash unset the coprocess's array ahead of the move: {stderr}"
+    );
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(
+        stderr.contains("measure.sh: reach-measure hold gave no status"),
+        "{stderr}"
+    );
+    assert_eq!(
+        host.temporary(),
+        [] as [&str; 0],
+        "the answer's directory: {stderr}"
+    );
+    assert!(!host.root.join("state").exists());
+}
+
 #[test]
 fn the_pool_cases_list_children_only_under_a_proc_of_their_own_pid_namespace() {
     let host = Host::new("procfs");

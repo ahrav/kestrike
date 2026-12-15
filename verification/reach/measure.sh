@@ -158,7 +158,7 @@ signalled() {
   release
 }
 held() {
-  local group=() in out line= part= got=0
+  local group=() ends=() in out line= part= got=0
   if [[ $1 == --group ]]; then
     group=(--group)
     shift
@@ -170,16 +170,24 @@ held() {
     exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold "${group[@]}" 3 4 "$@" \
       3<&0 4>&1 0<&"$in" 1>&"$out" {in}<&- {out}>&-
   }
-  exec {stop}>&"${holder[1]}"- {report}<&"${holder[0]}"- {in}<&- {out}>&-
-  if [[ -n $caught ]]; then release; else grant; fi
-  while :; do
-    got=0
-    IFS= builtin read -r -t 0.1 -u "$report" part || got=$?
-    line+=$part
-    ((got > 128)) || break
-  done
-  if ((got != 0)); then line=; fi
-  exec {report}<&-
+  # Bash unsets `holder` and closes both of its descriptors when it reaps a
+  # holder that has ended. `ends` preserves the descriptor numbers if Bash
+  # reaps the holder between the assignment and the move. After a failed
+  # move, the missing status line ends the script with 125.
+  ends=("${holder[@]-}")
+  if [[ ${#ends[@]} == 2 ]] &&
+    { exec {stop}>&"${ends[1]}"- {report}<&"${ends[0]}"-; } 2> /dev/null; then
+    if [[ -n $caught ]]; then release; else grant; fi
+    while :; do
+      got=0
+      IFS= builtin read -r -t 0.1 -u "$report" part || got=$?
+      line+=$part
+      ((got > 128)) || break
+    done
+    if ((got != 0)); then line=; fi
+    exec {report}<&-
+  fi
+  exec {in}<&- {out}>&-
   release
   if [[ ! $line =~ ^(0|[1-9][0-9]{0,2})$ ]] || ((line > 255)); then
     echo "measure.sh: reach-measure hold gave no status" >&2
