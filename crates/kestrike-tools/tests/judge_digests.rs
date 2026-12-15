@@ -2838,10 +2838,9 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
-    let read = |path: &str| {
-        let bytes = checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
-        String::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"))
-    };
+    let bytes_of = |path: &str| checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
+    let read =
+        |path: &str| String::from_utf8(bytes_of(path)).unwrap_or_else(|_| panic!("{path}: UTF-8"));
     let script = read("build.rs");
     let reader = "src/chaos_contract/projection.rs";
     assert!(
@@ -2862,7 +2861,6 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
             );
         }
     }
-    let bytes_of = |path: &str| checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
     let workflow = bytes_of("../../.github/workflows/agent-checks.yml");
     let line = pin_line_of(&workflow).expect("the checkout's pin holds `!` to `~` alone");
     let line = String::from_utf8_lossy(&line);
@@ -2899,18 +2897,9 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
     }
     assert!(named >= 3, "the manifest names the package's dependencies");
-    let entries: BTreeSet<String> = lines_of(&lock)
-        .iter()
-        .filter_map(|line| line.strip_prefix(b"name = \""))
-        .map(|rest| String::from_utf8_lossy(trimmed(rest, b"\"")).into_owned())
-        .collect();
-    let outside: Vec<&str> = entries
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !held(name))
-        .collect();
+    let listed = lines_of(&lock).contains(&b"name = \"kestrike\"".as_slice());
     assert!(
-        outside.contains(&"kestrike"),
+        listed && !held("kestrike"),
         "the closure leaves out the cache crate, which the tools package does not depend on"
     );
 }
@@ -3282,8 +3271,6 @@ fn the_case_s_readings_and_the_reader_agree_behind_blank_lines_and_beside_lines_
     }
 }
 
-/// The projection hashes the pin line and the lock file's closure alone, so a byte outside UTF-8
-/// in a comment line outside those inputs leaves both digests unchanged.
 #[test]
 fn the_case_s_readings_and_the_reader_agree_on_a_byte_outside_utf_8_off_the_lines_they_hash() {
     let workflow = "../../.github/workflows/agent-checks.yml";
@@ -3311,6 +3298,41 @@ fn the_case_s_reading_and_the_reader_hash_a_byte_outside_utf_8_behind_the_pin_as
     let trailed = [head.as_bytes(), b"\"1.99.0\" # \xff", tail.as_bytes()].concat();
     let line = hexdigest(b"  STABLE: \"1.99.0\" # \xff\n");
     assert_eq!(hashed(workflow, &trailed), line);
+}
+
+#[test]
+fn the_byte_readers_split_and_trim_as_the_string_methods_do() {
+    let texts = [
+        "",
+        "\n",
+        "a",
+        "a\n",
+        "a\r\n",
+        "a\r",
+        "a\rb\n",
+        "a\r\r\n",
+        "\r\n\r\n",
+        "a\n\nb",
+        "a\r\n\nb\r",
+    ];
+    for text in texts {
+        let lines: Vec<&[u8]> = text.lines().map(str::as_bytes).collect();
+        assert_eq!(lines_of(text.as_bytes()), lines, "{text:?}");
+    }
+    let texts = [
+        "", "a", "\"", "\"\"", "\"a\"", "a\"", "\"a", "\"a\"b\"", "(a)", "((a) b))", ")(",
+    ];
+    for text in texts {
+        for ends in ["\"", "()"] {
+            let kept = text.trim_matches(|letter| ends.contains(letter));
+            let row = format!("{text:?} trimmed of {ends:?}");
+            assert_eq!(
+                trimmed(text.as_bytes(), ends.as_bytes()),
+                kept.as_bytes(),
+                "{row}"
+            );
+        }
+    }
 }
 
 /// The lock file of [`PLANTED_LOCK`] with `held`, which the tools package reaches, as the first
@@ -3813,15 +3835,17 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     }
     let line = pin_line_of(&text).expect("the checkout's pin holds `!` to `~` alone");
     println!(
-        "projection {}  {workflow}: the line {:?}",
+        "projection {}  {workflow}: the line \"{}\"",
         hexdigest(&line),
-        String::from_utf8_lossy(&line).trim_end()
+        line.strip_suffix(b"\n").unwrap_or(&line).escape_ascii()
     );
     let lock =
         fs::read(top().join("Cargo.lock")).unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
     let (closure, packages) = closure_of(&lock);
-    let entries = String::from_utf8_lossy(&lock)
-        .matches("[[package]]\n")
+    let headers = lines_of(&lock);
+    let entries = headers
+        .iter()
+        .filter(|line| **line == b"[[package]]")
         .count();
     assert!(
         packages.len() < entries,
