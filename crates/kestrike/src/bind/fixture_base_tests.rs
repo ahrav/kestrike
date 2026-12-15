@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use super::euid;
 use crate::bind::prepare_state_dir;
-use crate::scratch::{HOME_BASE, OVERFLOW_UID, checked, distinct_owner, own_dir, select};
+use crate::scratch::{
+    HOME_BASE, MOUNT_INFO, OVERFLOW_UID, checked, checked_on, distinct_owner, own_dir, select,
+    select_on,
+};
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
 struct Own(PathBuf);
@@ -202,4 +205,170 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
         .expect_err("an owner that the overflow ID aliases is refused");
     assert!(refusal.contains(OVERFLOW_UID), "{refusal}");
     assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
+}
+
+fn fuse_line(point: &Path, options: &str) -> String {
+    format!(
+        "36 35 0:50 / {} rw,nosuid,nodev - fuse.sshfs server:/ {options}\n",
+        point.display()
+    )
+}
+
+/// A FUSE server reports each entry's owner and mode. [`checked_on`] refuses
+/// a private base under another account's FUSE mount while each entry's
+/// metadata stays unchanged.
+#[test]
+fn a_scratch_base_under_another_accounts_fuse_mount_is_refused_with_its_metadata_unchanged() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
+    let own = Own(own_dir(
+        &checked(&private, euid()).unwrap(),
+        "scratch-fuse",
+        0o700,
+    ));
+    let own = &own.0;
+    assert!(
+        !own.to_string_lossy().contains([' ', '\t', '\\']),
+        "premise: the base needs no mountinfo escape"
+    );
+    let other = if euid() == 1 { 2 } else { 1 };
+    let ext4 = "22 1 259:1 / / rw,relatime - ext4 /dev/root rw\n".to_owned();
+
+    let trusted = ext4.clone() + &fuse_line(own, &format!("rw,user_id={},group_id=0", euid()));
+    assert_eq!(
+        checked_on(own, euid(), Some(&trusted)),
+        Ok(own.clone()),
+        "a FUSE mount of the effective user's own passes"
+    );
+    for options in [
+        format!("rw,user_id={other},group_id=0"),
+        "rw,group_id=0".to_owned(),
+        "rw,user_id=x1,group_id=0".to_owned(),
+    ] {
+        let foreign = ext4.clone() + &fuse_line(own, &options);
+        assert_eq!(
+            checked_on(own, euid(), Some(&foreign)),
+            Err(own.clone()),
+            "a FUSE mount with {options} is refused at its mount point"
+        );
+    }
+    let above = ext4.clone() + &fuse_line(&private, &format!("rw,user_id={other}"));
+    assert_eq!(
+        checked_on(own, euid(), Some(&above)),
+        Err(private.clone()),
+        "a FUSE mount above the base is refused at its mount point"
+    );
+    let beside = ext4.clone() + &fuse_line(&own.join("beside"), &format!("rw,user_id={other}"));
+    assert_eq!(
+        checked_on(own, euid(), Some(&beside)),
+        Ok(own.clone()),
+        "a FUSE mount below the base leaves the base's own chain as it is"
+    );
+    let escaped = format!(
+        "{ext4}36 35 0:50 / {}/a\\040b rw - fuse.sshfs s:/ rw,user_id={other}\n",
+        own.display()
+    );
+    fs::create_dir(own.join("a b")).unwrap();
+    assert_eq!(
+        checked_on(&own.join("a b"), euid(), Some(&escaped)),
+        Err(own.join("a b")),
+        "an escaped mount point decodes to the entry it names"
+    );
+    fs::remove_dir(own.join("a b")).unwrap();
+    for broken in [
+        None,
+        Some("22 1 259:1 / / rw\n"),
+        Some("1 2 3 4\n - fuse x rw\n"),
+    ] {
+        assert_eq!(
+            checked_on(own, euid(), broken),
+            Err(PathBuf::from(MOUNT_INFO)),
+            "an absent or malformed mount table {broken:?} is refused"
+        );
+    }
+
+    let open = dir_at(own, "open", 0o777);
+    let stand_in = dir_at(own, "home", 0o700);
+    let foreign = ext4 + &fuse_line(&stand_in, &format!("rw,user_id={other}"));
+    let refusal = select_on(
+        &open,
+        Some(&stand_in),
+        euid(),
+        unreached_prepare,
+        Some(&foreign),
+    )
+    .expect_err("a fallback under another account's FUSE mount is refused");
+    assert!(
+        !refusal.contains('\n') && refusal.contains(&*stand_in.to_string_lossy()),
+        "one line names the refused mount point: {refusal}"
+    );
+    assert!(
+        listed(&stand_in).is_empty() && listed(&open).is_empty(),
+        "the refusal makes nothing in either base"
+    );
+}
+
+unsafe extern "C" fn reports_tmpfs(
+    _: *const libc::c_char,
+    found: *mut libc::statfs,
+) -> libc::c_int {
+    // SAFETY: `tmpfs_probe` passes a record writable for one `statfs`.
+    unsafe { (*found).f_type = libc::TMPFS_MAGIC };
+    0
+}
+
+unsafe extern "C" fn reports_success_alone(
+    _: *const libc::c_char,
+    _: *mut libc::statfs,
+) -> libc::c_int {
+    0
+}
+
+fn granted(_: &std::ffi::CStr) -> bool {
+    true
+}
+
+fn refused(_: &std::ffi::CStr) -> bool {
+    false
+}
+
+#[test]
+fn the_tmpfs_probe_takes_a_directory_only_on_a_written_tmpfs_type_and_granted_access() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
+    let own = Own(own_dir(
+        &checked(&private, euid()).unwrap(),
+        "scratch-probe",
+        0o700,
+    ));
+    let own = &own.0;
+
+    assert!(
+        super::tmpfs_probe(own, reports_tmpfs, granted),
+        "a written tmpfs type with granted access passes"
+    );
+    assert!(
+        !super::tmpfs_probe(own, reports_success_alone, granted),
+        "a statfs that returns 0 and leaves the record reports type 0"
+    );
+    assert!(
+        !super::tmpfs_probe(own, reports_tmpfs, refused),
+        "a refused or unavailable faccessat2 refuses the directory"
+    );
+
+    let name = std::ffi::CString::new(own.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(
+        super::effective_access(&name),
+        "faccessat2 grants the owner's private directory"
+    );
+    if euid() != 0 {
+        for mode in [0o500, 0o600] {
+            fs::set_permissions(own, fs::Permissions::from_mode(mode)).unwrap();
+            let answer = super::effective_access(&name);
+            fs::set_permissions(own, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(!answer, "faccessat2 refuses the directory at mode {mode:o}");
+        }
+    }
 }

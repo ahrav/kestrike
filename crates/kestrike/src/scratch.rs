@@ -11,9 +11,11 @@
 //! users cannot redirect the path by renaming an entry. [`checked`] accepts a
 //! base when each directory from its canonical form up to `/` is owned by
 //! root or the given owner with its group and other write bits clear, or is
-//! sticky and owned by root. [`temp_base`] returns the canonical form of
-//! `std::env::temp_dir()` when [`checked`] accepts it, and otherwise a
-//! directory under `$HOME/.tmp` that `prepare_state_dir` creates and checks.
+//! sticky and owned by root, and each FUSE mount that holds that canonical
+//! form names root or the owner as its `user_id`. [`temp_base`] returns the
+//! canonical form of `std::env::temp_dir()` when [`checked`] accepts it, and
+//! otherwise a directory under `$HOME/.tmp` that `prepare_state_dir` creates
+//! and checks.
 //!
 //! The integration test includes `scratch.rs` by path.
 
@@ -31,6 +33,74 @@ pub(crate) const HOME_BASE: &str = ".tmp/kestrike-scratch";
 /// This file holds the UID the kernel reports for file owners unmapped in the
 /// caller's user namespace.
 pub(crate) const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+/// This file lists the mounts of the caller's mount namespace, one per line.
+pub(crate) const MOUNT_INFO: &str = "/proc/self/mountinfo";
+
+/// [`trusted_mounts`] accepts `canonical` when every FUSE mount in
+/// `mountinfo`, the text of [`MOUNT_INFO`], that contains `canonical` has
+/// `user_id` 0 or `owner`. A FUSE server reports the owner and mode of each
+/// entry it serves, so the account that runs it decides what [`checked`]
+/// reads below its mount point.
+///
+/// # Errors
+///
+/// `trusted_mounts` returns [`MOUNT_INFO`] for `None`, for a line with no
+/// ` - ` separator or fewer than five fields before it, and for a FUSE mount
+/// point that `unescaped` cannot decode. It returns the mount point of the
+/// first FUSE mount that holds `canonical` and whose `user_id` is absent,
+/// malformed, or another account's.
+pub(crate) fn trusted_mounts(
+    canonical: &Path,
+    owner: u32,
+    mountinfo: Option<&str>,
+) -> Result<(), PathBuf> {
+    let malformed = || PathBuf::from(MOUNT_INFO);
+    for line in mountinfo.ok_or_else(malformed)?.lines() {
+        let (mount, filesystem) = line.split_once(" - ").ok_or_else(malformed)?;
+        let point = mount.split(' ').nth(4).ok_or_else(malformed)?;
+        let mut filesystem = filesystem.split(' ');
+        let kind = filesystem.next().unwrap_or_default();
+        if kind != "fuse" && kind != "fuseblk" && !kind.starts_with("fuse.") {
+            continue;
+        }
+        let point = unescaped(point).ok_or_else(malformed)?;
+        if !canonical.starts_with(&point) {
+            continue;
+        }
+        let server = filesystem
+            .nth(1)
+            .into_iter()
+            .flat_map(|options| options.split(','))
+            .find_map(|option| option.strip_prefix("user_id="))
+            .and_then(|id| id.parse::<u32>().ok());
+        if !matches!(server, Some(id) if id == 0 || id == owner) {
+            return Err(point);
+        }
+    }
+    Ok(())
+}
+
+/// `unescaped` decodes a mount point of [`MOUNT_INFO`]. Each backslash
+/// precedes three bytes that parse as a base-8 `u8`, the byte it stands for.
+fn unescaped(field: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = field.as_bytes();
+    let mut path = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if byte != b'\\' {
+            path.push(byte);
+            at += 1;
+            continue;
+        }
+        let digits = bytes.get(at + 1..at + 4)?;
+        let text = std::str::from_utf8(digits).ok()?;
+        path.push(u8::from_str_radix(text, 8).ok()?);
+        at += 4;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
 
 /// Accepts `owner` where `overflow`, the text of [`OVERFLOW_UID`], holds one
 /// user ID followed by a newline and that ID differs from `owner` and from
@@ -109,6 +179,14 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 /// canonical form whose `lstat` fails, reports a non-directory, or meets
 /// neither arm of the rule.
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
+    checked_on(base, owner, fs::read_to_string(MOUNT_INFO).ok().as_deref())
+}
+
+pub(crate) fn checked_on(
+    base: &Path,
+    owner: u32,
+    mountinfo: Option<&str>,
+) -> Result<PathBuf, PathBuf> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
     distinct_owner(owner, overflow.as_deref()).map_err(|_| PathBuf::from(OVERFLOW_UID))?;
     let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
@@ -121,6 +199,7 @@ pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
             return Err(entry.to_owned());
         }
     }
+    trusted_mounts(&canonical, owner, mountinfo)?;
     Ok(canonical)
 }
 
@@ -153,9 +232,20 @@ pub(crate) fn select(
     owner: u32,
     prepare: Prepare,
 ) -> Result<PathBuf, String> {
+    let mountinfo = fs::read_to_string(MOUNT_INFO).ok();
+    select_on(temp, home, owner, prepare, mountinfo.as_deref())
+}
+
+pub(crate) fn select_on(
+    temp: &Path,
+    home: Option<&Path>,
+    owner: u32,
+    prepare: Prepare,
+    mountinfo: Option<&str>,
+) -> Result<PathBuf, String> {
     let overflow = fs::read_to_string(OVERFLOW_UID).ok();
     distinct_owner(owner, overflow.as_deref())?;
-    let refused = match checked(temp, owner) {
+    let refused = match checked_on(temp, owner, mountinfo) {
         Ok(base) => return Ok(base),
         Err(entry) => entry,
     };
@@ -168,9 +258,26 @@ pub(crate) fn select(
         return Err(format!("{temp}; HOME names no absolute fallback"));
     };
     let fallback = home.join(HOME_BASE);
+    let existing = fallback
+        .ancestors()
+        .find(|level| fs::symlink_metadata(level).is_ok())
+        .and_then(|level| fs::canonicalize(level).ok())
+        .ok_or_else(|| {
+            format!(
+                "{temp}; fallback {} has no resolvable level",
+                fallback.display()
+            )
+        })?;
+    trusted_mounts(&existing, owner, mountinfo).map_err(|entry| {
+        format!(
+            "{temp}; fallback {} refused at {}",
+            fallback.display(),
+            entry.display()
+        )
+    })?;
     prepare(&fallback, owner)
         .map_err(|error| format!("{temp}; fallback {}: {error}", fallback.display()))?;
-    checked(&fallback, owner).map_err(|entry| {
+    checked_on(&fallback, owner, mountinfo).map_err(|entry| {
         format!(
             "{temp}; fallback {} refused at {}",
             fallback.display(),

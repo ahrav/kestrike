@@ -398,30 +398,53 @@ pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
 }
 
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+    tmpfs_probe(dir, libc::statfs, effective_access)
+}
+
+type Statfs = unsafe extern "C" fn(*const libc::c_char, *mut libc::statfs) -> libc::c_int;
+
+/// `effective_access` asks the kernel through `faccessat2` whether the
+/// effective user and groups, which `mkdir` uses, may write and search the
+/// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
+/// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
+fn effective_access(path: &std::ffi::CStr) -> bool {
+    type Word = libc::c_long;
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. The arguments are long words for musl's `syscall`; the zero fifth and sixth words
+    // are unused by the kernel's `faccessat2`.
+    let answered = unsafe {
+        libc::syscall(
+            libc::SYS_faccessat2,
+            Word::from(libc::AT_FDCWD),
+            path.as_ptr() as usize as Word,
+            Word::from(libc::W_OK | libc::X_OK),
+            Word::from(libc::AT_EACCESS),
+            0 as Word,
+            0 as Word,
+        )
+    };
+    answered == 0
+}
+
+/// A `statfs` that returns `0` and writes nothing leaves the zeroed record's
+/// type at `0`, which differs from `TMPFS_MAGIC`.
+fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) -> bool {
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
-    let result = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
-    // SAFETY: a zero result means the kernel filled the whole record.
+    let result = unsafe { statfs(path.as_ptr(), found.as_mut_ptr()) };
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the
+    // call wrote.
     if result != 0 || unsafe { found.assume_init() }.f_type != libc::TMPFS_MAGIC {
         return false;
     }
     if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    // For a directory, `X_OK` tests search permission. `AT_EACCESS` judges by the effective user and group IDs,
-    // which `mkdir` uses.
-    // SAFETY: `path` is NUL-terminated.
-    unsafe {
-        libc::faccessat(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            libc::W_OK | libc::X_OK,
-            libc::AT_EACCESS,
-        ) == 0
-    }
+    access(&path)
 }
 
 impl Fixture {
