@@ -824,6 +824,10 @@ pub(super) fn misses(
     (failing, passing)
 }
 
+/// The verdict of a judged cycle: the `RESULT` object with the `CLOCK` text to print, or the reason the cycle is
+/// no result, which its report holds already.
+type Verdict = Result<(Value, String), String>;
+
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it, with `missed`, the keys whose first read by that check missed.
 ///
@@ -843,7 +847,7 @@ fn judged(
     start: u64,
     reads: &Reads,
     printed: &str,
-) -> Result<Option<Result<(Value, String), String>>, String> {
+) -> Result<Option<Verdict>, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
