@@ -2549,6 +2549,11 @@ impl<'s> StandIn<'s> {
         lock.directory().is(&held).unwrap()
     }
 
+    fn stands(&self, lock: &crate::bind::OwnerLock) -> io::Result<bool> {
+        let other = std::fs::symlink_metadata(self.path)?;
+        Ok(other.is_dir() && !lock.directory().is(&other)?)
+    }
+
     fn names(&self) -> Vec<String> {
         listed(self.path)
     }
@@ -2578,34 +2583,67 @@ const WITNESSED: u64 = 64;
 
 const PLACED: u64 = 256;
 
+fn watched(
+    path: &Path,
+    done: &AtomicBool,
+    reads: &AtomicU64,
+    started: Instant,
+) -> io::Result<u64> {
+    let mut vacant = 0_u64;
+    while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => vacant += 1,
+            Err(error) => return Err(error),
+        }
+        reads.fetch_add(1, Ordering::AcqRel);
+    }
+    Ok(vacant)
+}
+
 #[test]
-fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exchange_leaves_no_directory()
- {
+fn a_lookup_error_other_than_not_found_ends_the_watcher_with_that_error_and_counts_no_lookup() {
+    let setup = owner_setup();
+    let below = setup.state.join("mappings").join("below");
+    let (done, reads) = (AtomicBool::new(false), AtomicU64::new(0));
+    let ended = watched(&below, &done, &reads, Instant::now());
+    assert_eq!(
+        ended.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotADirectory),
+        "a lookup below the regular file `mappings`"
+    );
+    assert_eq!(reads.into_inner(), 0, "the lookups the watcher counted");
+}
+
+#[test]
+fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path() {
     let setup = owner_setup();
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
     let reads = AtomicU64::new(0);
     let started = Instant::now();
-    let ((held, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
-        let watcher = threads.spawn(|| {
-            let mut vacant = 0_u64;
-            while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
-                vacant += u64::from(std::fs::symlink_metadata(path).is_err());
-                reads.fetch_add(1, Ordering::AcqRel);
-            }
-            vacant
-        });
+    let ((held, stood, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
+        let watcher = threads.spawn(|| watched(path, &done, &reads, started));
         let placements = {
             let _done = Done(&done);
-            let (mut held, mut placed, mut witnessed) = (true, 0_u64, 0_u64);
+            let (mut held, mut stood) = (true, Ok(true));
+            let (mut placed, mut witnessed) = (0_u64, 0_u64);
+            let short = |placed, witnessed| placed < PLACED || witnessed < WITNESSED;
             // Two lookups that end inside one placement include one that also began inside it, since the watcher
             // runs one lookup at a time.
-            while held && (placed < PLACED || witnessed < WITNESSED) && started.elapsed() < WATCHDOG
+            while held
+                && stood == Ok(true)
+                && short(placed, witnessed)
+                && started.elapsed() < WATCHDOG
+                && !watcher.is_finished()
             {
                 // A snapshot is a read-modify-write of `reads`, so it takes one place in the order of the watcher's
                 // increments: the increments it counts come before it and the rest after it.
                 let before = reads.fetch_add(0, Ordering::AcqRel);
-                held = StandIn::new(path).holds(&setup.lock);
+                let stand_in = StandIn::new(path);
+                stood = stand_in.stands(&setup.lock).map_err(|error| error.kind());
+                held = stand_in.holds(&setup.lock);
+                drop(stand_in);
                 placed += 1;
                 let ended = reads.fetch_add(0, Ordering::AcqRel).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
@@ -2613,7 +2651,7 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
             // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
             // behind the last placement shows that the watcher outlasted every placement.
             let expired = started.elapsed() >= WATCHDOG;
-            (held, placed, witnessed, expired)
+            (held, stood, placed, witnessed, expired)
         };
         (placements, watcher.join().expect("the watcher"))
     });
@@ -2621,19 +2659,32 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
         held,
         "each stand-in's reserved name holds the locked directory"
     );
+    assert_eq!(
+        stood,
+        Ok(true),
+        "each stand-in is a directory at the state path, other than the locked one"
+    );
     let reads = reads.into_inner();
+    let vacant = vacant
+        .unwrap_or_else(|error| panic!("the watcher's lookup of {}: {error}", path.display()));
     assert_eq!(
         vacant, 0,
         "of {reads} reads, those that found no entry at the state path"
     );
     assert!(
         !expired && placed >= PLACED && witnessed >= WITNESSED,
-        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
-         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
+        "{placed} placements where the case requires {PLACED}; {witnessed} of them held a whole lookup of the \
+         watcher where it requires {WITNESSED}; the clock read {WATCHDOG:?} or more behind the last placement: \
+         {expired}"
     );
     let held = std::fs::metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
+}
 
+#[test]
+fn a_placement_at_a_name_with_no_entry_is_refused_not_found_and_leaves_no_directory() {
+    let setup = owner_setup();
+    let path = setup.state.as_path();
     let before = listed(path);
     let missing = path.join("no-directory");
     let refused = StandIn::placed(&missing, None).err();
