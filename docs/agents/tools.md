@@ -290,8 +290,9 @@ observes. The cases of `restart::watcher::tests` that end a role and require its
 Linux 6.9, and the two cases of the failure line on a pipe need Linux 6.4, where a pipe takes a
 write with `RWF_NOWAIT`. The row of a socket with room in
 `the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere` needs Linux
-6.5, where a socket takes one. A character device on descriptor 2 other than the null device, a
-terminal included, takes no failure line.
+6.5, where a socket takes one. Its row of a named FIFO requires a kernel that answers
+`RWF_NOWAIT` on a named FIFO with `EOPNOTSUPP`, as Linux 6.12 does. A character device on
+descriptor 2 other than the null device, a terminal included, takes no failure line.
 
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
