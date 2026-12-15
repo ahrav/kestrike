@@ -1211,6 +1211,20 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     assert_eq!(mark.nlink(), 1, "the kept mark has one link");
     assert_eq!(next(dir), Ok(()), "no identity of the Left claim stands");
     assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    killed(dir, &line);
+    std::fs::hard_link(dir.join("cell-identity.tmp"), dir.join("third")).unwrap();
+    assert_eq!(
+        next(dir),
+        unresolved(),
+        "a killed claim's file under a third link"
+    );
+    let three = ["cell-identity", "cell-identity.tmp", "third"];
+    assert_eq!(entries(dir), three, "each name stays");
+    let mark = std::fs::symlink_metadata(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(mark.nlink(), 3, "on one file");
 }
 
 /// `admitted` preserves `cell-identity.tmp` when it returns `Refused` for another run's directory or a bound volume
@@ -3238,6 +3252,31 @@ fn an_identity_replaced_at_a_failed_directory_sync_is_left_in_place() {
             "{what}: the mark is removed"
         );
     }
+
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let aside = dir.join(format!("cell-identity.{}.aside", std::process::id()));
+    let vanishing = move || std::fs::remove_file(&aside).unwrap();
+    state::DISCARDING.set(Some(Box::new(vanishing)));
+    let syncs = Cell::new(0);
+    let unsynced_once = |at: &Path| {
+        syncs.set(syncs.get() + 1);
+        match syncs.get() {
+            1 => Err(io::Error::from_raw_os_error(libc::EIO)),
+            _ => state::sync_directory(at),
+        }
+    };
+    let left = super::measure::claimed_by(&dir, &line, super::ledger::linked, unsynced_once);
+    let reached = state::DISCARDING.take().is_none();
+    assert!(reached, "the rollback compared the entry at the aside name");
+    let unproven = "cell-identity was linked and unsynced, and its removal is unproven: ";
+    assert!(
+        matches!(&left, Err(Unclaimed::Left(why))
+            if why.starts_with(unproven) && why.ends_with("(os error 2)")),
+        "the aside name is empty at the rollback's unlink: {left:?}"
+    );
+    assert_eq!(syncs.get(), 1, "the verdict's one sync");
+    assert_eq!(entries(&dir), ["cell-identity.tmp"], "the mark stays");
 }
 
 #[test]
