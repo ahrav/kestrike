@@ -1661,7 +1661,7 @@ as no pair.
   holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
   `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
   takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
-  frees the empty file's inode for the next file the directory gets. From the line ahead of that keep to the
+  frees the empty file's inode, which a file created behind it can carry. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
@@ -1714,7 +1714,7 @@ as no pair.
   other bytes than the SHA-256 the block took through descriptor 7, where the count file is not the line of
   that digest, where the binder holds other bytes than the SHA-256 the block took through descriptor 8, and
   where the pair file holds other bytes than its two rows, in that order, so a measure copy whose bytes
-  changed behind its probe ends the block with the message of the probed file, and a link at a final name to a file of the same
+  changed behind the block's digest of it ends the block with the message of the probed file, and a link at a final name to a file of the same
   bytes ends the block as well. A staging name exchanged for a file of other
   bytes, or for a link, between its write and its rename therefore ends the block with no receipt, though the renames have put
   that file under its final name; the probes ran the file the block wrote and no other. The compare says
