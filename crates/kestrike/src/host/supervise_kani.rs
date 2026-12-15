@@ -3,11 +3,13 @@
 //!
 //! The first harness steps a core through six events and has the judge of `supervise_rules` pass every event
 //! with the output that answered it, so every sequence of at most six events keeps rules 1 to 5: no start while
-//! an incarnation runs or a publish try is unanswered, a publish try only in answer to the running child's end
-//! or to a refused try and only for the ended incarnation, each start numbered `Incarnation::next` of the last
-//! one and its tick, each start but the first at least the first backoff past the last end, at most the policy's
-//! tries a hand-over, and no start behind a stop request. The judge reads rule 6 in the same run, as far as six
-//! events show it: an end is answered with a publish try or a wake, and no exit comes without a stop request.
+//! an incarnation runs or a publish try is unanswered, a publish try only in answer to a refused try or to the
+//! running child's end that names an unpublished status of that incarnation, and none behind a stop request,
+//! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
+//! first backoff past the last end, at most the policy's tries a hand-over, and no start behind a stop request.
+//! The judge reads rule 6 in the same run, as far as six events show it: an end is answered with a publish try
+//! or a wake unless a stop was requested or the wake's time may pass `u64::MAX`, and no exit comes without a
+//! stop request.
 //! The judge does not hold that a tick at or past a backoff's end starts the next incarnation; the core's
 //! cases state that with exact outputs. The planted cores and the refused pairs of the core's cases break each
 //! rule under this judge.
@@ -15,20 +17,20 @@
 //! Bounds of the first harness: six events, each a tick, a status, an end, an answer or a stop request; every
 //! time any `u64`, in any order; every incarnation any value above zero, so an event names the running
 //! incarnation or another; a status in any of the eight phases; an end under any of the eight exit labels or by
-//! a signal, with an unpublished final status of any incarnation or none; any bounds the constructor admits,
+//! a signal, with an unpublished final status of any incarnation or none; any terms the constructor admits,
 //! with a named wait or none; a core built behind any last incarnation or none. `kani::unwind(7)` covers the
 //! harness's loop of six events, the only loop it reaches.
 //!
-//! The second harness takes every `Bounds`, with a named wait or none, compares the constructor's answer with
+//! The second harness takes every `Terms`, with a named wait or none, compares the constructor's answer with
 //! the rule written over a 128-bit sum, which no three `u64` bounds overflow, and holds the backoff of an
-//! admitted policy inside its first value and its cap for every streak, and from a streak of one on twice the
-//! streak before it or the cap.
+//! admitted policy inside its first value and its cap for every streak, at the first value for a streak of zero
+//! and of one, and from a streak of one on at the next streak twice the backoff or the cap, whichever is less.
 
 #[cfg(kani)]
 mod verification {
     use crate::host::agent::RESTART_GRACE_US;
     use crate::host::link::Incarnation;
-    use crate::host::supervise::{Bounds, Core, Event, Output, Policy, PolicyError, State, Wait};
+    use crate::host::supervise::{Core, Event, Output, Policy, PolicyError, State, Terms, Wait};
     use crate::host::supervise_rules::{Judge, LABELS, PHASES};
 
     /// The events of one sequence.
@@ -40,8 +42,8 @@ mod verification {
         effect: "the agent reads the owner silent",
     };
 
-    fn bounds() -> Bounds {
-        Bounds {
+    fn terms() -> Terms {
+        Terms {
             backoff_us: kani::any(),
             cap_us: kani::any(),
             run_behind_us: kani::any(),
@@ -89,8 +91,8 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(7)]
     fn every_sequence_of_six_events_keeps_the_rules_under_the_judge() {
-        let bounds = bounds();
-        let policy = Policy::new(bounds, kani::any::<bool>().then_some(WAIT));
+        let terms = terms();
+        let policy = Policy::new(terms, kani::any::<bool>().then_some(WAIT));
         kani::assume(policy.is_ok());
         let policy = policy.unwrap();
         let last = kani::any::<bool>().then(incarnation);
@@ -127,8 +129,8 @@ mod verification {
                 }
                 Some(Output::Publish { .. }) => tries += 1,
                 Some(Output::Wake { at_us }) => {
-                    doubled |= bounds.backoff_us < bounds.cap_us / 2
-                        && at_us.checked_sub(ended_us) == bounds.backoff_us.checked_mul(2);
+                    doubled |= terms.backoff_us < terms.cap_us / 2
+                        && at_us.checked_sub(ended_us) == terms.backoff_us.checked_mul(2);
                 }
                 Some(Output::Forward) => forwarded = true,
                 Some(Output::Exit) => exits += 1,
@@ -142,7 +144,7 @@ mod verification {
         // A hand-over the cell accepts, and the restart behind it.
         kani::cover!(behind);
         // A hand-over abandoned at the third of three refused tries, and the restart behind it.
-        kani::cover!(abandoned && bounds.tries == 3 && tries == 3 && starts == 2);
+        kani::cover!(abandoned && terms.tries == 3 && tries == 3 && starts == 2);
         // A stop request forwarded to a running child, and the exit at that child's end.
         kani::cover!(forwarded && exits == 1);
         // A stop request that abandons a pending hand-over.
@@ -151,44 +153,43 @@ mod verification {
         kani::cover!(matches!(core.state(), State::Backoff { until_us: None }));
     }
 
-    /// GRACE-SUM for every bounds: the constructor answers as the rule written over the exact sum does, and an
+    /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an
     /// admitted policy backs off within its first value and its cap at every streak.
     #[kani::proof]
     fn the_constructor_admits_exactly_a_sum_inside_the_grace_or_a_named_wait() {
-        let bounds = bounds();
+        let terms = terms();
         let named: bool = kani::any();
-        let sum_us = u128::from(bounds.run_behind_us)
-            + u128::from(bounds.cap_us)
-            + u128::from(bounds.start_us);
+        let sum_us =
+            u128::from(terms.run_behind_us) + u128::from(terms.cap_us) + u128::from(terms.start_us);
         let inside = sum_us <= u128::from(RESTART_GRACE_US);
-        let stated = if bounds.backoff_us == 0 {
+        let stated = if terms.backoff_us == 0 {
             Some(PolicyError::ZeroBackoff)
-        } else if bounds.cap_us < bounds.backoff_us {
+        } else if terms.cap_us < terms.backoff_us {
             Some(PolicyError::CapBelowBackoff)
-        } else if bounds.tries == 0 {
+        } else if terms.tries == 0 {
             Some(PolicyError::NoTry)
         } else if !inside && !named {
             Some(PolicyError::PastGrace)
         } else {
             None
         };
-        let answer = Policy::new(bounds, named.then_some(WAIT));
+        let answer = Policy::new(terms, named.then_some(WAIT));
         assert!(answer.err() == stated);
         if let Ok(policy) = answer {
-            assert!(policy.bounds() == bounds && policy.wait().is_some() == named);
+            assert!(policy.terms() == terms && policy.wait().is_some() == named);
             let streak: u32 = kani::any();
             let wait_us = policy.backoff_us(streak);
-            assert!(bounds.backoff_us <= wait_us && wait_us <= bounds.cap_us && wait_us > 0);
-            assert!(streak > 1 || wait_us == bounds.backoff_us);
+            assert!(terms.backoff_us <= wait_us && wait_us <= terms.cap_us && wait_us > 0);
+            assert!(streak > 1 || wait_us == terms.backoff_us);
             if (1..u32::MAX).contains(&streak) {
-                let twice = (2 * u128::from(wait_us)).min(u128::from(bounds.cap_us));
+                let twice = (2 * u128::from(wait_us)).min(u128::from(terms.cap_us));
                 assert!(u128::from(policy.backoff_us(streak + 1)) == twice);
             }
-            kani::cover!(streak > 70 && wait_us == bounds.cap_us);
+            kani::cover!(streak > 70 && wait_us == terms.cap_us);
             kani::cover!(
                 streak == 3
-                    && Some(wait_us) == bounds.backoff_us.checked_mul(4)
-                    && wait_us < bounds.cap_us
+                    && Some(wait_us) == terms.backoff_us.checked_mul(4)
+                    && wait_us < terms.cap_us
             );
         }
         let grace = u128::from(RESTART_GRACE_US);

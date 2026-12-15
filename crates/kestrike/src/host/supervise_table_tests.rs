@@ -4,8 +4,8 @@
 //! of every supervisor case step.
 
 use super::{
-    Arm, BACKOFF_CAP_US, BACKOFF_US, Bounds, Core, EVENTS, Event, Output, PUBLISH_TRIES, Policy,
-    STATES, State, TABLE,
+    Arm, BACKOFF_CAP_US, BACKOFF_US, Core, EVENTS, Event, Output, PUBLISH_TRIES, Policy, STATES,
+    State, TABLE, Terms,
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
@@ -16,16 +16,16 @@ use crate::net::ownership::Shard;
 /// One second.
 pub(super) const S: u64 = 1_000_000;
 
-/// The policy of the cases: the working values, under bounds whose sum stands at the restart grace.
+/// The policy of the cases: the working values, under terms whose sum stands at the restart grace.
 pub(super) fn policy() -> Policy {
-    let bounds = Bounds {
+    let terms = Terms {
         backoff_us: BACKOFF_US,
         cap_us: BACKOFF_CAP_US,
         run_behind_us: 12 * S,
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    Policy::new(bounds, None).unwrap()
+    Policy::new(terms, None).unwrap()
 }
 
 pub(super) fn inc(value: u64) -> Incarnation {
@@ -51,6 +51,8 @@ pub(super) enum Plant {
     QuitsOnStoppedEnd,
     /// Idles with no backoff behind a death by signal.
     IdleAfterSignal,
+    /// Keeps the backoff at its first value however many incarnations end without `Serving`.
+    FlatBackoff,
 }
 
 /// A core as a case steps it: sound, or with one planted defect.
@@ -118,6 +120,10 @@ impl Subject {
             ) => {
                 self.core.state = State::Idle;
                 None
+            }
+            (Some(Plant::FlatBackoff), State::Running { .. }, Event::End { .. }) => {
+                self.core.streak = 0;
+                self.core.step(event)
             }
             _ => self.core.step(event),
         }
@@ -895,9 +901,10 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
     assert_eq!(refused(&[begun, (ended, wake(13 * S))]), Ok(()));
 }
 
-/// Control of rule 4's publish window: the judge refuses a publish try that answers neither the running
-/// child's end nor a refused try, here a status of the successor and an accepted try, and a try for another
-/// incarnation than the ended one, and passes the hand-over the core makes.
+/// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
+/// the running child's end with an unpublished status of that incarnation. The refused tries answer a status
+/// of the successor, a tick, an accepted try, an end that returned no status and a stopped child's end, and
+/// one names another incarnation than the ended one. The judge passes the hand-over the core makes.
 #[test]
 fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_hand_over_rule() {
     let held = Some(Ended::Held);
@@ -921,15 +928,62 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         (tick(6 * S), start(6 * S, held)),
         (successor, publish(3 * S)),
     ];
-    assert_eq!(refused(&late), Err("hand-over precedes Starting"));
-    assert_eq!(
-        refused(&[begun, tried, (taken, publish(3 * S))]),
-        Err("hand-over precedes Starting")
-    );
-    assert_eq!(
-        refused(&[begun, (ended, publish(2 * S))]),
-        Err("hand-over precedes Starting")
-    );
+    let on_a_tick = [
+        begun,
+        (ended, wake(6 * S)),
+        (tick(5 * S + 1), publish(3 * S)),
+    ];
+    let behind_an_accepted_try = [begun, tried, (taken, publish(3 * S))];
+    let with_no_status = [begun, (end(5 * S, held, None), publish(3 * S))];
+    let behind_a_stop = [
+        begun,
+        (Event::Stop, Some(Output::Forward)),
+        (ended, publish(3 * S)),
+    ];
+    let for_another = [begun, (ended, publish(2 * S))];
+    let out_of_place: [&[(Event, Option<Output>)]; 6] = [
+        &late,
+        &on_a_tick,
+        &behind_an_accepted_try,
+        &with_no_status,
+        &behind_a_stop,
+        &for_another,
+    ];
+    for (index, pairs) in out_of_place.into_iter().enumerate() {
+        assert_eq!(
+            refused(pairs),
+            Err("hand-over precedes Starting"),
+            "run {index}"
+        );
+    }
+}
+
+/// A hand-over under a policy of one try, the least the constructor admits: the try that answers the end is the
+/// only one, and its refusal closes the hand-over into the backoff counted from the end. The judge of that
+/// policy passes every step.
+#[test]
+fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
+    let terms = Terms {
+        tries: 1,
+        ..policy().terms()
+    };
+    let policy = Policy::new(terms, None).unwrap();
+    let mut core = Core::new(policy, None);
+    let mut judge = Judge::new(&policy, None);
+    let held = Some(Ended::Held);
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    let script = [
+        (tick(3 * S), start(3 * S, None)),
+        (end(5 * S, held, Some(3 * S)), publish),
+        (published(3 * S, false), wake(6 * S)),
+        (tick(6 * S), start(6 * S, held)),
+    ];
+    for (event, output) in script {
+        assert_eq!(core.step(event), output);
+        assert_eq!(judge.judge(event, output), Ok(()));
+    }
 }
 
 /// The event a caller builds from a status its child published carries what the core reads of it: the

@@ -79,10 +79,10 @@ fn an_end_with_no_status_leaves_none() {
 
 /// A core beside a keeper through a hand-over whose status the keeper no longer holds. A second end while the
 /// hand-over is pending is out of place for the core, which keeps its state, and still replaces what the keeper
-/// held, so the pending publish finds no status. The caller answers each such try as refused, and the
-/// hand-over closes within the policy's three tries with the restart behind it.
+/// held, so the pending publish finds no status. The script answers each such try as refused, as the protocol
+/// asks of a caller, and the hand-over closes within the policy's three tries with the restart behind it.
 #[test]
-fn a_publish_the_keeper_has_no_status_for_is_answered_refused_and_the_hand_over_closes() {
+fn a_hand_over_whose_status_a_second_end_replaced_closes_within_the_policy_s_tries() {
     let mut core = Core::new(policy(), None);
     let mut keeper = Unpublished::new();
     assert_eq!(core.step(tick(3 * S)), start(3 * S, None));

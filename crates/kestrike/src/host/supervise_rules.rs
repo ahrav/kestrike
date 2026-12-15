@@ -79,11 +79,11 @@ pub(super) struct Judge {
 impl Judge {
     /// The judge of a run that begins at a core built from `policy` and `last`.
     pub(super) fn new(policy: &Policy, last: Option<Incarnation>) -> Self {
-        let bounds = policy.bounds();
+        let terms = policy.terms();
         Self {
-            backoff_us: bounds.backoff_us,
-            cap_us: bounds.cap_us,
-            tries: bounds.tries,
+            backoff_us: terms.backoff_us,
+            cap_us: terms.cap_us,
+            tries: terms.tries,
             last,
             running: false,
             ended_us: None,
@@ -104,21 +104,26 @@ impl Judge {
         output: Option<Output>,
     ) -> Result<(), &'static str> {
         // An end of the running child and an answer to the pending try each owe the run its next step toward
-        // the backoff: a publish try or the wake. A publish try may answer that end, and a refused try.
+        // the backoff: a publish try or the wake. A publish try may answer that end where it names an unpublished
+        // status of the ended incarnation, and a refused try, and neither once a stop was requested.
         let (mut owed, mut tryable) = (false, false);
         match event {
-            Event::End { now_us, .. } if self.running => {
+            Event::End {
+                now_us,
+                unpublished,
+                ..
+            } if self.running => {
                 self.running = false;
                 self.ended_us = Some(now_us);
                 self.tried = 0;
-                (owed, tryable) = (true, true);
+                (owed, tryable) = (true, !self.asked && unpublished == self.last);
             }
             Event::Published {
                 incarnation,
                 accepted,
             } if self.pending == Some(incarnation) => {
                 self.pending = None;
-                (owed, tryable) = (true, !accepted);
+                (owed, tryable) = (true, !accepted && !self.asked);
             }
             Event::Stop => self.asked = true,
             Event::Tick { .. }

@@ -7,7 +7,7 @@
 use super::table_tests::{
     Plant, Run, S, Subject, end, inc, judged, policy, published, start, tick, wake,
 };
-use super::{Bounds, Core, EVENTS, Event, Output, STATES, State};
+use super::{Core, EVENTS, Event, Output, STATES, State, Terms};
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Incarnation;
 use crate::host::supervise_rules::{Judge, LABELS, PHASES};
@@ -30,7 +30,7 @@ enum Stop {
 /// takes the events in the order of their kinds, where the core takes them by its table of states, counts the
 /// tries a hand-over made, where the core counts those left, and doubles the backoff in a loop.
 struct Model {
-    bounds: Bounds,
+    terms: Terms,
     last: Option<Incarnation>,
     /// The consecutive ends without `Serving`.
     failures: u32,
@@ -47,7 +47,7 @@ struct Model {
 impl Model {
     fn new(last: Option<Incarnation>) -> Self {
         Self {
-            bounds: policy().bounds(),
+            terms: policy().terms(),
             last,
             failures: 0,
             ended: None,
@@ -99,9 +99,9 @@ impl Model {
                 }
                 self.failures = if served { 0 } else { self.failures + 1 };
                 self.ended = label;
-                let mut wait_us = self.bounds.backoff_us;
+                let mut wait_us = self.terms.backoff_us;
                 for _ in 1..self.failures {
-                    wait_us = (wait_us * 2).min(self.bounds.cap_us);
+                    wait_us = (wait_us * 2).min(self.terms.cap_us);
                 }
                 self.due = Some(now_us.checked_add(wait_us));
                 if unpublished == Some(incarnation) {
@@ -118,7 +118,7 @@ impl Model {
                 if *pending != incarnation {
                     return None;
                 }
-                if !accepted && *tried < self.bounds.tries {
+                if !accepted && *tried < self.terms.tries {
                     *tried += 1;
                     return Some(Output::Publish { incarnation });
                 }
@@ -163,7 +163,7 @@ impl Model {
             },
             (Stop::Unasked, None, Some((incarnation, tried)), due) => State::HandingOver {
                 incarnation,
-                tries_left: self.bounds.tries - tried,
+                tries_left: self.terms.tries - tried,
                 until_us: due.flatten(),
             },
             (Stop::Unasked, None, None, Some(until_us)) => State::Backoff { until_us },
@@ -441,4 +441,15 @@ fn control_a_core_that_never_abandons_a_hand_over_fails_publish_tries_are_bounde
         Err("publish tries are bounded")
     );
     assert_eq!(judged(None, None, &refused), Ok(()));
+}
+
+/// Control of the reference model: the planted core `FlatBackoff` keeps the backoff at its first value at a
+/// streak of two. The judge passes it, since its wake lies between the first backoff and the cap, and the
+/// model, which doubles the backoff, refuses the step.
+#[test]
+fn control_a_core_whose_backoff_never_doubles_fails_the_reference_model() {
+    assert_eq!(
+        broken(Plant::FlatBackoff),
+        Err("the core agrees with its reference model")
+    );
 }

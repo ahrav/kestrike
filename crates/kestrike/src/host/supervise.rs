@@ -11,9 +11,9 @@
 //!   nothing and asks for no wake, so a caller whose clock can read zero ticks again until a start answers.
 //! - [`Event::Status`] for each status its child publishes, every one of them ahead of that child's end.
 //! - One [`Event::End`] for each [`Output::Start`], once that child has ended, through [`Unpublished::end`]. The
-//!   end names no incarnation, so the core takes it for the running child's: a caller reads each end from that
-//!   child's own descriptor and sends it once. A start the caller could not carry out is answered with an end
-//!   at that time, with no label and no status.
+//!   end does not say which child ended, so the core takes it for the running child's: a caller reads each end
+//!   from that child's own descriptor and sends it once. A start the caller could not carry out is answered
+//!   with an end at that time, with no label and no status.
 //! - [`Event::Published`] with the cell's answer to each [`Output::Publish`]. A publish whose status
 //!   [`Unpublished::status`] does not hand out is answered as a refused try.
 //! - [`Event::Stop`] when it is asked to stop.
@@ -28,20 +28,20 @@
 //!
 //! Invariants:
 //!
-//! - TABLE: [`TABLE`] lists what the core does for every pair of state and event, and [`Core::step`] acts only
-//!   through it, so the core holds no transition the table lacks.
+//! - TABLE: the transition table, `TABLE`, lists what the core does for every pair of state and event, and
+//!   [`Core::step`] acts only through it, so the core holds no transition the table lacks.
 //! - ONE-AT-A-TIME: the core starts an incarnation only from [`State::Idle`] and [`State::Backoff`], so never while
 //!   one runs and never while a hand-over is pending (STARTING-ORDER of [`super`]).
 //! - NEXT-INCARNATION: a start carries [`Incarnation::next`] of the last incarnation the core assigned and the
 //!   tick's time. The last incarnation lives in memory alone; a core built with none still orders its starts after
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
-//! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Bounds::backoff_us`], which a policy
+//! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
 //!   holds above zero, counted from the time of the child's end. The backoff doubles with each consecutive
-//!   incarnation that ended without publishing `Serving`, up to [`Bounds::cap_us`], and no count of ends stops the
+//!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops the
 //!   restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
 //!   `u64::MAX`.
-//! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Bounds::tries`]
+//! - HAND-OVER-FIRST: the unpublished final status of an ended incarnation is tried at most [`Terms::tries`]
 //!   times, and the tries end, published or abandoned, before the next start.
 //! - STOP-IS-FINAL: after a stop request the core starts nothing. It forwards the request to a running child and
 //!   exits at that child's end, with no publish try of the final status that child returned, or exits at once
@@ -52,7 +52,7 @@
 //! - STALE-DROPPED: a status of an incarnation other than the running one changes nothing, an unpublished final
 //!   status of another incarnation is not handed over, and an answer to a publish try that is not pending is
 //!   ignored. The incarnation is the token that tells a late event.
-//! - GRACE-SUM: a [`Policy`] exists only for bounds whose run-behind bound, cap and start bound sum to at most
+//! - GRACE-SUM: a [`Policy`] exists only for terms whose run-behind bound, cap and start bound sum to at most
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
 //!   [`super::agent`]).
 
@@ -69,7 +69,7 @@ pub const PUBLISH_TRIES: u32 = 3;
 
 /// The values a [`Policy`] is built from. Every time is in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Bounds {
+pub struct Terms {
     /// The first backoff, which is also the backoff after an incarnation that published `Serving`.
     pub backoff_us: u64,
     /// The longest backoff.
@@ -82,7 +82,7 @@ pub struct Bounds {
     pub tries: u32,
 }
 
-impl Bounds {
+impl Terms {
     /// The longest time from an ended incarnation's last status to its successor's first: the run-behind bound,
     /// the cap and the start bound together, and `None` where the sum passes `u64::MAX`.
     pub const fn sum_us(&self) -> Option<u64> {
@@ -104,7 +104,7 @@ pub struct Wait {
     pub effect: &'static str,
 }
 
-/// Why [`Policy::new`] refused its bounds.
+/// Why [`Policy::new`] refused its terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyError {
     /// The first backoff is zero, which would restart with no wait.
@@ -120,16 +120,16 @@ pub enum PolicyError {
     PastGrace,
 }
 
-/// The supervisor's restart policy: bounds that [`Policy::new`] accepted, and the wait they name where their sum
+/// The supervisor's restart policy: terms that [`Policy::new`] accepted, and the wait they name where their sum
 /// passes the restart grace (GRACE-SUM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
-    bounds: Bounds,
+    terms: Terms,
     wait: Option<Wait>,
 }
 
 impl Policy {
-    /// The policy of `bounds`, naming `wait` where one is given. A wait named beside a sum inside the grace binds
+    /// The policy of `terms`, naming `wait` where one is given. A wait named beside a sum inside the grace binds
     /// nothing.
     ///
     /// # Errors
@@ -138,31 +138,31 @@ impl Policy {
     /// [`PolicyError::NoTry`], [`PolicyError::Unnamed`] for a wait with an empty text, and
     /// [`PolicyError::PastGrace`] for a sum above [`RESTART_GRACE_US`] with no wait. A sum at the grace is inside
     /// it.
-    pub const fn new(bounds: Bounds, wait: Option<Wait>) -> Result<Self, PolicyError> {
-        if bounds.backoff_us == 0 {
+    pub const fn new(terms: Terms, wait: Option<Wait>) -> Result<Self, PolicyError> {
+        if terms.backoff_us == 0 {
             return Err(PolicyError::ZeroBackoff);
         }
-        if bounds.cap_us < bounds.backoff_us {
+        if terms.cap_us < terms.backoff_us {
             return Err(PolicyError::CapBelowBackoff);
         }
-        if bounds.tries == 0 {
+        if terms.tries == 0 {
             return Err(PolicyError::NoTry);
         }
-        let inside = matches!(bounds.sum_us(), Some(sum_us) if sum_us <= RESTART_GRACE_US);
+        let inside = matches!(terms.sum_us(), Some(sum_us) if sum_us <= RESTART_GRACE_US);
         match wait {
             Some(wait) if wait.name.is_empty() || wait.effect.is_empty() => {
                 Err(PolicyError::Unnamed)
             }
             None if !inside => Err(PolicyError::PastGrace),
-            Some(_) | None => Ok(Self { bounds, wait }),
+            Some(_) | None => Ok(Self { terms, wait }),
         }
     }
 
-    pub const fn bounds(&self) -> Bounds {
-        self.bounds
+    pub const fn terms(&self) -> Terms {
+        self.terms
     }
 
-    /// The wait the policy names, which binds only where [`Bounds::sum_us`] passes the restart grace.
+    /// The wait the policy names, which binds only where [`Terms::sum_us`] passes the restart grace.
     pub const fn wait(&self) -> Option<Wait> {
         self.wait
     }
@@ -171,9 +171,9 @@ impl Policy {
     /// backoff for a streak of zero or one, doubled for each further end and held at the cap. The result lies in
     /// `backoff_us..=cap_us`, so it is above zero.
     pub fn backoff_us(&self, streak: u32) -> u64 {
-        let Bounds {
+        let Terms {
             backoff_us, cap_us, ..
-        } = self.bounds;
+        } = self.terms;
         let doublings = streak.saturating_sub(1);
         // `backoff_us << doublings` keeps every bit exactly while the shift is at most the leading zeros, and a
         // value that would pass `u64::MAX` is past any cap.
@@ -221,7 +221,7 @@ pub enum State {
 
 impl State {
     /// The state's row of [`TABLE`].
-    pub const fn row(&self) -> usize {
+    const fn row(&self) -> usize {
         match self {
             Self::Idle => IDLE,
             Self::Running { .. } => RUNNING,
@@ -246,7 +246,8 @@ pub enum Event {
     /// The child ended at `now_us`; [`Unpublished::end`] builds it.
     End {
         now_us: u64,
-        /// The label of the child's exit, and `None` for a death by signal.
+        /// The label of the child's exit, and `None` for a death by signal and for a start the caller could not
+        /// carry out.
         label: Option<Ended>,
         /// The incarnation of the final status the child returned unpublished, if it returned one.
         unpublished: Option<Incarnation>,
@@ -270,7 +271,7 @@ impl Event {
     }
 
     /// The event's column of [`TABLE`].
-    pub const fn column(&self) -> usize {
+    const fn column(&self) -> usize {
         match self {
             Self::Tick { .. } => TICK,
             Self::Status { .. } => STATUS,
@@ -287,7 +288,8 @@ pub enum Output {
     /// Start an incarnation numbered `incarnation`, whose statuses carry `ended`.
     Start {
         incarnation: Incarnation,
-        /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.
+        /// The exit label of the volume's last end, and `None` for a first start, behind a death by signal and
+        /// behind a start the caller could not carry out.
         ended: Option<Ended>,
     },
     /// Make one try to publish into the volume's cell the final status that the child of `incarnation` returned
@@ -343,7 +345,7 @@ impl Unpublished {
 
 /// What one cell of [`TABLE`] does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Arm {
+enum Arm {
     /// Nothing: the state stands and no output follows. An event out of place in its state lands here.
     Keep,
     /// A tick with no incarnation running: start the next one once it is due.
@@ -361,9 +363,9 @@ pub enum Arm {
 }
 
 /// The states [`TABLE`] has a row for.
-pub const STATES: usize = 6;
+const STATES: usize = 6;
 /// The events [`TABLE`] has a column for.
-pub const EVENTS: usize = 5;
+const EVENTS: usize = 5;
 
 const IDLE: usize = 0;
 const RUNNING: usize = 1;
@@ -381,7 +383,7 @@ const STOP: usize = 4;
 /// The transition table: the arm of every pair of state and event, a row a state ([`State::row`]) and a column an
 /// event ([`Event::column`]), each in declaration order.
 #[rustfmt::skip]
-pub const TABLE: [[Arm; EVENTS]; STATES] = {
+const TABLE: [[Arm; EVENTS]; STATES] = {
     use Arm::{End, Forward, Keep, Note, Quit, Settle, Start};
     [
         // Tick, Status, End, Published, Stop
@@ -455,14 +457,14 @@ impl Core {
         self.streak
     }
 
-    /// The exit label of the last end that started a backoff, and `None` before any such end and behind a death
-    /// by signal.
+    /// The exit label of the last end that started a backoff, and `None` before any such end, behind a death by
+    /// signal and behind a start the caller could not carry out.
     pub const fn ended(&self) -> Option<Ended> {
         self.ended
     }
 
-    /// Takes one event and returns what the caller does for it. The arm is the one [`TABLE`] lists for the
-    /// state and the event (TABLE).
+    /// Takes one event and returns what the caller does for it. The arm is the one the transition table lists
+    /// for the state and the event (TABLE).
     #[must_use = "the output is the only word of what the caller is to do"]
     pub fn step(&mut self, event: Event) -> Option<Output> {
         match (TABLE[self.state.row()][event.column()], event) {
@@ -584,7 +586,7 @@ impl Core {
         self.state = State::HandingOver {
             incarnation,
             // A policy holds one publish try or more (`PolicyError::NoTry`), and this output is the first.
-            tries_left: self.policy.bounds.tries - 1,
+            tries_left: self.policy.terms.tries - 1,
             until_us,
         };
         Some(Output::Publish { incarnation })
