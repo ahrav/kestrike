@@ -26,7 +26,8 @@
 //!    source of `crates/sim-host`, which builds simulation workers, holds the name in any form. A build script
 //!    of the two packages declares no module in a file of its own and holds no `include!`, so the script's one
 //!    file is its whole text.
-//! 5. No `unsafe` block, function or implementation names a subject.
+//! 5. No `unsafe` block, function or implementation names a subject, by its name or as `Self` inside an `impl`
+//!    of it.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -517,11 +518,7 @@ fn constructions(path: &str, source: &str) -> Vec<Site> {
     let mut sites = Vec::new();
     for (at, &token) in tokens.iter().enumerate() {
         let subject = match token {
-            "Self" => impls
-                .iter()
-                .filter(|(_, body, _)| body.contains(&at))
-                .max_by_key(|(_, body, _)| body.start)
-                .and_then(|(_, _, subject)| *subject),
+            "Self" => implementer(&impls, at),
             name => SUBJECTS.iter().copied().find(|subject| *subject == name),
         };
         let Some(subject) = subject else { continue };
@@ -538,10 +535,24 @@ fn constructions(path: &str, source: &str) -> Vec<Site> {
     sites
 }
 
+/// The subject of the innermost `impl` block of `impls` whose body holds the token at `at`, which is the type
+/// `Self` names there.
+fn implementer(
+    impls: &[(usize, Range<usize>, Option<&'static str>)],
+    at: usize,
+) -> Option<&'static str> {
+    impls
+        .iter()
+        .filter(|(_, body, _)| body.contains(&at))
+        .max_by_key(|(_, body, _)| body.start)
+        .and_then(|(_, _, subject)| *subject)
+}
+
 /// Each subject that `source` names between an `unsafe` keyword and the close of the next block behind it, once
-/// for each such keyword.
+/// for each such keyword, by its name or, inside an `impl` of it, as `Self`.
 fn unsafe_subjects(source: &str) -> Vec<&'static str> {
     let tokens = tokens(source);
+    let impls = implementations(&tokens);
     let mut found = Vec::new();
     for (at, _) in tokens
         .iter()
@@ -552,7 +563,11 @@ fn unsafe_subjects(source: &str) -> Vec<&'static str> {
             continue;
         };
         let close = closing(&tokens, at + len).min(tokens.len() - 1);
-        let named = |subject: &&str| tokens[at..=close].contains(subject);
+        let own: Vec<&str> = (at..=close)
+            .filter(|place| tokens[*place] == "Self")
+            .filter_map(|place| implementer(&impls, place))
+            .collect();
+        let named = |subject: &&str| tokens[at..=close].contains(subject) || own.contains(subject);
         found.extend(SUBJECTS.iter().copied().filter(|subject| named(subject)));
     }
     found
@@ -1531,7 +1546,8 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
 /// field's value directly behind `:` is none. A
 /// declaration, an `impl` header with its generics, a return type, a pointer return type, a parameter type and a
 /// call of a constructor are no constructions, and `Self` in an `impl` of another type is none. An `unsafe`
-/// block, function and implementation each name the subjects they hold.
+/// block, function and implementation each name the subjects they hold, `Self` inside an `impl` of a subject
+/// among the names.
 #[test]
 fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_return_types() {
     let source = r#"
@@ -1630,4 +1646,11 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     assert_eq!(unsafe_subjects(implementation), ["OperatorRelease"]);
     let inferred = "fn forged() { let _gate: HostGate = unsafe { core::mem::zeroed() }; }";
     assert_eq!(unsafe_subjects(inferred), [""; 0]);
+    let method = "impl HostGate { unsafe fn forged() -> Self { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(method), ["HostGate"]);
+    let block =
+        "impl StandbyGate { fn forged() -> u8 { unsafe { core::mem::zeroed::<Self>() }; 0 } }";
+    assert_eq!(unsafe_subjects(block), ["StandbyGate"]);
+    let other = "impl From<HostGate> for u8 { fn from(_: HostGate) -> Self { unsafe { zeroed::<Self>() } } }";
+    assert_eq!(unsafe_subjects(other), [""; 0]);
 }
