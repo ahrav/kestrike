@@ -1603,11 +1603,27 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         ),
         ("pub mod json;\n#[cfg(any())]\npub mod measure;", 2),
         (gated, 1),
+        (
+            "#[path = \"sealed/mod.rs\"]\n/// The module.\npub mod measure;",
+            1,
+        ),
+        (
+            "pub mod json;\n#[cfg(any())]\n/** The module. */\npub(crate) mod measure;",
+            2,
+        ),
     ] {
         assert!(rust_tokens::read(lib).is_ok(), "{lib} lexes");
         let refusal = Err(format!(
             "{LIB}: line {line} holds an attribute on mod measure ;"
         ));
+        assert_eq!(under(lib, call), refusal, "{lib}");
+    }
+    for lib in [
+        "#[cfg(any())]\nunsafe mod measure;",
+        "pub mod json;\npub unsafe mod measure;",
+    ] {
+        assert!(rust_tokens::read(lib).is_ok(), "{lib} lexes");
+        let refusal = Err(format!("{LIB}: line 2 holds unsafe ahead of mod measure ;"));
         assert_eq!(under(lib, call), refusal, "{lib}");
     }
     let quoted =
@@ -1622,6 +1638,10 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         format!("mod inner {{\n    {format}\n}}\npub mod measure;"),
         format!("fn f() {{\n    {format}\n}}\npub mod measure;"),
         format!("{quoted}\npub mod measure;"),
+        "/// The module.\npub mod measure;".to_owned(),
+        "#![forbid(unsafe_code)]\n//! The crate.\npub mod measure;".to_owned(),
+        "#[cfg(unix)]\npub mod json;\n/// The module.\npub(in crate) mod measure;".to_owned(),
+        "#[cfg(unix)]\nmod inner {}\n/** The module. */\npub mod measure;".to_owned(),
     ] {
         assert!(rust_tokens::read(&lib).is_ok(), "{lib} lexes");
         assert_eq!(under(&lib, call), Ok(()), "{lib}");
@@ -1666,11 +1686,38 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             ));
             assert_eq!(root(name, lib, tools, &listed), unplaced, "{name}: {tools}");
         }
-        let decoy = format!("#[cfg(any())]\n{include}\nmod alt;");
         let refusal = Err(format!(
             "{TOOLS}: line 1 holds an attribute on include ! {INCLUDED}"
         ));
-        assert_eq!(root(name, lib, &decoy, &listed), refusal, "{name}");
+        for decoy in [
+            format!("#[cfg(any())]\n{include}\nmod alt;"),
+            format!("#[cfg(any())]\n/// The list.\n{include}\nmod alt;"),
+        ] {
+            assert!(rust_tokens::read(&decoy).is_ok(), "{decoy} lexes");
+            assert_eq!(root(name, lib, &decoy, &listed), refusal, "{name}: {decoy}");
+        }
+        for (decoy, line, token) in [
+            (format!("#[cfg(any())]\nstd::{include}\nmod alt;"), 2, "::"),
+            (format!("::core::{include}"), 1, "::"),
+            (
+                format!("#[cfg(any())]\nstatic DECOY: &[u8] = {include}\nmod alt;"),
+                2,
+                "=",
+            ),
+            (
+                format!("#[cfg(any())]\nconst DECOY: u8 = {{ 0 }} + {include}\nmod alt;"),
+                2,
+                "+",
+            ),
+        ] {
+            assert!(rust_tokens::read(&decoy).is_ok(), "{decoy} lexes");
+            let refusal = Err(format!(
+                "{TOOLS}: line {line} holds {token} ahead of include ! {INCLUDED}"
+            ));
+            assert_eq!(root(name, lib, &decoy, &listed), refusal, "{name}: {decoy}");
+        }
+        let documented = format!("/// The list.\n{include}");
+        assert_eq!(root(name, lib, &documented, &listed), Ok(()), "{name}");
         let nested = format!("mod wrap {{\n    {format}\n    {listed}\n}}");
         for list in ["tools!();", &nested] {
             let unplaced = Err(format!("{LIST}: the top level holds no mod {stem} ;"));

@@ -77,18 +77,25 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             .ok_or_else(|| format!("{path}: the top level holds no {named}"))?;
         for at in edges.iter().filter(|_| bare) {
             for before in (0..*at).rev().filter(|before| top(*before)) {
-                match entries[before].kind() {
+                let entry = &entries[before];
+                let (line, token) = (entry.line(), &text[entry.range()]);
+                match entry.kind() {
                     Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
                         let mark = before.checked_sub(1).filter(|mark| top(*mark));
                         if mark.map_or("", word) != "#" {
                             break;
                         }
-                        let line = entries[before].line();
                         return Err(format!("{path}: line {line} holds an attribute on {named}"));
                     }
-                    Kind::Group { bracket, .. } if *bracket == Bracket::Parenthesis => {}
-                    _ if word(before) == "pub" => {}
-                    _ => break,
+                    Kind::Group { bracket, .. } if *bracket == Bracket::Brace => break,
+                    Kind::Group { .. } | Kind::DocComment => {}
+                    _ if token == "pub" => {}
+                    _ if token == ";" => break,
+                    _ => {
+                        return Err(format!(
+                            "{path}: line {line} holds {token} ahead of {named}"
+                        ));
+                    }
                 }
             }
         }
