@@ -4,7 +4,8 @@
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
 //! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory.
+//! inventory. A test checks that the documented route for a controlled build under root starts
+//! exclusively and returns to root.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
 //! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
@@ -431,6 +432,46 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
         block_words.contains(&make),
         "{make} not found in {block_words}"
     );
+}
+
+/// The lanes link the install a controlled build leaves, and the committed records hold no archive
+/// digest that would catch a rewritten archive. The tools guide therefore routes a build under a
+/// directory of root through a root step that creates the directory exclusively, so root changes the
+/// owner of no entry that stood there, and through root's return of the tree, so no account that runs
+/// jobs can write it. The CI guide's two sites point at that route and give no handover of their own.
+#[test]
+fn the_guides_route_a_controlled_build_under_root_through_an_exclusive_start_and_a_return_to_root()
+{
+    let tools = read("docs/agents/tools.md");
+    let (_, behind) = tools
+        .split_once("### The route for a PREFIX under a directory of root\n")
+        .expect("the tools guide holds the route");
+    let (route, _) = behind
+        .split_once("\n`arm-part FILE` reads")
+        .expect("the route ends ahead of the word `arm-part`");
+    for step in [
+        "a provisioning account that runs no job of a runner",
+        "`mkdir -m 0755 PREFIX && chown <user> PREFIX`",
+        "`chown -hR root:root PREFIX`",
+        "`find PREFIX ! -user root`",
+        "`sudo -u <account> test -w PREFIX`",
+        "`sudo -u <account> test -w PREFIX/lib`",
+        "`build` refuses PREFIX as occupied",
+        "`install.sh record PREFIX`",
+        "`/usr/local`",
+    ] {
+        assert!(route.contains(step), "the route holds no {step}:\n{route}");
+    }
+    let ci = read("docs/agents/ci.md");
+    let link = "(tools.md#the-route-for-a-prefix-under-a-directory-of-root)";
+    assert_eq!(ci.matches(link).count(), 2, "the CI guide's two sites");
+    assert!(ci.contains("`chown -hR root:root /opt/spdk-v25.05.1-asan`"));
+    for (name, guide) in [("tools.md", &tools), ("ci.md", &ci)] {
+        assert!(
+            !guide.contains("install -d -o"),
+            "{name} hands a directory over with `install -d`, which changes the owner of one that stands"
+        );
+    }
 }
 
 /// `check --locked` is the workspace lane's first Cargo step that resolves the dependencies, so a manifest

@@ -1021,12 +1021,15 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
-  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
-  that user can write. Root makes the empty directory for that user first
-  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
-  under a parent its user cannot write, as
-  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
+  by [the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
+  a provisioning account that runs no job builds into the directory root made for it
+  (`mkdir -m 0755 /opt/spdk-v25.05.1-asan && chown <user> /opt/spdk-v25.05.1-asan`), and root takes
+  the tree back once `build` exits 0 (`chown -hR root:root /opt/spdk-v25.05.1-asan`) and checks, as
+  the route gives it, that no account that runs jobs can write the install before the registration
+  takes jobs. `build` configures under the prefix as spelled, and the record's header digest was
+  taken from an install configured with that prefix, so the command names
+  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
@@ -5445,9 +5448,14 @@ jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
-`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
-for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
-into it. Build native
+`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it follows
+[the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
+a provisioning account that runs no job builds into a directory of its own that root made for it,
+at the path the record's install was configured with, and root takes the tree back and checks that
+no account that runs jobs can write it before the registration takes jobs. The install under
+`/usr/local` is outside that route: `build` refuses `/usr/local`, which holds other entries, as
+occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
+Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

@@ -2805,13 +2805,45 @@ stable toolchain before its first clone, as every caller of the launcher does. A
 another user, root for a PREFIX under `/opt` say, stops at the launcher with exit 127 where that user
 has no `rustup` or no pinned toolchain. Where that user has both, the launcher builds the binary as
 that user and leaves that user's files under `target/tools`, where a later call of the launcher by
-the checkout's owner can fail to write until they are removed. An absent PREFIX needs a parent its
-user can search and write, so for a PREFIX under a directory of root, as `/opt`, root first makes the
-empty directory for the build's user (`install -d -o <user> -m 0755 PREFIX`), and that user runs
-`build` with `rustup` and the pinned stable toolchain. A command line of another form exits
+the checkout's owner can fail to write until they are removed. A command line of another form exits
 2 with the usage. The tool runs on Linux; on another system it exits 2 with
 `native-install: error: the run needs Linux`, and the tools crate builds there without the tool's
 modules.
+
+### The route for a PREFIX under a directory of root
+
+An absent PREFIX needs a parent its user can search and write. For a PREFIX under a directory of
+root, as `/opt`, the route is the four steps below, and each guide that names the route points here.
+No run of the four steps with root stands behind this text.
+
+1. The build's user is a provisioning account that runs no job of a runner. It has `rustup`, the
+   pinned stable toolchain and a checkout it can write, which no account that runs jobs can write:
+   the launcher writes `target/tools` there, and `record` writes the install record under
+   `crates/spdk-sys/src/generated/installs/`.
+2. Root makes the directory for that user: `mkdir -m 0755 PREFIX && chown <user> PREFIX`. `mkdir`
+   fails on a name that stands, a link included, so root changes the owner of the directory this
+   command made and of no other entry. An empty PREFIX that the user can already write needs no
+   step of root. PREFIX is a directory of its own, as `/opt/spdk-v25.05.1-x86-64-v2`. `/usr/local`,
+   which root's `PATH` and the loader search, is no PREFIX of this route: it holds other entries,
+   `build` refuses it as occupied, and
+   [the simulation hosts guide](sim-hosts.md) gives the install under it from the SPDK tree.
+3. That user runs `build`.
+4. Once `build` exits 0, its `record` step included, root takes the tree back:
+   `chown -hR root:root PREFIX`. `record`, `measure`, the build script of `spdk-sys` and the lanes
+   read PREFIX and write nothing under it. Before a registration takes jobs, root checks that
+   `find PREFIX ! -user root` and `find PREFIX ! -type l -perm /022` print nothing, that
+   `namei -l PREFIX` shows each directory above PREFIX as root's with no write access for another
+   user, and for each account that runs jobs that `sudo -u <account> test -w PREFIX` and
+   `sudo -u <account> test -w PREFIX/lib` fail while
+   `sudo -u <account> test -r PREFIX/lib/pkgconfig/libdpdk.pc` succeeds.
+
+Where PREFIX holds an entry, `mkdir` of step 2 fails, `build` refuses PREFIX as occupied, and
+neither changes the entry: `build` takes nothing from an earlier install. A replacement install is
+built under a fresh PREFIX or on a clean guest, and the registration takes no job until the checked
+install stands at the path its workflow reads. After a `build` that stopped in its `record` step
+with the install complete, `install.sh record PREFIX` writes the lineage once the record's header
+digest equals the install's, in place of a second `build`. A `build` that stopped ahead of `record`
+left a partial install, which `record` refuses.
 
 `arm-part FILE` reads an Arm main ID register in the text form Linux gives `MIDR_EL1` under
 `/sys/devices/system/cpu/cpu<n>/regs/identification/`: `0x`, 1 to 16 hexadecimal digits of either case
