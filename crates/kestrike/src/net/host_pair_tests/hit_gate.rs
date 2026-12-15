@@ -440,16 +440,9 @@ fn the_client_drives_the_open_loop_hit_gate() {
         .expect("the samples fit in memory");
     let (mappings, lock) = mappings();
     let owner = [(peer(), OWNER_PORT)];
-    let station = (CLIENT_PORT, owner.as_slice());
-    let supervisor = Arc::new(Unexpected);
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (drive(dataplane, plan, file, samples), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
+        drive(dataplane, plan, file, samples)
+    });
 }
 
 fn drive<'e>(

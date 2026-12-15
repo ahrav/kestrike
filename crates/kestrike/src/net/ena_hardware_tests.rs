@@ -54,8 +54,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned, Role,
-    StartupReport, Station, StopFailure, Supervisor, Watchdog, Wire, bring_up, watched,
+    DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Port, RecoveryStage, RecoveryWatch, Returned,
+    Role, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
+    watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
@@ -66,8 +67,8 @@ use crate::storage::{
 
 pub(super) const OWNER_PORT: u16 = 7000;
 pub(super) const CLIENT_PORT: u16 = 9000;
-pub(super) const RECEIVE: u32 = 1024;
-pub(super) const RESERVE: u32 = 600;
+const RECEIVE: u32 = 1024;
+const RESERVE: u32 = 600;
 pub(super) const BATCH: usize = 8;
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// The body sizes of the served objects, each keyed `key(n)` for its position `n` from 1, with 48 bytes of metadata.
@@ -143,12 +144,59 @@ fn object(n: usize) -> Vec<u8> {
     payload(METADATA + BODIES[n], 0x4b50 + n as u64)
 }
 
-pub(super) fn mappings() -> (Mappings, OwnerLock) {
+/// The mappings of the state directory whose `mappings` file
+/// `KESTRIKE_MAPPINGS` names, with that directory's lock.
+pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let path = Path::new(&path);
-    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
-    (Mappings::read(path).unwrap(), lock)
+    locked(Path::new(&path))
+}
+
+/// The lock of the directory that holds `path`, and the mappings read
+/// through it, so the record a case starts its dataplane from is the one
+/// its lock serializes: a `path` that names another entry than the
+/// directory's `mappings` file is refused, and a state path re-pointed
+/// behind the lock does not change the record read.
+///
+/// The lock is the process's from here on. A case that unwinds, or whose
+/// release held, leaves the device with this process, and the bring-up has
+/// its caller keep the lock for the life of the process then; a hardware
+/// case is one process, which starts one dataplane.
+fn locked(path: &Path) -> (Mappings, &'static mut OwnerLock) {
+    assert!(
+        crate::soak::names_mappings(path),
+        "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
+    );
+    let lock = Box::leak(Box::new(
+        OwnerLock::acquire(path.parent().unwrap()).unwrap(),
+    ));
+    (lock.mappings().unwrap(), lock)
+}
+
+/// The hardware cases' record is the `mappings` entry of the directory
+/// their lock holds: a path that names another entry of that directory is
+/// refused though the entry holds a valid record, the entry itself reads
+/// back, and the lock stays held once the case let go of it.
+#[test]
+fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
+    use crate::bind::mappings_tests::sample;
+    let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let record = sample(None);
+    record.write(&state.join("mappings")).unwrap();
+    sample(Some("another-driver"))
+        .write(&state.join("other"))
+        .unwrap();
+    let other = std::panic::catch_unwind(|| locked(&state.join("other")).0);
+    assert!(other.is_err(), "another entry's record was read: {other:?}");
+    let (read, _) = locked(&state.join("mappings"));
+    let second = OwnerLock::acquire(&state).map(drop);
+    std::fs::remove_dir_all(&state).unwrap();
+    assert_eq!(read, record);
+    assert_eq!(
+        second.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "the directory's lock is the process's behind the fixture's return"
+    );
 }
 
 pub(super) fn peer() -> Ipv4Addr {
@@ -190,7 +238,7 @@ fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
 /// The started port's checks every role makes: low-latency placement with a
 /// nonzero push prefix, the qualified MTU and segments, the receive ring
 /// within the receive reserve, and every DMA page verified.
-pub(super) fn check_report(report: &StartupReport) {
+fn check_report(report: &StartupReport) {
     eprintln!("startup report:\n{report}");
     let port = &report.port;
     assert!(port.llq.push > 0, "low-latency placement pushes a prefix");
@@ -202,23 +250,71 @@ pub(super) fn check_report(report: &StartupReport) {
     );
 }
 
+/// The role's stage with the page-edge check behind its own check: over the
+/// verified registration and ahead of the receive view, the pools and the
+/// port's start, so a wrong translation at a page edge fails the case while
+/// the device holds no descriptor.
+struct Edges<'c, C>(&'c mut C);
+
+impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
+    type Error = C::Error;
+
+    fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {
+        self.0.attach(registration)
+    }
+
+    fn check(
+        &mut self,
+        registration: &ArenaRegistration<'_>,
+        arena: &BufferArena<TestPlatform>,
+    ) -> Result<(), C::Error> {
+        self.0.check(registration, arena)?;
+        check_page_edges(registration, arena);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, C::Error> {
+        self.0.stop()
+    }
+
+    fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
+        self.0.detach(undone)
+    }
+}
+
 /// One host's dataplane through the one bring-up, with `caller` as the
-/// role's stage, for `body`, which hands the port back. Ahead of the body it
-/// checks the page edges and the started port's report. Behind it, the
-/// port's stop is proven with its proof left to the release, every buffer
-/// the device held came back through the pools' ops, and the packet kinds
-/// hold only what the application still leases. The release then runs to
-/// its end: the pools, the lease, the registration, the port, the
-/// environment and the arena, in that order.
-pub(super) fn served<C, R>(
+/// role's stage, for `body`. On the way up it checks the page edges behind
+/// the role's own check, and ahead of the body the started port's report.
+///
+/// `body` hands the port back, running or stopped through [`Port::stop`],
+/// with the stop's proof still the port's: a body that took the proof holds
+/// the release at the port's stop. `served` then stops the port itself, so
+/// that its checks stand between the proven stop and the pools' release,
+/// where the release has no place for them: every buffer the device held
+/// came back through the pools' ops, and the packet kinds hold only what
+/// the application still leases. The role's stage therefore gives its stop
+/// proof with the port's DMA already off, and no case hands the release a
+/// transport or a running port.
+///
+/// The release then runs to its end: the role's stop proof, the port's
+/// proof, the receive, header and payload pools, the registration's undo,
+/// the port's close, the role's detach, the environment's finish, the
+/// view's drop and the arena's release, in that order.
+///
+/// # Panics
+///
+/// When a stage refuses the start or the release holds, with the start's
+/// error and the release's outcome. A check that fails inside the start,
+/// the body's assertions among them, unwinds out of the bring-up, which
+/// then runs no release stage.
+pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
     (port, peers): (u16, &[(Ipv4Addr, u16)]),
     supervisor: Arc<dyn Supervisor>,
     caller: &mut C,
-    body: impl for<'b, 'e> FnOnce(Dataplane<'b, 'e, TestPlatform>, &mut C) -> (EnaPort<'e>, R),
-) -> R
-where
+    body: impl for<'b, 'e> FnOnce(Dataplane<'b, 'e, TestPlatform>, &mut C) -> EnaPort<'e>,
+) where
     C: CallerStage<TestPlatform>,
     C::Error: std::fmt::Debug,
 {
@@ -229,12 +325,11 @@ where
         supervisor,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
-        caller,
-        |dataplane, caller| {
-            check_page_edges(dataplane.registration, dataplane.arena);
+        &mut Edges(caller),
+        |dataplane, stage| {
             check_report(&dataplane.startup);
             let (pools, arena) = (dataplane.pools, dataplane.arena);
-            let (mut port, value) = body(dataplane, caller);
+            let mut port = body(dataplane, &mut *stage.0);
             port.stop().expect("the port's DMA stop is proven");
             for pool in pools {
                 let report = pool.report();
@@ -248,14 +343,34 @@ where
                     "{kind:?} {report:?}"
                 );
             }
-            (Returned::Port(port), value)
+            (Returned::Port(port), ())
         },
     );
-    let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
+    if let Err(error) = body {
+        panic!("the start failed at {error:?}: {release:?}");
+    }
     if let Err(held) = release {
         panic!("the release held: {held:?}");
     }
-    value
+}
+
+/// [`served`] for a role with no device beside the port, under a supervisor
+/// that panics on containment.
+pub(super) fn served_alone(
+    mappings: &Mappings,
+    lock: &OwnerLock,
+    station: (u16, &[(Ipv4Addr, u16)]),
+    body: impl for<'b, 'e> FnOnce(Dataplane<'b, 'e, TestPlatform>) -> EnaPort<'e>,
+) {
+    let supervisor = Arc::new(Unexpected);
+    served(
+        mappings,
+        lock,
+        station,
+        supervisor,
+        &mut (),
+        |dataplane, ()| body(dataplane),
+    );
 }
 
 /// The SPDK driver's configuration on the owner's volume.
@@ -274,10 +389,7 @@ pub(super) fn reservations() -> crate::storage::ReservationLimits {
 /// translates a range ending at a page's last byte to that page's address
 /// plus the offset, translates the next page from its page-aligned start,
 /// and refuses a range crossing between them.
-pub(super) fn check_page_edges(
-    registration: &ArenaRegistration<'_>,
-    arena: &BufferArena<TestPlatform>,
-) {
+fn check_page_edges(registration: &ArenaRegistration<'_>, arena: &BufferArena<TestPlatform>) {
     let page = registration.report().page_size;
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     let base = buffer.bytes().as_ptr().addr();
@@ -310,29 +422,21 @@ pub(super) fn check_page_edges(
 }
 
 /// Without traffic, the started port's stop clears and reads back bus
-/// mastering, its proof releases the mempools and retires the lease, and
-/// the registration, the port and the environment then end in order.
+/// mastering, its proof releases the mempools and retires the lease, the
+/// registration, the port and the environment then end in order, and the
+/// arena's release completes last.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_port_stops_with_proof_and_tears_down_in_order() {
     let (mappings, lock) = mappings();
-    let supervisor = Arc::new(Unexpected);
-    let station = (CLIENT_PORT, [].as_slice());
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| {
-            let mut port = dataplane.transport.into_port();
-            eprintln!("allowances {:?}", port.allowances());
-            for _ in 0..1_000 {
-                assert_eq!(port.service(), crate::native::Health::Running);
-            }
-            (port, ())
-        },
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &[]), |dataplane| {
+        let mut port = dataplane.transport.into_port();
+        eprintln!("allowances {:?}", port.allowances());
+        for _ in 0..1_000 {
+            assert_eq!(port.service(), crate::native::Health::Running);
+        }
+        port
+    });
 }
 
 /// A client upload core in Ready over two registered source slots of `arena`,
@@ -402,13 +506,6 @@ fn send_data<'a: 'b, 'b, P: Port>(
         .send(&datagrams)
         .expect("the transport takes the batch");
     (staged, taken)
-}
-
-/// Stops `port` under `watchdog`: late where the watchdog expired, unproven
-/// where the port says so. The stop's proof stays with the port, for the
-/// release to take.
-fn stop_watched(port: &mut EnaPort<'_>, watchdog: &Watchdog) -> Result<(), StopFailure> {
-    watched(port.stop(), watchdog)
 }
 
 /// The census the outstanding witness reads before the first stop call.
@@ -495,8 +592,9 @@ fn check_source_release(
 /// the stop result and the command register's bus-master read-back are
 /// recorded; an unproven stop keeps the lease and the source references,
 /// whose census the failure records; after the proof every reference is
-/// back and the sources free only once their upload ended, and the
-/// mempools, lease, registration, port and environment then end in order.
+/// back and the sources free only once their upload ended, the mempools,
+/// lease, registration, port and environment then end in order, and the
+/// arena's release completes last.
 /// The owner's AUTHORITY and READY are taken as given, so the run claims the
 /// native access end alone.
 #[test]
@@ -506,14 +604,13 @@ fn the_port_stops_with_source_backed_put_data_and_active_rx_outstanding() {
     let contained = Arc::new(Recorder::new());
     let peers = [(peer(), OWNER_PORT)];
     let supervisor = contained.clone();
-    let station = (CLIENT_PORT, peers.as_slice());
     served(
         &mappings,
-        &lock,
-        station,
+        lock,
+        (CLIENT_PORT, &peers),
         supervisor,
         &mut (),
-        |dataplane, ()| (stop_with_put_data_outstanding(dataplane, &contained), ()),
+        |dataplane, ()| stop_with_put_data_outstanding(dataplane, &contained),
     );
 }
 
@@ -561,7 +658,8 @@ fn stop_with_put_data_outstanding<'e>(
     assert_eq!(contained.requests(), 0, "no containment before the stop");
     let watchdog = Watchdog::arm(Duration::from_secs(60), contained.clone()).unwrap();
     let mut port = burst.into_port();
-    match stop_watched(&mut port, &watchdog) {
+    // The stop's proof stays with the port, for the release to take.
+    match watched(port.stop(), &watchdog) {
         Ok(()) => {}
         Err(failure) => {
             let held: Vec<_> = pools.iter().map(|pool| pool.report()).collect();
@@ -704,16 +802,9 @@ fn the_owner_serves() {
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(300, |text| text.parse().unwrap());
     let peers = [(peer(), CLIENT_PORT)];
-    let supervisor = Arc::new(Unexpected);
-    let station = (OWNER_PORT, peers.as_slice());
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (serve_bodies(dataplane, seconds), ()),
-    );
+    served_alone(&mappings, lock, (OWNER_PORT, &peers), |dataplane| {
+        serve_bodies(dataplane, seconds)
+    });
 }
 
 /// The body of [`the_owner_serves`] over the started `dataplane`: it serves
@@ -1022,16 +1113,9 @@ fn the_client_fetches() {
     });
     let (mappings, lock) = mappings();
     let peers = [(peer(), OWNER_PORT)];
-    let supervisor = Arc::new(Unexpected);
-    let station = (CLIENT_PORT, peers.as_slice());
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (fetch_rounds(dataplane, post_reset_bound), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &peers), |dataplane| {
+        fetch_rounds(dataplane, post_reset_bound)
+    });
 }
 
 /// The body of [`the_client_fetches`] over the started `dataplane`: the
@@ -1155,16 +1239,9 @@ fn the_port_recovers_in_place() {
     );
     let (mappings, lock) = mappings();
     let peers = [(peer(), OWNER_PORT)];
-    let supervisor = Arc::new(Unexpected);
-    let station = (CLIENT_PORT, peers.as_slice());
-    served(
-        &mappings,
-        &lock,
-        station,
-        supervisor,
-        &mut (),
-        |dataplane, ()| (recover_in_place(dataplane.transport), ()),
-    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &peers), |dataplane| {
+        recover_in_place(dataplane.transport)
+    });
 }
 
 /// The body of [`the_port_recovers_in_place`] over the started transport: it returns the port.

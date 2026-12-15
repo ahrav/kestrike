@@ -293,6 +293,12 @@ pub(crate) fn stop_port_watched(
     watched(stop_port(port), watchdog)
 }
 
+/// The outcome of the stop `stopped`, which the caller made just ahead of
+/// this call, under `watchdog`: `Late` where the watchdog has expired by
+/// now, whatever the stop returned, else the stop's own value or
+/// `Unproven`. A late stop's value is dropped: a proof passed in is then
+/// withheld, so the registration keeps its hold, and a stop made through
+/// [`Port::stop`](super::Port::stop) leaves its proof with the port.
 #[cfg(test)]
 pub(crate) fn watched<T>(
     stopped: Result<T, Unproven>,
