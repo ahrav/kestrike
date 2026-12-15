@@ -1194,6 +1194,14 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         let named = records[records.len() - 3];
         append(report, &[named]);
     };
+    let renamed_first = |report: &mut Report| {
+        replaced_twice(report);
+        let records = &report.evidence.histories[FAULTED].1;
+        let (first, second) = (records[records.len() - 7], records[records.len() - 3]);
+        let published = |named: ShardRecord| named.checkpoint.map(|named| named.session);
+        assert!(published(first).is_some() && published(first) < published(second));
+        append(report, &[first]);
+    };
     let fallen_back = |report: &mut Report, named: &dyn Fn(ShardRecord) -> Option<u64>| {
         let replacement = flip_to(report, next);
         let above = flip_to(report, third);
@@ -1274,7 +1282,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
     }
     assert!(refused.is_empty(), "{refused:#?}");
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 15] = [
+    let edits: [(&str, Edit<'_>); 16] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
             &returned,
@@ -1310,6 +1318,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "a version behind the second clear that names, under its publisher's tenure, the checkpoint that clear removed",
             &renamed_twice,
+        ),
+        (
+            "a version behind the second clear that names, under its publisher's tenure, the checkpoint the first clear removed",
+            &renamed_first,
         ),
         (
             "a version of the replacement generation behind a third generation's clear, naming a checkpoint under the session of the clearing tenure",
