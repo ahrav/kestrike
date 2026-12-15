@@ -123,15 +123,16 @@ pub(crate) enum Armed {
     Nothing,
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records.
     First(Instant),
-    /// The cycle's writes record stands: a later tenure of the cycle, which runs unrecorded.
-    Later(Instant),
+    /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
+    /// which runs unrecorded.
+    Later(Instant, u64),
 }
 
 impl Armed {
     pub(crate) fn instant(self) -> Option<Instant> {
         match self {
             Self::Nothing => None,
-            Self::First(instant) | Self::Later(instant) => Some(instant),
+            Self::First(instant) | Self::Later(instant, _) => Some(instant),
         }
     }
 }
@@ -160,7 +161,7 @@ pub(crate) fn armed(
             "{WRITES} states the instant {}: both starts of a cycle take the same words",
             header.instant.name()
         )),
-        Some(_) => Ok(Armed::Later(instant)),
+        Some(header) => Ok(Armed::Later(instant, header.ordinal)),
     }
 }
 

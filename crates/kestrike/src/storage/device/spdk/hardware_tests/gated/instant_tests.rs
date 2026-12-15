@@ -8,7 +8,7 @@ use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
 use super::super::cell::inputs::Reader;
 use super::super::cell::tools::sha256_of;
-use super::commands::{Cased, armed, owner_under, recorded, start_under, worded};
+use super::commands::{Cased, armed, earlier, owner_under, recorded, start_under, worded};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{Armed, Header, WRITES, Writes};
@@ -117,7 +117,8 @@ fn header(run: &str, cycle: u64, instant: Instant) -> Header {
 /// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The header is
 /// the one line its writer writes: the ordinal 0, a member stated twice, a run outside a run's name and another
 /// form, composition or piece length read as no header. An entry that is no regular file is refused, a FIFO
-/// without a wait for its writer. The control arm and a command with no instant arm nothing beside any record.
+/// without a wait for its writer. The owner of a start refuses a record that states its own start or a later one.
+/// The control arm and a command with no instant arm nothing beside any record.
 #[test]
 fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s() {
     let cycle = Cycle::new();
@@ -134,7 +135,16 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         "{landed}"
     );
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
-    assert_eq!(armed(&event, dir, own), Ok(Armed::Later(held)));
+    let later = Armed::Later(held, 1);
+    assert_eq!(armed(&event, dir, own), Ok(later));
+    assert_eq!(earlier(later, 2), Ok(later), "the owner of a later start");
+    for own_start in [1, 0] {
+        let refused = earlier(later, own_start).unwrap_err();
+        assert!(
+            refused.contains("no earlier start") && refused.ends_with(WORDS),
+            "{refused}"
+        );
+    }
     let refusals = [
         (
             words(None, Some("header-landed")),
@@ -196,7 +206,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     }
     for tail in ["{\"write\":0}\n", "{\"write\":0}\n{\"comp"] {
         std::fs::write(&path, format!("{line}{tail}")).unwrap();
-        assert_eq!(armed(&event, dir, own), Ok(Armed::Later(held)), "{tail:?}");
+        assert_eq!(armed(&event, dir, own), Ok(later), "{tail:?}");
     }
     // An entry that is no regular file does not read: a link to the cycle's own record, a directory, and a FIFO,
     // whose open would wait for a writer. The thread holds the read to a bound, and the bound's end opens the
@@ -244,7 +254,7 @@ fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     let cycle = Cycle::new();
     let base = cycle.base();
     let stands = || cycle.state.join(WRITES).exists();
-    for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite)] {
+    for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite, 1)] {
         assert!(recorded(&base, 2, unrecorded).unwrap().is_none());
         assert!(!stands(), "{unrecorded:?}");
     }
@@ -415,9 +425,9 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
 }
 
 /// The owner's command reads the words as its start does. It exits 2 ahead of every custody step for an instant
-/// outside the nine names, for `root-slot-landed` and beside a writes record of another cycle. With a named
-/// instant it takes the custody steps `admitted`, `bound` and `release`, and a tenure refused ahead of its driver
-/// begins no record.
+/// outside the nine names, for `root-slot-landed` and beside a writes record of another cycle or of its own
+/// start. With a named instant it takes the custody steps `admitted`, `bound` and `release`, and a tenure refused
+/// ahead of its driver begins no record.
 #[test]
 fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
     let host = Host::system();
@@ -451,6 +461,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
             let foreign = header("made-run-1", 3, Instant::SegmentWrite);
             drop(Writes::begin(&cycle.state, &foreign).unwrap());
             assert_eq!(owned(&cycle), (2, Vec::new()), "another cycle's record");
+            std::fs::remove_file(cycle.state.join(WRITES)).unwrap();
+            let base = cycle.base();
+            let own_start = header(&base.run, base.cycle, Instant::SegmentWrite);
+            drop(Writes::begin(&cycle.state, &own_start).unwrap());
+            assert_eq!(owned(&cycle), (2, Vec::new()), "a record of its own start");
             std::fs::remove_file(cycle.state.join(WRITES)).unwrap();
             let (exit, steps) = owned(&cycle);
             assert_eq!(
