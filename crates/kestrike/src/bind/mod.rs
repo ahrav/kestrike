@@ -256,6 +256,8 @@ mod release_replay_tests;
 #[cfg(test)]
 mod release_retry_record_tests;
 #[cfg(test)]
+mod release_same_key_tests;
+#[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
 mod rename_tests;
