@@ -4,17 +4,20 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::json::{Value, parse};
 use kestrike_tools::selector::load_registry;
 use regex::Regex;
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use crate::plant_runner::roots::pinned_cargo;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, STUB_CARGO, cancelled_workflow_pins};
+use crate::rust_lane::{LIMIT, Lane, STUB_CARGO, cancelled_workflow_pins};
 use crate::suite_with_selection::{member, texts};
 
 const HEADER: &str =
@@ -156,6 +159,21 @@ fn evidence_json(lane: &Lane) -> Value {
     parse(&lane.read("evidence/report.json")).expect("lane wrote a readable report.json")
 }
 
+fn failed_run(corpus: &Corpus) -> String {
+    let (failing, remaining) = corpus.tests.split_first().expect("Miri declares a corpus");
+    let mut run = format!("{HEADER}\nrunning {} tests\n", corpus.tests.len());
+    for id in &corpus.tests {
+        let result = if id == failing { "FAILED" } else { "ok" };
+        run.push_str(&format!("test {id} ... {result}\n"));
+    }
+    run.push_str(&format!(
+        "\ntest result: FAILED. {} passed; 1 failed; 0 ignored; 0 measured; {} filtered out; finished in 51.86s\n",
+        remaining.len(),
+        corpus.ignored.len(),
+    ));
+    run
+}
+
 #[test]
 fn cancelled_miri_step_leaves_no_process() {
     let pins = cancelled_workflow_pins(&Lane::new(), "miri");
@@ -178,17 +196,8 @@ fn cancelled_sweep_step_leaves_no_process() {
 fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     let lane = Lane::new();
     let corpus = Corpus::load("miri");
-    let (failing, remaining) = corpus.tests.split_first().expect("Miri declares a corpus");
-    let mut run = format!("{HEADER}\nrunning {} tests\n", corpus.tests.len());
-    for id in &corpus.tests {
-        let result = if id == failing { "FAILED" } else { "ok" };
-        run.push_str(&format!("test {id} ... {result}\n"));
-    }
-    run.push_str(&format!(
-        "\ntest result: FAILED. {} passed; 1 failed; 0 ignored; 0 measured; {} filtered out; finished in 51.86s\n",
-        remaining.len(),
-        corpus.ignored.len(),
-    ));
+    let failing = corpus.tests.first().expect("Miri declares a corpus");
+    let run = failed_run(&corpus);
     let mut command = step(&lane, "miri");
     command.envs([
         ("MIRIFLAGS", "-Zmiri-disable-stacked-borrows"),
@@ -439,7 +448,7 @@ fn a_failed_read_of_the_environment_or_of_miri_env_txt_ends_the_miri_lane_with_t
          '^CARGO_UNSTABLE_A\\.B='; exit 2 ;;\nesac\n{real} exec grep \"$@\"\n"
     );
     let cat = format!(
-        "#!/bin/bash\ncase \"$*\" in\n  */miri-env.txt) {real} grep -v '^CARGO_UNSTABLE_A\\.B=' \
+        "#!/bin/bash\ncase \"$*\" in\n  /proc/self/fd/*) {real} grep -v '^CARGO_UNSTABLE_A\\.B=' \
          \"$@\"; exit 1 ;;\nesac\n{real} exec cat \"$@\"\n"
     );
     let rows = [
@@ -480,6 +489,164 @@ fn a_failed_read_of_the_environment_or_of_miri_env_txt_ends_the_miri_lane_with_t
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
     assert_eq!(lane.read("evidence/failure.txt"), format!("{SURVIVED}\n"));
+}
+
+/// After the survivor check passes, the lane records `CORPUS_VERDICT` in `evidence/report.json` for
+/// the corpus run of [`failed_run`].
+const CORPUS_VERDICT: &str = "execution mismatch";
+
+fn ended_at_the_corpus(
+    lane: &Lane,
+    limit: Duration,
+) -> (Option<i32>, Option<String>, usize, Option<usize>) {
+    let corpus = Corpus::load("miri");
+    let mut command = step(lane, "miri");
+    command
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(lane, &mut command, &corpus, false, &failed_run(&corpus));
+    let got = lane.run_within(command, limit);
+    let setups = miri_calls(lane)
+        .iter()
+        .filter(|call| call.ends_with(" miri setup"))
+        .count();
+    let status =
+        fs::symlink_metadata(lane.path("evidence/miri-env.txt")).expect("miri-env.txt stands");
+    let records = (status.file_type().is_file() && status.nlink() == 1)
+        .then(|| lane.read("evidence/miri-env.txt").lines().count());
+    let verdict = lane
+        .path("evidence/report.json")
+        .is_file()
+        .then(|| property(&evidence_json(lane), "verdict").to_owned());
+    (got.code, verdict, setups, records)
+}
+
+/// The lane replaces a link at `miri-env.txt` with a regular file of its own. Replacement preserves
+/// the outside file's contents and leaves the absent target absent. The survivor check passes on
+/// the lane's four records, so every row ends at the corpus as the row with no entry does.
+#[test]
+fn a_link_at_miri_env_txt_ahead_of_the_miri_lane_is_replaced_and_its_target_kept() {
+    let rows = [
+        "no entry",
+        "a symbolic link to outside.txt",
+        "a hard link to outside.txt",
+        "a symbolic link to an absent name",
+        "a symbolic link to the null device",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for row in rows {
+        let lane = Lane::new();
+        lane.tree()
+            .create(Path::new("outside.txt"), b"outside\n")
+            .unwrap();
+        lane.tree().make_directory(OsStr::new("evidence")).unwrap();
+        let entry = lane.path("evidence/miri-env.txt");
+        match row {
+            "no entry" => Ok(()),
+            "a symbolic link to outside.txt" => symlink(lane.path("outside.txt"), &entry),
+            "a hard link to outside.txt" => fs::hard_link(lane.path("outside.txt"), &entry),
+            "a symbolic link to an absent name" => symlink(lane.path("absent.txt"), &entry),
+            _ => symlink("/dev/null", &entry),
+        }
+        .expect("the entry is made");
+        let (code, verdict, setups, records) = ended_at_the_corpus(&lane, LIMIT);
+        ended.push((
+            row,
+            code,
+            verdict,
+            setups,
+            records,
+            fs::read_to_string(lane.path("outside.txt")).ok(),
+            fs::symlink_metadata(lane.path("absent.txt")).is_ok(),
+        ));
+        expected.push((
+            row,
+            Some(1),
+            Some(CORPUS_VERDICT.to_owned()),
+            1,
+            Some(4),
+            Some("outside\n".to_owned()),
+            false,
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+/// The open of a FIFO for writing waits for a reader. The lane replaces the FIFO at `miri-env.txt`
+/// and records [`CORPUS_VERDICT`] within [`LIMIT`].
+#[test]
+fn a_fifo_with_no_reader_at_miri_env_txt_ahead_of_the_miri_lane_ends_the_lane_within_its_bound() {
+    let lane = Lane::new();
+    lane.tree().make_directory(OsStr::new("evidence")).unwrap();
+    mknodat(
+        CWD,
+        lane.path("evidence/miri-env.txt"),
+        FileType::Fifo,
+        Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("the FIFO is made");
+    assert_eq!(
+        ended_at_the_corpus(&lane, LIMIT),
+        (Some(1), Some(CORPUS_VERDICT.to_owned()), 1, Some(4))
+    );
+}
+
+const UNLINKED: &str = "the lane could not unlink miri-env.txt in the evidence for the check of \
+                        the variables that survive clearing: ";
+const CREATED: &str = "the lane could not create miri-env.txt in the evidence for the check of the \
+                       variables that survive clearing";
+
+/// For an unprivileged user, mode 0500 on `evidence` blocks creation of `miri-env.txt`. The test
+/// runs the mode-0500 creation-failure row only under a nonzero UID.
+#[test]
+fn an_entry_the_miri_lane_cannot_unlink_or_a_record_it_cannot_create_ends_the_lane_with_its_line() {
+    let corpus = Corpus::load("miri");
+    let lane = Lane::new();
+    lane.tree().make_directory(OsStr::new("evidence")).unwrap();
+    let evidence = lane.tree().directory(Path::new("evidence")).unwrap();
+    evidence.make_directory(OsStr::new("miri-env.txt")).unwrap();
+    let mut command = step(&lane, "miri");
+    command.env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    let failure = lane.read("evidence/failure.txt");
+    let named = lane.path("evidence/miri-env.txt").display().to_string();
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert!(
+        failure.starts_with(UNLINKED) && failure.contains(&named) && failure.lines().count() == 1,
+        "{failure}"
+    );
+    assert!(lane.path("evidence/miri-env.txt").is_dir());
+    assert_eq!(miri_calls(&lane), Vec::<String>::new());
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: uid 0 creates a file in a directory of mode 0500");
+        return;
+    }
+    let lane = Lane::new();
+    lane.tree().make_directory(OsStr::new("evidence")).unwrap();
+    let evidence = lane.path("evidence");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o500))
+        .expect("the evidence directory loses its write bit");
+    let mut command = step(&lane, "miri");
+    command.env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory takes its write bit back");
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(
+        got.stdout.lines().last(),
+        Some(format!("::error::{CREATED}").as_str()),
+        "{got:?}"
+    );
+    assert!(
+        fs::symlink_metadata(lane.path("evidence/miri-env.txt")).is_err(),
+        "an entry stands at miri-env.txt"
+    );
+    assert_eq!(miri_calls(&lane), Vec::<String>::new());
 }
 
 #[test]

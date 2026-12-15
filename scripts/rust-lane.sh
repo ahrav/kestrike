@@ -1398,7 +1398,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors inputs
+  local version survivors inputs record unlinked
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1414,12 +1414,23 @@ interpreter() {
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
+  # Unlinking a stale symlink, hard link, or FIFO lets the lane create a fresh regular file at `miri-env.txt`.
+  # Reading via `/proc/self/fd/$record` keeps the check bound to the file the lane created even if another
+  # process replaces `miri-env.txt`.
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
+  unlinked=$(command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
+    || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
+  set -o noclobber
+  exec {record}> "$EVIDENCE/miri-env.txt" \
+    || fail "the lane could not create miri-env.txt in the evidence for the check of the variables that survive clearing"
+  set +o noclobber
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
   env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
-    | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt" \
+    | LC_ALL=C sort -z | tr '\0' '\n' >&"$record" \
     || fail "the lane could not read its environment into miri-env.txt for the check of the variables that survive clearing"
-  survivors=$(cat "$EVIDENCE/miri-env.txt") \
+  survivors=$(cat "/proc/self/fd/$record") \
     || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
+  exec {record}>&-
   [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
     || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
   # Cargo's merged configuration files can define a target runner, a `miri` alias and a forced `[env]` value
