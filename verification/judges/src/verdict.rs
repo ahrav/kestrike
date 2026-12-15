@@ -293,6 +293,7 @@ struct Payload<'a> {
     panics: usize,
     first: Option<Panic<'a>>,
     own: Option<Panic<'a>>,
+    owns: usize,
     open: Option<(bool, Panic<'a>)>,
     note: Option<&'a str>,
 }
@@ -302,6 +303,7 @@ impl<'a> Payload<'a> {
         if let Some((own, panic)) = self.open.take() {
             if own {
                 self.own = Some(panic.clone());
+                self.owns = self.owns.saturating_add(1);
             }
             self.first.get_or_insert(panic);
         }
@@ -338,19 +340,27 @@ impl<'a> Payload<'a> {
     /// Names a `#[should_panic]` test's note, else the last panic of the test's own thread,
     /// else a block's one panic.
     fn cause(&self) -> String {
+        let quoted = |panic: &Panic| {
+            let place = match panic.place.strip_prefix('/') {
+                Some(absolute) => absolute.rsplit('/').next().unwrap_or(absolute),
+                None => panic.place,
+            };
+            let last = match self.owns {
+                0 | 1 => String::new(),
+                owns => format!(" (the last of {owns} panics of the test's thread)"),
+            };
+            format!("panicked at {place}: {}{last}", panic.message.join(" "))
+        };
         if let Some(note) = self.note {
-            return note.to_owned();
+            return match (&self.own, note.starts_with(NOTES[1])) {
+                (Some(panic), true) => format!("{note}; the test's thread {}", quoted(panic)),
+                _ => note.to_owned(),
+            };
         }
         let one = (self.panics == 1).then_some(self.first.as_ref()).flatten();
         match (self.panics, self.own.as_ref().or(one)) {
             (0, _) => "no panic recorded".to_owned(),
-            (_, Some(panic)) => {
-                let place = match panic.place.strip_prefix('/') {
-                    Some(absolute) => absolute.rsplit('/').next().unwrap_or(absolute),
-                    None => panic.place,
-                };
-                format!("panicked at {place}: {}", panic.message.join(" "))
-            }
+            (_, Some(panic)) => quoted(panic),
             (panics, None) => {
                 format!("{panics} panics recorded, none by the test's own thread")
             }
