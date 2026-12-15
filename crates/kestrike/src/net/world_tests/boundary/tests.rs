@@ -296,11 +296,12 @@ fn witnessed(ran: &Ran, label: &str) -> Result<(), String> {
     read_then_counted(issued, counted, label)
 }
 
-/// The restart run of the collision scenario under `root` and `plant`: a
-/// tenure publishes a checkpoint that holds the resident key and closes,
-/// its successor loads the checkpoint warm and serves the resident key its
-/// exact bytes, and the GET client then reads the stranger key. Returns the
-/// run, its first failure and the turn that completed its relaunch step.
+/// The restart run of the collision scenario under `root`, `collide` and
+/// `plant`: a tenure publishes a checkpoint that holds the resident key and
+/// closes, its successor loads the checkpoint warm and serves the resident
+/// key its exact bytes, and the GET client then reads the stranger key.
+/// With `collide` false each index hashes every key apart. Returns the run,
+/// its first failure and the turn that completed its relaunch step.
 fn restart_ran(root: u64, collide: bool, plant: Plant) -> (Ran, Option<Failure>, Option<usize>) {
     let (profile, plan, goal) = stranger_behind_restart(root, collide);
     let plan = super::super::Plan { plant, ..plan };
@@ -343,7 +344,7 @@ fn witnessed_behind(ran: &Ran, relaunched: Option<usize>, label: &str) -> Result
     read_then_counted(issued, counted, label)
 }
 
-/// Runs the restart run under `root` and `plant` and holds it to
+/// Runs the restart run under `root`, `collide` and `plant` and holds it to
 /// [`tabled`] and [`witnessed_behind`]. A run with no first failure that
 /// ended `Done` ran its script's last step, which holds the marks of an
 /// `Open` load, the resident key restored and served its exact bytes, and
@@ -384,7 +385,8 @@ fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> 
 
 /// The line of each root of `roots` whose standing run and restart run
 /// both passed, in root order: `standing` returns a root's line and
-/// `restart` judges its restart run.
+/// `restart` judges its restart run. The roots end once each form has
+/// failed.
 ///
 /// # Errors
 ///
@@ -396,19 +398,20 @@ fn root_lines(
     standing: impl Fn(u64) -> Result<String, String>,
     restart: impl Fn(u64) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
-    let (mut lines, mut failed) = (Vec::new(), [None, None]);
+    let (mut lines, mut stood, mut behind) = (Vec::new(), None, None);
     for root in roots {
         match (standing(root), restart(root)) {
             (Ok(line), Ok(())) => lines.push(line),
             (line, restarted) => {
-                let errors = [line.err(), restarted.err()];
-                for (first, error) in failed.iter_mut().zip(errors) {
-                    *first = first.take().or(error);
-                }
+                stood = stood.or(line.err());
+                behind = behind.or(restarted.err());
             }
         }
+        if stood.is_some() && behind.is_some() {
+            break;
+        }
     }
-    let failed: Vec<String> = failed.into_iter().flatten().collect();
+    let failed: Vec<String> = [stood, behind].into_iter().flatten().collect();
     if failed.is_empty() {
         Ok(lines)
     } else {
@@ -416,11 +419,26 @@ fn root_lines(
     }
 }
 
+/// [`root_lines`] over the collision case's two runs of each root of
+/// `roots`, both under `plant`: the standing run, the `boundary-collision`
+/// scenario's one tenure with no restart, and the restart run
+/// ([`restart_run`]).
+fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<String>, String> {
+    let planted = super::super::Plan {
+        plant,
+        ..collision_plan(true)
+    };
+    let plan = (plant != Plant::None).then_some(planted);
+    let standing = |root| root_line(root, plan);
+    let restart = |root| restart_run(root, true, plant);
+    root_lines(roots, standing, restart)
+}
+
 /// A read of an unpublished key on the resident object's fingerprint ends
 /// `Missing` with no byte on roots 1 to 16, in the standing run and in the
-/// restart run ([`restart_run`]), and root 1 with the keys hashed apart
-/// keeps the false-positive count at zero. A root's line is printed once
-/// both of its runs passed.
+/// restart run ([`case_lines`]), and root 1 with the keys hashed apart
+/// keeps the false-positive count at zero. The lines are returned once
+/// every root's two runs and the keys-apart run passed.
 ///
 /// # Errors
 ///
@@ -433,9 +451,7 @@ fn root_lines(
     reason = "its one caller, the simulation worker's case `a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`, builds in the `sim_worker` target alone"
 )]
 pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
-    let standing = |root| root_line(root, None);
-    let restart = |root| restart_run(root, true, Plant::None);
-    let mut lines = root_lines(1..=16, standing, restart)?;
+    let mut lines = case_lines(1..=16, Plant::None)?;
     lines.push(apart_line(lines.len(), collision_plan(false))?);
     Ok(lines)
 }
@@ -468,7 +484,8 @@ fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
 /// header and ends `Missing` with no byte, counted once as a false positive
 /// by the successor. The same run whose index hashes every key apart ends
 /// `Missing` too, with no false positive, as a miss from an owner that
-/// holds no entry for the read does, so it fails the witness.
+/// holds no entry for the read does, so it fails the witness. A root whose
+/// standing run and restart run both pass earns its line.
 #[test]
 fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
     assert_eq!(restart_run(ROOT, true, Plant::None), Ok(()));
@@ -478,12 +495,19 @@ fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
             "root {ROOT} behind a restart: no collision formed: false positives Some(0) to Some(0), at most Some(0)"
         ))
     );
+    assert_eq!(
+        case_lines(ROOT..=ROOT, Plant::None),
+        Ok(vec![format!(
+            "boundary: collision: root {ROOT}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+        )])
+    );
 }
 
 /// The restart witness needs the read of the stranger key collected and
-/// issued after the turn that relaunched the owner: a relaunch at the
-/// read's turn, a run with no relaunch turn and a run that collected no
-/// read of the stranger key each fail it.
+/// issued after the turn that relaunched the owner, and the false positive
+/// counted at or after the read's issue: a relaunch at the read's turn, a
+/// run with no relaunch turn, a count that rose on the turn before the
+/// issue and a run that collected no read of the stranger key each fail it.
 #[test]
 fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
     let label = format!("root {ROOT} behind a restart");
@@ -491,7 +515,7 @@ fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
     assert_eq!(first, None);
     assert_eq!(witnessed_behind(&ran, relaunched, &label), Ok(()));
     let issued = stranger_read(&ran).map(|got| got.issued);
-    assert!(issued.is_some(), "the run collected the stranger's read");
+    let at = issued.expect("the run collected the stranger's read");
     let order = |relaunched: Option<usize>, issued: Option<usize>| {
         Err(format!(
             "{label}: the owner relaunched at turn {relaunched:?}, the read issued at turn {issued:?}"
@@ -503,6 +527,18 @@ fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
             order(unordered, issued)
         );
     }
+    for seen in &mut ran.seen[at..] {
+        seen.false_positives = 1;
+    }
+    assert_eq!(witnessed_behind(&ran, relaunched, &label), Ok(()));
+    ran.seen[at - 1].false_positives = 1;
+    assert_eq!(
+        witnessed_behind(&ran, relaunched, &label),
+        Err(format!(
+            "{label}: the false positive was counted at turn {}, the read issued at turn {issued:?}",
+            at - 1
+        ))
+    );
     ran.decided.clear();
     assert_eq!(
         witnessed_behind(&ran, relaunched, &label),
@@ -510,9 +546,24 @@ fn a_stranger_read_not_issued_behind_the_relaunch_fails_the_restart_witness() {
     );
 }
 
+/// Two executions of the restart run under one root take the same turns:
+/// their per-turn records and their decision tapes are equal. Each warm
+/// load of the run that ends `Open` runs its busy shares on scoped
+/// workers, and no bundle records the run, so this comparison is the
+/// run's replay check.
+#[test]
+fn the_restart_run_repeats_its_turns_and_its_tape_under_one_root() {
+    let (first, ..) = restart_ran(ROOT, true, Plant::None);
+    let (second, ..) = restart_ran(ROOT, true, Plant::None);
+    assert!(!first.seen.is_empty(), "the run recorded its turns");
+    assert_eq!(first.seen, second.seen);
+    assert_eq!(first.finish(), second.finish());
+}
+
 /// A root earns its line once its standing run and its restart run both
 /// passed, and the case reports the first failure of each form, so the
-/// standing run's failure does not hide the restart run's.
+/// standing run's failure does not hide the restart run's. Once each form
+/// has failed, no later root runs.
 #[test]
 fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     let line = |root: u64| Ok(format!("line {root}"));
@@ -523,7 +574,11 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
         1 => line(root),
         _ => Err(format!("root {root}: standing")),
     };
-    let restart = |root: u64| Err(format!("root {root} behind a restart: restarted"));
+    let ran = std::cell::RefCell::new(Vec::new());
+    let restart = |root: u64| {
+        ran.borrow_mut().push(root);
+        Err(format!("root {root} behind a restart: restarted"))
+    };
     assert_eq!(
         root_lines(1..=3, standing, passed),
         Err("root 2: standing".into())
@@ -532,10 +587,12 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
         root_lines(1..=3, line, restart),
         Err("root 1 behind a restart: restarted".into())
     );
+    assert_eq!(ran.take(), [1, 2, 3]);
     assert_eq!(
         root_lines(1..=3, standing, restart),
         Err("root 2: standing\nroot 1 behind a restart: restarted".into())
     );
+    assert_eq!(ran.take(), [1, 2]);
 }
 
 /// A collision requires at least one zero before the first one, and a
@@ -578,11 +635,12 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 
 /// Under the harness plant that hands a `Missing` read the resident
 /// object's bytes as a complete read, the restart run fails at the read of
-/// the stranger key, which its script issues behind the relaunch: the
-/// resident key's read, the one read before it, ends `Complete`, which the
-/// plant leaves alone. The run ends in the unpublished-hit rule, and a case
-/// over planted runs reports the restart run's failure under its own label
-/// beside the standing run's.
+/// the stranger key, which its script issues behind the relaunch. The plant
+/// acts in the world's read action alone, and the script's look-up collects
+/// the resident key's read in its own step, so the stranger's read is the
+/// one read the plant reaches. The run ends in the unpublished-hit rule,
+/// and the case over planted runs reports the restart run's failure under
+/// its own label beside the standing run's.
 #[test]
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
@@ -597,14 +655,8 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
         relaunched.is_some_and(|relaunched| relaunched < hit.issued),
         "the planted read was issued behind the relaunch"
     );
-    let planted = super::super::Plan {
-        plant: Plant::UnpublishedHit,
-        ..collision_plan(true)
-    };
-    let standing = |root| root_line(root, Some(planted));
-    let restart = |root| restart_run(root, true, Plant::UnpublishedHit);
     assert_eq!(
-        root_lines(1..=2, standing, restart),
+        case_lines(1..=2, Plant::UnpublishedHit),
         Err(format!(
             "root 1: first failure {rule:?}\nroot 1 behind a restart: first failure {rule:?}"
         ))

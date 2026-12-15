@@ -49,6 +49,16 @@
 //! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
 //! `Obligation::Restart`.
 //!
+//! `collision-behind-restart` is the restart run of the boundary-collision
+//! case. `WARM_LOADS` omits it, so no catalog lists it, and
+//! `stranger_behind_restart` builds its scenario for the tests of
+//! `net/world_tests/boundary`. Its tenure publishes a pass over key 1 alone
+//! and closes, and its successor loads that checkpoint warm, serves key 1
+//! and passes the restore judgment of those closing steps. Client 1 then
+//! reads a key nothing was published under, and the world's read action
+//! judges that read by the rule "a hit of a version no linearized fill
+//! published" of the same array, under `Obligation::History`.
+//!
 //! The `wl3` histories judge the same rule text under `CAPPED`, whose entry
 //! cap of 3 lies below the eight slots of the `Geometry::Warm` pool. The
 //! tenure publishes keys 1 to 3, publishes a capture pass, opens its suffix
@@ -1706,7 +1716,9 @@ const RELAUNCHED_STEPS: [Step; 5] = [
 ];
 
 /// The script of [`STRANGER_BEHIND_RESTART`]. The pass cuts key 1 alone,
-/// the resident object the warm-load state starts with.
+/// the resident object the warm-load state starts with. The restore
+/// judgment runs ahead of the stranger's read, so a successor that did not
+/// restore and serve key 1 ends the run before that read is issued.
 const STRANGER_STEPS: [Step; 10] = [
     step("arm", always, arm_warm),
     step("start-pass", always, start_pass),
@@ -1714,9 +1726,9 @@ const STRANGER_STEPS: [Step; 10] = [
     step("close-owner", always, close_first),
     step("relaunch", relaunchable, relaunch_warm),
     step("look-up", look_ready, look_up),
+    step("judge-warm", always, judge_warm),
     step("get-stranger", active_get, old_get),
     step("collect-stranger", old_decided, collect_stranger),
-    step("judge-warm", always, judge_warm),
     JUDGE,
 ];
 
@@ -1729,12 +1741,12 @@ const STRANGER_WITNESSES: &[&str] = &[
     LOADED_OPEN,
     LOOKED_UP,
     ALL_SERVED,
-    STRANGER_MISSING,
     KEPT,
+    STRANGER_MISSING,
 ];
 
-/// The restart run of the boundary-collision case, which
-/// [`stranger_behind_restart`] runs and no catalog lists. A tenure
+/// The restart run of the boundary-collision case, whose scenario
+/// [`stranger_behind_restart`] builds and which no catalog lists. A tenure
 /// publishes a capture pass that holds key 1 and closes, and its successor
 /// loads that checkpoint warm. The successor serves key 1 its exact bytes,
 /// and client 1 then reads the stranger key, which nothing was published
@@ -1744,9 +1756,11 @@ const STRANGER_WITNESSES: &[&str] = &[
 /// Property: "a hit of a version no linearized fill published", array
 /// `ORACLE` of `crates/kestrike/src/net/world_tests/narrate/rules.rs`,
 /// under `Obligation::History`: a read of the stranger key that completes
-/// fails the run through it. The obligation record
-/// `a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16` of
-/// `verification/obligations.json` states the run and its limits.
+/// fails the run through it. The world's read action judges that rule.
+/// The history declares the family's own obligation, `Obligation::Restart`,
+/// which `judge-warm` judges over key 1's restore row. The obligation
+/// record `a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16`
+/// of `verification/obligations.json` states the run and its limits.
 static STRANGER_BEHIND_RESTART: History = warm_load(
     "collision-behind-restart",
     &STRANGER_STEPS,
@@ -1755,15 +1769,17 @@ static STRANGER_BEHIND_RESTART: History = warm_load(
 );
 
 /// The scenario of [`STRANGER_BEHIND_RESTART`] under `root`: the history's
-/// own plan, whose client 1 reads the stranger key. With `collide`, each
-/// incarnation's index hashes the stranger key to key 1's word, so the
-/// successor's read of the stranger key finds the restored entry of key 1.
+/// plan with client 1's read turned from the resident key to the stranger
+/// key. With `collide`, each incarnation's index hashes the stranger key to
+/// key 1's word, so the successor's read of the stranger key finds the
+/// restored entry of key 1; without it every key hashes apart.
 pub(in super::super) fn stranger_behind_restart(
     root: u64,
     collide: bool,
 ) -> super::super::bundle::Scenario {
     let (profile, plan, goal) = scenario_of(&STRANGER_BEHIND_RESTART, root);
     let plan = Plan {
+        read_resident: false,
         read_stranger: true,
         collide,
         ..plan

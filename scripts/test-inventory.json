@@ -3198,6 +3198,7 @@
             "net::world_tests::boundary::tests::the_long_mixed_run_replays_with_its_witnesses",
             "net::world_tests::boundary::tests::the_planted_long_run_reduces_to_its_regression",
             "net::world_tests::boundary::tests::the_reduced_long_run_keeps_its_violation",
+            "net::world_tests::boundary::tests::the_restart_run_repeats_its_turns_and_its_tape_under_one_root",
             "net::world_tests::boundary::tests::the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the_next",
             "net::world_tests::boundary::tests::withheld_transmits_return_on_their_nic_events",
             "net::world_tests::bundle::chaos_tests::a_refused_run_finishes_with_no_fill_reservation_and_no_credit",
