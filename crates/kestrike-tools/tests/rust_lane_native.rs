@@ -1121,6 +1121,10 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     let rewritten = read(&record);
     let lineage = format!("Source: SPDK a DPDK b\n{}", inputs_of(&measure));
     assert_eq!(rewritten, format!("{head}{lineage}"));
+    let step = run();
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let again = read(&record);
+    assert_eq!(again, rewritten, "a second record changes the bytes");
     for one_build in ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "] {
         assert!(measure.contains(one_build), "{measure}");
         let kept = rewritten.contains(one_build);
