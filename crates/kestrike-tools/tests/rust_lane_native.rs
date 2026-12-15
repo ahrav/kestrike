@@ -807,7 +807,9 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     let reason = format!(
         "records headers with digest {digest}, and this install's headers digest {HEADER_DIGEST}; \
-         run regenerate.sh against this install, then install.sh record"
+         the digest covers rte_build_config.h, which names the install's prefix, so only a build \
+         at the record's standing prefix matches; run regenerate.sh against this install, then \
+         install.sh record"
     );
     refused_keeping(&reason);
     let kept = read(&record);

@@ -247,7 +247,7 @@ record() (
   headers=$(native/header-digest.sh "$includedir" "${cflags[@]}")
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; the digest covers rte_build_config.h, which names the install's prefix, so only a build at the record's standing prefix matches; run regenerate.sh against this install, then install.sh record $prefix"
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
   lineage=$(measure "$prefix/lib" "$includedir" "$scratch")
