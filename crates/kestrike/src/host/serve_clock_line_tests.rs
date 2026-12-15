@@ -601,13 +601,12 @@ fn both_rows_fire_once_on_a_clock_refusal_s_held_entry_and_the_clock_row_stays_s
  {
     let run = run(2);
     let reason = ClockReason::MissingInput(ClockInput::Segment);
-    let clocked = incarnation(
-        &world(false),
-        untrusted(Untrusted::Missing),
-        run,
-        &mut Vec::new(),
-    );
-    let fault = held_for_the_clock(&clocked, reason);
+    let warm = world(false);
+    let refused = || {
+        let ended = incarnation(&warm, untrusted(Untrusted::Missing), run, &mut Vec::new());
+        held_for_the_clock(&ended, reason)
+    };
+    let fault = refused();
     let saved = incarnation(
         &world(true),
         untrusted(Untrusted::Missing),
@@ -632,12 +631,21 @@ fn both_rows_fire_once_on_a_clock_refusal_s_held_entry_and_the_clock_row_stays_s
     );
     assert_eq!(fired_on_entries("load-refused", &[clean]), 1);
     assert_eq!(fired_on_entries("load-refused-clock", &[clean]), 0);
-    assert_eq!(
-        (
-            fired_on_entries("load-refused", &[clean, fault]),
-            fired_on_entries("load-refused-clock", &[clean, fault]),
-        ),
-        (1, 1),
-        "behind a standing load-refused, the clock refusal fires load-refused-clock alone"
-    );
+    let later = refused();
+    let series = |entry: &VolumeEntry| (entry.shard, entry.volume);
+    for (earlier, standing) in [(clean, "load-refused"), (fault, "both rows")] {
+        assert_eq!(series(&earlier), series(&later), "{standing}: one series");
+        assert!(
+            earlier.tenure.is_some() && earlier.tenure < later.tenure,
+            "{standing}: the later refusal stands at a later tenure"
+        );
+        assert_eq!(
+            (
+                fired_on_entries("load-refused", &[earlier, later]),
+                fired_on_entries("load-refused-clock", &[earlier, later]),
+            ),
+            (1, 1),
+            "{standing} standing from an earlier tenure: each row fires once across the tenure change"
+        );
+    }
 }
