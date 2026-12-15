@@ -490,7 +490,11 @@ fn a_direct_create_beside_another_impaired_volume_latches_the_hold_ahead_of_its_
         let recorder = Recorder::new(&store);
         let mut steps = recorded(&recorder);
         let answer = match admitted {
-            true => steps.create_attempt(&gate, (open.request, open.attempt), 1, &mut provider),
+            true => {
+                steps
+                    .create_attempt(&gate, (open.request, open.attempt), 1, &mut provider)
+                    .0
+            }
             false => steps.create_replacement(&gate, sid(), 1, &mut provider),
         };
         assert_eq!(
@@ -545,7 +549,11 @@ fn a_direct_create_over_a_held_receipt_returns_held_ahead_of_its_shard_read() {
         let recorder = Recorder::new(&store);
         let mut steps = recorded(&recorder);
         let answer = match admitted {
-            true => steps.create_attempt(&gate, (open.request, open.attempt), 0, &mut provider),
+            true => {
+                steps
+                    .create_attempt(&gate, (open.request, open.attempt), 0, &mut provider)
+                    .0
+            }
             false => steps.create_replacement(&gate, sid(), 0, &mut provider),
         };
         assert_eq!(
@@ -752,7 +760,7 @@ fn an_admitted_create_refuses_a_single_reach_shard_before_the_issue_write_and_th
         let before = all_commits(&store);
         let mut provider = Provisioner::default();
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).create_attempt(
+        let (answer, _) = recorded(&recorder).create_attempt(
             &StandbyGate::qualified(),
             (open.request, open.attempt),
             0,

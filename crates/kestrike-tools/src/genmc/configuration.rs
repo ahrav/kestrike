@@ -34,6 +34,10 @@ pub const SHAPING_BUILD_KEYS: [&str; 8] = [
 
 pub const SHAPING_ENV_PREFIXES: [&str; 3] = ["CASE", "RUST", "CARGO"];
 
+/// Cargo runs an alias of either name in place of the subcommand a lane starts, `cargo-kani` or
+/// `cargo-miri`.
+pub const SUBCOMMAND_ALIASES: [&str; 2] = ["kani", "miri"];
+
 /// A configuration may hold this one `target` table, which enables LSE atomics for rustc and
 /// rustdoc on aarch64.
 pub static ADMITTED_TARGET: LazyLock<Value> = LazyLock::new(|| {
@@ -105,7 +109,8 @@ pub fn shaping(config: &Object) -> Result<Vec<String>, NotTable> {
 
 /// `projected` returns the part of `config` that a lane records: every member of
 /// [`SHAPING_TABLES`] that `config` holds, every key of [`SHAPING_BUILD_KEYS`] that its `build`
-/// holds, every name of its `env`, and the key `kani` of its `alias`. `projected` preserves a
+/// holds, every name of its `env`, and each key of [`SUBCOMMAND_ALIASES`] that its `alias` holds.
+/// `projected` preserves a
 /// `target` equal to [`ADMITTED_TARGET`] and uses `null` as a presence marker for every other
 /// selected entry. [`shaping`] returns the same entries for `config` and for its projection.
 ///
@@ -149,7 +154,7 @@ pub fn projected(config: &Object) -> Result<Object, NotTable> {
         withheld("env", env.iter().map(|(name, _)| name.clone()).collect());
     }
     if let Some(alias) = alias {
-        withheld("alias", present(alias, &["kani"]));
+        withheld("alias", present(alias, &SUBCOMMAND_ALIASES));
     }
     Ok(kept)
 }
