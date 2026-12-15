@@ -29,6 +29,10 @@
 //!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
+//!
+//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses where the script credited it.
+//! For a [`DEPARTED`] row, [`compared`] accepts all differences together when the result matches the
+//! expected refusal and differs from the recording.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -44,6 +48,7 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::restart::bounded;
@@ -1255,6 +1260,62 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
+/// The script credited the evidence of these rows, and the tool refuses it with [`SHORT_REACH`].
+const DEPARTED: [(&str, &str); 13] = [
+    ("judge", "complete_evidence_credits_every_case"),
+    ("judge", "a_join_under_a_github_run_credits_every_case"),
+    ("judge", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "judge",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("pins", "complete_evidence_credits_every_case"),
+    (
+        "pins",
+        "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
+    ),
+    ("pins", "a_join_under_a_github_run_credits_every_case"),
+    ("pins", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "pins",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+    ("derive", "complete_evidence_credits_every_case"),
+    ("derive", "a_join_under_a_github_run_credits_every_case"),
+    ("derive", "a_join_under_a_host_run_credits_every_case"),
+    (
+        "derive",
+        "a_refused_second_shard_leaves_the_first_in_the_manifest",
+    ),
+];
+
+/// The refusal shared by the [`DEPARTED`] rows identifies a four-state trace for
+/// `suffix-run-chainABC-reached`.
+const SHORT_REACH: &str = "suffix-run-chainABC-reached: raw evidence refused: suffix-run-chainABC-reached: \
+                           the violation's trace holds 4 states, not states 1 to 10 in order";
+
+fn compared(row: &Row, given: &Given) -> Vec<String> {
+    let found = differences(row, given);
+    if !DEPARTED.contains(&(row.word.as_str(), row.name.as_str())) {
+        return found;
+    }
+    let refused = if row.word == "derive" {
+        given.status == Some(0) && given.stdout.contains(SHORT_REACH)
+    } else {
+        given.status == Some(1) && given.stderr == format!("judge-quint: {SHORT_REACH}\n")
+    };
+    if refused && !found.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "{} {}: the tool did not refuse the short reach trace: status {:?}, stderr {:?}",
+        row.word,
+        row.name,
+        given.status,
+        shown(&given.stderr)
+    )]
+}
+
 /// What a replay of one word gave: the count of rows that ran and each difference found.
 #[derive(Debug)]
 struct Replayed {
@@ -1317,7 +1378,7 @@ fn replayed(
             let Some(row) = rows.get(at) else {
                 return found;
             };
-            found.push((at, differences(row, &started(row, document))));
+            found.push((at, compared(row, &started(row, document))));
         }
     };
     let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
@@ -1596,6 +1657,199 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
                 altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
                 "{:?}",
                 altered.differences
+            );
+        },
+    );
+}
+
+fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+    let cases = DISPATCH
+        .cases(&top().join("quint"))
+        .expect("the runner lists its cases");
+    let mut document = document.clone();
+    let fixture = &mut document.fixture;
+    let mut moved = Vec::new();
+    for case in &cases {
+        let f = case.fields();
+        let Some(trace) = &f.trace else { continue };
+        if f.family != "suffix" || !f.name.ends_with("-reached") {
+            continue;
+        }
+        let declared: usize = trace.to_string().parse().expect("a trace length counts");
+        let at = fixture
+            .cases
+            .iter()
+            .position(|made| made.name == f.name)
+            .expect("the fixture holds the twin");
+        let log = fixture.logs[fixture.cases[at].log].clone();
+        let tail = fixture.tails[fixture.cases[at].tail].clone();
+        let held = log.lines().filter(|l| l.starts_with("State ")).count();
+        if held == declared {
+            continue;
+        }
+        let head = log
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("State "));
+        let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
+        let count = format!("\"trace\": {held}");
+        assert!(tail.contains(&count), "{}: {tail}", f.name);
+        fixture
+            .logs
+            .push(head.map(str::to_owned).chain(states).collect());
+        fixture
+            .tails
+            .push(tail.replace(&count, &format!("\"trace\": {declared}")));
+        fixture.cases[at].log = fixture.logs.len() - 1;
+        fixture.cases[at].tail = fixture.tails.len() - 1;
+        moved.push((f.name.clone(), held, declared));
+    }
+    (document, moved)
+}
+
+fn at_frozen_length(text: &str, moved: &[(String, usize, usize)]) -> String {
+    let mut text = text.to_owned();
+    for (name, held, declared) in moved {
+        let entry = format!("\"{name}\": {{");
+        let was = format!("\"trace\": {declared}");
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&entry) {
+            from += at + entry.len();
+            let mut open = 1;
+            let close = text[from..].find(|c| {
+                open += usize::from(c == '{');
+                open -= usize::from(c == '}');
+                open == 0
+            });
+            let end = from + close.expect("a twin's entry closes");
+            let Some(count) = text[from..end].find("\"trace\": ") else {
+                continue;
+            };
+            let count = from + count;
+            let digit = |c: char| c.is_ascii_digit();
+            assert!(
+                text[count..end].starts_with(&was) && !text[count + was.len()..].starts_with(digit),
+                "{name}"
+            );
+            text.replace_range(count..count + was.len(), &format!("\"trace\": {held}"));
+        }
+    }
+    text
+}
+
+fn log_digests<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+    static LOGS: OnceLock<regex::Regex> = OnceLock::new();
+    let logs = LOGS.get_or_init(|| {
+        regex::Regex::new(r#""case_logs_sha256": "([0-9a-f]{64})""#).expect("a pattern")
+    });
+    let mut found: Vec<String> = Vec::new();
+    for text in texts {
+        for digest in logs.captures_iter(text).map(|digest| digest[1].to_owned()) {
+            if !found.contains(&digest) {
+                found.push(digest);
+            }
+        }
+    }
+    found
+}
+
+fn at_frozen_evidence(row: &Row, document: &Document, moved: &[(String, usize, usize)]) -> Given {
+    let held = |held: &'_ Held| match held {
+        Held::Text(text) => Some(text.clone()),
+        Held::Digest { .. } => None,
+    };
+    let frozen: Vec<String> = row
+        .derived
+        .iter()
+        .map(|(_, text)| text.clone())
+        .chain(held(&row.stdout))
+        .chain(row.written.values().filter_map(held))
+        .collect();
+    let frozen = log_digests(frozen.iter().map(String::as_str));
+    let texts = |given: &Given| -> Vec<String> {
+        let written = given.written.values().cloned();
+        std::iter::once(given.stdout.clone())
+            .chain(written)
+            .collect()
+    };
+    let mut given = started(row, document);
+    let tool = log_digests(texts(&given).iter().map(String::as_str));
+    assert_eq!(frozen.len(), tool.len(), "{} {}", row.word, row.name);
+    if !row.derived.is_empty() && !tool.is_empty() {
+        let mut again = row.clone();
+        for (_, text) in &mut again.derived {
+            for (frozen, tool) in frozen.iter().zip(&tool) {
+                *text = text.replace(frozen.as_str(), tool);
+            }
+        }
+        given = started(&again, document);
+        let tool_again = log_digests(texts(&given).iter().map(String::as_str));
+        assert_eq!(tool_again, tool, "{} {}", row.word, row.name);
+    }
+    let frozen_form = |text: &str| {
+        let mut text = at_frozen_length(text, moved);
+        for (frozen, tool) in frozen.iter().zip(&tool) {
+            text = text.replace(tool.as_str(), frozen);
+        }
+        text
+    };
+    given.stdout = frozen_form(&given.stdout);
+    for text in given.written.values_mut() {
+        *text = frozen_form(text);
+    }
+    given
+}
+
+#[test]
+fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length() {
+    apart(
+        stringify!(
+            the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length
+        ),
+        || {
+            let frozen = recorded();
+            let (document, moved) = at_declared_length(&frozen);
+            assert_eq!(moved.len(), 21, "{moved:?}");
+            for (name, held, declared) in &moved {
+                assert!(*held == 4 && *declared > 4, "{name}: {held} and {declared}");
+            }
+            let chain = ("suffix-run-chainABC-reached".to_owned(), 4, 10);
+            assert!(moved.contains(&chain), "{moved:?}");
+            let rows: Vec<&Row> = DEPARTED
+                .iter()
+                .map(|(word, name)| {
+                    let named = |row: &&Row| row.word == *word && row.name == *name;
+                    frozen
+                        .rows
+                        .iter()
+                        .find(named)
+                        .expect("the document holds the row")
+                })
+                .collect();
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut found = Vec::new();
+                while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    found.extend(differences(
+                        row,
+                        &at_frozen_evidence(row, &document, &moved),
+                    ));
+                }
+                found
+            };
+            let found: Vec<String> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..most().min(rows.len()))
+                    .map(|_| scope.spawn(work))
+                    .collect();
+                starts
+                    .into_iter()
+                    .flat_map(|start| start.join().expect("a row's start ends"))
+                    .collect()
+            });
+            assert!(
+                found.is_empty(),
+                "{} differences:\n{}",
+                found.len(),
+                found.join("\n")
             );
         },
     );
