@@ -98,8 +98,8 @@ patterns! {
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
-    DEPTH = r"The depth of the complete state graph search is (\d+)";
+    STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
+    DEPTH = r"(?m)^The depth of the complete state graph search is (\d+)\.?$";
     LABEL = r"(?m)^State ([^\s:]+): ";
 }
 
@@ -147,17 +147,40 @@ fn first<'h>(found: regex::Captures<'h>) -> &'h str {
     found.get(1).map_or("", |group| group.as_str())
 }
 
+/// TLC prints the header `State N: Stuttering` after the last state of a behavior that stutters.
+fn stutters(line: &str) -> bool {
+    line.trim() == "Stuttering"
+}
+
 /// `blocks` maps each `State <digits>: ` header's number to the text that follows the header, up to the
-/// next header or the end of the log; a repeated number maps to its last text.
+/// next header or the end of the log; a repeated number maps to its last text. A header line that
+/// holds only an action label in angle brackets needs a nonblank line below it, and any other header
+/// needs nonblank text after `State N: `. The stuttering header ends the trace.
+///
+/// # Errors
+///
+/// `blocks` returns [`Refused::Mismatch`] for a header that holds no state and for a header after
+/// the stuttering header, and the refusal of [`number`] for a header number it cannot read.
 fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
     for (at, header) in headers.iter().enumerate() {
-        let next = headers.get(at + 1).map(|next| next.get_match().start());
-        let end = next.unwrap_or(log.len());
+        let next = headers.get(at + 1);
+        let end = next.map_or(log.len(), |next| next.get_match().start());
         let text = &log[header.get_match().end()..end];
-        if text.trim().is_empty() {
-            refuse! { Mismatch, name, "the trace's state {} holds no text before the next header", &header[1] }
+        let (line, below) = text.split_once('\n').unwrap_or((text, ""));
+        if stutters(line) {
+            let Some(next) = next else { break };
+            refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
+        }
+        let label = line.trim();
+        let held = if label.starts_with('<') && label.ends_with('>') {
+            below
+        } else {
+            text
+        };
+        if held.trim().is_empty() {
+            refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
         states.insert(number(&header[1])?, text);
     }
@@ -493,7 +516,14 @@ fn violated(case: &Case, log: &str, trace: usize, bound: Option<&str>) -> Result
     if trace < 2 {
         refuse! { Mismatch, name, "the violation holds in the initial state" }
     }
-    let labels: Vec<_> = LABEL.captures_iter(log).map(first).collect();
+    let labels: Vec<_> = LABEL
+        .captures_iter(log)
+        .filter(|found| {
+            let rest = &log[found.get_match().end()..];
+            !stutters(rest.split_once('\n').map_or(rest, |(line, _)| line))
+        })
+        .map(first)
+        .collect();
     let numbered = |(label, at): (&&str, usize)| *label == at.to_string();
     let ordered = labels.len() == trace && labels.iter().zip(1..).all(numbered);
     let shown: Vec<_> = labels.iter().map(|label| property_repr(label)).collect();

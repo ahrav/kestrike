@@ -749,6 +749,26 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
             "8 states generated, 7 distinct states found, 0 states left on queue",
             Ok(()),
         ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue.",
+            Ok(()),
+        ),
+        (
+            "-8 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "Progress: 8 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue at the end",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue\n6 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports 6 states generated, below its 7 distinct states"),
+        ),
     ] {
         let found = verdict(
             &safe,
@@ -783,13 +803,22 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
     };
     for (second, outcome) in [
         (
+            "<step>\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        (
             "\n",
-            Err("stray: the trace's state 2 holds no text before the next header"),
+            Err("stray: the trace's state 2 holds no state under its header"),
         ),
         (
             " \n\n",
-            Err("stray: the trace's state 2 holds no text before the next header"),
+            Err("stray: the trace's state 2 holds no state under its header"),
         ),
+        (
+            "<step line 4, col 3 to line 6, col 9 of module session> \n \n\n",
+            Err("stray: the trace's state 2 holds no state under its header"),
+        ),
+        ("fixture\n", Ok(())),
         ("<step>\n/\\ x = 1\n\n", Ok(())),
     ] {
         let found = verdict(
@@ -813,6 +842,124 @@ fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
                     facts.get("trace"),
                     Some(&Value::Integer(Integer::from(3u64)))
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_depth_of_the_search_is_read_from_a_whole_line() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let deep = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::from(Integer::from(5u64))),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let passing = |depth: &str| {
+        format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n8 states generated, 7 distinct states found, 0 states left on queue.\n{depth}\n"
+        )
+    };
+    for (depth, outcome) in [
+        ("The depth of the complete state graph search is 5.", Ok(())),
+        ("The depth of the complete state graph search is 5", Ok(())),
+        (
+            "Then: The depth of the complete state graph search is 5.",
+            Err("stray: the search reached depth None, not 5"),
+        ),
+        (
+            "The depth of the complete state graph search is 5 or more.",
+            Err("stray: the search reached depth None, not 5"),
+        ),
+        (
+            "The depth of the complete state graph search is 5.\nThe depth of the complete state graph search is 4.",
+            Err("stray: the search reached depth 4, not 5"),
+        ),
+    ] {
+        let found = verdict(
+            &deep,
+            &passing(depth),
+            &zero,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => {
+                assert_eq!(
+                    class(&found.unwrap_err()),
+                    ("mismatch", sentence),
+                    "{depth}"
+                );
+            }
+            Ok(()) => drop(found.unwrap_or_else(|refused| panic!("{depth}: {refused:?}"))),
+        }
+    }
+}
+
+/// TLC ends a stuttering behavior with the marker `State N: Stuttering` after its last state. The
+/// trace's length counts the states before the marker, and a state header after the marker is a
+/// mismatch.
+#[test]
+fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
+    let session = recorded_session();
+    let failing = Value::Integer(Integer::from(1u64));
+    let temporal = |trace: Option<u64>| {
+        Case::try_from(CaseFields {
+            temporal: Some("progress".into()),
+            expected: Expected::Violation,
+            trace: trace.map(Integer::from),
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let log = |states: &str| {
+        format!(
+            "[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n{states}4 states generated, 3 distinct states found, 0 states left on queue\n"
+        )
+    };
+    let first = "State 1: <Initial predicate>\n/\\ x = 0\n\n";
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let stutters = format!("{first}{second}State 3: Stuttering\n");
+    for (states, declared, outcome) in [
+        (
+            format!("{first}State 2: Stuttering\n"),
+            None,
+            Err("stray: the violation holds in the initial state"),
+        ),
+        (stutters.clone(), None, Ok(2u64)),
+        (stutters.clone(), Some(2), Ok(2)),
+        (format!("{first}{second}"), Some(2), Ok(2)),
+        (
+            format!("{stutters}State 4: <step>\n/\\ x = 2\n\n"),
+            None,
+            Err("stray: the trace's state 4 follows the stuttering marker of state 3"),
+        ),
+    ] {
+        let found = verdict(
+            &temporal(declared),
+            &log(&states),
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => {
+                assert_eq!(
+                    class(&found.unwrap_err()),
+                    ("mismatch", sentence),
+                    "{states}"
+                );
+            }
+            Ok(trace) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{states}: {refused:?}"));
+                let trace = Value::Integer(Integer::from(trace));
+                assert_eq!(facts.get("trace"), Some(&trace), "{states}");
             }
         }
     }
