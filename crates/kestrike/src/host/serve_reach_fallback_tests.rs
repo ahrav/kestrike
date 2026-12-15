@@ -577,7 +577,7 @@ fn crossed_then(detached: bool, equal: bool, back: bool) -> (Fallback, Fallback,
         reasons,
         [
             "LoadRefusal::StaleWrite cause=Saved",
-            "LoadRefusal::Unrestorable cause=Clock"
+            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
         ]
     );
     let before = [shard_now(&damaged), shard_now(&intact)];
