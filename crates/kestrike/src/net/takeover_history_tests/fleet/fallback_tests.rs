@@ -157,7 +157,27 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
     let faulted = &legal.evidence.retention[FAULTED];
     assert_eq!(legal.shards[FAULTED].activated.len(), 2);
     assert_eq!((faulted.activations, faulted.sweeps.len()), (1, 1));
+    let [recorded] = legal.evidence.drops[..] else {
+        panic!("one recorded drop: {:?}", legal.evidence.drops);
+    };
+    for (at, shard) in legal.shards.iter().enumerate() {
+        let owed = legal.evidence.retention[at].activations;
+        let logged = shard.activated.len();
+        assert_eq!(
+            owed,
+            logged - usize::from(at == FAULTED),
+            "shard {}",
+            at + 1
+        );
+    }
     let other = (FAULTED + 1) % legal.shards.len();
+    let neighbours = &legal.shards[other].activated;
+    assert!(
+        neighbours
+            .iter()
+            .any(|(tenure, _)| *tenure == recorded.tenure),
+        "a neighbour's activation at the dropped tenure stays owed"
+    );
     assert_eq!(legal.evidence.retention[other].sweeps.len(), 1);
     let altered = |edit: &dyn Fn(&mut Report)| {
         let mut report = legal.clone();
@@ -608,6 +628,26 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     ] {
         assert_eq!(hosts::expected(&altered(edit)), reopened, "{name}");
     }
+    let rehosted = altered(&|report| {
+        let records = &mut report.evidence.histories[FAULTED].1;
+        let last = *records.last().expect("a record");
+        assert_eq!((tenure_of(&last), last.owner), (cold, cleared.owner));
+        records.push(ShardRecord {
+            owner: moved_to,
+            ..last
+        });
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let version = *stored.last().expect("a stored version") + 1;
+        stored.push(version);
+    });
+    assert_eq!(
+        hosts::fallback_witnesses(&rehosted, true),
+        [
+            (true, hosts::CHECKPOINT_DROPPED),
+            (false, hosts::COLD_REOPENED)
+        ],
+        "a last record of the cold tenure on another host"
+    );
     let lost = "a retained entry outside every damage set was lost on host loss";
     let violated = altered(&|report| {
         report.evidence.retention[FAULTED].judged = Judged::Violated(lost);
