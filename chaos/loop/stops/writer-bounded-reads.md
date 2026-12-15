@@ -6,6 +6,11 @@ with 28 receipts, for one make of those runs under new run ids behind the sittin
 approves the change's diff. The session that implements the change
 `writer-bounded-reads` wrote this note ahead of the commit that holds the change, as
 step 1 of "When the receipts of record are made again" of `docs/agents/chaos.md` asks.
+The commits that make the receipts stale stand on the change's branch ahead of the
+answer under the ruling of the ticket's lead that the change is built and reviewed
+before the answer, so that the diff the sitting reads exists; the pull request stays out
+of every landing, no pair is retired and no run starts from the changed tree until the
+answer stands.
 
 ## The change
 
@@ -25,11 +30,12 @@ frozen path:
   hands that start a path its lookup resolved with each overlong entry skipped.
 - `crates/kestrike-tools/src/fixtures/write.rs`, in code. The writer's read of the model
   and of each trace opens the file with `O_NONBLOCK`, `O_NOFOLLOW` and `O_NOCTTY`,
-  refuses an entry that is no regular file before it reads, and accepts exactly the
-  file's size at the open, under a bound of 64 MiB that the module states: a FIFO at a
-  trace path is refused with no block, a symbolic link fails the open, and a file past
-  the bound, or one that grows or shrinks while it is read, is refused. `drained` keeps
-  its contract for its other callers.
+  refuses an entry that is no regular file before it reads, and accepts a read whose
+  byte count equals the size that the opened file reported before the read, under a
+  bound of 64 MiB that the module states: a FIFO at a trace path is refused with no
+  block, a symbolic link fails the open, and a file past the bound, or one whose read
+  returns more or fewer bytes than that size, is refused. `drained` keeps its contract
+  for its other callers.
 
 Outside the frozen paths, the cases of the writer's reads
 (`crates/kestrike-tools/src/fixtures_tests.rs`) and the doc comment of one case of the
@@ -80,9 +86,14 @@ starts from the changed tree before the sitting has approved.
    remake's head, in the one make that also serves the other two changes of the sitting
    and the freeze of cells-start-scan-parses, and the twelve pairs above leave the tree
    in the commit that adds their replacements. Each remade receipt is read against the
-   verdict of the receipt it replaces. Undo: revert the merge, which makes every receipt
-   written under the changed build stale in turn, and restore the retired pairs from the
-   commit before their removal.
+   verdict of the receipt it replaces. Undo: revert the merge. The revert is itself an
+   edit under `frozen_paths` and takes its own sitting, ready mark, hand merge and
+   freeze, and it makes every receipt written under the changed build stale in turn.
+   The retired pairs can be restored from the commit before their removal, and they
+   count again only on a tree whose digest inputs equal those they bind; where the
+   launcher change or the change of the chaos texts stays on `main` after the revert,
+   neither set binds the tree, and the twelve runs are made again under a retirement
+   that the owner or the delegate names.
 2. **The change waits, and nothing goes stale.** The doc of `quint::run` keeps a refusal
    that the start it takes does not make, the module comment of `process.rs` keeps its
    list without four of the tools that install the handlers, and a FIFO at a trace path
@@ -92,8 +103,8 @@ starts from the changed tree before the sitting has approved.
 
 Option 1. The doc texts then state what the code does, and the writer's reads refuse a
 FIFO with no block, a symbolic link, a file past the bound and a file whose read
-differs from its size at the open. The remake the change needs is the one
-make that the other two changes of the sitting need as well. The diff
-is the sitting's to approve, and the twelve pairs are the owner's to name for
-retirement, or the named delegate's. Filing this note retires no pair, starts no run and
-lets no session edit a frozen path.
+returns more or fewer bytes than the size the opened file reported before the read. The
+remake the change needs is the one make that the other two changes of the sitting need
+as well. The diff is the sitting's to approve, and the twelve pairs are the owner's to
+name for retirement, or the named delegate's. Filing this note retires no pair, starts
+no run and lets no session edit a frozen path.
