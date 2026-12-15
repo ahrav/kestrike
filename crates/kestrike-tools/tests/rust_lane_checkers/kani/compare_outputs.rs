@@ -71,6 +71,10 @@ impl Comparison {
 
     /// Each arm's stand-in prints `printed` and exits 0.
     fn run(&self, printed: &str, overrides: &[(&str, &OsStr)]) -> Run {
+        self.run_on(&[self.harness.as_str()], printed, overrides)
+    }
+
+    fn run_on(&self, harnesses: &[&str], printed: &str, overrides: &[(&str, &OsStr)]) -> Run {
         let run = run_file(&self.lane, printed);
         let mut env = borrowed(&self.env);
         env.extend([
@@ -78,7 +82,8 @@ impl Comparison {
             ("STUB_RUN", run.as_os_str()),
         ]);
         env.extend(overrides.iter().copied());
-        let words = ["kani-compare", self.harness.as_str()];
+        let mut words = vec!["kani-compare"];
+        words.extend(harnesses);
         kani_lane(&self.lane, &self.top, &words, &env)
     }
 
@@ -354,14 +359,33 @@ fn the_comparison_s_refusal_holds_the_judge_s_line_where_a_link_replaces_compare
 fn a_comparison_leaves_no_file_of_an_earlier_comparison_in_its_evidence_directory() {
     let fixture = Comparison::new();
     for printed in ["first\n", "second\n"] {
+        let row = printed.trim_end();
         let step = fixture.run(printed, &[]);
-        assert_eq!(step.code, Some(1), "{printed:?}: {step:?}");
-        fixture.assert_judged(printed, printed);
-        fixture.assert_own_files(printed);
+        assert_eq!(step.code, Some(1), "{row}: {step:?}");
+        fixture.assert_judged(printed, row);
+        fixture.assert_own_files(row);
         for name in EXPORTS {
             written(&fixture.evidence.join(name), "{}\n");
         }
     }
+    let step = fixture.run_on(&[], "unused\n", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        read_file(&fixture.evidence.join("failure.txt")),
+        "usage: rust-lane.sh kani-compare HARNESS...\n"
+    );
+    for arm in ["without", "with"] {
+        assert_eq!(
+            read_file(&fixture.evidence.join(format!("compare-{arm}.txt"))),
+            "second\n",
+            "the usage refusal changed the {arm} arm's log of the second comparison"
+        );
+        assert!(
+            !absent(&fixture.evidence.join(format!("compare-{arm}.json"))),
+            "the usage refusal removed the {arm} arm's export"
+        );
+    }
+    assert_eq!(read_file(&fixture.evidence.join("exit.txt")), "2\n");
     let step = fixture.run("third\n", &[("KANI_JOBS", OsStr::new("1"))]);
     assert_eq!(step.code, Some(1), "{step:?}");
     let failure = read_file(&fixture.evidence.join("failure.txt"));
