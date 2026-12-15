@@ -304,3 +304,27 @@ fn the_later_color_done_plant_reads_changed_only_where_the_rule_reads_a_later_co
         "the rule reads the second color done"
     );
 }
+
+#[test]
+fn the_omitted_unread_plant_reads_changed_only_where_a_report_lists_an_omitted_shard_s_volume() {
+    let plant = Some(Plant::OmittedUnread);
+    let first = vec![start(A, release(1, NEW))];
+    let mut world = solo();
+    world.put(shard_record(6, 2, Some(1)));
+    world.inputs.inventory = false;
+    world.omitted.push(shard(6));
+    let admitted = (State::Admitting, None, vec![(1, 1)]);
+    let held = (State::Held, Some(Reason::Inventory), vec![]);
+    assert_eq!(ticked(&world, &gate(), None, first.clone()).0, held);
+    assert_eq!(
+        ticked(&world, &gate(), plant, first.clone()),
+        (admitted.clone(), true)
+    );
+    world.unlisted.push(shard(6));
+    assert_eq!(ticked(&world, &gate(), None, first.clone()).0, admitted);
+    assert_eq!(
+        ticked(&world, &gate(), plant, first),
+        (admitted, false),
+        "host 1 lists no volume of shard 6"
+    );
+}

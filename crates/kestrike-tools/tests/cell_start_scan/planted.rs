@@ -604,3 +604,40 @@ fn differ<T: PartialEq + std::fmt::Debug>(
         failed.push(format!("{row}: read {read:?}, expected {expected:?}"));
     }
 }
+
+#[test]
+fn blocks_of_many_guard_records_read_within_their_bound() {
+    const LINES: usize = 20_000;
+    const HELD: usize = 4_000;
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let run = "    crate::exact_child::run(id, deadline, body);\n}\n";
+    let repeated = |line: &str| format!("fn f() {{\n{}{run}", line.repeat(LINES));
+    let guards: String = (0..HELD)
+        .map(|at| format!("        let g{at} = spawn_quiet();\n"))
+        .collect();
+    let tail = format!("        [{}]\n", "w, ".repeat(LINES));
+    let held = format!("fn f() {{\n    let kept = {{\n{guards}{tail}    }};\n{run}");
+    let gated = repeated("    #[cfg(any())] let g = spawn_quiet();\n");
+    let dropped = repeated("    let g = spawn_quiet(); drop(g);\n");
+    let shadowed = repeated("    let g = spawn_quiet(); let g = 1;\n");
+    let texts = [
+        ("gated shadows", gated, LINES + 2, false),
+        ("dropped guards", dropped, LINES + 2, true),
+        ("shadowed guards", shadowed, LINES + 2, false),
+        ("a long tail", held, HELD + 5, true),
+    ];
+    let mut failed = Vec::new();
+    for (shape, text, line, credited) in texts {
+        let begun = std::time::Instant::now();
+        let read = starts(&text).map(|read| {
+            let read = read.into_iter();
+            read.map(|start| (start.line, start.token, start.credit.is_some()))
+                .collect::<Vec<_>>()
+        });
+        let took = begun.elapsed();
+        if took > BOUND || read != Ok(vec![(line, "run".to_owned(), credited)]) {
+            failed.push(format!("{shape}: read {read:?} in {took:?}"));
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+}

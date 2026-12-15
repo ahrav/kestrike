@@ -34,7 +34,9 @@
 //!   carries, all written before the create, and the volume the create returned, written after its provisioned volume
 //!   record. A reconciler that restarts reads the receipt: an issued attempt repeats the create under the same token
 //!   and layout, which a [`Provider`] answers with the volume that token created, and a receipt that records the volume
-//!   calls no provider and returns its volume record. A volume record of another value under the returned name refuses
+//!   sends the provider no create and no settling read and returns its volume record, or, from
+//!   `Reconciler::create_replacement`, the refusal of [`Provider::admits`] for that record's layout. A volume record
+//!   of another value under the returned name refuses
 //!   with the receipt still issued, so a retry meets the same conflicting record. Three events raise the attempt
 //!   and so the token: a create refused for good, [`CreateError::Failed`], which made zero volumes; a settling read
 //!   that shows zero volumes under the issued token; and `Reconciler::abandon` after the

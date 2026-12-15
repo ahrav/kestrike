@@ -177,6 +177,8 @@
 //!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
+//!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
+//!   `zone_loop::replace`) raises its alarm with no write and no call.
 //! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
 //!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
 //!   for a volume.
@@ -218,7 +220,10 @@
 //!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
 //!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
 //!   restart.
-//!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
+//!   `Zone::headroom` counts every debt of a host. For the volume being placed, `Zone::replacement_host` counts
+//!   only the other volumes' debts on each host (`Zone::owing_beside`): the placed volume's own debt already
+//!   accounts for its attachment on the charged host.
+//!   `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
 //!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
@@ -758,6 +763,8 @@ struct Zone<'a> {
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
     owing: BTreeMap<Host, u64>,
+    debts: &'a Debts,
+    now_us: u64,
     /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
     unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
@@ -826,6 +833,8 @@ impl<'a> Zone<'a> {
             displaced,
             unread,
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
+            debts: context.debts,
+            now_us: context.now_us,
             unrecalled: context.debts.unread(),
             stuck: context.stuck,
             overdue: context.overdue,
@@ -844,6 +853,15 @@ impl<'a> Zone<'a> {
             true => u64::MAX,
             false => self.owing.get(&host).copied().unwrap_or_default(),
         }
+    }
+
+    /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
+    /// is owed.
+    fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
+        let max_us = self.bounds.config().debt_max_us;
+        let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
+        let own = !self.unrecalled && placed.and_then(retry) == Some(host);
+        self.owing(host).saturating_sub(u64::from(own))
     }
 
     fn verdict(&self, host: Host) -> HostEvidence {
@@ -1792,6 +1810,8 @@ impl<'a> Zone<'a> {
     /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
     /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
     /// attachment and no role of the host from a later shard of this plan.
+    /// A host's attachment headroom counts the debts of the other volumes alone (`Zone::owing_beside`): the
+    /// debt of the replacement's own attach record write counts the attachment the plan places.
     /// A retired replacement record makes the chosen host `inert`.
     fn replacement_host(
         &self,
@@ -1802,6 +1822,7 @@ impl<'a> Zone<'a> {
         if let Some(host) = attacher(records) {
             return Some(host);
         }
+        let placed = made(records);
         let extra = |host: Host| picked.get(&host).copied().unwrap_or_default();
         let eligible = |view: &&HostView| {
             let era = view.report.as_ref().map(|report| report.host.build.era);
@@ -1810,7 +1831,7 @@ impl<'a> Zone<'a> {
                 && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
-                && self.attachable(view, extra(view.entry.host))
+                && self.attachable(view, placed, extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
@@ -1839,9 +1860,9 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
-    /// a standby entry in its report (HEADROOM), the host's debts (ATTACH-DEBT) and the `extra` attachments this
-    /// plan gave it.
-    fn attachable(&self, view: &HostView, extra: usize) -> bool {
+    /// a standby entry in `view`'s report (HEADROOM), the host's debts for volumes other than `placed`
+    /// (ATTACH-DEBT) and the `extra` attachments this plan gave the host.
+    fn attachable(&self, view: &HostView, placed: Option<VolumeId>, extra: usize) -> bool {
         let Some(report) = view.report.as_ref() else {
             return false;
         };
@@ -1849,7 +1870,7 @@ impl<'a> Zone<'a> {
         let owed = (self
             .census
             .pending(None, report, |held| active_in(self.ordered, held)))
-        .saturating_add(self.owing(view.entry.host))
+        .saturating_add(self.owing_beside(view.entry.host, placed))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
             && room(headroom.attachments, 0)
@@ -2126,18 +2147,23 @@ enum Bar {
     Window,
 }
 
-/// If `Layout::check_created` refuses an open `receipt`'s layout, the zone loop raises an alarm even when the tick's
-/// budgets are exhausted.
+/// The layout refusal that the create step raises for `receipt` ahead of its spend, also on a tick whose budgets
+/// are spent: for an open receipt the refusal of `Layout::check_created`, else the provider refusal `kept` holds
+/// for the receipt's own request and attempt; for an issued receipt the refusal of `Layout::check_floor`, under
+/// which `Reconciler::create_attempt` returns before any provider call.
 pub(super) fn unissuable(
     receipt: &Receipt,
     kept: Option<&(Request, u32, LayoutRefusal)>,
 ) -> Option<LayoutRefusal> {
-    if receipt.phase != Phase::Open {
-        return None;
+    match receipt.phase {
+        Phase::Open => {
+            let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
+            let refused = receipt.layout.check_created().err();
+            refused.or(kept.map(|kept| kept.2))
+        }
+        Phase::Issued => receipt.layout.check_floor().err(),
+        Phase::Created(_) => None,
     }
-    let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
-    let refused = receipt.layout.check_created().err();
-    refused.or(kept.map(|kept| kept.2))
 }
 
 /// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
@@ -2253,6 +2279,9 @@ pub(crate) struct Debt {
     ended: bool,
     /// This survey's restart pass named the volume (`Debts::name`).
     named: bool,
+    /// The volume's previous debt charged this host at the survey whose plan placed the write that started this
+    /// debt (`Debts::wrote`).
+    retried: bool,
 }
 
 impl Debt {
@@ -2265,6 +2294,7 @@ impl Debt {
             absent_us: None,
             ended: false,
             named: false,
+            retried: false,
         }
     }
 
@@ -2366,6 +2396,24 @@ impl Debts {
         }
     }
 
+    /// The loop's attach record write for `volume` on `host` at `now_us` starts the volume's debt (`Debts::owe`).
+    /// The new debt is `retried` if the previous debt charged `host` at `surveyed_us`, when the write's plan read
+    /// it (`Debts::retry`).
+    pub(super) fn wrote(
+        &mut self,
+        volume: VolumeId,
+        at: (Shard, Host),
+        (surveyed_us, now_us): (u64, u64),
+        max_us: u64,
+    ) {
+        let charging = |debt: &Debt| debt.host == at.1 && debt.charges(surveyed_us, max_us);
+        let retried = self.held.get(&volume).is_some_and(charging);
+        self.owe(volume, at, now_us);
+        if let Some(debt) = self.held.get_mut(&volume) {
+            debt.retried = retried;
+        }
+    }
+
     /// For a volume in `Pass::named`, the next `Debt::observe` treats the shard's records as unread.
     fn name(&mut self, volume: VolumeId, at: (Shard, Host), started_us: u64) {
         self.owe(volume, at, started_us);
@@ -2412,6 +2460,12 @@ impl Debts {
 
     fn holds(&self, volume: VolumeId) -> bool {
         self.held.contains_key(&volume)
+    }
+
+    /// `retry` returns the host eligible for `volume`'s one discounted attach record write.
+    fn retry(&self, volume: VolumeId, now_us: u64, max_us: u64) -> Option<Host> {
+        let debt = self.held.get(&volume)?;
+        (debt.charges(now_us, max_us) && !debt.retried).then_some(debt.host)
     }
 
     /// The count of debts that charge each host at `now_us` under the bound `max_us`.

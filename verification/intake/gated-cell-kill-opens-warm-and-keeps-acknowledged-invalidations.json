@@ -1,0 +1,11 @@
+{
+  "id": "gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations",
+  "kind": "contract-change",
+  "changed": "The new record gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations states the contract of gated-checker-and-warm-kill: the cell's check reads the open record of the cache's own owner under the words gated and store, matches a hit's bytes against the versions the pattern and the ledger issue, asks a warm open behind a kill where the gated start's record names a checkpoint, and judges rule 2 across a kill of that owner.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations",
+    "reason": "The record's test runs a kill of the gated owner over the simulated disk and the soak store's files and reads the second start warm with the checker passing, the planted open record reading check:3 and the cut's planted generation reading check:7 under the arm event; its control sets the crate's SHRINKS plant on the owner's thread and reads check:2."
+  }
+}
