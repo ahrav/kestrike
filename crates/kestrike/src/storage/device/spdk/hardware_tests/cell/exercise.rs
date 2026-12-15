@@ -322,6 +322,15 @@ pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 pub(crate) const GATED_SUCCESSOR: &str =
     "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
 
+pub(crate) fn supported(composition: Composition, event: Event, peer: bool) -> Result<(), String> {
+    match composition {
+        Composition::Cache { .. } if event == Event::Successor || peer => {
+            Err(GATED_SUCCESSOR.to_owned())
+        }
+        Composition::Cache { .. } | Composition::Fixture => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
     pub(crate) base: Base,
@@ -381,11 +390,7 @@ impl Exercise {
 
     /// A successor's version-0 hit can come from the former's fill.
     pub(crate) fn supported_under(&self, composition: Composition) -> Result<(), String> {
-        let successor = self.event == Event::Successor || self.peer.is_some();
-        match composition {
-            Composition::Cache { .. } if successor => Err(GATED_SUCCESSOR.to_owned()),
-            Composition::Cache { .. } | Composition::Fixture => Ok(()),
-        }
+        supported(composition, self.event, self.peer.is_some())
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
@@ -1383,6 +1388,7 @@ pub(crate) fn judged_under(
     arm: Arm,
 ) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
+    supported(open.composition, scene.event, scene.peer.is_some())?;
     if open.unread() {
         return Err(UNREAD.to_owned());
     }

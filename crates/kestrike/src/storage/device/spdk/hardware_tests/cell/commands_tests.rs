@@ -16345,3 +16345,102 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
         "bytes of no issued version stay a hit of version 0: {out}"
     );
 }
+
+fn gated_former(cell: &mut Cell) {
+    use super::exercise::composing;
+    use super::rules::{Composition, OPENED_WARM};
+    let header = cell.exercise.header();
+    succeeding(cell, &header, &[]);
+    let (open, ledger) = cell.exercise.peer.clone().unwrap();
+    let former = OpenRecord {
+        reason_code: OPENED_WARM.to_owned(),
+        owner_file: false,
+        generation: Some(FORMER >> 32),
+        session: Some(FORMER),
+        ..opened(Opened::Warm)
+    };
+    let words = composing(Composition::Cache { named: None });
+    let line = open_record(&cell.exercise.base, 1, &former);
+    drop(words);
+    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    let (_, mut book) = Book::open(ledger.parent().unwrap(), &header)
+        .unwrap()
+        .unwrap();
+    book.append(Op::Fill, 0, 1, FORMER).unwrap();
+}
+
+#[test]
+fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_of_any_request() {
+    use super::exercise::{
+        GATED_SUCCESSOR, Scene, composed, judged_under, opening, successor_pattern,
+    };
+    use super::rules::{Arm, Composition, OPENED_WARM, Peer};
+    let (mut cell, mut mem) = gated_cell(Opened::Warm);
+    gated_noted(&cell, &gated_start(&cell, true));
+    gated_former(&mut cell);
+    mem.held.insert(0, 1);
+    let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
+    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
+    let unread = parsed.clone();
+    assert!(unread.unread(), "{unread:?}");
+    let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
+    assert_eq!(open.composition, Composition::Cache { named: Some(true) });
+    let former = Peer {
+        open: &theirs,
+        ledger: &acknowledged,
+        base: 1,
+    };
+    let (own, _) = cell.exercise.loaded().unwrap();
+    let above = successor_pattern(own.clone(), &open, Some(former)).unwrap();
+    drop(Book::create(cell.dir(), &header).unwrap());
+    let before = tree(cell.dir());
+    type Shape<'p> = (Event, Option<Peer<'p>>, Arm);
+    let judge = |pattern: &Pattern, open: &Opening, shape: Shape<'_>, mem: &mut Mem| {
+        let (event, peer, arm) = shape;
+        let (ledger, mut book) = Book::open(cell.dir(), &header).unwrap().unwrap();
+        assert!(ledger.lines.is_empty(), "the local ledger holds no fill");
+        let scene = Scene {
+            pattern,
+            open,
+            clean: false,
+            event,
+            peer,
+            start_us: None,
+        };
+        let mut call = mem;
+        let mut clock = || Some(3_000_000);
+        judged_under(
+            &scene,
+            (ledger, &mut book),
+            Some(&mut call),
+            &mut clock,
+            arm,
+        )
+    };
+    for arm in [Arm::Control, Arm::Event] {
+        for (event, peer) in [
+            (Event::Successor, Some(former)),
+            (Event::Successor, None),
+            (Event::Plain, Some(former)),
+        ] {
+            for judged in [&open, &unread] {
+                let row = format!("{arm:?}, {event:?}, {peer:?}, {:?}", judged.composition);
+                assert_eq!(
+                    judge(&above, judged, (event, peer, arm), &mut mem),
+                    Err(GATED_SUCCESSOR.to_owned()),
+                    "{row}"
+                );
+                assert_eq!((mem.asked, tree(cell.dir())), (0, before.clone()), "{row}");
+            }
+        }
+    }
+    let plain = (Event::Plain, None, Arm::Control);
+    let (result, missed) = judge(&own, &open, plain, &mut mem).unwrap();
+    assert_eq!(
+        (&result["ok"], &result["reason_code"], missed),
+        (&Value::Bool(true), &Value::from(OPENED_WARM), 0),
+        "with no event and no peer the same owner is judged: {result}"
+    );
+    assert_eq!(mem.asked, KEYS as usize, "the judge reads each key");
+}
