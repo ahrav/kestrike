@@ -46,7 +46,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
 | `window_open` | the soak's record-window check | `true` |
-| `staging_refused`, `install_refused` | the typed cause of the record writer's refusal: the staging name, or the record's name, links another file than the one written | `false`: the start commit's writer carries no typed cause |
+| `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
 | `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, and the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it | the lock's state path |
@@ -110,9 +110,11 @@ mutable reference and answers with a `bool`, as the start commit's detach does.
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
-process or on a probe's own thread. In `cell/binding.rs` it forwards to the crate's `seccomp::install`, and in
-`cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the start commit holds no
-`seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call of it.
+process or on a probe's own thread; and one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
+test process, for a targets copy whose `memfd_create` is refused. In `cell/binding.rs` it forwards to the crate's
+`seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
+start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
+of it.
 
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,

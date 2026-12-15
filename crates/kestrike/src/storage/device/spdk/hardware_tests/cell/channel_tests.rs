@@ -1211,6 +1211,111 @@ fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
     assert_eq!(std::fs::read(scratch.path().join(SOCKET)).unwrap(), b"kept");
 }
 
+#[test]
+fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let named = std::fs::symlink_metadata(scratch.path().join(SOCKET)).unwrap();
+    assert_eq!(named.permissions().mode() & 0o777, 0o600);
+    drop(server);
+    let target = scratch.path().join("target.sock");
+    let other = UnixListener::bind(&target).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let link = scratch.path().join("linked");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let refused = super::channel::socket_held(&link).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists)
+    );
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o644,
+        "the link's target socket keeps its mode"
+    );
+    drop(other);
+    let source = include_str!("channel.rs");
+    let bind = &source[source.find("\n    pub(crate) fn bind(").unwrap()..];
+    let bind = &bind[..bind.find("\n    }\n").unwrap()];
+    assert_eq!(bind.matches("set_permissions").count(), 0, "{bind}");
+    assert_eq!(
+        bind.matches("let entry = socket_held(&path)?;").count(),
+        1,
+        "{bind}"
+    );
+}
+
+#[test]
+fn socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let (path, other) = (scratch.path().join(SOCKET), scratch.path().join("other"));
+    let listener = UnixListener::bind(&path).unwrap();
+    let mode = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&other, b"sentinel").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let at = path.clone();
+    // The socket's entry opens at the number that the leader's table gives the sentinel.
+    let act = move |number| {
+        let entry = super::channel::socket_held(&at);
+        entry.map(|entry| entry.as_raw_fd() == number)
+    };
+    let Some(held) = super::commands_tests::with_private_descriptor_table(&other, act) else {
+        return;
+    };
+    assert_eq!(held.map_err(|error| error.kind()), Ok(true));
+    assert_eq!(
+        mode(&path),
+        0o600,
+        "the socket the thread opened takes the mode"
+    );
+    assert_eq!(
+        mode(&other),
+        0o644,
+        "the leader's file at that number keeps its mode"
+    );
+    drop(listener);
+}
+
+#[test]
+fn a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let path = scratch.path().join(SOCKET);
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    std::fs::rename(&path, scratch.path().join("moved.sock")).unwrap();
+    std::fs::write(&path, b"kept").unwrap();
+    drop(server);
+    assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    std::fs::remove_file(&path).unwrap();
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    std::fs::rename(&path, scratch.path().join("moved-again.sock")).unwrap();
+    let other = UnixListener::bind(&path).unwrap();
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let taken = identity(std::fs::symlink_metadata(&path).unwrap());
+    drop(server);
+    let stands = std::fs::symlink_metadata(&path).map(identity).ok();
+    assert_eq!(stands, Some(taken), "another socket at the name stays");
+    drop(other);
+    std::fs::remove_file(&path).unwrap();
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    drop(server);
+    assert!(
+        std::fs::symlink_metadata(&path).is_err(),
+        "its own socket is removed"
+    );
+}
+
 fn turns(server: &mut Server, ops: &mut Held) {
     for _ in 0..64 {
         server.turn(ops).unwrap();
@@ -1762,4 +1867,119 @@ fn a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_en
             dir.display()
         );
     }
+}
+
+/// The server's drop and the bind's removal of a stale socket never unlink `owner.sock` by its name. An entry
+/// that takes the name behind the removal's first check, a regular file or another socket, keeps its inode at
+/// the name. An entry that takes the name while the checked entry is moved aside stays too: the server's own
+/// socket is unlinked at the aside name, and another writer's entry that cannot return stays at the aside name.
+#[test]
+fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_check() {
+    use super::channel::RETIRING;
+    use std::os::unix::fs::MetadataExt;
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<(u64, u64)>>>;
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let entries = |dir: &Path| {
+        let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // Each plant is `(at the first check, while moved aside)`: a regular file, a socket, or nothing.
+    let hooked = |dir: &Path, plants: (Option<bool>, Option<bool>)| -> Seen {
+        let seen = Seen::default();
+        let (path, moved, planted) = (dir.join(SOCKET), dir.join("moved.sock"), seen.clone());
+        let mut sockets = Vec::new();
+        let hook = move |aside: bool| {
+            let plant = match aside {
+                false => plants.0,
+                true => plants.1,
+            };
+            let Some(socket) = plant else {
+                return;
+            };
+            if !aside {
+                std::fs::rename(&path, &moved).unwrap();
+            }
+            match socket {
+                true => sockets.push(UnixListener::bind(&path).unwrap()),
+                false => std::fs::write(&path, b"kept").unwrap(),
+            }
+            planted.borrow_mut().push(identity(&path));
+        };
+        RETIRING.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
+        seen
+    };
+    let unhooked = || assert!(RETIRING.with_borrow_mut(|slot| slot.take().is_some()));
+    let aside = format!("{SOCKET}.{}.aside", std::process::id());
+    for socket in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (Some(socket), None));
+        drop(server);
+        unhooked();
+        let row = format!("at the first check, a socket {socket}");
+        assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+        assert_eq!(entries(dir), ["moved.sock", SOCKET], "{row}");
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (None, Some(socket)));
+        drop(server);
+        unhooked();
+        let row = format!("while the server's socket is aside, a socket {socket}");
+        assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+        assert_eq!(
+            entries(dir),
+            [SOCKET],
+            "{row}: the server's own socket is gone"
+        );
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (Some(socket), Some(!socket)));
+        drop(server);
+        unhooked();
+        let row = format!("at both, a socket {socket} and then a socket {}", !socket);
+        let stand = [identity(&dir.join(&aside)), identity(&path)];
+        assert_eq!(
+            seen.borrow().as_slice(),
+            stand,
+            "{row}: neither is unlinked"
+        );
+        assert_eq!(
+            entries(dir),
+            ["moved.sock", SOCKET, aside.as_str()],
+            "{row}"
+        );
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        drop(UnixListener::bind(&path).unwrap());
+        let seen = hooked(dir, (Some(socket), None));
+        let bound = Server::bind(dir, Desk::new("run", 4, 9));
+        unhooked();
+        let row = format!("at a stale socket's removal, a socket {socket}");
+        match socket {
+            // Another socket at the name reads as a dead owner's, as any socket there does.
+            true => assert!(bound.is_ok(), "{row}"),
+            false => {
+                let refused = bound.map(drop).map_err(|error| error.kind());
+                assert_eq!(refused, Err(std::io::ErrorKind::AlreadyExists), "{row}");
+                assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+                assert_eq!(std::fs::read(&path).unwrap(), b"kept", "{row}");
+            }
+        }
+    }
+    let scratch = Scratch::new();
+    drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
+    assert!(server.is_ok(), "a stale socket is replaced");
 }

@@ -74,6 +74,7 @@ pub(crate) struct Provenance {
     pub(crate) workload_sha256: String,
     pub(crate) wc_manifest_sha256: Option<String>,
     pub(crate) samples_sha256: Option<String>,
+    pub(crate) targets_sha256: Option<String>,
     pub(crate) load_start: Option<String>,
     pub(crate) load_end: Option<String>,
     pub(crate) limit_reached: bool,
@@ -164,6 +165,7 @@ pub(crate) fn ended(
         "workload_sha256": provenance.workload_sha256,
         "wc_manifest_sha256": provenance.wc_manifest_sha256,
         "samples_sha256": provenance.samples_sha256,
+        "targets_sha256": provenance.targets_sha256,
         "io": provenance.io,
         "shape": provenance.shape,
         "cpus": {

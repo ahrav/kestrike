@@ -2,7 +2,8 @@
 //! scheduled, and the store keeps every committed version of every record so a stale read can return an older one.
 //!
 //! Contract arms: delay, duplication, reorder, a hold that a test releases, a timeout or failure that may commit,
-//! size rejection (any value over [`SimStore::limit`]), a stale read and unavailability. Kill arms, which break the
+//! size rejection (any value over [`SimStore::limit`]), a stale read, unavailability and a request that ends
+//! before transmission. Kill arms, which break the
 //! store contract: a lost write (acknowledged, never applied), a double win (applied over a failed condition) and a
 //! stale current read.
 //!
@@ -19,6 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::rc::Rc;
 
+use super::dynamo::{Dynamo, Exchange, Fault};
 use super::{
     Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
@@ -50,6 +52,9 @@ pub(crate) enum Arm {
     },
     /// A read returns no value; a write is unknown and does not apply.
     Unavailable,
+    /// The exchange returns [`Fault::Unsent`], preserving store state. [`Dynamo`] maps the fault to its production
+    /// reply.
+    Unsent,
     /// Contract arm: a read that overlaps a write's commit misses it and returns the record's previous version. A
     /// stale arm on a record with fewer than two committed versions panics, so a schedule that tests nothing fails.
     StaleRead,
@@ -261,6 +266,7 @@ impl Store for SimStore {
         match arm {
             Arm::Pass => Ok(self.current(key).cloned()),
             Arm::Unavailable => Err(Unavailable),
+            Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).read(key),
             Arm::StaleRead | Arm::StaleCurrentRead => {
                 assert!(
                     versions.len() >= 2,
@@ -325,6 +331,7 @@ impl SimStore {
                 Outcome::Unknown
             }
             Arm::Unavailable => Outcome::Unknown,
+            Arm::Unsent => Dynamo(Faulting(Fault::Unsent)).write(key, write),
             Arm::LostWrite => {
                 let next = self
                     .current(key)
@@ -337,6 +344,23 @@ impl SimStore {
                 panic!("{arm:?} scheduled on a write of {key:?}")
             }
         }
+    }
+}
+
+/// `get` and `write` return the configured fault so simulated requests use [`Dynamo`]'s production fault mapping.
+struct Faulting(Fault);
+
+impl Exchange for Faulting {
+    fn get(&mut self, _key: &str) -> Result<Option<Item>, Fault> {
+        Err(self.0.clone())
+    }
+
+    fn write(&mut self, _key: &str, _write: &Write) -> Result<Version, Fault> {
+        Err(self.0.clone())
+    }
+
+    fn namespace(&self) -> Namespace {
+        NAMESPACE
     }
 }
 
