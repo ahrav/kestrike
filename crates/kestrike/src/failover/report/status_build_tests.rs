@@ -9,9 +9,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Gauge, Hold, HostReport, Members, Metadata, Phase, RecordedRole, ReportError, VolumeEntry,
+    Gauge, Hold, HostReport, Members, Metadata, Phase, REFUSALS, RecordedRole, Refusal,
+    ReportError, VolumeEntry,
 };
-use crate::failover::serving::State;
+use crate::failover::serving::{Denial, State};
 use crate::failover::sim::host;
 use crate::failover::standbys::tests::report_of;
 use crate::failover::standbys::{Closed, Need, Zone};
@@ -22,8 +23,9 @@ use crate::failover::zone_loop::status::{
 };
 use crate::failover::zone_loop::tests::directory::entry;
 use crate::net::ownership::{ActivatedEpoch, Shard};
+use crate::storage::AuthorityRefusal;
 use crate::storage::store::{Alarm, StoreError, Tally};
-use crate::storage::store_tests::record;
+use crate::storage::store_tests::{instance_reach, record};
 
 const VOLUME_V3: &[u8] = include_bytes!("../fixtures/volume-v3.rec");
 
@@ -888,6 +890,105 @@ fn each_owner_entry_cell_gives_its_class() {
     for (change, expected) in cells {
         assert_eq!(class(change), expected);
     }
+}
+
+/// SERVED-ADMITS-READS: every `REFUSALS` label takes precedence over a serving state or phase in the owner entry,
+/// and the shard reads `recovering` with one exception row. Clearing the refusal yields `served` with no row; a
+/// held phase beside the refusal reads `blocked` and a withdrawn state `withdrawn`.
+#[test]
+fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row() {
+    let hosts = [host_view(
+        11,
+        HostEvidence::Live,
+        Some(reported(11, vec![])),
+    )];
+    let read = |change: &dyn Fn(&mut VolumeEntry)| {
+        let shards = [(
+            row(1, ShardState::Protected, None),
+            Some(records(1, v3(), vec![owner_entry(1, change)])),
+        )];
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        assert_eq!(part.classes.iter().sum::<u32>(), 1);
+        let at = part.classes.iter().position(|&n| n == 1).unwrap();
+        (CLASSES[at], part.rows)
+    };
+    let excepted = |class| {
+        let row = ExceptionRow {
+            shard: shard(1),
+            class,
+            standby: Standby::Named,
+            age_us: 0,
+        };
+        (class, vec![row])
+    };
+    type Shape = fn(&mut VolumeEntry);
+    let shapes: [Shape; 3] = [|_| {}, |e| e.phase = None, |e| e.serving = None];
+    for (at, shape) in shapes.into_iter().enumerate() {
+        assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
+    }
+    for &refusal in REFUSALS {
+        for (at, shape) in shapes.into_iter().enumerate() {
+            let refused = read(&|e| {
+                shape(e);
+                e.refusal = Some(refusal);
+            });
+            assert_eq!(
+                refused,
+                excepted(Class::Recovering),
+                "{refusal:?}, shape {at}"
+            );
+        }
+        let held = read(&|e| {
+            e.phase = Some(Phase::Held);
+            e.refusal = Some(refusal);
+        });
+        assert_eq!(held, excepted(Class::Blocked), "{refusal:?}");
+        let withdrawn = read(&|e| {
+            e.serving = Some(State::Withdrawn);
+            e.refusal = Some(refusal);
+        });
+        assert_eq!(withdrawn, excepted(Class::Withdrawn), "{refusal:?}");
+    }
+}
+
+/// SERVED-ADMITS-READS: for a single-reach shard, `Denial::WindowExpired` overrides the owner's serving state.
+#[test]
+fn a_serving_shard_keeps_its_row_while_its_owner_entry_carries_a_window_refusal() {
+    let hosts = [host_view(
+        11,
+        HostEvidence::Live,
+        Some(reported(11, vec![])),
+    )];
+    let expired = Refusal::from(AuthorityRefusal::Admission(Denial::WindowExpired));
+    let tick = |refusal: Option<Refusal>, memory: &mut Memory, now_us: u64| {
+        let entry = owner_entry(1, |e| e.refusal = refusal);
+        assert_eq!(entry.1.serving, Some(State::Serving));
+        let mut records = records(1, v3(), vec![entry]);
+        records.record = instance_reach(records.record);
+        let shards = [(row(1, ShardState::Protected, None), Some(records))];
+        let part = build(&hosts, &shards, memory, &wide(), now_us);
+        let served = part.classes[at_code(CLASSES, Class::Served)];
+        let recovering = part.classes[at_code(CLASSES, Class::Recovering)];
+        assert_eq!(part.classes.iter().sum::<u32>(), 1);
+        assert_eq!(part.omitted, 0);
+        ((served, recovering), part.rows)
+    };
+    let refused = |age_us| {
+        let row = ExceptionRow {
+            shard: shard(1),
+            class: Class::Recovering,
+            standby: Standby::Unneeded,
+            age_us,
+        };
+        ((0, 1), vec![row])
+    };
+    let served = ((1, 0), vec![]);
+    let mut memory = Memory::default();
+    assert_eq!(tick(None, &mut memory, 5), served, "inside the window");
+    assert_eq!(tick(Some(expired), &mut memory, 7), refused(0));
+    assert_eq!(tick(Some(expired), &mut memory, 12), refused(5));
+    assert_eq!(tick(None, &mut memory, 13), served, "the window renewed");
+    assert_eq!(tick(Some(expired), &mut memory, 20), refused(0));
 }
 
 /// A host the directory retires adds to neither the silent hosts nor their population; a silent host that it does
