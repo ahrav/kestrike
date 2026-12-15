@@ -444,10 +444,16 @@ fn a_canary_timeout_turns_the_driver_gone_and_holds_its_buffer() {
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 1 << 22)));
     let before = arena.report(PoolKind::ReceiveWrite).application;
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let word = (disk.loss_word()).expect("a driver hands out its loss handle");
+    assert!(!word.is_lost(), "a driver before its canary reads no loss");
     assert_eq!(
         disk.canary(&registration, buffer, Duration::from_millis(1))
             .unwrap_err(),
         CanaryError::Timeout
+    );
+    assert!(
+        word.is_lost(),
+        "the handle taken before the canary reads its loss"
     );
     assert_eq!(
         arena.report(PoolKind::ReceiveWrite).application,
@@ -480,6 +486,8 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
     let mut table = CommandTable::new(disk, &arena, 2, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
+    let word = (table.loss_word()).expect("an open table forwards the driver's loss handle");
+    assert!(!word.is_lost(), "a running driver's handle reads no loss");
     let read = table
         .submit_read(
             arena.acquire(PoolKind::ReadResponse).unwrap(),
@@ -522,6 +530,11 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
     if reset {
         assert_eq!(table.poll(&mut out).delivered, 0);
     }
+    assert_eq!(
+        word.is_lost(),
+        reset,
+        "ahead of the first quiesce the handle reads the loss exactly when the poll failed the controller"
+    );
     for call in 0..=registers.len() {
         let progress = table.quiesce(&mut out);
         assert!(
@@ -560,6 +573,20 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
         table.quiesce(&mut out),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
         "valid disabled registers prove the stop"
+    );
+    let earlier = word.is_lost();
+    let native = super::disk_tests::calls().len();
+    let stopped = (table.loss_word()).expect("a stopped table forwards the driver's loss handle");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the stopped table's handle takes no native call"
+    );
+    assert_eq!(
+        (earlier, stopped.is_lost(), table.driver().lost()),
+        (reset, reset, false),
+        "the handle reads the loss exactly when the controller failed before the stop, and lost() answers false \
+         behind the stop"
     );
     assert_eq!(out.len(), 2, "valid disabled registers end both commands");
     let mut ended: Vec<u64> = out

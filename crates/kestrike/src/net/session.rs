@@ -757,19 +757,52 @@ impl Sessions {
     /// `Mismatch` without an active session, `Retired`, or `Exhausted` once the sequence is spent, which also retires the session.
     #[inline]
     pub fn next_sequence(&mut self, peer: PeerId) -> Result<u64, SessionReject> {
+        let taken = self.take_sequence(peer);
+        if taken == Err(SessionReject::Exhausted) {
+            self.end_spent(peer);
+        }
+        taken
+    }
+
+    /// Takes the next send sequence for `peer`'s active session. On `Exhausted`, `take_sequence` leaves the session active with its send cursor at `u64::MAX`, so the caller can retire it with [`end_spent`](Self::end_spent).
+    ///
+    /// # Errors
+    ///
+    /// The method propagates errors from `peer_mut`, including `Retired`. It returns `Mismatch` if the peer has no active session and `Exhausted` if the active send cursor equals `u64::MAX`.
+    #[inline]
+    pub(super) fn take_sequence(&mut self, peer: PeerId) -> Result<u64, SessionReject> {
         let state = self.peer_mut(peer)?;
         let active = state.active.as_mut().ok_or(SessionReject::Mismatch)?;
         let sequence = active.send;
-        match sequence.checked_add(1) {
-            Some(next) => {
-                active.send = next;
-                Ok(sequence)
-            }
-            None => {
-                state.active = None;
-                self.report.exhausted_sessions += 1;
-                Err(SessionReject::Exhausted)
-            }
+        active.send = sequence.checked_add(1).ok_or(SessionReject::Exhausted)?;
+        Ok(sequence)
+    }
+
+    /// Ends `peer`'s active session when its send cursor is `u64::MAX` and counts it in `exhausted_sessions`. Returns whether it ended a session.
+    #[inline]
+    pub(super) fn end_spent(&mut self, peer: PeerId) -> bool {
+        let Ok(state) = self.peer_mut(peer) else {
+            return false;
+        };
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.send != u64::MAX)
+        {
+            return false;
+        }
+        state.active = None;
+        self.report.exhausted_sessions += 1;
+        true
+    }
+
+    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport.
+    #[inline]
+    pub(super) fn give_back(&mut self, peer: PeerId, sequence: u64) {
+        if let Ok(state) = self.peer_mut(peer)
+            && let Some(active) = state.active.as_mut()
+        {
+            active.send = active.send.min(sequence);
         }
     }
 

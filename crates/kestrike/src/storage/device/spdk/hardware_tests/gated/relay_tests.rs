@@ -81,6 +81,27 @@ fn a_sample_behind_a_driver_call_keeps_a_loss_an_earlier_sample_recorded() {
 }
 
 #[test]
+fn a_loss_handle_taken_from_the_relay_before_a_device_loss_reads_it_and_reads_none_with_no_loss() {
+    for gone in [true, false] {
+        let (mut disk, control) = relayed();
+        let Some(word) = disk.loss_word() else {
+            panic!("gone {gone}: the relay hands out the inner driver's loss handle");
+        };
+        assert!(!word.is_lost(), "premise: the device is present");
+        if gone {
+            control.set_gone();
+        }
+        pick(&mut disk);
+        let later = disk.loss_word().is_some_and(|word| word.is_lost());
+        assert_eq!(
+            (word.is_lost(), later, disk.lost()),
+            (gone, gone, gone),
+            "gone {gone}: the handle taken before the event, a handle taken behind it and the relay's loss query read the inner driver's latch"
+        );
+    }
+}
+
+#[test]
 fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample_that_reads_none() {
     use crate::storage::{CommandTable, EngineBudget};
     for unwinds in [true, false] {
