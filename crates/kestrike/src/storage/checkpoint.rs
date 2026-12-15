@@ -702,7 +702,8 @@ pub enum WriteRefused {
     Chain,
     /// The set's layout is not a layout the storage's attached volume writes its checkpoint units and suffix
     /// blocks under (after a warm attach, the layout the load reads under, and after a cold attach, a layout of the
-    /// storage's metadata units), or its prefix does not hold its slots.
+    /// storage's metadata units), or it fails its floor ([`Layout::check_floor`]): it holds too few slots, its
+    /// slot width is not the width of its entry cap, or its prefix does not hold its slots.
     Layout,
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
@@ -999,7 +1000,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         return Err(WriteRefused::Tenure);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
-    // volume admits for its writes and whose prefix holds every slot, as a warm load requires of the layout it reads.
+    // volume admits for its writes and that passes its floor, as a warm load requires of the layout it reads.
     if !storage.admits_layout(possible.layout()) || possible.layout().check_floor().is_err() {
         return Err(WriteRefused::Layout);
     }
