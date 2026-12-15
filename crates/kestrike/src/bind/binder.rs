@@ -1327,10 +1327,13 @@ impl<K: Kernel> Binder<K> {
     /// lock, taken for every recorded device before any device's checks and
     /// held through the restores; `OtherOwner` when another owner's directory
     /// records a recorded device, checked once every lock is held and before
-    /// any `NotRecorded` check; `Mappings` for an unreadable or malformed
-    /// file, a file of another format version, or a file from another
-    /// instance or boot, and for one of `others` that is not a readable
-    /// directory or holds an unreadable, malformed or other-version file;
+    /// any `NotRecorded` check; `RecordChanged` with the entry of `others`
+    /// when, in that check, a lookup of another owner's record finds an
+    /// entry and its read returns `NotFound`; `Mappings` for an unreadable
+    /// or malformed file, a file of another format version, or a file
+    /// from another instance or boot, and for one of `others` that is not
+    /// a readable directory or holds an unreadable, malformed or
+    /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
