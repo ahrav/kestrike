@@ -9311,11 +9311,12 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             }
             Ok(())
         };
+        let signalled = row != "openssl";
         let (text, ended) = stalled_by(
             case,
             (STALLED_NATIVE, root),
             Stdio::null(),
-            true,
+            signalled,
             also,
             take,
         );
