@@ -14,6 +14,8 @@ pub const STATEMENTS: &str = "verification/statements/";
 /// `quint/<name>.qnt`.
 pub const MODELS: &str = "quint/";
 
+pub const IMPORT: usize = 4096;
+
 pub const LOCK: &str = "verification/quint/package-lock.json";
 
 pub const SELECTORS: [&str; 6] = [
@@ -99,6 +101,11 @@ struct Declared {
 /// An import path is relative to the importing file's directory and must resolve to
 /// `quint/<name>.qnt`.
 fn resolve(file: &str, from: &str) -> Judged<String> {
+    if from.len() > IMPORT {
+        return Err(refuse(format!(
+            "{file} imports a path of more than {IMPORT} bytes"
+        )));
+    }
     let mut parts: Vec<&str> = file.split('/').collect();
     parts.pop();
     let imported = format!("{from}.qnt");

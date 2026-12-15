@@ -198,6 +198,14 @@ fn uncommented(line: &str) -> &str {
 pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>> {
     let text = text(project)?;
     let shown = project.display();
+    if text
+        .match_indices('\r')
+        .any(|(at, _)| !text[at + 1..].starts_with('\n'))
+    {
+        return Err(refuse(format!(
+            "{shown} holds a carriage return outside a CRLF line end"
+        )));
+    }
     let mut found = BTreeMap::new();
     let mut lists = 0;
     let mut inside = false;
