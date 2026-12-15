@@ -65,7 +65,8 @@ fn role_of_the_supervised_cases() {
     }
     let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
     let mode = fs::read_to_string(directory.join("mode")).expect("the mode is read");
-    fs::write(directory.join("death"), death_signal().to_string())
+    let death = crate::restart::inherited_death_signal();
+    fs::write(directory.join("death"), death.to_string())
         .expect("the role records its parent-death signal");
     if mode == "watch" {
         watch(&directory);
@@ -133,13 +134,6 @@ fn role_of_the_supervised_cases() {
 
 /// The C library's `syscall` takes each operand as a long word.
 type Word = libc::c_long;
-
-fn death_signal() -> libc::c_int {
-    match rustix::process::parent_process_death_signal() {
-        Ok(signal) => signal.map_or(0, rustix::process::Signal::as_raw),
-        Err(_) => -1,
-    }
-}
 
 /// `pidfd_open` opens a pidfd for the process that holds `pid` through the test support's checked
 /// open, which owns the value the kernel's `pidfd_open` returns once `/proc` shows it as a pidfd of
@@ -553,6 +547,13 @@ fn a_case_past_its_deadline_ends_with_its_leader_running_and_the_ending_step_hol
     );
     assert_eq!(member(&entry, "stop"), string("deadline"));
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    let death = fs::read_to_string(run.directory.join("death"));
+    assert_eq!(
+        death.expect("the role records its parent-death signal"),
+        libc::SIGKILL.to_string(),
+        "a role started outside crate::restart::exempt starts with the fork handler's request \
+         for SIGKILL"
+    );
     let Some(Value::Float(seconds)) = entry.get("seconds") else {
         panic!("the seconds are a float");
     };

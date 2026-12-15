@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::io::fcntl_dupfd_cloexec;
-use rustix::process::{Signal, set_parent_process_death_signal};
+use rustix::process::{Signal, parent_process_death_signal, set_parent_process_death_signal};
 
 use crate::process::{self, pidfd};
 
@@ -74,6 +74,9 @@ static GROUPS: AtomicBool = AtomicBool::new(false);
 static WITHHELD: AtomicBool = AtomicBool::new(false);
 /// Whether `pthread_atfork` registered the fork handlers.
 static HANDLED: AtomicBool = AtomicBool::new(false);
+/// [`arrange`] records the calling thread's parent-death signal: 0 for none, -1 before the read
+/// or on error.
+static INHERITED: AtomicI32 = AtomicI32::new(-1);
 
 thread_local! {
     /// Whether the thread runs inside [`exempt`]. The constant initializer and `Cell<bool>`'s
@@ -162,7 +165,13 @@ pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
     start()
 }
 
+pub(crate) fn inherited_death_signal() -> libc::c_int {
+    INHERITED.load(Ordering::SeqCst)
+}
+
 extern "C" fn arrange() {
+    let inherited = parent_process_death_signal().map(|signal| signal.map_or(0, Signal::as_raw));
+    INHERITED.store(inherited.unwrap_or(-1), Ordering::SeqCst);
     // SAFETY: `getpid` takes no operand and reads no memory of the caller.
     let own = unsafe { libc::getpid() };
     OWNER.store(own, Ordering::SeqCst);
