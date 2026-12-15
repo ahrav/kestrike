@@ -8,8 +8,8 @@ use std::rc::Rc;
 use super::super::super::link::{LinkEnd, link};
 use super::super::super::owner_tests::pool;
 use super::{
-    ACK, DATA, End, FILL, HIT, PLAN, Pinger, Plan, REPLY, Request, SCAN, SLOTS, Stamp, Tape,
-    created, datagrams, names_a_commit, part, run, stamp, stamped,
+    ACK, DATA, End, FILL, HIT, PLAN, Pinger, Plan, REPLY, Request, SCAN, SLOTS, STRIPE, Stamp,
+    Tape, created, datagrams, names_a_commit, part, placed, run, stamp, stamped, totals,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -566,9 +566,10 @@ fn an_exchange_without_its_last_datagram_is_a_row_lost_a_second_behind_its_send(
     drop(responder);
 }
 
-/// SPAN: an exchange is lost where it is in flight a second behind its send, and where its last datagram arrives
-/// a second or more behind the send; a microsecond earlier it is complete. One turn's loss scan reads 16 of the
-/// taken slots, so 20 exchanges lost together end over two turns.
+/// SPAN: an exchange is lost where it is in flight a second behind its send, at the turn that finds it so, and
+/// where its last datagram arrives a second or more behind the send, at that datagram; a microsecond short of
+/// the second it is complete. One turn's loss scan reads 16 of the taken slots, so 20 exchanges lost together
+/// end over two turns.
 #[test]
 fn an_exchange_ends_lost_at_a_second_and_one_turn_s_scan_reads_sixteen_slots() {
     let ((mut near, mut far), _probes) = ends();
@@ -595,25 +596,31 @@ fn an_exchange_ends_lost_at_a_second_and_one_turn_s_scan_reads_sixteen_slots() {
     );
     assert!(pinger.start(false, 0, &clock), "a hit sent at 999,999");
     answer(2);
-    now.set(1_999_999);
+    now.set(2_000_006);
     pinger.receive(&clock);
     assert_eq!(
         (pinger.rows[1].span_us, pinger.rows[1].lost, pinger.live),
-        (1_000_000, true, 0),
-        "its one datagram arrived a second behind the send"
+        (1_000_007, true, 0),
+        "its one datagram arrived more than a second behind the send, and the row ends there"
     );
     for _ in 0..20 {
         assert!(pinger.start(false, 0, &clock));
     }
     assert_eq!((pinger.used, SCAN), (20, 16));
-    pinger.expire(2_999_998);
+    pinger.expire(3_000_005);
     assert_eq!(pinger.live, 20, "a microsecond short of the second");
-    pinger.expire(2_999_999);
+    pinger.expire(3_000_006);
     assert_eq!(pinger.live, 4, "one turn reads sixteen slots");
-    pinger.expire(2_999_999);
+    pinger.expire(3_000_011);
     assert_eq!((pinger.live, pinger.free.len()), (0, SLOTS as usize));
-    let lost = &pinger.rows[2..];
-    assert!(lost.iter().all(|row| row.lost && row.span_us == 1_000_000));
+    let spans: Vec<u32> = pinger.rows[2..].iter().map(|row| row.span_us).collect();
+    let found = [vec![1_000_000; 12], vec![1_000_005; 4], vec![1_000_000; 4]];
+    assert_eq!(
+        spans,
+        found.concat(),
+        "a lost row ends at the turn that found it"
+    );
+    assert!(pinger.rows[2..].iter().all(|row| row.lost));
 }
 
 /// SPAN: a request the transport cannot take waits and keeps its intended send. The transport takes no datagram
@@ -785,7 +792,14 @@ fn the_run_refuses_an_object_of_no_datagram_and_a_tape_of_another_plan() {
     };
     let class = "the tape holds an empty section or a row of no class of the plan";
     let object = "a class's object is empty or above u32 bytes";
+    let stripe = "a class's object takes more than the 64 DATA datagrams of one stripe";
     for (plan, tape, reason) in [
+        (sized(vec![524_289, 1, 1, 1], vec![0; 4]), tape(), stripe),
+        (
+            sized(vec![524_288, 1, 1, 1], vec![1, 0, 0, 0]),
+            tape(),
+            stripe,
+        ),
         (sized(vec![0, 1, 1, 1], vec![0; 4]), tape(), object),
         (
             sized(vec![u64::from(u32::MAX), 1, 1, 1], vec![1; 4]),
@@ -806,26 +820,78 @@ fn the_run_refuses_an_object_of_no_datagram_and_a_tape_of_another_plan() {
         assert_eq!(refused.unwrap_err(), reason);
         assert!(out.is_empty() && probes[0].sent.borrow().is_empty());
     }
-    let most = sized(vec![u64::from(u32::MAX) - 1, 1, 1, 1], vec![1, 0, 0, 0]);
-    let tape = Tape {
-        open: Vec::new(),
-        load: vec![row(0, 0, 1)],
-        saturation: vec![row(0, 0, 1)],
-        ..tape()
+    let most = sized(vec![524_288 - 48, 1, 1, 1], vec![48, 0, 0, 0]);
+    assert_eq!(totals(&most, &tape()), Ok(vec![524_288, 1, 1, 1]));
+    assert_eq!((datagrams(524_288), STRIPE), (64, 64), "one stripe whole");
+}
+
+/// FLOW: an exchange takes the lowest free slot, so the exchanges in flight stand on the lowest slots whatever
+/// the order in which earlier ones ended, and a request carries its slot where the transport reads a wire slot.
+#[test]
+fn an_exchange_takes_the_lowest_free_slot() {
+    let ((mut near, mut far), _probes) = ends();
+    let mut pinger = Pinger::new(&mut near, vec![8076], 16).unwrap();
+    let clock = stepped(|_| {});
+    for _ in 0..5 {
+        assert!(pinger.start(false, 0, &clock));
+    }
+    let mut answer = |slot: u32| {
+        let mut header = [0; HEADER_LEN];
+        stamp(&mut header, DATA, slot, slot + 1, 8076);
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &header,
+            payload: [Payload::EMPTY; 2],
+        };
+        assert_eq!(far.link.send(&[datagram]), Ok(1));
     };
-    let mut out = Vec::new();
-    run(
-        &mut pinger,
-        (&most, &tape, COMMIT),
-        &stepped(|_| {}),
-        &mut out,
-    )
-    .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert!(
-        text.contains("\"data_datagrams\":[524288,1,1,1]"),
-        "an object of the most bytes: {text}"
+    answer(1);
+    answer(3);
+    pinger.receive(&clock);
+    let flying = |pinger: &Pinger<'_, '_, '_, _>| -> Vec<u32> {
+        let held = |slot: &u32| pinger.end.slots[*slot as usize].awaits != 0;
+        (0..SLOTS).filter(held).collect()
+    };
+    assert_eq!(
+        flying(&pinger),
+        [0, 2, 4],
+        "the hits of slots 1 and 3 ended"
     );
+    assert!(pinger.start(false, 0, &clock));
+    assert_eq!(
+        flying(&pinger),
+        [0, 1, 2, 4],
+        "slot 1, though slot 3 ended last"
+    );
+    assert_eq!(
+        pinger.end.slots[1].header[REQUEST_AT..REQUEST_AT + 2],
+        [0, 1]
+    );
+    assert!(pinger.start(false, 0, &clock));
+    assert_eq!((flying(&pinger), pinger.used), (vec![0, 1, 2, 3, 4], 5));
+}
+
+/// The samples path is refused where it is relative, where its directory is one others can write, at that
+/// directory, and where it holds an entry.
+#[test]
+fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let relative = placed(std::path::Path::new("wire.samples"));
+    assert_eq!(
+        relative.unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-placed", 0o700);
+    let held = dir.join("held.samples");
+    std::fs::write(&held, "kept").unwrap();
+    assert!(placed(&held).is_err(), "a path that holds an entry");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = placed(&dir.join("wire.samples")).unwrap_err();
+    let shared = format!(
+        "KESTRIKE_RAW_SAMPLES lies under {dir:?}, which is unread or another user can write"
+    );
+    assert_eq!(refused, shared);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The samples file is created only where no entry stands: a second creation and a link at the path are refused
@@ -853,11 +919,12 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
-/// The `use` items of `text` that open with `crate` or `super`, each with its whitespace dropped.
+/// The `use` items of `text` that open with `crate` or `super`, at any depth, each with its whitespace dropped.
 fn crate_uses(text: &str) -> Vec<String> {
     let (mut items, mut item) = (Vec::new(), String::new());
     for line in text.lines() {
-        let opens = line.starts_with("use crate::") || line.starts_with("use super::");
+        let begun = line.trim_start();
+        let opens = begun.starts_with("use crate::") || begun.starts_with("use super::");
         if item.is_empty() && !opens {
             continue;
         }
@@ -888,10 +955,10 @@ use crate::net::serving::Serving;
 use crate::storage::{Buffer, EngineBudget, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
-    let code = text.lines().filter(|line| {
-        let line = line.trim_start();
-        !line.starts_with("//") && !line.starts_with("use ")
-    });
+    // An item of the file's top level opens its line; an indented `use` is read as code.
+    let code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//") && !line.starts_with("use "));
     for line in code {
         let reaches = ["crate::", "super::", "::*"];
         assert!(
