@@ -1185,11 +1185,16 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     let named = format!("[[[[{inner}]]]]");
     let spanned = format!(r#"{{"k":[[[{inner}]]]}}"#);
     let named_behind = || {
-        reserve();
         let plants = [every(place), every(400)];
-        let scans = || (fault(&named, MAX_DEPTH), members(&spanned, MAX_DEPTH));
-        let found = with_retries_planting(plants, scans).expect("the thread stands in no scope");
-        (found, short())
+        let scans = || {
+            reserve();
+            let faulted = fault(&named, MAX_DEPTH);
+            let released = short();
+            reserve();
+            let spanned = members(&spanned, MAX_DEPTH);
+            (faulted, released, spanned, short())
+        };
+        with_retries_planting(plants, scans).expect("the thread stands in no scope")
     };
     limit_address_space(libc::RLIM_INFINITY);
     assert_eq!(
@@ -1200,12 +1205,13 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     assert_eq!(
         named_behind(),
         (
-            ((Some(Fault::Memory), Err(Fault::Memory)), (5, [place, 400])),
-            true
+            (Some(Fault::Memory), true, Err(Fault::Memory), true),
+            (6, [place, 400])
         ),
-        "with no limit the walk stops at the fourth container and the second reading's name \
-         is refused, retried behind the reserve's release and refused again: the place and \
-         the name twice, then the second scan's place and name"
+        "with no limit each scan's walk stops at the fourth container with the reserve kept, and \
+         its second reading's name is refused, retried behind the reserve's release and refused \
+         again: the place and the name twice for the `fault` read and again for the `members` \
+         read"
     );
     limit_address_space(1 << 40);
     assert_eq!(
@@ -1222,10 +1228,11 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     assert_eq!(
         named_behind(),
         (
-            ((Some(Fault::Memory), Err(Fault::Memory)), (4, [place, 400])),
-            true
+            (Some(Fault::Memory), true, Err(Fault::Memory), true),
+            (4, [place, 400])
         ),
-        "under the limit the reserve is released ahead of the second reading, so no name's \
-         refusal is retried: a place and a name for each of the two scans"
+        "under the limit each scan releases the reserve ahead of its second reading, so no \
+         name's refusal is retried: a place and a name for the `fault` read and for the \
+         `members` read"
     );
 }

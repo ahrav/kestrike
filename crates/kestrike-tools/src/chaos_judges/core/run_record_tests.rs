@@ -107,35 +107,40 @@ fn a_record_of_arrays_opens_to_its_verdict_where_each_request_past_256_bytes_is_
     }
 }
 
-/// Each shallow record read starts with at most the stack budget of its row. The
+/// Each shallow record read starts with at most `STACK` bytes of stack. The
 /// reads run in a child process, so a stack overflow terminates only the child.
 #[cfg(target_os = "linux")]
 mod short_stack {
+    use std::collections::HashSet;
     use std::process::Command;
 
     use super::{INVALID, Record, Verdict};
+    use crate::json::MAX_DEPTH;
     use crate::json::tests::on_small_stack;
 
     /// `ROLE` marks the child process that runs the reads.
     const ROLE: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK";
 
-    /// `STACK` is the stack budget of each read of an object, in bytes.
     const STACK: usize = 32 << 10;
+
+    /// An open object's entry in the scan of `decode` holds the object's name set and its first
+    /// repeated name, so a frame of `MAX_DEPTH` entries takes at least `MAX_DEPTH * ENTRY` bytes.
+    const ENTRY: usize = size_of::<HashSet<Vec<u32>>>() + size_of::<Option<Vec<u32>>>();
 
     const NO_OBJECT: &str = "run.json is not a JSON object";
     const TWICE: &str =
         "run.json is unreadable: ValueError: the member 'a' stands twice in one object";
 
-    /// Each row holds a text, the stack budget of its read in bytes, the request limit of its
-    /// read in bytes, the number of requests the limit refuses, and the verdict's detail.
-    const READS: [(&str, usize, usize, usize, &str); 7] = [
-        ("[]", 6_144, usize::MAX, 0, NO_OBJECT),
-        ("1", 6_144, usize::MAX, 0, NO_OBJECT),
-        ("[[1]]", 8_448, usize::MAX, 0, NO_OBJECT),
-        ("[[[[[1]]]]]", 11_776, usize::MAX, 0, NO_OBJECT),
-        ("[[[[[1]]]]]", 11_776, 256, 1, NO_OBJECT),
-        (r#"{"a":[[[[1]]]],"a":2}"#, STACK, usize::MAX, 0, TWICE),
-        (r#"{"a":[[[[1]]]],"a":2}"#, STACK, 256, 1, TWICE),
+    /// Each row holds a text, the request limit of its read in bytes, the number of requests the
+    /// limit refuses, and the verdict's detail.
+    const READS: [(&str, usize, usize, &str); 7] = [
+        ("[]", usize::MAX, 0, NO_OBJECT),
+        ("1", usize::MAX, 0, NO_OBJECT),
+        ("[[1]]", usize::MAX, 0, NO_OBJECT),
+        ("[[[[[1]]]]]", usize::MAX, 0, NO_OBJECT),
+        ("[[[[[1]]]]]", 256, 1, NO_OBJECT),
+        (r#"{"a":[[[[1]]]],"a":2}"#, usize::MAX, 0, TWICE),
+        (r#"{"a":[[[[1]]]],"a":2}"#, 256, 1, TWICE),
     ];
 
     /// `guard_in_stack` returns `true` for a glibc release before 2.27, which reports a
@@ -227,6 +232,33 @@ mod short_stack {
         })
     }
 
+    /// `room_within` gives the bytes of stack between the stack's floor and a local of the work
+    /// that `below` runs on a separate thread with at most `left` bytes of available stack.
+    fn room_within(left: usize) -> usize {
+        on_small_stack(|| {
+            let floor = stack_floor();
+            let mut room = 0;
+            let mut measure = || {
+                let mark = 0_u8;
+                let at = std::hint::black_box(&raw const mark).addr();
+                room = at.checked_sub(floor).expect("the local stands above the floor");
+            };
+            let ceiling = floor.checked_add(left).expect("the stack ends in memory");
+            below(ceiling, &mut measure);
+            room
+        })
+    }
+
+    #[test]
+    fn a_frame_of_max_depth_entries_exceeds_the_stack_of_a_read_within_the_budget() {
+        let (room, frame) = (room_within(STACK), MAX_DEPTH * ENTRY);
+        assert!(room <= STACK, "{room} bytes of stack within a budget of {STACK}");
+        assert!(
+            room < frame,
+            "{room} bytes of stack hold a frame of {MAX_DEPTH} entries of {ENTRY} bytes"
+        );
+    }
+
     #[test]
     fn a_shallow_record_opens_to_its_verdict_on_a_short_stack() {
         if crate::restart::started_again(ROLE).is_none() {
@@ -238,11 +270,11 @@ mod short_stack {
             );
             return;
         }
-        for (text, left, limit, refused, detail) in READS {
+        for (text, limit, refused, detail) in READS {
             assert_eq!(
-                refused_within(left, limit, text.as_bytes().to_vec()),
+                refused_within(STACK, limit, text.as_bytes().to_vec()),
                 (Some(Verdict::new(INVALID, detail)), refused),
-                "{text} with {left} bytes of stack and each request above {limit} bytes refused"
+                "{text} with {STACK} bytes of stack and each request above {limit} bytes refused"
             );
         }
     }
