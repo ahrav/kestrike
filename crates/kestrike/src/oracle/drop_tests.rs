@@ -1806,6 +1806,27 @@ fn a_removal_the_tenures_clock_orders_ahead_of_an_overlapping_capture_ends_the_h
     assert!(matches!(evicted, Verdict::Pass(_)), "{evicted:?}");
 }
 
+/// `T1` retains the entries from its activation of `CUT`.
+#[test]
+fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    let entry = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.activate(RECOVERED, Some(T1_SECOND), Some(CUT));
+    s.dropped(RECOVERED, (T1_SECOND, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_THIRD), None);
+    s.lookup(K, MISSING, None);
+    let held = s.finish();
+    let Verdict::Violation(failed) = check(&held) else {
+        panic!("{:?}", check(&held));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, LOST, entry)
+    );
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };
