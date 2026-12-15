@@ -5554,6 +5554,27 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
     assert!(!fresh.state.join("authority").exists());
 }
 
+/// The pair is of one read by count: each admitted binding asks the held directory's reader for the `assignment`
+/// file once, so no second read can pair the binding with an assignment written in between. The verified
+/// assignment's own read shows that the count sees a read.
+#[test]
+fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
+    use super::authority::ASSIGNMENT_READS;
+    let setup = Setup::new();
+    for call in 1..=3 {
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok((assignment(), record().binding().clone())),
+            "call {call}"
+        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "call {call}");
+    }
+    let before = ASSIGNMENT_READS.get();
+    assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+    assert_eq!(ASSIGNMENT_READS.get() - before, 1);
+}
+
 /// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
 /// zero tag. Each refusal returns before the instance metadata is asked, and writes nothing.
 #[test]

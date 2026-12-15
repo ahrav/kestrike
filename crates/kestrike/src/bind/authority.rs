@@ -53,12 +53,23 @@ pub(crate) fn private_read(path: &Path, bound: usize, owner: u32) -> std::io::Re
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times the calling test thread has asked [`private_read_in`] for the `assignment` file. It is a
+    /// count alone: nothing the reader returns depends on it.
+    pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn private_read_in(
     directory: &HeldDirectory,
     name: &str,
     bound: usize,
     owner: u32,
 ) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if name == ASSIGNMENT_NAME {
+        ASSIGNMENT_READS.set(ASSIGNMENT_READS.get() + 1);
+    }
     Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
     })
