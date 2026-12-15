@@ -165,8 +165,7 @@ fn launched(
     let waited = process::polled(left, POLL, &recorded, || Ok(taken(false)));
     let started = match waited {
         Ok(Some(started)) => Some(started),
-        Ok(None) => taken(true),
-        Err(error) => return Err(unstarted(error)),
+        Ok(None) | Err(_) => taken(true),
     };
     match started {
         Some(Ok(child)) => Ok((child, alive)),
