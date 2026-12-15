@@ -16,14 +16,14 @@ Where a sentence of those two files, or of the entry of 2026-12-10 in `docs/DECI
 
 | Class | Commit | What is started on the host pair | Rows it prints |
 |---|---|---|---|
-| `characterization` | the start commit; the run starts no cache code | the raw path: the volume through the owner host's device layer, and the pair's dataplane ports from prepared buffers | every row |
+| `characterization` | the start commit, which the run's gate names, since the run starts no cache code | the raw path: the volume through the owner host's device layer, and the pair's dataplane ports from prepared buffers | every row |
 | `noise` | the start commit, two builds of it | the hit gate as it stands, workload `request-weighted`, at the workload file's rate | the four hit-latency rows |
 | `baseline` | the start commit, the first of the two builds | the same | the four hit-latency rows |
 | `candidate` | a later commit that holds the seal's merge commit | the measuring driver of this kind, through an adapter, on a hosted client against an owner that its supervisor started | each row the sealed targets file holds |
 
-Every start-commit run is a release build of the `kestrike` test executable at one codegen unit, started by the case's exact name, and the record of that build, kept with the run, names that profile. A test build counts every allocation and holds test-only checks on the GET path, so the start commit's figures carry that cost and a candidate's do not.
+Every start-commit run is a release build of the `kestrike` test executable at one codegen unit, started by the case's exact name, and the record of that build, kept with the run, names that profile. The hit gate's two cases are built from the start commit's own tree. The start commit's tree holds none of the raw path's three cases, so a `characterization` run builds them from the seal's merge commit, and each raw samples file names the commit its executable was built from. A test build counts every allocation and holds test-only checks on the GET path, so the start commit's figures carry that cost and a candidate's do not.
 
-The measuring driver owns the schedule of intended sends, the stamps, the comparison of every returned byte with content it generates itself for the key, and the samples file. It reaches the cache through one small interface of its own. The adapter over the hosted client is outside this kind's sealed inputs and holds no stamp and no figure. The measuring command builds the schedule again from the workload file and the run's seed and refuses a samples file whose intended sends, keys, sizes or counts differ, or whose hits carry no byte comparison.
+The measuring driver owns the schedule of intended sends, the stamps, the comparison of every returned byte with content it generates itself for the key, and the samples file. It reaches the cache through one small interface of its own. The adapter over the hosted client is outside this kind's sealed inputs and holds no stamp and no figure. The measuring command builds the schedule again from the workload file and the run's seed and refuses a samples file whose intended sends, keys, sizes or counts differ, or whose hits carry no byte comparison. A samples file of the hit gate holds no count of compared bytes: the gate compares every fragment of a complete GET with the record it generates and ends its run at a difference, so each line of the stratum `hit` in a file a run wrote stands behind that comparison.
 
 ## The workload's figures
 
