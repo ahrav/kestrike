@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,720 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,721 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -5790,13 +5790,13 @@ Abstractions:
 | `ClearFollowsPresence` | Within one process, an admitted record that names no checkpoint behind an observed record of its generation that named one holds a value above the capturing session's, which is of that generation and which a tenure activated, at a version that rose above that observation's mark by more than its value did. |
 | `DropKeepsValue` | The record a drop's write appended names no checkpoint and holds the value the client held before the call: the value of the mark before an admitted result, and the value the client still holds behind a refused or lost reply. It reads the appended version of the store's history. |
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
-| `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the clear out and calls no helper of the guard. |
+| `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 132 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 133 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
-every outcome of the unmutated model but one: an acknowledged drop that keeps
+every outcome of the unmutated model but two: an acknowledged drop that keeps
 its floor, a refused drop, a drop that commits behind a lost reply, a record
 of the generation of the record that adopted the floor that names no
 checkpoint, admitted by a client that adopted one, an early clear refused against the observed
@@ -5822,6 +5822,10 @@ refused beneath the floor fits five versions where the captures are of
 value 0: two published checkpoints, the client's adoption and a later
 naming. No witness asks it. Directed runs hold it behind the client's drop
 of a capture of value 1 and behind a flip, each at seven versions.
+A drop whose reply is lost while its write stays uncommitted is the second
+outcome: behind a lost bump the client holds a version above the record's,
+`dropTimeoutCommit` ends `Unknown` and the store keeps its versions. No
+witness and no run asks that end.
 Twenty-six directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
@@ -5831,7 +5835,9 @@ in which the client adopts a capture of value 1 by its bump and drops it, and
 the next process admits the cleared record from the log and keeps the dropped
 checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
 behind a drop whose reply is lost after its commit; in both the drop's
-record is the fifth version;
+record is the fifth version, and the outcomes tell the two apart by the
+mark the next process held before its read, the fifth version behind the
+acknowledged drop and the fourth behind the lost reply;
 `watermark-run-early-clear-refused` and
 `watermark-run-restarted-reader-holds-no-presence`, a reading process and
 its successor; `watermark-run-one-version-clear-refused`, in which a process
@@ -5846,7 +5852,9 @@ marks a version with the named checkpoint of value 1, another writer's bump comm
 that version and value with no checkpoint, and the presence rule refuses the
 record at the marked version;
 `watermark-run-unnamed-beneath-the-floor-refused`, in which the client's lost
-bump adopts a checkpoint, the record then loses it at the capturing value,
+bump adopts a checkpoint of value 1, whose session a tenure activated, the
+record then loses it at the capturing value, so that the value comparison of
+a clear is the one term the record fails,
 and the floor refuses the read as a checkpoint regression where the mark
 alone reads a regression;
 `watermark-run-renamed-behind-an-observed-flip-refused`, in which a process
@@ -5862,7 +5870,8 @@ capture meets; and, at seven versions, over two captures of value 1,
 `watermark-run-older-behind-the-clear`,
 in which the next process, which holds the floor and no observation,
 refuses the older checkpoint named behind the client's
-own drop, `watermark-run-dropped-named-again`, in which the process that
+own drop, whose record the outcome reads at the sixth version with no
+checkpoint and the read's result at the seventh, `watermark-run-dropped-named-again`, in which the process that
 observed its own drop's record refuses the dropped one named again, and
 `watermark-run-restarted-reader-admits-the-dropped-name`, in which the next
 process admits it; `watermark-run-older-behind-a-flip-refused`, at seven
@@ -5882,7 +5891,7 @@ its observation holds the generation of the observed record;
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, at six
 versions, in which the client adopts a capture of value 1 by its bump,
 another writer's replace commits the fifth version, and the client's drop is
-refused for its version while the record keeps its checkpoint: the model's
+refused for its version while the record keeps its value and its checkpoint: the model's
 cap on versions guards a refused write of the client as it guards a
 committed one, so at five versions no drop is offered behind the fifth; and
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
@@ -5909,7 +5918,8 @@ reads records above the mark alone, admits the record of
 that admits a version that rose by as much as the value, admits the record
 of `watermark-run-one-version-clear-refused` and breaks
 `ClearFollowsPresence`, which writes the inequality over the judged result
-and the mark before the call and calls no helper of the guard, as
+and the mark before the call and calls no helper of the guard but
+`sameGeneration`, as
 `ClearIsAdmitted` does; `presence-ignores-the-observed-unnamed`, a process
 that keeps no floor from the unnamed record it observed, admits the record
 of `watermark-run-renamed-behind-an-observed-flip-refused` and breaks
@@ -5965,7 +5975,14 @@ six-version copy,
 and every other case the five versions of the model's text.
 `watermark-uncommitted-timeout-is-unwitnessed` checks the committed-timeout
 witness itself: with a `bumpTimeoutCommit` that never commits, no state
-meets the witness.
+meets the witness. Its search runs at `BOUND = 2`, the one turn at which the
+witness holds.
+`watermark-uncommitted-drop-timeout-is-unwitnessed` checks the witness of a
+drop that commits behind a lost reply the same way: with the commit
+condition of `dropTimeoutCommit` fixed at `false`, no state meets the
+witness. In that search another writer's bump appends a record that names
+no checkpoint at the value the client holds, and the witness's term on the
+client's own applied write keeps such a state outside it.
 These are finite checks at the stated bounds; no refinement mapping to the
 implementation is claimed.
 

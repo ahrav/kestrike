@@ -511,13 +511,20 @@ starts on a commit of the overlay tree, where its own check of a clean checkout 
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
 checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
-SHA-256. The cases
+SHA-256. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
-`tests/judge_quint_replay.rs` and
+`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
+path and registry digest. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
-`tests/quint_replay_report/controls.rs` build each `command` from the header's own commit, `over`
-and registry digest, and compare each `over` with the header's own blobs and with `over` of the
-sweep recording.
+`tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
+`over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
+not hold. Both compare `over` with `over` of the sweep recording, and each replay compares the
+SHA-256 of the program its header holds with a constant of its module. The judge's replay also
+compares the header's registry path and digest with constants of its module, which the case
+`a_head_that_names_another_registry_in_every_copy_is_refused` holds, and its reader of a
+`properties` row requires the row's `model` to name the row's argument under `quint/` with the
+digest the row's recorded output prints
+(`a_properties_row_whose_model_disagrees_with_its_argument_or_its_output_is_refused`).
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that

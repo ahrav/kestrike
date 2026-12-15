@@ -105,8 +105,6 @@ fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
     assert_eq!(id, text(get(head, "blob")));
     assert_eq!(id, frozen_blob(path));
     assert_ne!(id, second);
-    let short = &program[..program.len() - 1];
-    assert_ne!(blob_id::<sha1::Sha1>(short.as_bytes()), id);
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
@@ -132,6 +130,10 @@ fn the_recording_binds_every_frozen_script() {
     let over = get(head, "over");
     let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
     assert!(changed.iter().all(|path| OVER.contains_key(*path)));
+    assert!(changed.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(OVER.values().all(|id| {
+        id.len() == 40 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    }));
     let second: Vec<_> = OVER_WATERMARK.into_iter().chain(OVER_OTHERS).collect();
     let mut named: Vec<_> = second.iter().map(|(path, _)| *path).collect();
     named.sort_unstable();

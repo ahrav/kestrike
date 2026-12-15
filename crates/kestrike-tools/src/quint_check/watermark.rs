@@ -47,6 +47,16 @@ const RENAMES_FIRST: &str = r#"otherNames("otherRenames", cks[1])"#;
 const RENAMES_SECOND: &str = r#"otherNames("otherRenames", cks[2])"#;
 const RENAMES_THIRD: &str = r#"otherNames("otherRenames", cks[3])"#;
 
+#[rustfmt::skip]
+const OLDER_BEHIND_CLEAR: &[&str] = &[
+    "other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND,
+    "readPass",
+];
+const OLDER_BEHIND_CLEAR_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 7, e: 2, ck: {at: 1, n: 1}} "#,
+    "and cks[5] == UNNAMED and floor == {ck: {at: 1, n: 2}, e: 2}"
+);
+
 const EARLY_CLEAR: &[&str] = &["otherPublishes", "readPass", "otherClearsEarly", "readPass"];
 const ANY_CLEAR: &[&str] = &["otherPublishes", "readPass", "otherDrops", "readPass"];
 
@@ -72,10 +82,10 @@ const UNNAMED_FLOOR: forms::Mutation = (
 
 #[rustfmt::skip]
 const BENEATH_FLOOR: &[&str] =
-    &["otherPublishes", "readPass", "bumpLost", "otherClearsEarly", "readPass"];
+    &["other", "otherPublishes", "readPass", "bumpLost", "otherClearsEarly", "readPass"];
 const BENEATH_FLOOR_OUTCOME: &str = concat!(
-    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 3, e: 0, ck: UNNAMED} "#,
-    "and floor == {ck: {at: 0, n: 1}, e: 1} and mark == {ver: 3, e: 1}"
+    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 4, e: 1, ck: UNNAMED} "#,
+    "and floor == {ck: {at: 1, n: 1}, e: 2} and mark == {ver: 4, e: 2}"
 );
 
 #[rustfmt::skip]
@@ -124,7 +134,8 @@ const PRESENCE_KEYS_ON_CAPTURE: forms::Mutation = (
 const DROP_REFUSED: &[&str] = &["other", "otherPublishes", "readPass", "bumpPass", "otherKeeps", "dropPass"];
 const DROP_REFUSED_OUTCOME: &str = concat!(
     r#"ev == {act: "dropPass", res: "Refused"} and not(withdrawn) and hist.length() == 5 "#,
-    "and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and cks[4] == {at: 1, n: 1} and mark == {ver: 4, e: 2}"
+    "and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and hist[4] == 2 and cks[4] == {at: 1, n: 1} ",
+    "and mark == {ver: 4, e: 2}"
 );
 
 #[rustfmt::skip]
@@ -159,21 +170,19 @@ const RUNS: [(&str, &[&str], &str); 26] = [
                 "not(witnessUnknownCommitted)")),
     ("watermark-run-drop-admitted-after-restart",
         &["other", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", "readPass"],
-        concat!(r#"ev.res == "Ok" and floor == {ck: {at: 1, n: 1}, e: 2} and mark == {ver: 5, e: 2} and cks[4].n == 0 and "#,
-                "hist[4] == 2 and seen.ck.n == 0")),
+        concat!(r#"ev.res == "Ok" and floor == {ck: {at: 1, n: 1}, e: 2} and under == {ver: 5, e: 2} and "#,
+                "mark == {ver: 5, e: 2} and cks[4].n == 0 and hist[4] == 2 and seen.ck.n == 0")),
     ("watermark-run-drop-unknown-then-read",
         &["other", "otherPublishes", "readPass", "bumpPass", "dropTimeoutCommit", "restart", "readPass"],
-        r#"ev.res == "Ok" and floor == {ck: {at: 1, n: 1}, e: 2} and mark == {ver: 5, e: 2} and cks[4].n == 0"#),
+        concat!(r#"ev.res == "Ok" and floor == {ck: {at: 1, n: 1}, e: 2} and under == {ver: 4, e: 2} and "#,
+                "mark == {ver: 5, e: 2} and cks[4].n == 0")),
     ("watermark-run-early-clear-refused", EARLY_CLEAR,
         concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == NOFLOOR and pres == {ck: {at: 0, n: 1}, e: 0} and "#,
                 "mark == {ver: 2, e: 0}")),
     ("watermark-run-restarted-reader-holds-no-presence",
         &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"],
         r#"ev.res == "Ok" and floor == NOFLOOR and mark == {ver: 3, e: 0}"#),
-    ("watermark-run-older-behind-the-clear",
-        &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND,
-          "readPass"],
-        r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 1} and floor == {ck: {at: 1, n: 2}, e: 2}"#),
+    ("watermark-run-older-behind-the-clear", OLDER_BEHIND_CLEAR, OLDER_BEHIND_CLEAR_OUTCOME),
     ("watermark-run-dropped-named-again",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_THIRD, "readPass"],
         concat!(r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 2} and floor == {ck: {at: 1, n: 2}, e: 2} "#,
@@ -265,9 +274,7 @@ const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
 const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 10] = [
     ("floor-admits-any-clear", "ClearFollowsPresence", ANY_CLEAR,
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = true")]),
-    ("clear-erases-floor", "NoAdoptionBelowFloor",
-        &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND,
-          "readPass"],
+    ("clear-erases-floor", "NoAdoptionBelowFloor", OLDER_BEHIND_CLEAR,
         &[SEVEN_VERSIONS, ("if (got.ck.n > 0) {ck: got.ck, e: got.e} else f", "{ck: got.ck, e: got.e}")]),
     ("floor-refuses-the-clear", "ClearIsAdmitted",
         &["other", "otherPublishes", "other", "readPass", "otherClearsEarly", "readPass"],
@@ -294,6 +301,11 @@ const FLOOR_IGNORES_UNNAMED: forms::Mutation = (EARLY, "val early = false");
 const UNCOMMITTED: forms::Mutation = (
     r#"bump("bumpTimeoutCommit", hist.length() == held.ver, false)"#,
     r#"bump("bumpTimeoutCommit", false, false)"#,
+);
+
+const UNCOMMITTED_DROP: forms::Mutation = (
+    r#"drop("dropTimeoutCommit", hist.length() == held.ver, false)"#,
+    r#"drop("dropTimeoutCommit", false, false)"#,
 );
 
 fn checking(name: String, invariant: &str) -> Result<Case, Refusal> {
@@ -442,7 +454,15 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         .clone();
     f.name = format!("{FAMILY_NAME}-uncommitted-timeout-is-unwitnessed");
     f.expected = Expected::Ok;
+    f.settings.insert("BOUND".into(), "2".into());
     f.mutations = vec![(UNCOMMITTED.0.into(), UNCOMMITTED.1.into())];
+    cases.push(Case::try_from(f)?);
+    let mut f = forms::reach(FAMILY_NAME, "witnessDropUnknownCommitted")?
+        .fields()
+        .clone();
+    f.name = format!("{FAMILY_NAME}-uncommitted-drop-timeout-is-unwitnessed");
+    f.expected = Expected::Ok;
+    f.mutations = vec![(UNCOMMITTED_DROP.0.into(), UNCOMMITTED_DROP.1.into())];
     cases.push(Case::try_from(f)?);
     cases.push(restarted(&RUNS)?);
     Ok(cases)

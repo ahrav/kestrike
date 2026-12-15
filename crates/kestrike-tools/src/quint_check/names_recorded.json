@@ -1756,6 +1756,7 @@
 ["watermark", "watermark-mutant-floor-clears-across-generations"],
 ["watermark", "watermark-mutant-floor-ignores-activation"],
 ["watermark", "watermark-uncommitted-timeout-is-unwitnessed"],
+["watermark", "watermark-uncommitted-drop-timeout-is-unwitnessed"],
 ["watermark", "watermark-run-restart-keeps-the-mark-from-empty-mark"],
 ["loss", "loss-typecheck"],
 ["loss", "loss-replay"],
