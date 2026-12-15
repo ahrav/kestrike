@@ -330,7 +330,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(PacketPoolError::Reserve);
         }
         assert_eq!(reserve, config().reserve);
-        // SAFETY: the mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back mapped.
+        // SAFETY: this stage is the first of a start to use the receive kind, so no reference into its buffers is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
         mock.arm();
@@ -348,7 +348,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::HeaderPool) {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
-        // SAFETY: as for the receive pool's mock; the returned pool borrows the arena.
+        // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
         Ok(pool(&mock, device))
@@ -366,7 +366,7 @@ impl Stages<TestPlatform> for Scripted {
             return Err(MempoolError::Count);
         }
         assert_eq!(descriptors, config().descriptors);
-        // SAFETY: as for the receive pool's mock; the returned pool borrows the arena.
+        // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
         Ok(pool(&mock, device))
     }
@@ -1002,8 +1002,11 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 
 /// Each refused release stage ends the release there with the stage, its
 /// cause and the stages that ran ahead of it; no stage behind it is called
-/// and the arena makes no unmap call, so what it and the later stages would
-/// release stays held and mapped. An unproven stop and an expired watchdog
+/// and the arena makes no unmap call, so nothing the coordinator calls
+/// releases what that stage and the later ones would. The count is of the
+/// platform's logged unmap calls: the heap platform frees its ranges when
+/// the held arena drops, which the Linux platform's drop does not. An
+/// unproven stop and an expired watchdog
 /// each asked the supervisor once; the watchdog's expiry holds ahead of the
 /// undo, of the port's close, of the caller's detach and of the
 /// environment's finish alike.
@@ -1132,7 +1135,11 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: no stage behind {stage:?} is called"
         );
         assert_eq!(ended.release, Err(Held { stage, cause, ran }), "{plant:?}");
-        assert_eq!(process.unmaps(), 0, "{plant:?}: the arena stays mapped");
+        assert_eq!(
+            process.unmaps(),
+            0,
+            "{plant:?}: the arena makes no unmap call"
+        );
         let undo = DOWN
             .iter()
             .position(|(down, _)| *down == ReleaseStage::Undo);
@@ -1175,7 +1182,11 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     };
     assert_eq!(ended.release, Err(held(finish, Cause::Registered(1), &[])));
     assert_eq!(downs(&log), [finish]);
-    assert_eq!(process.unmaps(), 0, "the registered arena stays mapped");
+    assert_eq!(
+        process.unmaps(),
+        0,
+        "the registered arena makes no unmap call"
+    );
     assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
@@ -1283,7 +1294,13 @@ fn a_body_that_unwinds_runs_no_release_stage() {
             (Returned::Transport(dataplane.transport), ())
         })
     }));
-    assert!(unwound.is_err(), "the body's panic leaves the call");
+    let Err(panic) = unwound else {
+        panic!("the body's panic leaves the call");
+    };
+    // The payload is the body's own, so no stage ahead of the body raised it.
+    let text = panic.downcast_ref::<&str>().copied();
+    let text = text.or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(text, Some("the body unwinds"));
     let log = process.script.log.take();
     assert_eq!(ups(&log), UP);
     assert_eq!(downs(&log), []);
