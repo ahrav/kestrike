@@ -18,6 +18,10 @@
 //!
 //! A lane instant holds only a threaded lane: an inline lane drops the lane's hook, so its pass let go publishes
 //! with no hold and the record never shows the instant's stage.
+//!
+//! The two hooks share one stage, one hold and one count of turns. That holds while every point of the lane's
+//! hook lies inside a pass's Publish, where the seam of the pass shows its hook nothing; a point of the lane
+//! outside a Publish needs a stage and a hold of its own.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -25,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::cell::ops::Op;
 use super::instants::{Checkpoint, Instant, Want};
-use super::ops::Acts;
+use super::ops::Counts;
 use crate::host::lane::hold::{self, Point, Stage};
 
 /// The word of the idle pass in a record.
@@ -39,7 +43,9 @@ pub(crate) const IDLE: &str = "idle";
 /// was last let go was held at the instant's stage, and stays `true` behind a release. `before` is the checkpoint
 /// of the tenure that the owner's view of the shard record named when the pass was let go. `committed` is the one
 /// the pass's Publish committed: the checkpoint its returned read names, and where no hook of the lane read one,
-/// the checkpoint the owner's view names in `before`'s place once the duties count the Publish as committed.
+/// the checkpoint the owner's view names in `before`'s place once the duties count the Publish as committed. The
+/// duties count a Publish whose store write returned an error as abandoned, a write that committed all the same
+/// included: behind one the record names no `committed`, and the next pass let go takes what the view names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {
@@ -55,7 +61,9 @@ pub(crate) struct Passing {
 /// An invalidation that the wire took and the owner did not acknowledge; the record names one, the last taken.
 /// `persisted` reads whether the removal's journal record lies inside the persisted prefix: the journal's end,
 /// sampled on the turn on which the record entered the log, lies at or below the prefix. It reads `false` while
-/// no record of the removal entered the log, and where the watch's reads of the journal missed that turn.
+/// no record of the removal entered the log, and where the watch's reads of the journal missed that turn. The
+/// watch takes the first rise of the log's sequence number during the flight as the removal's record, so a
+/// record of another cause that enters the log in that interval reads the member `true` early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
@@ -255,7 +263,7 @@ impl Pass {
     /// `Pass` lets one pass go once a Publish of the tenure committed and `named`, the checkpoint of the tenure
     /// that the owner's view names, is the one the store names: where the pass last let go committed, the view
     /// must have moved off that pass's `before`, to the checkpoint its returned read named where a hook read one.
-    /// Beside a pass that is owed or held the ask changes nothing and is done, and beside a released pass that
+    /// Beside a pass let go and not released the ask changes nothing and is done, and beside a released pass that
     /// has not come back idle it stands. `Release` ends the hold of the pass let go.
     pub(super) fn wanted(
         &mut self,
@@ -279,6 +287,8 @@ impl Pass {
                 (state.before, state.committed) = (Some(named), None);
                 (state.going, state.let_go) = (Going::Owed, Some(state.published));
                 (state.released, state.reached) = (false, false);
+                // The idle pass is let go: its hold ends here, ahead of the hook's next answer.
+                state.held = false;
                 self.recorded = false;
             }
             Want::Release => {
@@ -320,7 +330,7 @@ impl Pass {
     /// flight whose removal's record is unseen. The watch first reads the journal on the turn the wire takes the
     /// invalidation, ahead of its first frame; where that try fails, a later first read can stand behind the
     /// record, which then reads as not persisted.
-    pub(super) fn follow(&mut self, acts: Acts, journal: impl FnOnce() -> Option<(u64, u64)>) {
+    pub(super) fn follow(&mut self, acts: Counts, journal: impl FnOnce() -> Option<(u64, u64)>) {
         let flight = (acts.flight).filter(|request| request.op == Op::Invalidate);
         let flying = |taken: &Taken| {
             flight

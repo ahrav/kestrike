@@ -18,7 +18,7 @@ use super::commands_tests::{
 };
 use super::instants::{Checkpoint, Given, Instant, Loaded, Record, Want, Watch, ask_for, watching};
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{SERVICING, Tenured, WINDOW};
+use super::owner::{LANE_ENDS, SERVICING, Tenured, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -139,16 +139,29 @@ impl Scene {
     }
 }
 
-/// What the client of an armed tenure reads beside the owner's answers: the state directory, and the count of
-/// the checkpoint-unit writes the simulated device was handed, which no record of the harness states.
+/// What the client of an armed tenure reads beside the owner's answers: the state directory, and the counts of
+/// the writes and of the reads of checkpoint units that the simulated device was handed, which no record of the
+/// harness states.
 struct Seen<'s> {
     dir: &'s Path,
-    units: &'s AtomicU64,
+    units: &'s Handed,
+}
+
+/// The writes and the reads of checkpoint units that the simulated device was handed.
+#[derive(Default)]
+struct Handed {
+    written: AtomicU64,
+    read: AtomicU64,
 }
 
 impl Seen<'_> {
     fn units(&self) -> u64 {
-        self.units.load(Ordering::Acquire)
+        self.units.written.load(Ordering::Acquire)
+    }
+
+    /// The unit writes and the unit reads the device was handed.
+    fn handed(&self) -> (u64, u64) {
+        (self.units(), self.units.read.load(Ordering::Acquire))
     }
 }
 
@@ -156,20 +169,13 @@ impl Seen<'_> {
 /// open stood, which is the tenure's first Publish.
 struct Ran<T> {
     tenured: Tenured,
-    done: Result<T, String>,
+    done: T,
     opened: Option<Checkpoint>,
 }
 
-impl<T> Ran<T> {
-    fn done(self) -> T {
-        let tenured = self.tenured;
-        self.done.unwrap_or_else(|why| panic!("{why}: {tenured:?}"))
-    }
-}
-
-/// `counting` counts into `units` each write of a checkpoint slot's unit that the device of `rig` is handed,
-/// ahead of the device hook that [`Held::hook`] installed, which it keeps.
-fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<AtomicU64>) {
+/// `counting` counts into `units` each write and each read of a checkpoint slot's unit that the device of `rig`
+/// is handed, ahead of the device hook that [`Held::hook`] installed, which it keeps.
+fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
     let slots = FIRST_SLOT_UNIT..delta_region(acts).start;
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let (watched, mut watch) = (
@@ -188,8 +194,12 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<AtomicU64>) {
                 let bytes = candidate.0;
                 let start = u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]);
                 let ordinal: [u8; 8] = bytes[2..10].try_into().expect("an ordinal of 8 bytes");
-                if bytes[10] == 1 && slots.contains(&start) && counted.insert(ordinal) {
-                    units.fetch_add(1, Ordering::AcqRel);
+                if slots.contains(&start) && counted.insert(ordinal) {
+                    let count = match bytes[10] {
+                        1 => &units.written,
+                        _ => &units.read,
+                    };
+                    count.fetch_add(1, Ordering::AcqRel);
                 }
             }
         }
@@ -201,6 +211,11 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<AtomicU64>) {
 /// `armed` runs start 1 as `scene` says while a client fills the pattern and then does as `after` says. Behind
 /// `after` the tenure ends as a kill ends it: no device command executes from then on, and the stop is raised. A
 /// tenure of a lane instant runs a threaded lane and recovers on helper threads unless the scene says inline.
+///
+/// # Panics
+///
+/// `armed` panics with the client's error beside the tenure, and where the lane's start left the lane's hook on
+/// the tenure's thread, which the open reads: an inline job would wait in it on the owner thread.
 fn armed<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
@@ -211,7 +226,7 @@ fn armed<T: Send>(
     let acts = acts();
     let device = Held::default();
     device.hook(rig, delta_region(&acts));
-    let units = Arc::new(AtomicU64::new(0));
+    let units = Arc::new(Handed::default());
     counting(rig, &acts, Arc::clone(&units));
     let stop = Arc::new(AtomicBool::new(false));
     let kill = Arc::new(AtomicBool::new(false));
@@ -245,7 +260,11 @@ fn armed<T: Send>(
     let watch = Watch::of(&dir, &based(&dir), (1, KEYS), scene.instant, park).unwrap();
     let watching = watching(watch);
     let at_open = Cell::new(None);
-    let opened = |setup: &Setup| at_open.set(named(setup));
+    let left = Cell::new(false);
+    let opened = |setup: &Setup| {
+        at_open.set(named(setup));
+        left.set(hold::LANE.take().is_some());
+    };
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _killed = Raised(&kill);
@@ -272,6 +291,11 @@ fn armed<T: Send>(
     });
     drop(watching);
     unhooked();
+    assert!(
+        !left.get(),
+        "the lane's start left its hook on the tenure's thread: {tenured:?}"
+    );
+    let done = done.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
     Ran {
         tenured,
         done,
@@ -319,7 +343,7 @@ fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact
     );
     drop(window);
     assert_eq!(ran.tenured.open, Opened::Cold, "{:?}", ran.tenured);
-    let (held, hits, after) = ran.done();
+    let (held, hits, after) = ran.done;
     assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
     for (key, bytes) in hits {
         let exact = acts.content(key, acts.issued(key));
@@ -398,25 +422,33 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             &mut doubled,
             Scene::of(instant),
             |remote, seen| {
-                let idle = (answered(seen.dir, Want::Record)?, seen.units());
+                let idle = (answered(seen.dir, Want::Record)?, seen.handed());
                 let held = held(seen.dir, instant)?;
-                let written = seen.units() - idle.1;
+                let (written, read) = seen.handed();
                 let hits = hits(remote, &acts)?;
                 let after = answered(seen.dir, Want::Record)?;
-                let later = seen.units() - idle.1;
-                Ok((idle, held, hits, after, written, later))
+                let pass = (written - idle.1.0, read - idle.1.1);
+                Ok((idle, held, hits, after, pass, seen.handed()))
             },
         );
         let first = ran.opened.expect("the tenure's first Publish");
-        let ((idle, units), held, hits, after, written, later) = ran.done();
+        let ((idle, at_idle), held, hits, after, (written, read), later) = ran.done;
         assert_eq!(
-            (pass(&idle).stage.as_str(), pass(&idle).reached, units),
-            (IDLE, false, u64::from(first.units)),
+            (pass(&idle).stage.as_str(), pass(&idle).reached, at_idle),
+            (
+                IDLE,
+                false,
+                (u64::from(first.units), u64::from(first.units))
+            ),
             "{word}: ahead of the ask the device took the first Publish's units alone: {idle:?}"
         );
         assert_eq!(
             held.instant, word,
             "{word}: the owner records the hold itself"
+        );
+        assert!(
+            held.ask >= idle.ask,
+            "{word}: the hold's record states the last ask the owner answered: {held:?}"
         );
         assert!(
             held_at(&held, instant) && pass(&held).reached,
@@ -429,15 +461,18 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             first.session, held.session,
             "{word}: a checkpoint of the tenure"
         );
-        // The device, which no hook writes for, shows the stage: the unit writes it was handed for the pass.
+        // The device, which no hook writes for, shows the stage: the unit writes and the read-backs it was handed
+        // for the pass. A unit whose read-back is still to stage shows one read fewer than writes.
         match instant {
             Instant::WalkDone => assert_eq!(written, 0, "{word}: no unit is written"),
             Instant::UnitWritten => assert_eq!(written, 1, "{word}: unit 0 alone is written"),
             _ => whole_stages.push((word, written)),
         }
+        assert_eq!(read, written, "{word}: each unit written is read back");
         assert_eq!(
-            later, written,
-            "{word}: the pass wrote a unit under its hold"
+            later,
+            (at_idle.0 + written, at_idle.1 + read),
+            "{word}: the pass was handed a unit command under its hold"
         );
         assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
         for (key, bytes) in hits {
@@ -483,7 +518,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         assert_eq!(
             loaded,
             Some(stands),
-            "{word}: the checkpoint the next start loaded"
+            "{word}: the checkpoint the next start's warm source named"
         );
     }
     let units = whole_stages.last().map(|(_, units)| *units);
@@ -503,7 +538,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
 #[test]
 fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one() {
     const WAIT: Duration = Duration::from_millis(100);
-    let run = |instant: Option<Instant>| {
+    let run = |instant: Option<Instant>, above: Option<u64>| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -514,13 +549,18 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         };
         let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
             let early = answered(seen.dir, Want::Record)?;
+            // The control waits for its next pass to a bound; the fixed wait behind it is the armed leg's watch.
+            let begun = Reading::now();
+            while above.is_some_and(|above| seen.units() <= above) && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(2));
+            }
             std::thread::sleep(WAIT);
             Ok((early, answered(seen.dir, Want::Record)?, seen.units()))
         });
         let first = ran.opened.expect("the tenure's first Publish");
-        (ran.done(), first, named(&setup))
+        (ran.done, first, named(&setup))
     };
-    let ((early, late, units), first, last) = run(Some(Instant::WalkDone));
+    let ((early, late, units), first, last) = run(Some(Instant::WalkDone), None);
     for record in [&early, &late] {
         let pass = pass(record);
         assert_eq!((pass.stage.as_str(), pass.held), (IDLE, true), "{record:?}");
@@ -538,7 +578,7 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         u64::from(first.units),
         "the device was handed the units of the first Publish and of no other pass"
     );
-    let ((unarmed, _, unheld_units), _, unheld_last) = run(None);
+    let ((unarmed, _, unheld_units), _, unheld_last) = run(None, Some(units));
     assert_eq!((&unarmed.pass, &unarmed.removal), (&None, &None));
     let later = unheld_last.is_some_and(|last| last.capture > first.capture);
     assert!(
@@ -579,7 +619,8 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
             |_, seen| {
                 let held = held(seen.dir, instant)?;
                 let released = answered(seen.dir, Want::Release)?;
-                // An ask that finds the released pass still running stands until the idle pass, and is then owed one.
+                // The ask finds the released pass still running or idle, and is owed the next pass either way; the
+                // hook's case shows that it stands beside a released pass.
                 answered(seen.dir, Want::Pass)?;
                 let committed = |record: &Record| pass(record).before != pass(&held).before;
                 let second = recorded(
@@ -591,7 +632,7 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
             },
         );
         let first = ran.opened.expect("the tenure's first Publish");
-        let (held, released, second) = ran.done();
+        let (held, released, second) = ran.done;
         assert_eq!(pass(&held).before, Some(first), "{word}: {held:?}");
         assert!(
             !pass(&released).held && pass(&released).reached,
@@ -662,7 +703,7 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
             held, replied, unwritten, standing, missed, published, cleared,
         ))
     });
-    let (held, (unanswered, again), unwritten, standing, missed, published, cleared) = ran.done();
+    let (held, (unanswered, again), unwritten, standing, missed, published, cleared) = ran.done;
     assert_eq!(
         held.removal, None,
         "no invalidation is in flight at the hold: {held:?}"
@@ -736,7 +777,7 @@ fn an_invalidation_under_a_held_pass_whose_lane_runs_is_acknowledged_and_stands_
             Ok((held, replied, answered(seen.dir, Want::Record)?))
         },
     );
-    let (held, replied, after) = ran.done();
+    let (held, replied, after) = ran.done;
     assert_eq!(replied, Replied::Acked);
     assert!(held_at(&after, instant), "{after:?}");
     assert_eq!(
@@ -761,7 +802,7 @@ fn an_inline_lane_drops_the_lane_s_hook_so_a_lane_instant_holds_nothing_there() 
         settled(seen.dir)
     });
     let first = ran.opened.expect("the tenure's first Publish");
-    let published = ran.done();
+    let published = ran.done;
     let pass = pass(&published);
     assert!(
         !pass.reached,
@@ -863,6 +904,10 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
     );
     assert!(shown(Stage::Idle, 1));
     assert!(pass.wanted(Want::Pass, || Some(first)));
+    assert!(
+        !pass.passing(Some(first)).held,
+        "the answer to the ask states the idle pass let go"
+    );
     assert_eq!(
         [shown(Stage::Idle, 1), shown(Stage::Idle, 1)],
         [false; 2],
@@ -1037,42 +1082,59 @@ fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_
             std::thread::sleep(Duration::from_millis(1));
         }
     };
-    std::thread::scope(|threads| {
-        let (told, heard) = std::sync::mpsc::channel();
-        let mut hook = lane;
-        let publishing = threads.spawn(move || {
-            hook(Point::Submitted);
-            told.send(()).unwrap();
-            hook(Point::Committed(Some(second)));
-            hook
-        });
-        held(&pass);
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
-        assert_eq!(pass.passing(None).stage, "publish-submitted");
-        assert!(pass.wanted(Want::Release, || unreachable!()));
-        let mut hook = publishing.join().unwrap();
-        heard.recv().unwrap();
-        let passing = pass.passing(None);
-        assert_eq!(
-            (passing.held, passing.committed),
-            (false, Some(second.into())),
-            "the hook reads the checkpoint the released Publish committed"
-        );
-        assert!(shown(Stage::Idle, 2));
-        assert!(pass.wanted(Want::Pass, || Some(second.into())));
-        assert!(!shown(Stage::Idle, 2));
-        assert_eq!(passed(2), [false; 3]);
-        let waiting = threads.spawn(move || (unwound(&mut hook), hook));
-        held(&pass);
-        pass.ended();
-        let (ended, mut hook) = waiting.join().unwrap();
-        assert!(ended, "the hold returned to its job at the tenure's end");
-        assert!(
-            unwound(&mut hook),
-            "a hook shown its point behind the tenure's end unwinds with no wait"
-        );
+    // Each thread that calls the hook is unscoped and tells its end on a channel, so a hook that misses its wake
+    // fails the case at the bound in place of hanging it.
+    let (told, heard) = std::sync::mpsc::channel();
+    let mut hook = lane;
+    std::thread::spawn(move || {
+        hook(Point::Submitted);
+        let _ = told.send(None);
+        hook(Point::Committed(Some(second)));
+        let _ = told.send(Some(hook));
     });
+    held(&pass);
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
+    assert_eq!(pass.passing(None).stage, "publish-submitted");
+    assert!(pass.wanted(Want::Release, || unreachable!()));
+    let woken = heard.recv_timeout(SPAN);
+    assert!(
+        woken.is_ok_and(|hook| hook.is_none()),
+        "the release wakes the hold"
+    );
+    let committed = heard.recv_timeout(SPAN);
+    let mut hook = committed
+        .ok()
+        .flatten()
+        .expect("the hook behind the commit");
+    let passing = pass.passing(None);
+    assert_eq!(
+        (passing.held, passing.committed),
+        (false, Some(second.into())),
+        "the hook reads the checkpoint the released Publish committed"
+    );
+    assert!(shown(Stage::Idle, 2));
+    assert!(
+        !pass.wanted(Want::Pass, || Some(checkpoint(3).into())),
+        "no pass goes against a view that names another checkpoint than the returned read"
+    );
+    assert!(pass.wanted(Want::Pass, || Some(second.into())));
+    assert!(!shown(Stage::Idle, 2));
+    assert_eq!(passed(2), [false; 3]);
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ended = unwound(&mut hook);
+        let _ = told.send((ended, hook));
+    });
+    held(&pass);
+    pass.ended();
+    let unwinding = heard.recv_timeout(SPAN);
+    let (ended, mut hook) = unwinding.expect("the tenure's end wakes the hold");
+    assert!(ended, "the hold returned to its job at the tenure's end");
+    assert!(
+        unwound(&mut hook),
+        "a hook shown its point behind the tenure's end unwinds with no wait"
+    );
 }
 
 #[test]
@@ -1083,7 +1145,7 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
         version: 1,
         class: 0,
     };
-    let acts = |acked: u64, flight: Option<Request>| super::ops::Acts {
+    let acts = |acked: u64, flight: Option<Request>| super::ops::Counts {
         taken: acked + u64::from(flight.is_some()),
         acked,
         flight,
@@ -1140,6 +1202,13 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
         "another act's acknowledgment is not its own"
     );
     pass.follow(acts(5, Some(gone)), unread);
+    pass.follow(acts(5, None), unread);
+    assert_eq!(
+        pass.removal(22),
+        Some(stands),
+        "an act sent again and given up stands: the acknowledgments are counted anew when it is taken again"
+    );
+    pass.follow(acts(5, Some(gone)), unread);
     pass.follow(acts(6, None), unread);
     assert_eq!(pass.removal(u64::MAX), None, "sent again and acknowledged");
     let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
@@ -1168,5 +1237,36 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
         pass.removal(u64::MAX),
         Some(replaced),
         "the record names the invalidation taken last"
+    );
+}
+
+#[test]
+fn a_panic_in_the_teardown_under_a_held_lane_unwinds_the_tenure_and_joins_no_lane_that_waits_in_its_hook()
+ {
+    // The tenure runs on a thread of its own, so a teardown that joins a lane thread waiting in its hook fails
+    // the case at the bound in place of hanging it.
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let instant = Instant::PublishSubmitted;
+        LANE_ENDS.set(Some(Box::new(|| {
+            panic!("the hook of the lane's end fails")
+        })));
+        let tenure = std::panic::AssertUnwindSafe(|| {
+            let scene = Scene::of(instant);
+            let held = |_: &mut Clocked, seen: &Seen<'_>| held(seen.dir, instant).map(drop);
+            armed(&setup, &mut rig, &mut doubled, scene, held).done
+        });
+        let unwound = std::panic::catch_unwind(tenure).is_err();
+        let _ = told.send(unwound);
+    });
+    let unwound = heard.recv_timeout(SPAN + SPAN);
+    assert_eq!(
+        unwound,
+        Ok(true),
+        "the unwind dropped the duties while the lane thread waited in its hook"
     );
 }

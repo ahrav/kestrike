@@ -14,7 +14,7 @@ use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
-use super::capture::{Form, capturing, leaves, mutating, mutation, settling};
+use super::capture::{Form, capturing, held_at, leaves, mutating, mutation, settling};
 use super::commands_tests::rebooted;
 use super::crash::{Interrupted, Recovered, Timing, filling_left, ruled, unreached};
 use super::crash_tests::{Cycle, KEYS, SESSION, armed, check, rows_of, tagged, tenure};
@@ -432,6 +432,60 @@ fn checkpoint(capture: u32) -> Checkpoint {
     }
 }
 
+/// The owner counts an act as owed where the journal's end, sampled at the act's acknowledgment, lies at or below
+/// the persisted prefix. A count taken at the certified end would leave this fill out: its journal record
+/// enters the log behind the hold, above the head that stood there, and the certified end cannot pass that head
+/// while the lane is held, since the lane runs one job at a time and the held Publish is that job.
+#[test]
+fn a_fill_acknowledged_under_a_held_lane_is_owed_at_the_persisted_prefix_while_the_certified_end_stands_still()
+ {
+    const WAIT_US: u64 = 300_000;
+    let instant = Instant::PublishSubmitted;
+    let given = given(instant);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    PLANT.with(|planted| {
+        *planted.borrow_mut() = Plant {
+            wait_us: Some(WAIT_US),
+            ..Plant::default()
+        }
+    });
+    let (first, done, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given, true);
+        let (captured, _) = capture(exercise, &given);
+        let held = record(exercise);
+        let mutated = mutate(exercise, &given);
+        let behind = record(exercise);
+        kill.store(true, Ordering::Release);
+        (filled, captured, mutated, held, behind)
+    });
+    let (filled, captured, mutated, held, behind) = done;
+    assert_eq!((filled, captured, mutated), (0, 0, 0), "{first:?}");
+    let held = held.expect("the record of the hold");
+    let behind = behind.expect("the record behind the fill");
+    assert!(held_at(&held, instant) && held_at(&behind, instant));
+    assert_eq!(
+        (behind.acked, behind.owed),
+        (held.acked + 1, held.acked + 1),
+        "the fill of the last key is acknowledged under the hold and counted as owed: {behind:?}"
+    );
+    assert_eq!(
+        behind.journal.certified, held.journal.certified,
+        "the held lane runs no suffix step, so the certified end stands still: {held:?} {behind:?}"
+    );
+    assert!(
+        behind.journal.certified <= held.journal.head,
+        "the certified end lies at or below the head that stood at the hold: {held:?} {behind:?}"
+    );
+    assert!(
+        held.journal.head < behind.journal.persisted,
+        "the fill's journal record lies above that head and inside the persisted prefix: {held:?} {behind:?}"
+    );
+}
+
 /// The record of an owner that a pass instant armed: two acknowledged and owed acts, the pass with the
 /// checkpoints it names, and the invalidation that stands taken.
 fn pass_record(
@@ -458,9 +512,18 @@ fn pass_record(
 /// The verdict of [`ruled`] over a standing verdict that holds, for a cycle interrupted under `word` with
 /// `record`, a ledger of two fills of the interrupted session, and the keys of `missed`.
 fn verdict(
-    (word, record): (&str, Option<Record>),
+    cycle: (&str, Option<Record>),
     recovered: Recovered,
     missed: &[u64],
+) -> (Result<String, String>, Value) {
+    verdict_beside(cycle, recovered, (missed, None))
+}
+
+/// [`verdict`] beside `flight`: the pattern's first act with no ledger row, where that act is an invalidation.
+fn verdict_beside(
+    (word, record): (&str, Option<Record>),
+    recovered: Recovered,
+    (missed, flight): (&[u64], Option<(usize, u64)>),
 ) -> (Result<String, String>, Value) {
     let interrupted = Interrupted {
         ordinal: 1,
@@ -472,8 +535,14 @@ fn verdict(
     let missed: BTreeSet<u64> = missed.iter().copied().collect();
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": missed.len(), "result": result});
-    let cycle = (&interrupted, &recovered);
-    let (report, verdict) = ruled(cycle, None, (&ledger, (2, 2)), &missed, (result, report));
+    let cycle = (std::slice::from_ref(&interrupted), &recovered);
+    let (report, verdict) = ruled(
+        cycle,
+        None,
+        (&ledger, (2, 2), flight),
+        &missed,
+        (result, report),
+    );
     let reason = |result: Value| result["reason_code"].as_str().unwrap().to_owned();
     (verdict.map(reason), report)
 }
@@ -642,12 +711,20 @@ fn a_key_whose_invalidation_stood_taken_is_judged_by_the_record_and_left_out_of_
         assert_eq!(report["removal"]["persisted"], json!(false));
     }
     let none = pass_record(("publish-submitted", true), (Some(earlier), None), None);
-    let (reason, report) = rule(none, &[1]);
+    let (reason, report) = rule(none.clone(), &[1]);
     assert_eq!(
         reason, "check:missed-fill",
         "the same miss with no invalidation taken is an owed fill that missed: {report}"
     );
     assert_eq!(counts(&report), [1, 1, 1, 0]);
+    let cycle = ("publish-submitted", Some(none));
+    let unsent = (&[1][..], Some((2, 1)));
+    let (reason, report) = verdict_beside(cycle, warm(Some(Some(earlier))), unsent);
+    assert_eq!(
+        reason,
+        Ok("check:missed-fill".to_owned()),
+        "behind a pass instant an invalidation with no row was never sent, and excuses no miss: {report}"
+    );
     let (reason, report) = rule(taken(1, false), &[0, 1]);
     assert_eq!(
         reason, "check:missed-fill",
