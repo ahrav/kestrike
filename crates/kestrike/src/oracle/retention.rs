@@ -527,6 +527,7 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
 /// The tenure tag and the cut identify the drop within the activation's
 /// span.
 fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
+    DROP_QUALIFICATIONS.with(|count| count.set(count.get() + 1));
     let cut = activation.cut?;
     let tenure = activation.tenure;
     let next = (log.activations().iter())
@@ -577,11 +578,12 @@ fn behind_drop<'l>(
     rows: &[&Row],
     log: &'l ActivationLog,
     activation: &Activation,
+    drops: &[(&Activation, Ordinal)],
 ) -> Option<&'l Activation> {
     let named = (log.activations().iter())
         .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
         .max_by_key(|earlier| earlier.at)?;
-    let dropped = dropped_by(rows, log, named)?;
+    let &(_, dropped) = drops.iter().find(|(dropper, _)| dropper.at == named.at)?;
     let ended = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
             && row.records_event()
@@ -593,6 +595,7 @@ fn behind_drop<'l>(
 
 thread_local! {
     pub(super) static CARRIED_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static DROP_QUALIFICATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// One labelled entry of a dropped cut, with the rows that decide which
@@ -814,8 +817,8 @@ fn revived(
     log: &ActivationLog,
     activation: &Activation,
     dropped: &Activation,
+    at: Ordinal,
 ) -> Option<Violation> {
-    let at = dropped_by(rows, log, dropped)?;
     let cut = dropped.cut?;
     let captured: Vec<&Row> = rows
         .iter()
@@ -862,10 +865,11 @@ fn judge_revived(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
+    drops: &[(&Activation, Ordinal)],
 ) -> Result<(), Violation> {
-    let served = (log.activations().iter())
-        .filter(|earlier| earlier.at < activation.at)
-        .find_map(|earlier| revived(rows, log, activation, earlier));
+    let served = (drops.iter())
+        .filter(|(dropper, _)| dropper.at < activation.at)
+        .find_map(|&(dropper, at)| revived(rows, log, activation, dropper, at));
     served.map_or(Ok(()), Err)
 }
 
@@ -884,6 +888,15 @@ pub(super) fn retained_set<'r>(
     if dropped_by(rows, log, activation).is_some() {
         return Vec::new();
     }
+    required_set(rows, log, activation, cut)
+}
+
+fn required_set<'r>(
+    rows: &[&'r Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    cut: CutId,
+) -> Vec<&'r Row> {
     let live: Vec<&Row> = rows
         .iter()
         .copied()
@@ -935,35 +948,42 @@ pub(crate) fn judge_retention(
     log: &ActivationLog,
     activations: &mut Activations,
 ) -> Result<(), Violation> {
-    let drops = rows.iter().any(|row| row.kind == ActionKind::Dropped);
+    let drops: Vec<(&Activation, Ordinal)> = (log.activations().iter())
+        .filter_map(|activation| Some((activation, dropped_by(rows, log, activation)?)))
+        .collect();
     for activation in log.activations() {
         let Some(op) = activation.op else {
             continue;
         };
         let Some(cut) = activation.cut else {
-            if drops {
-                judge_revived(rows, log, activation)?;
-            }
-            judge_cold_start(rows, log, activation, op)?;
+            judge_revived(rows, log, activation, &drops)?;
+            judge_cold_start(rows, log, activation, op, &drops)?;
             continue;
         };
-        let dropped = drops
-            && log.activations().iter().any(|earlier| {
-                earlier.at < activation.at
-                    && earlier.cut == Some(cut)
-                    && dropped_by(rows, log, earlier).is_some()
-            });
-        if dropped {
+        let retired = (drops.iter())
+            .any(|(dropper, _)| dropper.at < activation.at && dropper.cut == Some(cut));
+        if retired {
             return Err(fail(op, "host loss activated a cut no capture recorded"));
         }
-        if drops {
-            judge_revived(rows, log, activation)?;
-        }
+        judge_revived(rows, log, activation, &drops)?;
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
-            judge_cold_start(rows, log, activation, op)?;
+            judge_cold_start(rows, log, activation, op, &drops)?;
         }
-        judge_cut(rows, log, activation, cut, &captured, activations)?;
+        let retained = if drops.iter().any(|(dropper, _)| dropper.at == activation.at) {
+            Vec::new()
+        } else {
+            required_set(rows, log, activation, cut)
+        };
+        judge_cut(
+            rows,
+            log,
+            activation,
+            cut,
+            &captured,
+            &retained,
+            activations,
+        )?;
     }
     Ok(())
 }
@@ -974,12 +994,13 @@ fn judge_cold_start(
     log: &ActivationLog,
     activation: &Activation,
     op: OpId,
+    drops: &[(&Activation, Ordinal)],
 ) -> Result<(), Violation> {
     let Some(captured) = captured_before(rows, activation) else {
         return Ok(());
     };
     let dropped = match activation.cut {
-        None => behind_drop(rows, log, activation),
+        None => behind_drop(rows, log, activation, drops),
         Some(_) => None,
     };
     let whole_volume = |row: &Row| row.damaged_unit.is_none();
@@ -1006,6 +1027,7 @@ fn judge_cut(
     activation: &Activation,
     cut: CutId,
     captured: &[&Row],
+    retained: &[&Row],
     activations: &mut Activations,
 ) -> Result<(), Violation> {
     let tenure = activation.tenure;
@@ -1018,7 +1040,7 @@ fn judge_cut(
         .filter(|row| row.cut == Some(cut))
         .collect();
     let first_restore = restores.iter().filter_map(|row| row.responded).min();
-    for entry in retained_set(rows, log, activation) {
+    for entry in retained {
         let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
         let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
             row.damaged_unit.is_none() || damages(rows, log, activation, row, entry)

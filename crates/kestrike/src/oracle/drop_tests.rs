@@ -1590,6 +1590,67 @@ fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
     );
 }
 
+fn warm_again(tenures: u64, dropped: Option<LoadCause>) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    if dropped.is_none() {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    s.cut_recorded(RECOVERED, CUT);
+    for warm in 1..=tenures {
+        let tenure = Tenure { g: 2, a: 2 * warm };
+        s.activate(RECOVERED, Some(tenure), Some(CUT));
+        match dropped {
+            Some(cause) if warm == 1 => s.dropped(RECOVERED, (tenure, CUT), cause),
+            Some(_) => {}
+            None => {
+                s.restore(K, A, CUT);
+            }
+        }
+    }
+    s.finish()
+}
+
+#[test]
+fn a_judgment_qualifies_the_drop_of_each_activation_once() {
+    let tenures = 35;
+    let qualified = |history: &History| {
+        assert!(history.rows().len() <= super::bounds::HISTORY_BOUND);
+        let rows: Vec<_> = history.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let activations = log.activations().len() as u64;
+        super::retention::DROP_QUALIFICATIONS.with(|count| count.set(0));
+        let verdict = check(history);
+        let qualifications = super::retention::DROP_QUALIFICATIONS.with(std::cell::Cell::get);
+        (verdict, qualifications, activations)
+    };
+    for dropped in [None, Some(LoadCause::Clock)] {
+        let history = warm_again(tenures, dropped);
+        let drops = (history.rows().iter())
+            .filter(|row| row.kind == ActionKind::Dropped)
+            .count();
+        assert_eq!(drops, usize::from(dropped.is_some()));
+        let (verdict, qualifications, activations) = qualified(&history);
+        assert!(activations > tenures);
+        assert!(
+            matches!(verdict, Verdict::Pass(_)),
+            "{dropped:?}: {verdict:?}"
+        );
+        assert!(
+            qualifications <= activations,
+            "{dropped:?}: {qualifications} qualifications of {activations} activations"
+        );
+    }
+    let (served, hit) = restored_through(tenures);
+    let (verdict, qualifications, activations) = qualified(&served);
+    assert!(activations > tenures);
+    assert!(revived_at(&served, hit), "{verdict:?}");
+    assert!(
+        qualifications <= activations,
+        "{qualifications} qualifications of {activations} activations"
+    );
+}
+
 fn captured_around_a_restore(later: bool) -> (History, OpId) {
     let mut s = Script::new();
     let pending = s.begin_publish(K, A, BODY, None);
