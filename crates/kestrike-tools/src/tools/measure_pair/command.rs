@@ -38,7 +38,8 @@ out. --member adds one member to every line of the hit gate's file and is refuse
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size and its closed-loop
 rates; an entry at FILE is refused, and where the write or its sync fails the command removes
-the entry it created.
+the entry it created. The sync covers the record's bytes and not its directory entry, so a host
+crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines

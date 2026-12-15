@@ -2938,7 +2938,9 @@ stratum `hit`. Where the header's `members` holds names, every line carries them
 driver's file. With `--targets FILE` the tool prints a line only for a row the targets file holds and
 a note for each row left out.
 
-`--record FILE` creates FILE new, ahead of the lines, and refuses an entry that stands there. The
+`--record FILE` creates FILE new, ahead of the lines, and refuses an entry that stands there. The tool
+syncs the record's bytes ahead of the lines and not the directory that holds its entry, so the record
+stands for every reader behind the tool's end and a host crash behind it can leave no entry at FILE. The
 record is one JSON object on one line that no line reads: `form` (2, or `"hit-gate"`),
 `workload_sha256`, `seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in
 microseconds), `outcomes` and `owners` (the count of rows by outcome and by the owner that answered;
