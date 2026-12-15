@@ -23,6 +23,21 @@ impl Drop for Scratch {
 
 pub fn scratch(root: &Path) -> Judged<Scratch> {
     let base = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    scratch_in(root, &base)
+}
+
+/// The Cargo home a phase's cargo reads: `CARGO_HOME`, else `$HOME/.cargo`.
+fn cargo_home() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))?;
+    Some(home.canonicalize().unwrap_or(home))
+}
+
+/// Makes the scratch directory under `base`, refusing a base in the root and a Cargo
+/// configuration file (`.cargo/config` or `.cargo/config.toml`) in the base or any ancestor of
+/// it other than the Cargo home, since Cargo reads each such file for a build in the copy.
+pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
     let base = base
         .canonicalize()
         .map_err(|error| refuse(format!("the scratch base {}: {error}", base.display())))?;
@@ -31,6 +46,26 @@ pub fn scratch(root: &Path) -> Judged<Scratch> {
             "the scratch base {} lies in the root",
             base.display()
         )));
+    }
+    let home = cargo_home();
+    for dir in base.ancestors() {
+        let cargo = dir.join(".cargo");
+        if home.as_deref() == Some(cargo.as_path()) {
+            continue;
+        }
+        for name in ["config", "config.toml"] {
+            let file = cargo.join(name);
+            match fs::symlink_metadata(&file) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => {
+                    return Err(refuse(format!(
+                        "the Cargo configuration {} would reach the copy's builds",
+                        file.display()
+                    )));
+                }
+                Err(error) => return Err(refuse(format!("{}: {error}", file.display()))),
+            }
+        }
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

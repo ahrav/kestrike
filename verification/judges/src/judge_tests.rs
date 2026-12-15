@@ -944,6 +944,7 @@ fn a_tracked_path_in_the_target_directory_is_refused() {
     fs::write(root.join("target/debug/stale"), "x\n").expect("a tracked build file");
     for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
         let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
             .args(args)
             .current_dir(&root)
             .status()
@@ -988,6 +989,7 @@ fn copied_inputs(scratch: &Scratch, name: &str, readme: &str) -> BTreeMap<String
     fs::write(root.join("verification/CLAIM.md"), name).expect("the claim");
     for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
         let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
             .args(args)
             .current_dir(&root)
             .status()
@@ -1062,6 +1064,7 @@ fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
     fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
     for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
         let ran = std::process::Command::new("git")
+            .envs(tree::GIT_ENV)
             .args(args)
             .current_dir(&root)
             .status()
@@ -1080,4 +1083,38 @@ fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
         .expect("the helper");
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.contains("helper: copied 1 inputs"), "{printed}");
+}
+
+#[test]
+fn a_cargo_configuration_above_the_scratch_base_is_refused() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    let base = scratch.path().join("base");
+    fs::create_dir_all(&root).expect("a root");
+    fs::create_dir_all(&base).expect("a base");
+    let made = scratch::scratch_in(&root, &base).expect("a scratch directory");
+    assert!(
+        made.path()
+            .starts_with(base.canonicalize().expect("the base"))
+    );
+    drop(made);
+    for name in ["config", "config.toml"] {
+        let cargo = scratch.path().join(".cargo");
+        fs::create_dir_all(&cargo).expect("a Cargo directory");
+        fs::write(
+            cargo.join(name),
+            "[build]\nrustflags = [\"--cfg\", \"x\"]\n",
+        )
+        .expect("a file");
+        let detail = scratch::scratch_in(&root, &base)
+            .err()
+            .expect("a refused base")
+            .detail;
+        assert!(detail.contains("would reach the copy's builds"), "{detail}");
+        fs::remove_dir_all(&cargo).expect("the Cargo directory");
+    }
+    let nested = base.join(".cargo");
+    fs::create_dir_all(&nested).expect("a Cargo directory");
+    fs::write(nested.join("config.toml"), "").expect("a file");
+    assert!(scratch::scratch_in(&root, &base).is_err());
 }

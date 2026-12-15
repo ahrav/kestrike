@@ -276,6 +276,10 @@ Under rustup that file is rustup's proxy, so the digest names the proxy,
 and the toolchain stands named by the version pins and the `+1.99.0` word.
 The judge's stated limit here: a program that replaces that file on the
 grader's own `PATH` between the digest and a phase's spawn runs undigested.
+The Cargo home's own `config.toml` (`CARGO_HOME`, else `~/.cargo`) reaches
+every build as cargo reads it, and stands with the toolchain as the grader's
+setup; a Cargo configuration in the scratch base or any ancestor of it other
+than the Cargo home is refused before the copy (exit 2).
 
 ## Deadlines and bounds
 
