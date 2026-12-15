@@ -86,7 +86,10 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   so two copies of one tree give the same bytes.
 - Each measure run runs as root in the host's PID namespace, as the cell's recipe
   starts it, and judged commands keep their cleared environment; the cell's device,
-  manifest, state root and build link pass by name through `env_pass`.
+  manifest, state root and build link pass by name through `env_pass`, and so does
+  `KESTRIKE_ALLOW_NO_IOMMU`, which `check verify` hands the measure with the caller's
+  value where the caller sets it, as every gate of the cell does under VFIO's no-IOMMU
+  mode.
 - A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
   cell, or another session holds it; the host lock orders the contract's own.
 

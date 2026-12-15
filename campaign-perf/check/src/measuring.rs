@@ -17,6 +17,8 @@ const PASSED: [&str; 3] = [
     "CAMPAIGN_PERF_STATE_ROOT",
 ];
 
+pub(crate) const ALLOWANCES: [&str; 1] = ["KESTRIKE_ALLOW_NO_IOMMU"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) bytes: u64,
@@ -120,6 +122,7 @@ struct Run {
     measure: PathBuf,
     state: PathBuf,
     cell: Vec<(String, String)>,
+    allowed: Vec<(String, std::ffi::OsString)>,
 }
 
 impl Run {
@@ -177,11 +180,16 @@ impl Run {
         fs::File::open(&root)
             .and_then(|root| root.sync_all())
             .map_err(made)?;
+        let allowed = ALLOWANCES
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), std::env::var_os(name)?)))
+            .collect();
         Ok(Self {
             name,
             measure,
             state,
             cell,
+            allowed,
         })
     }
 
@@ -189,6 +197,7 @@ impl Run {
         measure_command(
             &self.measure,
             &self.cell,
+            &self.allowed,
             std::env::vars_os().map(|(name, _)| name),
         )
     }
@@ -197,6 +206,7 @@ impl Run {
 pub(crate) fn measure_command(
     measure: &Path,
     cell: &[(String, String)],
+    allowed: &[(String, std::ffi::OsString)],
     inherited: impl Iterator<Item = std::ffi::OsString>,
 ) -> Command {
     let mut command = Command::new(measure);
@@ -206,12 +216,13 @@ pub(crate) fn measure_command(
     for name in inherited {
         if name
             .to_str()
-            .is_none_or(|name| name.starts_with("KESTRIKE_CELL_"))
+            .is_none_or(|name| name.starts_with("KESTRIKE_CELL_") || ALLOWANCES.contains(&name))
         {
             command.env_remove(name);
         }
     }
     command.envs(cell.iter().map(|(name, value)| (name, value)));
+    command.envs(allowed.iter().map(|(name, value)| (name, value)));
     command
 }
 

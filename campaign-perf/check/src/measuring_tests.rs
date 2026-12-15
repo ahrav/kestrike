@@ -79,7 +79,7 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
         ),
     ];
     let inherited = ["KESTRIKE_CELL_TARGETS", "KESTRIKE_CELL_RUN", "PATH"].map(OsString::from);
-    let command = measure_command(Path::new("/measure"), &cell, inherited.into_iter());
+    let command = measure_command(Path::new("/measure"), &cell, &[], inherited.into_iter());
     let envs: Vec<(String, Option<String>)> = command
         .get_envs()
         .map(|(name, value)| {
@@ -99,4 +99,31 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
     let arguments: Vec<_> = command.get_args().collect();
     let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
     assert_eq!(arguments, ["--ignored", "--exact", case, "--nocapture"]);
+}
+
+#[test]
+fn the_measure_command_passes_the_caller_s_no_iommu_allowance_and_sets_none_unasked() {
+    let name = "KESTRIKE_ALLOW_NO_IOMMU";
+    let envs =
+        |allowed: &[(String, OsString)], inherited: &[&str]| -> Vec<(String, Option<String>)> {
+            let inherited = inherited.iter().map(OsString::from);
+            let command = measure_command(Path::new("/measure"), &[], allowed, inherited);
+            command
+                .get_envs()
+                .map(|(name, value)| {
+                    let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+                    (text(name), value.map(text))
+                })
+                .collect()
+        };
+    let allowed = [(name.to_owned(), OsString::from("1"))];
+    assert_eq!(
+        envs(&allowed, &[name]),
+        [(name.to_owned(), Some("1".to_owned()))]
+    );
+    assert_eq!(
+        envs(&allowed, &[]),
+        [(name.to_owned(), Some("1".to_owned()))]
+    );
+    assert!(envs(&[], &[]).is_empty());
 }
