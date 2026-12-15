@@ -339,7 +339,8 @@ build() (
       > share/spdk-sys/build-inputs.txt
     { echo "Source: SPDK $spdk DPDK $dpdk"
       measure lib include "$tree"; } > "$tree/build.txt"
-    cp -- "$tree/build.txt" share/spdk-sys/build.txt
+    cp -- "$tree/build.txt" share/spdk-sys/build.txt.new
+    mv -T -- share/spdk-sys/build.txt.new share/spdk-sys/build.txt
   )
   record "$prefix"
 )
