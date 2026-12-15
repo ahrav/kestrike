@@ -47,13 +47,22 @@ recorded as unread.
 - **Target proof:** the series the alarm names.
 - **Action:** read the field in the table's "Read first" column
   ([reading a host report](README.md#reading-a-host-report),
-  [reading the reconciler status](README.md#reading-the-reconciler-status)).
+  [reading the reconciler status](README.md#reading-the-reconciler-status)). For a `load-refused` or
+  `load-refused-clock` alarm, first resolve the firing report: the one accepted report of the series' writer host at
+  the alarm's time whose entry of the series (writer host, shard, volume) reads the value the alarm's row fires on.
+  Read `entries.load_refusal`, `entries.load_cause`, `entries.retention` and `entries.tenure` from that one entry,
+  and record the report's writer boot and sequence beside them.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
-- **Deviation:** the field no longer reads it: record it.
-- **Retry or reconcile:** read the next report.
+- **Deviation:** the field no longer reads it: record it. For a `load-refused` or `load-refused-clock` alarm, where
+  no accepted report or more than one answers the alarm's series and time, the report cannot be read, or its entry
+  of the series does not read the value the row fires on, record the alarm as uncorrelated and the four fields as
+  unread.
+- **Retry or reconcile:** read the next report. For a `load-refused` or `load-refused-clock` alarm a later report is
+  a separate observation, recorded apart under its own sequence: it gives no field of the firing entry.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the field and the record's sequence.
+- **Evidence:** the field and the record's sequence; for a `load-refused` or `load-refused-clock` alarm, the firing
+  report's writer boot and sequence with the four fields read from its entry, or the word uncorrelated.
 
 ### Step G2: Open the procedure
 
@@ -63,19 +72,20 @@ recorded as unread.
 - **Action:** open the procedure the row names.
 - **Expected invariant:** every action is that procedure's.
 - **Timeout:** none.
-- **Deviation:** the row reads "Observation": record the reading and escalate as it says. A `load-refused-clock`
-  entry, a `load-refused` entry whose `entries.load_cause` reads `clock`, and an `unrestorable` entry whose
-  `entries.load_cause` is absent or cannot be read go to [the section on a warm load refused
-  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation. The `load-refused` and
-  `load-refused-clock` alarms of one entry (writer host, shard, volume, `entries.tenure`) are one execution of step
-  C1, whose precondition joins them. An alarm record names its series and its time and no tenure, so read the entry's
-  `entries.tenure` from the accepted report of that series at the alarm's time; where that report cannot be identified
-  and read, record the alarm as uncorrelated, attach it to no C1 record and run step C1 for it, whose escalation says
-  so.
+- **Deviation:** the row reads "Observation": record the reading and escalate as it says. A `load-refused` or
+  `load-refused-clock` alarm takes its route from the firing report's entry alone, as step G1 read it: where that
+  entry's `entries.load_cause` reads `clock`, or it reads `entries.load_refusal` `unrestorable` and its
+  `entries.load_cause` is absent or cannot be read, the alarm goes to [the section on a warm load refused
+  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation, under the key that entry
+  gives (writer host, shard, volume, `entries.tenure`). The `load-refused` and `load-refused-clock` alarms whose
+  firing entries give one key are one execution of step C1, whose precondition joins them. An alarm that step G1
+  recorded as uncorrelated takes no route and no key from a later report: attach it to no C1 record and run step C1
+  for it, whose escalation says so.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and
-  the route taken, to step C1 or to the escalation.
+  the route taken, to step C1 or to the escalation; for a `load-refused` or `load-refused-clock` alarm, the key its
+  firing entry gave, or the word uncorrelated.
 
 ## Reading `owner-attach-ended` beside `need-fresh`
 
@@ -281,10 +291,11 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Precondition:** an entry whose `entries.load_cause` reads `clock`, or an `unrestorable` entry whose
   `entries.load_cause` is absent or cannot be read, reached by the `load-refused-clock` row, by step G2 or by
   RB-blocker's step 3. Before the reads, look in `{evidence_store}` for a C1 record of the same entry (writer host,
-  shard, volume, `entries.tenure`): where one stands and names the escalation it sent, attach the new alarm's or
-  handoff's record to it and to that escalation and run this step no second time; where one stands and names no
-  escalation sent, complete that record's reads and send its one escalation with every alarm record attached; where
-  none stands, run this step.
+  shard, volume, `entries.tenure`), under the key that the firing entry of step G1, or the entry RB-blocker's step 3
+  read, gives: where one stands and names the escalation it sent, attach the new alarm's or handoff's record to it
+  and to that escalation and run this step no second time; where one stands and names no escalation sent, complete
+  that record's reads and send its one escalation with every alarm record attached; where none stands, run this
+  step.
 - **Target proof:** the host whose report carries the entry and, on it, the owner process of the entry's volume;
   its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its
