@@ -26,7 +26,11 @@ use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
 const TARGETS: &str = r#"{"kind": "made", "targets": [
+ {"id": "made.hit-latency-p50", "value": 0.3},
+ {"id": "made.hit-latency-p99", "value": 1.2},
  {"id": "made.hit-throughput", "value": 9},
+ {"id": "made.fill-latency-p99", "value": 4.5},
+ {"id": "made.fill-throughput", "value": 7},
  {"id": "made.hit-latency-p50-capture", "value": 0.4},
  {"id": "made.hit-latency-p99-capture", "value": 1.3},
  {"id": "made.hit-throughput-capture", "value": 8}
@@ -316,6 +320,28 @@ fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffi
     let line = r#"MEASURE {"target": "made.hit-latency-p90-journal", "value": 0.420, "low": 0.410, "high": 0.430}"#;
     assert_eq!(relayed_journal, Ok(vec![line.to_owned()]));
     assert_eq!(run.words().len(), 2, "one judge run a call");
+}
+
+/// A targets file that holds the case's eight rows and two rows of another case's endings gives each judge run the same copy, and the run the same lines, as the file of the eight rows.
+#[test]
+fn rows_of_another_case_in_the_targets_file_change_neither_copy_nor_line() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), true);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let journal = ",\n {\"id\": \"made.hit-latency-p50-journal\", \"value\": 1},\n {\"id\": \"made.hit-latency-p50-journal-capture\", \"value\": 2}\n]}";
+    let ten = TARGETS.replace("\n]}", journal);
+    assert!(ten.contains("-journal-capture") && ten.len() > TARGETS.len());
+    let ended = |targets: &str| {
+        std::fs::write(inputs.targets.as_ref().unwrap(), targets).unwrap();
+        let _ = std::fs::remove_file(run.state.path().join("seen"));
+        let ended = run.ended(&inputs, Ok(&run.none), true);
+        let seen = std::fs::read(run.state.path().join("seen")).unwrap();
+        (ended.exit, ended.measures, String::from_utf8(seen).unwrap())
+    };
+    let eight = ended(TARGETS);
+    assert_eq!((eight.0, eight.1.len()), (0, 5));
+    assert!(!eight.2.contains("journal") && eight.2.contains("made.fill-throughput"));
+    assert_eq!(ended(&ten), eight);
 }
 
 /// A run with no targets file hands neither judge run one, and relays the capture samples' three measures of the lines the judge prints with none.

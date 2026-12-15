@@ -6,7 +6,7 @@ use super::super::cell::owner::Cut;
 use super::super::cell::record::Ended;
 use super::super::cell::samples::Samples;
 use super::pass::{Flight, GAP_S};
-use super::relay::{CAPTURED, Copies, SUFFIX, amended, copies, record, renamed};
+use super::relay::{CAPTURED, Copies, NONE, SUFFIX, amended, copies, record, renamed};
 use super::tenure::{Captured, SHARE_PERCENT, Spanned};
 
 const TARGETS: &str = r#"{
@@ -81,6 +81,49 @@ fn the_targets_copies_split_the_rows_by_the_capture_suffix_and_take_it_off() {
             "{refused}"
         );
     }
+}
+
+/// Each copy holds the rows its arm measures and no other row of the file: a file of the case's eight rows with rows of another case's endings, of a measure neither arm measures, of a capture twin the capture arm does not measure and of another kind gives the copies of the eight rows alone. A file that lacks one of the case's rows gives a copy that lacks it.
+#[test]
+fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
+    let row = |id: String| json!({"id": id, "value": 1});
+    let none = NONE.iter().map(|name| row(format!("io2.{name}")));
+    let capture = (CAPTURED.iter()).map(|name| row(format!("io2.{name}-capture")));
+    let eight: Vec<Value> = none.chain(capture).collect();
+    let file = |rows: &[Value]| {
+        json!({"kind": "io2", "targets": rows})
+            .to_string()
+            .into_bytes()
+    };
+    let ids = |copy: &[u8]| -> Vec<String> {
+        let copy: Value = serde_json::from_slice(copy).unwrap();
+        let rows = copy["targets"].as_array().unwrap().iter();
+        rows.map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let own = copies(&file(&eight)).unwrap();
+    let named = |names: &[&str]| -> Vec<String> {
+        names.iter().map(|name| format!("io2.{name}")).collect()
+    };
+    assert_eq!(ids(&own.none), named(&NONE));
+    assert_eq!(ids(&own.capture), named(&CAPTURED));
+
+    let mut more = eight.clone();
+    more.insert(3, row("io2.hit-latency-p50-journal".to_owned()));
+    for other in [
+        "io2.hit-latency-p50-journal-capture",
+        "io2.hit-latency-p90",
+        "io2.fill-throughput-capture",
+        "ebs.hit-throughput",
+        "io2.hit-throughput-capture-capture",
+    ] {
+        more.push(row(other.to_owned()));
+    }
+    assert_eq!(copies(&file(&more)).unwrap(), own);
+
+    let lacking = copies(&file(&eight[1..])).unwrap();
+    assert_eq!(ids(&lacking.none), named(&NONE[1..]));
+    assert_eq!(lacking.capture, own.capture);
 }
 
 /// Of the judge's lines the case keeps the measures its caller names, in the judge's order, each under its target's name with the caller's suffix added and with its figures as the judge printed them: for the capture arm the three measures with `-capture`.

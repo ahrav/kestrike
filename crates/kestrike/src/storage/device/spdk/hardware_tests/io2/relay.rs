@@ -1,4 +1,4 @@
-//! What the case relays of its two judge runs, and what it adds to `RECORD`. The judge names no target with the suffix `-capture`, so each judge run of a run with a targets file reads a copy of that file: the arm "none"'s holds the rows with no suffix, and the capture arm's holds the suffixed rows with the suffix taken off. Of the capture samples' lines the case relays three, each under its target's name with the suffix added, and drops the rest: a figure that the capture tenure did not measure is no line of the run.
+//! What the case relays of its two judge runs, and what it adds to `RECORD`. The judge names no target with the suffix `-capture`, so each judge run of a run with a targets file reads a copy of that file: the arm "none"'s holds that arm's rows as they stand, and the capture arm's holds its rows with the suffix taken off. A row of the file that neither arm measures stands in no copy. Of the capture samples' lines the case relays three, each under its target's name with the suffix added, and drops the rest: a figure that the capture tenure did not measure is no line of the run.
 
 use serde_json::{Value, json};
 
@@ -11,6 +11,15 @@ pub(crate) const SUFFIX: &str = "-capture";
 /// The measures of the capture arm, by the judge's names.
 pub(crate) const CAPTURED: [&str; 3] = ["hit-latency-p50", "hit-latency-p99", "hit-throughput"];
 
+/// The measures of the arm "none", by the judge's names: a hit and a fill with no pass in flight.
+pub(crate) const NONE: [&str; 5] = [
+    "hit-latency-p50",
+    "hit-latency-p99",
+    "hit-throughput",
+    "fill-latency-p99",
+    "fill-throughput",
+];
+
 const TEXT_LIMIT: usize = 256;
 
 /// The targets files of the two judge runs.
@@ -20,7 +29,7 @@ pub(crate) struct Copies {
     pub(crate) capture: Vec<u8>,
 }
 
-/// `copies` splits the rows of a targets file by their `id`: a row whose id ends with `-capture` goes to the capture arm's copy under the id without the suffix, and every other row to the arm "none"'s copy as it stands. Both copies hold the file's kind and no other key, so a file whose root holds another key is refused here, as the judge refuses it.
+/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the file's kind and no other key, so a file whose root holds another key is refused here, as the judge refuses it.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
     let unread =
         || "the targets file: no object of a kind and of rows that each hold an id".to_owned();
@@ -34,13 +43,20 @@ pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
     let (mut none, mut capture) = (Vec::new(), Vec::new());
     for row in rows {
         let id = row.get("id").and_then(Value::as_str).ok_or_else(unread)?;
-        match id.strip_suffix(SUFFIX) {
-            Some(twin) => {
+        let Some(name) = id
+            .strip_prefix(kind)
+            .and_then(|name| name.strip_prefix('.'))
+        else {
+            continue;
+        };
+        match name.strip_suffix(SUFFIX) {
+            Some(twin) if CAPTURED.contains(&twin) => {
                 let mut row = row.clone();
-                row["id"] = twin.into();
+                row["id"] = format!("{kind}.{twin}").into();
                 capture.push(row);
             }
-            None => none.push(row.clone()),
+            None if NONE.contains(&name) => none.push(row.clone()),
+            _ => {}
         }
     }
     let copy = |rows: Vec<Value>| {
