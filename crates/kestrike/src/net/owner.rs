@@ -2333,6 +2333,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Applies `event` to the serving machine and observes the authority at `now_us`. The first observed withdrawal cause ends every session and withholds readiness before this returns; the pool gate takes one nonblocking attempt here and stays owed to a later observation while another holder keeps it.
+    ///
+    /// [`Volume::authority_event`] rejects every [`Event::OwnHolder`](crate::failover::serving::Event::OwnHolder) with [`Rejection::Unsupported`](crate::failover::serving::Rejection::Unsupported) because a Report-basis window requires a Report the volume submitted and judged.
     pub fn authority_event(
         &mut self,
         event: crate::failover::serving::Event,

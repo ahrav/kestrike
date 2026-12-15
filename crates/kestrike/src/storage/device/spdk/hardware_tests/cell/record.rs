@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
 use super::ops::Drained;
-use super::owner::{Cpus, FORM};
+use super::owner::{Cpus, Cut, FORM};
 use super::phases::{PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
@@ -18,6 +18,22 @@ const LIMIT_NOTE: &str = "the command passed its limit and ended in process with
 pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 
 const TEXT_LIMIT: usize = 256;
+
+const GENERATOR: [&str; 6] = [
+    "pattern_bytes",
+    "pattern_us",
+    "hit_bytes",
+    "compared_bytes",
+    "span_us",
+    "share_ppm",
+];
+
+fn probe_form(generator: &Value) -> bool {
+    generator.as_object().is_some_and(|members| {
+        members.len() == GENERATOR.len()
+            && (GENERATOR.iter()).all(|name| members.get(*name).is_some_and(Value::is_u64))
+    })
+}
 
 /// `width` counts the bytes `serde_json` writes for `one` inside a string.
 fn width(one: char) -> usize {
@@ -74,6 +90,7 @@ pub(crate) struct Provenance {
     pub(crate) workload_sha256: String,
     pub(crate) wc_manifest_sha256: Option<String>,
     pub(crate) samples_sha256: Option<String>,
+    pub(crate) targets_sha256: Option<String>,
     pub(crate) load_start: Option<String>,
     pub(crate) load_end: Option<String>,
     pub(crate) limit_reached: bool,
@@ -104,7 +121,6 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -112,9 +128,12 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
+        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
+            .or_else(|| ungenerated(ran).then(|| Cut::new("generator")))
+            .map(|cut| cut.what),
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
@@ -164,6 +183,7 @@ pub(crate) fn ended(
         "workload_sha256": provenance.workload_sha256,
         "wc_manifest_sha256": provenance.wc_manifest_sha256,
         "samples_sha256": provenance.samples_sha256,
+        "targets_sha256": provenance.targets_sha256,
         "io": provenance.io,
         "shape": provenance.shape,
         "cpus": {

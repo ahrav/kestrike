@@ -1214,6 +1214,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
@@ -1250,6 +1251,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;
@@ -1301,9 +1303,10 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
 #[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
-        USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
+        USAGE.contains(
+            "The owner runs from the kestrike test build; no shipped binary serves here."
+        )
     );
-    assert!(USAGE.contains("no shipped binary serves here"));
     let unwrapped = USAGE.replace('\n', " ");
     let budget = super::owner::ENGINE_BUDGET;
     assert!(budget.is_power_of_two());
@@ -1433,6 +1436,162 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     for name in ["SEED", "KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
         assert!(USAGE.contains(&format!("KESTRIKE_CELL_{name}")), "{name}");
     }
+}
+
+/// The text names each composition by the cases that reach it and by the words its open records carry, which are
+/// the words `Composition::words` returns, and states the boundary one pair of words stands for.
+#[test]
+fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_stands_for() {
+    use super::rules::Composition;
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let owners = [
+        (
+            Composition::Fixture,
+            "the fixture owner of the cases cell::commands::owner and start, which runs under a fixture authority with harness-saved coverage and",
+            "storage::device::spdk::hardware_tests::cell::commands::<case>",
+        ),
+        (
+            Composition::Cache { named: None },
+            "the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover, bring-up and serve under the test build's gate over the soak store,",
+            "storage::device::spdk::hardware_tests::gated::commands::<case>",
+        ),
+    ];
+    for (composition, owner, cases) in owners {
+        let (authority, coverage) = composition.words();
+        let named = format!("{owner} whose open records name {authority} and {coverage}");
+        assert!(words.contains(&named), "{named}");
+        let run = format!("<test executable> --ignored --exact {cases} --nocapture");
+        assert_eq!(words.matches(&run).count(), 1, "{run}");
+    }
+    for sentence in [
+        "Two compositions of the owner stand, each reached by its own cases:",
+        "Each pair of words names the boundary of one volume on one host.",
+        "fill, stop and check serve both and read the owner from the open record; where the last start left none and its gated start's record cell-gated.<ordinal> stands whole, the refusal of fill and check names the owner that record names, and where that record is refused it carries the record's refusal.",
+        "Behind a warm or cold gated open, fill and check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key count than the command's, and behind a refused one where it stands so;",
+    ] {
+        assert!(words.contains(sentence), "{sentence}");
+    }
+    let shipped = "no shipped binary serves here";
+    assert_eq!(words.matches(shipped).count(), 1, "{shipped}");
+    let run = "\nRun each ignored case as root in the host's PID namespace:\n  <test executable> --ignored";
+    assert_eq!(
+        USAGE.matches(run).count(),
+        1,
+        "the run instruction opens its line"
+    );
+    let fallen = format!(
+        "A refused gated open may carry a word of the cache's fall back as its fallback ({}), and fill, stop and check read it as a refused open; a warm or cold gated open carries a null fallback.",
+        super::rules::CACHE_FALLBACKS.join(", ")
+    );
+    assert!(words.contains(&fallen), "{fallen}");
+}
+
+/// `open_record` writes the words of the calling thread's composition. A guard of `composing` holds its composition
+/// until it drops, on return and on unwind, and the composition that stood before it then returns. Each thread
+/// starts at the fixture's words.
+#[test]
+fn a_composition_s_guard_gives_the_earlier_composition_back_at_its_drop_and_through_an_unwind() {
+    use super::exercise::composing;
+    use super::rules::Composition;
+    let base = base(Path::new("/state"));
+    let record = super::commands::refusal("layout");
+    let written = move || {
+        let line = open_record(&base, 1, &record);
+        let value: Value = serde_json::from_str(line.trim_end()).unwrap();
+        let word = |member: &str| value[member].as_str().unwrap().to_owned();
+        (word("authority"), word("coverage"))
+    };
+    let words = |composition: Composition| {
+        let (authority, coverage) = composition.words();
+        (authority.to_owned(), coverage.to_owned())
+    };
+    let (fixture, cache) = (
+        words(Composition::Fixture),
+        words(Composition::Cache { named: None }),
+    );
+    assert_ne!(fixture, cache);
+    assert_eq!(written(), fixture, "a thread starts at the fixture's words");
+    {
+        let _outer = composing(Composition::Cache { named: None });
+        assert_eq!(written(), cache);
+        {
+            let _inner = composing(Composition::Fixture);
+            assert_eq!(written(), fixture);
+        }
+        assert_eq!(written(), cache, "the inner guard's drop");
+        let unwound = std::panic::catch_unwind(|| {
+            let _inner = composing(Composition::Fixture);
+            std::panic::resume_unwind(Box::new("an unwind past the guard"));
+        });
+        assert!(unwound.is_err());
+        assert_eq!(written(), cache, "the inner guard's drop on an unwind");
+        let other = std::thread::spawn(written.clone()).join().unwrap();
+        assert_eq!(other, fixture, "another thread keeps its own composition");
+    }
+    assert_eq!(written(), fixture, "the outer guard's drop");
+    let unwound = std::panic::catch_unwind(|| {
+        let _guard = composing(Composition::Cache { named: Some(true) });
+        std::panic::resume_unwind(Box::new("an unwind past the guard"));
+    });
+    assert!(unwound.is_err());
+    assert_eq!(written(), fixture, "the outer guard's drop on an unwind");
+}
+
+/// A start can leave a refused open under the gated words whose `fallback` is one of `CACHE_FALLBACKS`. `clean`
+/// reads through that start to the tenure ahead of it, as it reads through any refused open, and refuses the
+/// record where its `fallback` is another word.
+#[test]
+fn a_clean_stop_is_read_through_a_refused_gated_open_that_carries_the_fall_back_s_word() {
+    use super::exercise::composing;
+    use super::rules::{CACHE_FALLBACKS, Composition, OPENED_COLD};
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let _words = composing(Composition::Cache { named: None });
+    let record = |open: Opened, code: &str| super::owner::OpenRecord {
+        open,
+        reason: None,
+        reason_code: code.to_owned(),
+        generation: (open != Opened::Refused).then_some(3),
+        session: (open != Opened::Refused).then_some((3 << 32) + 2),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    };
+    let cold = |ordinal: u64| open_record(base, ordinal, &record(Opened::Cold, OPENED_COLD));
+    for ordinal in 1..=3 {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
+    }
+    cycle.publish("open", 1, &cold(1));
+    cycle.publish("open", 3, &cold(3));
+    let third = opening(dir, 3, base).unwrap().unwrap().0;
+    let refused = open_record(base, 2, &record(Opened::Refused, "Unloadable"));
+    let fallen = |word: &str| {
+        let line = refused.replace("\"fallback\":null", &format!("\"fallback\":\"{word}\""));
+        assert_ne!(line, refused);
+        line
+    };
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
+    for word in CACHE_FALLBACKS {
+        cycle.publish("open", 2, &fallen(word));
+        let read = opening(dir, 2, base).unwrap().unwrap().0;
+        assert_eq!(read.open, Opened::Refused, "{word}");
+        for (end, stopped) in [(Ended::Failed, false), (Ended::Clean, true)] {
+            cycle.publish("end", 1, &end_record(base, 1, end));
+            assert_eq!(clean(dir, 3, &third, base), Ok(stopped), "{word}: {end:?}");
+        }
+    }
+    cycle.publish("open", 2, &fallen("kept"));
+    assert!(
+        opening(dir, 2, base).is_err(),
+        "a word outside the fall back's"
+    );
+    assert!(
+        clean(dir, 3, &third, base).is_err(),
+        "a word outside the fall back's"
+    );
 }
 
 #[test]
@@ -1660,11 +1819,61 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "cell-start.0",
         "cell-start.18446744073709551616",
         "cell-start.7.tmp.tmp",
+        "cell-start.9.4242.aside",
     ] {
         std::fs::write(dir.join(name), "").unwrap();
         assert!(last_start(dir).is_err(), "{name}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
+    for kind in ["ready", "took"] {
+        let listed = || super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        let standing = listed();
+        assert!(standing.is_ok(), "{kind}: {standing:?}");
+        let aside = dir.join(format!("cell-{kind}.2.4242.aside"));
+        std::fs::write(&aside, "").unwrap();
+        assert_eq!(
+            listed(),
+            standing,
+            "a regular file at a {kind} record's removal name"
+        );
+        std::fs::remove_file(&aside).unwrap();
+        std::fs::create_dir(&aside).unwrap();
+        assert_eq!(
+            listed(),
+            Err(std::io::ErrorKind::InvalidData),
+            "a directory at a {kind} record's removal name"
+        );
+        std::fs::remove_dir(&aside).unwrap();
+        for rest in [
+            "2.4294967296.aside",
+            "2.aside",
+            "2.0.aside",
+            "2.042.aside",
+            "02.42.aside",
+            "2.42.aside.aside",
+            "2.42.tmp.aside",
+        ] {
+            let name = format!("cell-{kind}.{rest}");
+            std::fs::write(dir.join(&name), "").unwrap();
+            assert_eq!(listed(), Err(std::io::ErrorKind::InvalidData), "{name}");
+            std::fs::remove_file(dir.join(&name)).unwrap();
+        }
+        assert_eq!(listed(), standing, "{kind}");
+    }
+    for kind in ["end", "tenure"] {
+        let name = format!("cell-{kind}.2.4242.aside");
+        std::fs::write(dir.join(&name), "").unwrap();
+        let listed = super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        assert_eq!(listed, Err(std::io::ErrorKind::InvalidData), "{name}");
+        std::fs::remove_file(dir.join(&name)).unwrap();
+    }
+    let mark = dir.join("cell-unstopped.4242.aside");
+    std::fs::write(&mark, "").unwrap();
+    for kind in ["start", "open", "end", "tenure", "took", "ready"] {
+        let listed = super::exercise::ordinals(dir, kind).map_err(|error| error.kind());
+        assert!(listed.is_ok(), "{kind} beside the mark's name: {listed:?}");
+    }
+    std::fs::remove_file(&mark).unwrap();
     std::fs::write(dir.join("cell-open.01"), "").unwrap();
     assert!(
         clean(dir, 3, &third, base).is_err(),
@@ -1672,6 +1881,65 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     std::fs::remove_file(dir.join("cell-open.01")).unwrap();
     assert_eq!(last_start(dir).unwrap(), 3);
+}
+
+#[test]
+fn a_removal_s_aside_name_beside_the_open_records_is_passed_over_by_the_ordinal_scan() {
+    use super::exercise::ordinals;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::fs::write(dir.join(record_name("open", 2)), "").unwrap();
+    std::fs::write(dir.join("cell-open.2.tmp"), "").unwrap();
+    let aside = format!("cell-open.1.{}.aside", std::process::id());
+    std::fs::write(dir.join(&aside), "").unwrap();
+    assert_eq!(ordinals(dir, "open").unwrap(), [2], "{aside}");
+    std::fs::remove_file(dir.join(&aside)).unwrap();
+    let widest = format!("cell-open.1.{}.aside", u32::MAX);
+    std::fs::write(dir.join(&widest), "").unwrap();
+    assert_eq!(ordinals(dir, "open").unwrap(), [2], "{widest}");
+    std::fs::remove_file(dir.join(&widest)).unwrap();
+    for name in [
+        "cell-open.1.aside",
+        "cell-open.1..aside",
+        "cell-open.01.7.aside",
+        "cell-open.1.7x.aside",
+        "cell-open.1.7.aside.tmp",
+        "cell-open.1.7.aside.aside",
+        "cell-open.1.0.aside",
+        "cell-open.1.0007.aside",
+        "cell-open.1.4294967296.aside",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+        let refused = ordinals(dir, "open").unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    let aside = dir.join("cell-open.1.7.aside");
+    type Made = fn(&Path);
+    let entries: [(&str, Made); 2] = [
+        ("a directory", |path| std::fs::create_dir(path).unwrap()),
+        ("a link", |path| {
+            std::os::unix::fs::symlink("cell-open.9", path).unwrap();
+        }),
+    ];
+    for (what, made) in entries {
+        made(&aside);
+        assert_eq!(
+            ordinals(dir, "open").unwrap(),
+            [2],
+            "{what} at the aside name"
+        );
+        let kind = std::fs::symlink_metadata(&aside).unwrap().file_type();
+        assert!(
+            kind.is_dir() || kind.is_symlink(),
+            "{what}: the scan leaves it"
+        );
+        match kind.is_dir() {
+            true => std::fs::remove_dir(&aside).unwrap(),
+            false => std::fs::remove_file(&aside).unwrap(),
+        }
+    }
+    assert_eq!(ordinals(dir, "open").unwrap(), [2]);
 }
 
 #[test]
@@ -2119,6 +2387,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;
@@ -2260,6 +2529,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [
@@ -3831,6 +4101,7 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     let refused = super::owner::OpenRecord {
         open: Opened::Refused,
@@ -4119,7 +4390,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
         "cell-tenure.1",
     ];
     assert_eq!(left, kept, "the entries a clean tenure leaves");
-    let handed = "let dir = lock.0.state_dir().join(HANDOFF);";
+    let handed = ".create(descriptor_path(&state).join(HANDOFF))?;";
     let release = include_str!("binding.rs").matches(handed).count();
     assert_eq!(release, 1, "the release's handoff directory");
     let store = drawn_names();

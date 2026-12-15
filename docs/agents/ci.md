@@ -1023,8 +1023,13 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`;
-  its flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
+  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
+  that user can write. Root makes the empty directory for that user first
+  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
+  under a parent its user cannot write, as
+  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
@@ -2802,8 +2807,13 @@ from `exact_child` by its path, rename that module (`exact_child as ec`,
 `exact_child::self::*`); a parsed `use` item reads a brace group after
 `exact_child` or `exact_child::self` as its members. Where the tail of a block
 (its last expression, or a macro, with no semicolon, or such a statement that
-statements under a `cfg` or `cfg_attr` attribute alone follow, since a false
-`cfg` removes them) names one of the block's
+only statements of three forms follow, which the scan passes by their syntax:
+a statement under an attribute named `cfg` or `cfg_attr`, whatever that
+attribute holds, since a false `cfg` removes a statement; a macro with no
+semicolon, in braces or as the block's last statement in parentheses or
+brackets, since a macro may expand to no statement; and an item with an
+attribute, since an attribute macro may expand an item to no item) names one
+of the block's
 own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
 to its end, and a later drop of the binding that takes the block's value
@@ -2816,7 +2826,7 @@ A drop call with an outer attribute on the call or on its argument, as
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail, apart from a move into a
 binding of the same name (`let g = g;`), which keeps the guard's record and
-its hold; one under a `cfg` or
+its hold with or without an attribute on that `let`; any other such `let` under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
 attribute, or one with a macro pattern that holds the name, keeps the guard
 held to the block's end, and so does a statement macro of the block whose
@@ -5441,7 +5451,10 @@ Every x64 registration that runs preflight, workspace, heavy, hardware, or FIS
 jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
-barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Build native
+barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
+`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
+for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
+into it. Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

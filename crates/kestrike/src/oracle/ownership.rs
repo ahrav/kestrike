@@ -168,7 +168,9 @@ pub(crate) enum Step {
 struct Fence {
     tenure: Tenure,
     durable: Option<CutId>,
+    /// `durable` when present; otherwise any expected cut the fence inherits from an uncounted `Dropped` step.
     expected: Option<CutId>,
+    /// A `Recovered` step of this tenure sets `recovered` when it names a cut and passes O3.
     recovered: bool,
     /// The latest `Commands` count of this tenure, zero before its first `Commands` step.
     accepted: u64,

@@ -1000,6 +1000,7 @@ fn a_cold_fallback_record_stands_through_refused_and_completed_attempts_until_an
         next: RecoveryNext::Restart,
         store: None,
         lineage: false,
+        unsent: false,
     });
     status.start(RecoveryKind::Restart, 20);
     assert_eq!(

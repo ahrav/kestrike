@@ -6,8 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Boundary, Case, Cell, Event, Opening, Peer, Six, Takeover, Tenure, admitted, covered,
-    filled, follows, superseded, unjudged, unwritten,
+    Answer, Arm, Boundary, Case, Cell, Event, Opening, Peer, Six, Takeover, Tenure, admitted,
+    covered, filled, follows, superseded, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -67,6 +67,7 @@ fn opening(open: Opened, session: u64) -> Opening {
         run: "made-run-1".to_owned(),
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     }
 }
 
@@ -761,6 +762,196 @@ fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_r
         Some("4"),
         "another session's refill sets the generation for a newer open"
     );
+}
+
+#[test]
+fn the_control_arm_drops_the_event_s_rule_and_keeps_the_event_s_shaping_of_rule_3() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at_three = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let misses = misses();
+    let hits: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    let judged = |open: &Opening, clean, answers: &[Answer], (event, arm)| {
+        let case = Case {
+            pattern: &pattern,
+            ledger: &at_three,
+            open,
+            clean,
+            answers,
+            event,
+            peer: None,
+            boundary: None,
+        };
+        case.verdict_under(arm).unwrap()
+    };
+    let same = opening(Opened::Cold, session(3, 4));
+    let behind_clean = |event| judged(&same, true, &misses, event);
+    assert_eq!(behind_clean((Event::Plain, Arm::Event)), Some("3"));
+    assert_eq!(behind_clean((Event::Replace, Arm::Event)), Some("4"));
+    assert_eq!(
+        behind_clean((Event::Replace, Arm::Control)),
+        None,
+        "the replace keeps rule 3's waiver of the warm open and drops rule 4"
+    );
+    let warm = opening(Opened::Warm, session(4, 2));
+    assert_eq!(
+        judged(&warm, false, &hits, (Event::Cut, Arm::Event)),
+        Some("7")
+    );
+    assert_eq!(
+        judged(&warm, false, &hits, (Event::Cut, Arm::Control)),
+        None
+    );
+}
+
+/// `admitted` gates `check`'s refills. It holds for a cold open that rule 3 takes: no recorded clean stop, owner-file
+/// note or named checkpoint owes a warm open, or the event is `replace`.
+#[test]
+fn a_cold_open_is_admitted_to_refills_exactly_where_rule_3_takes_it() {
+    use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
+    let pattern = pattern();
+    let empty = ledger_of(Vec::new());
+    let misses = misses();
+    let cold = opening(Opened::Cold, session(3, 2));
+    let noted = Opening {
+        owner_file: true,
+        reason_code: "OwnerFile".to_owned(),
+        ..cold.clone()
+    };
+    let cache = |open, code: &str, named| Opening {
+        open,
+        reason_code: code.to_owned(),
+        owner_file: false,
+        composition: Composition::Cache { named: Some(named) },
+        ..cold.clone()
+    };
+    let opens = [
+        ("the fixture's cold open", cold.clone(), false),
+        ("a cold open beside an owner file", noted, true),
+        (
+            "the cache's cold open, no checkpoint named",
+            cache(Opened::Cold, OPENED_COLD, false),
+            false,
+        ),
+        (
+            "the cache's cold open behind a named checkpoint",
+            cache(Opened::Cold, OPENED_COLD, true),
+            true,
+        ),
+    ];
+    let events = [
+        Event::Plain,
+        Event::Replace,
+        Event::Return,
+        Event::Successor,
+        Event::Cut,
+    ];
+    for (what, open, noted) in &opens {
+        assert!(open.consistent(), "{what}");
+        for clean in [false, true] {
+            for event in events {
+                let owed = (clean || *noted) && event != Event::Replace;
+                let row = format!("{what}, clean {clean}, {event:?}");
+                assert_eq!(admitted(open, clean, event), !owed, "{row}");
+                let case = Case {
+                    pattern: &pattern,
+                    ledger: &empty,
+                    open,
+                    clean,
+                    answers: &misses,
+                    event,
+                    peer: None,
+                    boundary: None,
+                };
+                assert_eq!(
+                    case.verdict_under(Arm::Control),
+                    Ok(owed.then_some("3")),
+                    "{row}: rule 3 over a ledger with no filled key"
+                );
+            }
+        }
+    }
+    let others = [
+        opening(Opened::Warm, session(3, 2)),
+        opening(Opened::Refused, session(3, 2)),
+        cache(Opened::Warm, OPENED_WARM, false),
+        cache(Opened::Warm, OPENED_WARM, true),
+        cache(Opened::Refused, "Exit::Stopped", true),
+    ];
+    for open in &others {
+        assert!(open.consistent(), "{open:?}");
+        for clean in [false, true] {
+            for event in events {
+                assert!(!admitted(open, clean, event), "{open:?} {clean} {event:?}");
+            }
+        }
+    }
+}
+
+/// The parse leaves a gated open's checkpoint note unread, and `exercise::composed` alone reads it. With no event,
+/// a warm or cold open whose note is unread owes a warm open to `admitted`, so no refill runs behind it; under
+/// `replace`, which waives the warm open, `admitted` takes the cold one. Under every event such an open gets no
+/// verdict. A refused open is judged with the note unread.
+#[test]
+fn a_gated_open_whose_checkpoint_note_is_unread_gets_no_refill_and_no_verdict() {
+    use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
+    let pattern = pattern();
+    let empty = ledger_of(Vec::new());
+    let misses = misses();
+    let cache = |open, code: &str, named| Opening {
+        open,
+        reason_code: code.to_owned(),
+        owner_file: false,
+        composition: Composition::Cache { named },
+        ..opening(Opened::Cold, session(3, 2))
+    };
+    let judged = |open: &Opening, answers: &[Answer], clean| {
+        let case = Case {
+            pattern: &pattern,
+            ledger: &empty,
+            open,
+            clean,
+            answers,
+            event: Event::Plain,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict(), case.successor().map(drop))
+    };
+    let unread = "the judged open's gated start's record is unread".to_owned();
+    for (open, code) in [(Opened::Cold, OPENED_COLD), (Opened::Warm, OPENED_WARM)] {
+        let parsed = cache(open, code, None);
+        assert!(parsed.consistent() && parsed.unread(), "{open:?}");
+        for clean in [false, true] {
+            assert!(!admitted(&parsed, clean, Event::Plain), "{open:?} {clean}");
+            let waived = admitted(&parsed, clean, Event::Replace);
+            assert_eq!(waived, open == Opened::Cold, "{open:?} {clean}: replace");
+            assert_eq!(
+                judged(&parsed, &misses, clean),
+                (Ok(()), Err(unread.clone()), Err(unread.clone())),
+                "{open:?} {clean}: the history reads and no rule is judged"
+            );
+        }
+        for named in [false, true] {
+            let read = cache(open, code, Some(named));
+            assert!(!read.unread(), "{open:?} {named}");
+            let third = (open == Opened::Cold && named).then_some("3");
+            assert_eq!(
+                judged(&read, &misses, false).1,
+                Ok(third),
+                "{open:?} {named}"
+            );
+        }
+    }
+    let refused = cache(Opened::Refused, "Exit::Stopped", None);
+    assert!(refused.consistent() && !refused.unread());
+    assert_eq!(judged(&refused, &[], false).1, Ok(Some("open")));
+    let fixture = opening(Opened::Cold, session(3, 2));
+    assert!(!fixture.unread());
+    assert_eq!(judged(&fixture, &misses, false).1, Ok(None));
 }
 
 #[test]
