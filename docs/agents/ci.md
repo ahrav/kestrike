@@ -468,7 +468,9 @@ Pull requests and pushes to `main` run, in dependency order:
    binary's own target, because a lab build of the package compiles
    the kernel crate without its test build. The workspace receipt
    binds neither file of the step, and no obligation record cites a
-   lab case. An artifact in the step's target directory is a lab
+   lab case. No receipt credits a case behind the lab cfg, and a
+   record that comes to cite one needs completion evidence of the lab
+   commands first. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
    reads that directory. In a hand run from an empty target directory
    at two Cargo jobs, in a cgroup with a runner service's four-CPU
