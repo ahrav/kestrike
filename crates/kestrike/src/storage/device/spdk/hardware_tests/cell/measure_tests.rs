@@ -1004,17 +1004,29 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         samples_sha256: None,
         ..provenance()
     };
-    let kept = unpublished.samples_sha256.is_some();
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let held = [
+        "    provenance.samples_sha256 = digest;\n",
+        "    let kept = provenance.samples_sha256.is_some();\n",
+        "    let judge = || {\n        let judge = || {\n",
+        "        guarded(kept, judge, &mut after, limit_us)\n    };\n    let ended = ended(\n",
+        "        judge,\n        provenance,\n    );\n",
+    ];
+    let places = held.map(|step| command.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    for (word, count) in [("kept", 2), ("guarded", 1), ("samples_sha256", 3)] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
     let mut after = || Some(0);
     let unrun = || -> Result<Vec<String>, String> { panic!("the judge started") };
-    let judge = || guarded(kept, unrun, &mut after, 1);
-    let end = ended(
-        (&inputs, "made"),
-        Ok(&freed),
-        released(),
-        judge,
-        unpublished,
-    );
+    let end = {
+        let provenance = unpublished;
+        let kept = provenance.samples_sha256.is_some();
+        let judge = || guarded(kept, unrun, &mut after, 1);
+        ended((&inputs, "made"), Ok(&freed), released(), judge, provenance)
+    };
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let record = &end.record;
     let unset = (record.get("cut"), record.get("samples_sha256"));
