@@ -250,6 +250,7 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
             section("PROPERTY", 1),
         ),
         ("INVARIANTS\nSPECIFICATION Spec\n", bare("INVARIANTS", 1)),
+        ("INVARIANT }\nSPECIFICATION Spec\n", bare("INVARIANT", 1)),
         (
             "SPECIFICATION Spec\nINVARIANTS \\* a note\n",
             bare("INVARIANTS", 2),
@@ -337,6 +338,7 @@ fn a_configuration_that_prunes_the_search_or_binds_a_checked_operator_is_refused
         ("    TypeOK <- Safety\n", binds("TypeOK")),
         ("    TypeOK <- [Device] Other\n", binds("TypeOK")),
         ("    N = 1 TypeOK=TRUE\n", binds("TypeOK")),
+        ("    TypeOK(x) = TRUE\n", binds("TypeOK")),
     ];
     for (binding, reason) in cases {
         let text = DEVICE_CFG.replace("CONSTANTS\n", &format!("CONSTANTS\n{binding}"));
@@ -406,8 +408,25 @@ fn a_linked_models_directory_or_configuration_is_refused() {
     fs::create_dir_all(leaf.join("tla")).expect("a copy");
     symlink(sibling.join("Device.cfg"), leaf.join("tla/Device.cfg")).expect("a linked file");
     let refused = chosen.prepare(&leaf).expect_err("a linked configuration");
-    assert_eq!(refused, refuse("the copy's tla/Device.cfg is a link"));
+    assert_eq!(
+        refused,
+        refuse("the copy's tla/Device.cfg is a link or no regular file")
+    );
     assert!(!leaf.join("tla").join(chosen.checked()).exists());
+    let mutant = ledger::Mutant {
+        path: "tla/Device.cfg".to_owned(),
+        old: "PredecessorEnded = TRUE".to_owned(),
+        new: "PredecessorEnded = FALSE".to_owned(),
+    };
+    let refused = crate::tree::mutate(&linked, &mutant).expect_err("a linked parent");
+    assert_eq!(
+        refused,
+        refuse("the mutant's path tla/Device.cfg passes through a link or no directory")
+    );
+    assert_eq!(
+        fs::read_to_string(sibling.join("Device.cfg")).expect("the sibling"),
+        DEVICE_CFG
+    );
 }
 
 pub const JAVA: &str = "openjdk version \"21.0.12.1\" 2026-08-18 LTS
@@ -480,7 +499,7 @@ fn the_manifest_gives_its_one_whole_implementation_version() {
         assert_eq!(manifest_version(text), Some(found), "{text:?}");
     }
     assert_eq!(
-        extract("/jdk dir/bin/java", "/tools dir/tla2tools.jar"),
+        extract("/jdk dir/bin/java", "/tools dir/tla2tools.jar").expect("the extraction"),
         [
             "/jdk dir/bin/java",
             "-m",
@@ -568,7 +587,7 @@ fn sany_admits_a_processed_module_alone() {
             1,
             SANY_PASSED,
             "",
-            "SANY exited 1 without the line `Semantic processing of module DeviceMC`",
+            "SANY exited 1 on DeviceMC with no error line",
         ),
         (0, "Semantic processing of module Device\n", "", missing),
         (
@@ -805,6 +824,8 @@ fn java_out_of_memory_is_incomplete() {
     assert_eq!(verdict(1, &out, "", &chosen), incomplete);
     assert_eq!(verdict(1, &run(""), err, &chosen), incomplete);
     assert_eq!(verdict(0, &checked(), err, &chosen), incomplete);
+    let copied = format!("{OUT_OF_MEMORY}\n");
+    assert_eq!(verdict(0, &checked(), &copied, &chosen), incomplete);
     let initial = "Error: Out Of Memory. There are probably too many initial states.\n";
     assert_eq!(verdict(255, &run(initial), "", &chosen), incomplete);
     let general = "The exception was a java.lang.OutOfMemoryError: Java heap space\n";
@@ -838,6 +859,7 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     let impossible = CHECKED.replace("2410133 states generated", "514543 states generated");
     let grouped = CHECKED.replace("2410133 states generated", "2,410,133 states generated");
     let uncompleted = CHECKED.replace(&format!("{COMPLETED}\n"), "");
+    let traced = CHECKED.replace(COMPLETED, &format!("{TRACE}\n{COMPLETED}"));
     let undefined = "Error: The invariant Gone specified in the configuration file is not \
                      defined in the specification.\n";
     let erred = format!("{CHECKED}Error: TLC threw an unexpected exception.\n");
@@ -880,6 +902,7 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
         (0, impossible.as_str(), no_line),
         (0, grouped.as_str(), no_line),
         (0, uncompleted.as_str(), no_line),
+        (0, traced.as_str(), no_line),
         (0, "", no_line),
         (
             150,

@@ -199,6 +199,20 @@ pub fn mutate(tree: &Path, mutant: &Mutant) -> Judged<()> {
         )));
     }
     let target = tree.join(&mutant.path);
+    let mut parent = tree.to_path_buf();
+    for part in Path::new(&mutant.path)
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        parent.push(part);
+        if !fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
+            return Err(refuse(format!(
+                "the mutant's path {} passes through a link or no directory",
+                mutant.path
+            )));
+        }
+    }
     let regular = fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_file());
     if !regular {
         return Err(refuse(format!(

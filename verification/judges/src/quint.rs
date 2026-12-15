@@ -197,7 +197,8 @@ fn witnessed(line: &str, invariant: &str) -> Option<(u64, u64)> {
         .strip_prefix(" was witnessed in ")?;
     let (hit, rest) = rest.split_once(" trace(s) out of ")?;
     let (explored, _) = rest.split_once(" explored (")?;
-    Some((decimal(hit)?, decimal(explored)?))
+    let (hit, explored) = (decimal(hit)?, decimal(explored)?);
+    (hit <= explored).then_some((hit, explored))
 }
 
 pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdict {
@@ -230,6 +231,7 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
         [line] => witnessed(line, invariant),
         _ => None,
     };
+    let counted = counted.filter(|(_, explored)| *explored <= samples);
     let found = count(out, FOUND);
     let lines = (out_errors.as_slice(), err_errors.as_slice());
     match (code, passed, flagged, found, lines, counted) {

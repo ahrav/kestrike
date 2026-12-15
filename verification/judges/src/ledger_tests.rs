@@ -124,6 +124,15 @@ fn the_tools_list_pins_each_wanted_tool_once() {
             spaced,
         ),
         (
+            "tools:\n  -\u{a0}cargo 1.99.0\n  - rustc 1.99.0\n",
+            "is not `- <name> <version>`",
+        ),
+        (
+            "tools:\n  - cargo 1.99.0\u{a0}#x\n  - rustc 1.99.0\n",
+            spaced,
+        ),
+        ("tools:#x\n  - cargo 1.99.0\n", "holds 0 tools lists"),
+        (
             "tools:\n  - cargo 1.99.0 # a\n  - rustc 2.0  2026\n",
             spaced,
         ),

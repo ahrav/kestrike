@@ -215,7 +215,7 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
 
 const WRITER: &str = "KESTRIKE_JUDGES_NONBLOCKING_WRITER";
 
-const BLOCK: usize = 1 << 20;
+const BLOCK: usize = 8 << 20;
 
 /// The sink case runs this writer in a child process, so its standard output uses the selected
 /// sink.
@@ -224,15 +224,19 @@ fn a_nonblocking_writer_runs_where_a_phase_starts_it() {
     if std::env::var_os(WRITER).is_none() {
         return;
     }
-    let block = vec![b'x'; BLOCK];
-    let line = b"verdict\n";
-    // SAFETY: `block` and `line` each remain readable for the length passed to `write`.
+    let mut text = vec![b'x'; BLOCK];
+    text.extend_from_slice(b"verdict\n");
+    let mut left: &[u8] = &text;
+    // SAFETY: `left` remains readable for the length passed to `write`.
     unsafe {
         let flags = libc::fcntl(1, libc::F_GETFL);
         libc::fcntl(1, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        let wrote = libc::write(1, block.as_ptr().cast(), block.len());
-        if usize::try_from(wrote) == Ok(BLOCK) {
-            libc::write(1, line.as_ptr().cast(), line.len());
+        for _ in 0..4 {
+            let wrote = libc::write(1, left.as_ptr().cast(), left.len());
+            left = &left[usize::try_from(wrote).unwrap_or(0)..];
+            if left.is_empty() {
+                break;
+            }
         }
         libc::_exit(0);
     }

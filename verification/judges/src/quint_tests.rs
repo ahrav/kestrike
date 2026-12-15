@@ -334,6 +334,17 @@ fn a_run_short_of_its_samples_is_an_unmet_witness() {
         assert_eq!(found, Verdict::new(Outcome::Mismatch, detail));
         assert!(!found.detail.contains("safety"), "{}", found.detail);
     }
+    for counts in [
+        "in 21 trace(s) out of 20 explored",
+        "in 21 trace(s) out of 21 explored",
+    ] {
+        let out = PASSED_RUN.replace("in 20 trace(s) out of 20 explored", counts);
+        assert_eq!(
+            judged(0, &out, "").outcome,
+            Outcome::ToolFailure,
+            "{counts}"
+        );
+    }
 }
 
 #[test]

@@ -110,7 +110,9 @@ The lane sets `RUSTFLAGS="--cfg loom"` and
 `<name>.err`: through pipes that the judge copies (`Sink::Pipe`), or, for a
 phase that writes those files itself (`Sink::File`), straight into them, since
 a program such as Node.js writes a pipe without blocking and drops the output
-still queued when it exits. It writes the group id into `<name>.pgid` and the phase's end
+still queued when it exits. A `Sink::File` phase ends once its process group
+has no member left after the group's SIGKILL, so no member writes the files
+after the phase. It writes the group id into `<name>.pgid` and the phase's end
 into `<name>.status`, one line of `exit N`, `signal N` (a signal the judge did
 not send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and

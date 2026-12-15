@@ -256,12 +256,33 @@ pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status
         Status::Sent(_) => Ok(()),
         _ => joined(readers, copies, name),
     };
+    let emptied = match phase.sink {
+        Sink::File if !emptied(pid, context.grace) => Err(refuse(format!(
+            "the {name} phase's process group {pid} outlived its SIGKILL"
+        ))),
+        _ => Ok(()),
+    };
     let synced = kept
         .iter()
         .try_for_each(File::sync_all)
         .map_err(|error| refuse(format!("the {name} phase's streams: {error}")));
     write(&file(dir, name, "status"), &status.line())?;
-    streams.and(synced).map(|()| status)
+    streams.and(emptied).and(synced).map(|()| status)
+}
+
+fn emptied(group: libc::pid_t, grace: u64) -> bool {
+    let until = Instant::now() + Duration::from_secs(grace);
+    loop {
+        // SAFETY: Signal 0 makes `kill(-group, 0)` a read-only probe. `ESRCH` means the group is empty.
+        let probed = unsafe { libc::kill(-group, 0) };
+        if probed == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
 }
 
 fn joined(

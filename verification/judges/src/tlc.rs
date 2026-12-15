@@ -157,10 +157,11 @@ impl Selectors {
         }
         for entry in fs::read_dir(&dir).map_err(fail)? {
             let entry = entry.map_err(fail)?;
-            if entry.file_type().map_err(fail)?.is_symlink() {
+            let kind = entry.file_type().map_err(fail)?;
+            if !kind.is_file() && !kind.is_dir() {
                 let name = entry.file_name();
                 return Err(refuse(format!(
-                    "the copy's tla/{} is a link",
+                    "the copy's tla/{} is a link or no regular file",
                     name.to_string_lossy()
                 )));
             }
@@ -263,6 +264,9 @@ fn tokens<'a>(lines: &[&'a str]) -> Judged<Vec<Token<'a>>> {
 }
 
 fn configuration(text: &str, invariant: &str) -> Judged<String> {
+    if !operator(invariant) {
+        return Err(refuse(format!("{invariant} is no TLA+ operator name")));
+    }
     if text.contains("(*") {
         return Err(refuse("the configuration holds a (* block comment"));
     }
@@ -284,7 +288,7 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
         let checked = ["TypeOK", invariant].contains(&token.text);
         let binds = tokens
             .get(at + 1)
-            .is_some_and(|next| ["=", "<"].contains(&next.text));
+            .is_some_and(|next| ["=", "<", "("].contains(&next.text));
         if checked && binds {
             return Err(refuse(format!(
                 "the configuration binds {}, which the judge checks",
@@ -292,7 +296,8 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
             )));
         }
         let Some(keyword) = KEYWORDS.iter().copied().find(|key| *key == token.text) else {
-            valued[token.line] |= heads[token.line].is_some();
+            let operand = token.text.bytes().all(word);
+            valued[token.line] |= operand && heads[token.line].is_some();
             continue;
         };
         if token.column != 0 {
@@ -346,8 +351,9 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
 
 /// `extract` returns arguments for a JDK `jar` invocation that writes `META-INF/MANIFEST.MF`
 /// relative to the process's working directory.
-pub fn extract(java: &str, jar: &str) -> Vec<String> {
-    lanes::words(&[
+pub fn extract(java: &str, jar: &str) -> Judged<Vec<String>> {
+    let jar = class_path(jar)?;
+    Ok(lanes::words(&[
         java,
         "-m",
         "jdk.jartool/sun.tools.jar.Main",
@@ -355,7 +361,7 @@ pub fn extract(java: &str, jar: &str) -> Vec<String> {
         "--file",
         jar,
         MANIFEST,
-    ])
+    ]))
 }
 
 fn manifest_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -417,9 +423,9 @@ fn thrown(line: &str) -> bool {
 }
 
 fn starved(out: &str, err: &str) -> bool {
-    out.lines()
-        .any(|line| line.starts_with(OUT_OF_MEMORY) || line == INITIAL_OUT_OF_MEMORY)
-        || out.lines().chain(err.lines()).any(thrown)
+    let both = || out.lines().chain(err.lines());
+    both().any(|line| line.starts_with(OUT_OF_MEMORY) || line == INITIAL_OUT_OF_MEMORY)
+        || both().any(thrown)
 }
 
 /// `sany` returns `Outcome::Incomplete` when `starved(out, err)` is true. Otherwise it refuses
@@ -443,6 +449,9 @@ pub fn sany(code: i32, out: &str, err: &str, module: &str) -> Judged<()> {
     match errors {
         None if code == 0 && out.lines().any(|line| line == processed) => Ok(()),
         Some(line) => Err(refuse(format!("SANY refused {module}: {}", line.trim()))),
+        None if code != 0 => Err(refuse(format!(
+            "SANY exited {code} on {module} with no error line"
+        ))),
         None => Err(refuse(format!(
             "SANY exited {code} without the line `{processed}`"
         ))),
@@ -497,16 +506,17 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
         .take(2)
         .count();
     let totals: Vec<Option<u64>> = out.lines().filter_map(summary).take(2).collect();
+    let traced = out.lines().any(|line| line == TRACE);
     let named = match errors[..] {
         [line] => violated(line, invariant),
         _ => None,
     };
     match (code, errors.as_slice(), completed, totals.as_slice(), named) {
-        (0, [], 1, [Some(0)], _) => Verdict::new(
+        (0, [], 1, [Some(0)], _) if !traced => Verdict::new(
             Outcome::Mismatch,
             "unmet witness: TLC's search reached no distinct state",
         ),
-        (0, [], 1, [Some(distinct)], _) => Verdict::new(
+        (0, [], 1, [Some(distinct)], _) if !traced => Verdict::new(
             Outcome::Credited,
             format!("TLC checked TypeOK and {invariant} over {distinct} distinct states"),
         ),

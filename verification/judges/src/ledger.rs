@@ -186,12 +186,12 @@ pub fn row(ledger: &Path, id: &str) -> Judged<Row> {
     Ok(Row { judge, mutant })
 }
 
-/// `uncommented` treats the first `#` that opens `line` or follows whitespace as a comment
+/// `uncommented` treats the first `#` that opens `line` or follows a space or a tab as a comment
 /// delimiter, even inside quoted text.
 fn uncommented(line: &str) -> &str {
     let opens = line
         .char_indices()
-        .find(|&(at, c)| c == '#' && (at == 0 || line[..at].ends_with(char::is_whitespace)));
+        .find(|&(at, c)| c == '#' && (at == 0 || line[..at].ends_with([' ', '\t'])));
     opens.map_or(line, |(at, _)| &line[..at])
 }
 
@@ -203,11 +203,11 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
     let mut inside = false;
     for (number, line) in text.lines().enumerate() {
         let number = number + 1;
-        let content = uncommented(line).trim_end();
-        if content.trim().is_empty() {
+        let content = uncommented(line).trim_ascii_end();
+        if content.trim_ascii().is_empty() {
             continue;
         }
-        if !line.starts_with(char::is_whitespace) {
+        if !line.starts_with([' ', '\t']) {
             inside = content == "tools:";
             lists += usize::from(inside);
             continue;
@@ -215,7 +215,7 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         if !inside {
             continue;
         }
-        let words: Vec<&str> = content.split_whitespace().collect();
+        let words: Vec<&str> = content.split_ascii_whitespace().collect();
         let [dash, name, _, ..] = words.as_slice() else {
             return Err(refuse(format!(
                 "{shown}:{number}: a tools item is not `- <name> <version>`"
@@ -224,8 +224,8 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         if *dash != "-" {
             return Err(refuse(format!("{shown}:{number}: a malformed tools item")));
         }
-        let named = content.trim_start()[dash.len()..].trim_start();
-        let version = named[name.len()..].trim_start();
+        let named = content.trim_ascii_start()[dash.len()..].trim_ascii_start();
+        let version = named[name.len()..].trim_ascii_start();
         let spaced = version
             .split(' ')
             .any(|part| part.is_empty() || part.contains(char::is_whitespace));

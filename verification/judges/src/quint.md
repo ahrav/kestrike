@@ -47,8 +47,10 @@ that divides by zero; the cases cut the paths of the `at` lines. The other cases
 | exit 1; on standard output `[violation] Found an issue (` once, no other line that starts `[violation]` and no `[ok] No violation found (` line; on standard error the one line that starts `error:`, `error: Invariant violated`, and no `[violation]` or `[ok] No violation found (` line | mismatch (1) naming I from the row, since Quint's lines do not name it |
 | any other output, such as `error: [QNT404] Name 'I' not found` with `error: Argument error` | tool failure (2) |
 
-An unmet witness's detail does not name I, so a mutant's expectation of I matches only a
-violation.
+An unmet witness's detail starts `unmet witness: ` and states the counts without naming I; a
+violation's detail is `Quint: invariant I is violated`, the expectation a mutant of the row
+should hold in full. The witness counts must be possible: W at most E and E at most N, or the
+run is a tool failure.
 
 ## Pins
 

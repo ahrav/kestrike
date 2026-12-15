@@ -19,7 +19,9 @@ configuration with its one `INVARIANT` or `INVARIANTS` section set to `INVARIANT
 and each `PROPERTY` or `PROPERTIES` section dropped, since a liveness property is another
 check. The file name holds NAME, so the commands, and with them the receipt's key, differ from
 one conjunct to another. Before it writes, the judge requires `tla` of the copy to be a
-directory and refuses a link among its entries, as it reads them at that moment.
+directory and refuses an entry of it that is a link or no regular file or directory, as it
+reads them at that moment. TLC's class path is the jar alone, so the copy's files reach TLC as
+TLA+ modules and not as Java classes.
 
 TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
 it the same way: runs of letters, digits and `_`, string literals with their escapes, and
@@ -31,9 +33,9 @@ single other characters, with `\*` comments skipped. Before any tool starts it r
 - a `CONSTRAINT`, `CONSTRAINTS`, `ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`, `VIEW`, `SYMMETRY`
   or `CHECK_DEADLOCK` section, since each bounds, reduces or reshapes the search or switches
   its deadlock check;
-- `TypeOK` or NAME followed by `=` or `<-`, a binding that replaces an operator the judge
+- `TypeOK` or NAME followed by `=`, `<-` or `(`, a binding that replaces an operator the judge
   checks;
-- a targeted header (`INVARIANT`, `INVARIANTS`, `PROPERTY`, `PROPERTIES`) with no value on its
+- a targeted header (`INVARIANT`, `INVARIANTS`, `PROPERTY`, `PROPERTIES`) with no name on its
   line, and a targeted section that continues past its header line: the next line that holds
   a token must open with a section keyword;
 - no `INVARIANT` or `INVARIANTS` section, or more than one.
@@ -67,12 +69,12 @@ the rows in this order.
 
 | Lines | Outcome |
 | --- | --- |
-| SANY or TLC: a standard output line that starts `Error: Java ran out of memory.` or equals `Error: Out Of Memory. There are probably too many initial states.`; or, on either stream, `java.lang.OutOfMemoryError` that opens a line or follows `Exception in thread "<name>" `, `Caused by: ` or `The exception was a ` | incomplete (3), before every row below |
+| SANY or TLC: a line of either stream that starts `Error: Java ran out of memory.` or equals `Error: Out Of Memory. There are probably too many initial states.`; or `java.lang.OutOfMemoryError` that opens a line or follows `Exception in thread "<name>" `, `Caused by: ` or `The exception was a ` | incomplete (3), before every row below |
 | SANY: a line of either stream that starts, after its indent, with `*** Errors:`, `***Parse Error***` or `Fatal errors` | tool failure (2) |
 | SANY: exit 0 and the standard output line `Semantic processing of module <Model>MC` | TLC runs |
 | SANY: any other run | tool failure (2) |
 | TLC: a standard error line that starts `Error:` | tool failure (2) |
-| TLC: exit 0; on standard output `Model checking completed. No error has been found.` once, no line that starts `Error:`, and one count line `G states generated, D distinct states found, Q states left on queue.`, with Q equal to 0, D at most G and D above 0 | credited (0) |
+| TLC: exit 0; on standard output `Model checking completed. No error has been found.` once, no line that starts `Error:` (the trace heading included), and one count line `G states generated, D distinct states found, Q states left on queue.`, with Q equal to 0, D at most G and D above 0 | credited (0) |
 | the same with D equal to 0 | mismatch (1): an unmet witness, whose detail names neither `TypeOK` nor NAME |
 | TLC: exit 12, no completion line, and the one standard output error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
 | TLC: exit 11, no completion line, and the one standard output error line `Error: Deadlock reached.` | mismatch (1) |
