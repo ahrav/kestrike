@@ -74,6 +74,9 @@ const IGNORED: &str = r"ignored(, (?u:.*))?";
 /// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
 const TIMED: &str = r"( <[0-9]+\.[0-9]{3}s>)?";
 
+/// `STYLED` matches the terminal color and reset sequences libtest writes around an outcome.
+const STYLED: &str = r"(\x1b(\[[0-9;]*m|\(B))*";
+
 pub const QUOTE: &str = "| ";
 
 /// A header is one of these and the test ID behind it. Their order is the order of
@@ -107,12 +110,13 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
 static RECORDED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&[&format!("({RAN}|{IGNORED}){TIMED}")]));
+    LazyLock::new(|| compiled(&[&format!("{STYLED}({RAN}|{IGNORED}){STYLED}{TIMED}{STYLED}")]));
 
 /// `APPENDED` finds an outcome of [`RAN`], including any `--report-time` suffix, at the end of a
 /// text.
-static APPENDED: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u)(?:{RAN}){TIMED}$")));
+static APPENDED: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled_bytes(&format!("(?s-u){STYLED}(?:{RAN}){STYLED}{TIMED}{STYLED}$"))
+});
 
 /// `body` returns `line` less one final CR.
 fn body(line: &Text) -> &[u8] {

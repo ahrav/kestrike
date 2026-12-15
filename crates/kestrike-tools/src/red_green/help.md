@@ -92,6 +92,8 @@ first line there, and the opening bounds a match. Where that text ends in
 `ok`, `FAILED`, `FAILED (time limit exceeded)` or a benchmark's samples, with
 or without the time, the ending is left out of the search: libtest appends
 its outcome to a print that ends in no line break, and the two read alike.
+An outcome reads the same with the color and reset sequences a terminal's
+libtest writes around it.
 A line `quoted stdout of ID` or `quoted stderr of ID` opens a quoted
 block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
 FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.

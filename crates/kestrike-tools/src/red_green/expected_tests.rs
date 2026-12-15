@@ -78,6 +78,8 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("test {TEST} ... ignored"),
         format!("test {TEST} ... ignored, a reason the attribute gives"),
         format!("test {TEST} ... ignored, a reason that ends in FAILED"),
+        format!("test {TEST} ... \u{1b}[31mFAILED\u{1b}(B\u{1b}[m"),
+        format!("test {TEST} ... \u{1b}[32mok\u{1b}(B\u{1b}[m\u{1b}[33m <0.001s>\u{1b}[m"),
         format!("test {TEST} ... bench:          10.00 ns/iter (+/- 1.00)"),
         format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>"),
         format!("test {TEST} - should panic ... FAILED"),
@@ -129,6 +131,8 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             "ok <s>",
             "ok <\u{661}.\u{660}\u{660}\u{661}s>",
             "failures: none",
+            "\u{1b}[1mtrace hash differs\u{1b}[m",
+            "\u{1b}[31mFAILED\u{1b}[",
         ]
         .iter()
         .flat_map(|rest| {
@@ -151,6 +155,8 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             ("xFAILED <0.250s>", "x"),
             ("xok <12.001s>", "x"),
             ("x bench:          10.00 ns/iter (+/- 1.00)", "x "),
+            ("x\u{1b}[31mFAILED\u{1b}(B\u{1b}[m", "x"),
+            ("x\u{1b}[1;32mok\u{1b}[0m <0.001s>", "x"),
         ]
         .iter()
         .flat_map(|(rest, kept)| {
