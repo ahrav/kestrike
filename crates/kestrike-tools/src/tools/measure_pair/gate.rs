@@ -30,7 +30,10 @@ use crate::text::Text;
 
 fn whole(value: &Value) -> Option<u64> {
     match value {
-        Value::Integer(integer) => integer.to_string().parse().ok(),
+        Value::Integer(integer) => match integer.parts() {
+            (false, digits) => digits.parse().ok(),
+            (true, _) => None,
+        },
         _ => None,
     }
 }
