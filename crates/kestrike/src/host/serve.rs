@@ -354,7 +354,8 @@ where
         && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
     {
         let line = clock_line(&held, *target, refusal, reason);
-        // A single `write` call limits the sink to one attempt even if it reports `Interrupted`.
+        // A single `write` call limits the sink to one attempt even if it reports `Interrupted`. Dropping the
+        // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
     let last = held_load_status(
