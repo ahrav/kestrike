@@ -118,6 +118,25 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     );
 }
 
+#[test]
+fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+    let scratch = Scratch::new("linked-log");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let second = scratch.path().join("second");
+    fs::hard_link(path.join(WATERMARK), &second).unwrap();
+    let log = State::open(&path).unwrap().log().unwrap();
+    assert_eq!(
+        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        Some("state directory: the watermark file has more than one hard link".to_owned())
+    );
+    fs::remove_file(&second).unwrap();
+    assert!(
+        log.unshared().is_ok(),
+        "control: the watermark under one name"
+    );
+}
+
 /// `mkfs.ext4` creates `lost+found` in the file system's root, so a fresh ext4 mount point fails `init`'s
 /// empty-directory check.
 #[test]

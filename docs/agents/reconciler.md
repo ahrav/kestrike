@@ -277,10 +277,11 @@ watermark accepts a store that has gone back to any version.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
-`watermark` with more than one hard link: once the store table is open, its
-reload of the file exits 4 with
-`state directory: the watermark file has more than one hard link`. A start
-whose table fails to open exits 1 ahead of that reload. A `watermark` that
+`watermark` with more than one hard link: it exits 4 with
+`state directory: the watermark file has more than one hard link` ahead of
+the store table's open. A second name made between that check and the
+service's reload of the file refuses at the reload, once the table is open,
+with the same exit and line. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log`, the run exits 3, and the next start
 exits 4 with the line above. The refused file decodes and holds every raise
