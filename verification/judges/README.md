@@ -178,7 +178,9 @@ stream file of 64 MiB and one byte would raise SIGXFSZ, and, once no stop is
 pending, a kernel that refuses `PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor
 of the judge itself. A stop flag that holds SIGINT or
 SIGTERM before the spawn, read before the phase's files are created and
-again after, records `sent 130` or `sent 143` and starts nothing.
+again after, records `sent 130` or `sent 143` and starts nothing: a stop
+read before the files leaves `<name>.status` alone, and one read after them
+leaves it beside the empty `<name>.out`, `<name>.err` and `<name>.pgid`.
 
 The phase sends SIGTERM to the group at the deadline, once the judge's stop
 flag holds SIGINT or SIGTERM, or once a stream copy, a stream's sync or the
