@@ -433,6 +433,10 @@ impl Owner for Local {
         [Some(volume), serial].into_iter().flatten().collect()
     }
 
+    fn read_names(&self) -> Vec<String> {
+        vec![Reader::name(VOLUME), Reader::name(SERIAL)]
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         let recorded = self.recorded()?;
         Ok(recorded.map(|nvme| nvme.serial().to_owned()))
@@ -804,10 +808,12 @@ fn owned(var: Var<'_>, binder: Binder, word: Option<&str>) -> Result<Box<dyn Own
     Local::worded(var, binder, word).map(|local| Box::new(local) as Box<dyn Owner>)
 }
 
+fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
+    Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
+}
+
 fn measure_command(var: Var<'_>) -> i32 {
-    command(var, &|binder| {
-        Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
-    })
+    command(var, &|binder| measuring(var, binder))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {

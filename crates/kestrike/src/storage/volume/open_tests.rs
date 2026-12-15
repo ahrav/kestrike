@@ -433,14 +433,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
-        OpenReason::Caused(..) => Vec::new(),
+        OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 18] {
+fn samples() -> [OpenReason; 19] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -457,6 +457,10 @@ fn samples() -> [OpenReason; 18] {
         OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
         OpenReason::SingleReach(crate::failover::single_reach::SingleReachCheck::Mint),
         OpenReason::Caused(LoadRefusal::StaleWrite, LoadCause::Saved),
+        OpenReason::Clocked(
+            LoadRefusal::Unrestorable,
+            crate::storage::portable::ClockReason::WriterOrder,
+        ),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -785,12 +789,39 @@ fn a_caused_reason_prints_its_refusal_code_then_its_cause() {
         (LoadCause::Clock, "Clock"),
     ] {
         assert_eq!(
-            OpenReason::unloadable(LoadRefusal::Units, Some(cause)).to_string(),
+            OpenReason::unloadable(LoadRefusal::Units, Some(cause), None).to_string(),
             format!("LoadRefusal::Units cause={word}")
         );
     }
     assert_eq!(
-        OpenReason::unloadable(LoadRefusal::Limits, None).to_string(),
+        OpenReason::unloadable(LoadRefusal::Limits, None, None).to_string(),
         "LoadRefusal::Limits"
     );
+}
+
+#[test]
+fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
+    use crate::storage::portable::{ClockInput, ClockReason};
+    let reason = Some(ClockReason::MissingInput(ClockInput::Segment));
+    assert_eq!(
+        OpenReason::unloadable(LoadRefusal::Unrestorable, Some(LoadCause::Clock), reason)
+            .to_string(),
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing"
+    );
+    for (cause, printed) in [
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unrestorable cause=Saved",
+        ),
+        (
+            Some(LoadCause::Limit),
+            "LoadRefusal::Unrestorable cause=Limit",
+        ),
+        (None, "LoadRefusal::Unrestorable"),
+    ] {
+        assert_eq!(
+            OpenReason::unloadable(LoadRefusal::Unrestorable, cause, reason).to_string(),
+            printed
+        );
+    }
 }
