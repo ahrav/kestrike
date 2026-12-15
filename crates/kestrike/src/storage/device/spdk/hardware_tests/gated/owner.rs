@@ -16,12 +16,14 @@
 //! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
 //! - READY-BEFORE-OPEN: The serving loop waits for the operations' session to read `Active` and their shard route
 //!   to read `Bound` before submitting the open record.
-//! - FALLBACK: The gated test composition calls [`fall_back`].
+//! - FALLBACK: The gated tenure runs through [`incarnate`], which settles a bring-up that ended short of `Live`
+//!   with one call of the cold fallback.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -54,17 +56,21 @@ use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::{RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
-use crate::host::duties::{Open, Periods, Records};
-use crate::host::fallback::{Fallback, fall_back};
-use crate::host::fencer::{Fencer, Release};
-use crate::host::recover::{Reached, Recovery, Role, Sources, hand_over};
-use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
-use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal, Rerun};
+use crate::host::cause::Cause;
+use crate::host::duties::{Open, Periods};
+use crate::host::fallback::Fallback;
+use crate::host::incarnation::{
+    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, incarnate,
+};
+use crate::host::link::Status;
+use crate::host::recover::Role;
+use crate::host::serve::{Attachment, Endpoint};
+use crate::host::{Exit, HostGate, Inputs, Lane, Refusal};
 use crate::net::link::Faults;
-use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
@@ -73,9 +79,8 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, DomainReport, EngineBudget,
-    OpenReason, PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock,
-    SpdkAttachError, Storage,
+    BootClock, BufferArena, CaptureConfig, CpuSet, Disk, DomainReport, EngineBudget, OpenReason,
+    PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -758,14 +763,74 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
     }
 }
 
+/// An accepted open as the tenure's writer records it: warm or cold, whether a first acquisition opened it, and the
+/// generation and session it serves at.
+type Accepted = (Opened, bool, (u64, u64));
+
+/// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
+fn open_code(open: Opened, fresh: bool) -> String {
+    let reason = match (open, fresh) {
+        (Opened::Warm, _) => OpenReason::OpenedWarm,
+        (_, true) => OpenReason::OpenedFresh,
+        (_, false) => OpenReason::OpenedCold,
+    };
+    reason.to_string()
+}
+
+/// The ending of an incarnation whose open was refused. A connect the tenure barred names the ending itself. A
+/// bring-up that ended short of `Live` with no fault is coded by its open reason, and every other end by its exit,
+/// with the class of the sequence's refusal as its reason where the exit carries no text. `taken` is what the
+/// tenure took from its link's cell behind a completed hand-over: a status counts as published, and goes to
+/// [`HANDED`], only where that take returned one.
+fn refused(
+    (exit, cause, refusal): (&Exit, Cause, Option<RecoveryRefusal>),
+    (barred, released): (Option<Ending>, Result<(), Cut>),
+    (fallen, unpublished, taken): (Option<Fell>, Option<Box<Status>>, Option<Option<Status>>),
+) -> Ending {
+    if let Some(barred) = barred {
+        let stopped = match (released, barred.stopped) {
+            (Ok(()), stopped) => stopped,
+            (released, _) => stopped(released),
+        };
+        return Ending { stopped, ..barred };
+    }
+    let (code, reason) = match cause {
+        Cause::Open(reason) if fallen.is_some() && !matches!(exit, Exit::Fault(_)) => {
+            let why = exit_reason(exit).or_else(|| Some(exit_code(exit)));
+            (reason.to_string(), why)
+        }
+        _ => {
+            let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
+            (exit_code(exit), why)
+        }
+    };
+    let fallback = match &fallen {
+        None | Some(Fell::Back(Fallback::Kept)) => None,
+        Some(Fell::Back(Fallback::Dropped(_))) => Some("dropped"),
+        Some(Fell::Back(Fallback::Held(_))) => Some("held"),
+        Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
+        Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
+        | Some(Fell::Unwound) => Some("unknown"),
+        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+    };
+    if let Some(Some(status)) = taken {
+        HANDED.set(Some(status));
+    }
+    let unpublished = unpublished.is_some() || taken == Some(None);
+    Ending {
+        reason,
+        record: unpublished.then(|| "final status unpublished".to_owned()),
+        fallback,
+        ..Ending::behind(code, released)
+    }
+}
+
 struct Prepared<S, L> {
     client: Client<S, L>,
     holder: Holder,
     shard: Shard,
     inputs: Inputs,
     role: Role,
-    reached: Reached,
-    recorded: VolumeRecord,
     named: bool,
     seeded: Vec<String>,
     storage: Result<Storage<TestPlatform>, Ending>,
@@ -910,8 +975,6 @@ fn prepared(
         shard,
         inputs,
         role,
-        reached: Reached::of(&record, Execution::new([0; EXECUTION])),
-        recorded,
         named,
         seeded,
         storage,
@@ -1078,7 +1141,7 @@ fn endpoint(fills: u32, read_ops: u32) -> OwnerConfig {
 fn opened<'a, R, W>(
     rig: &mut R,
     inside: &mut W,
-    mut gated: Gated<'_>,
+    gated: Gated<'_>,
     scope: &Scope<'_>,
 ) -> Result<Tenured, Ending>
 where
@@ -1121,18 +1184,15 @@ where
         return Err(Ending::clean("clock"));
     }
     let Prepared {
-        mut client,
+        client,
         holder,
         shard,
         inputs,
         role,
-        reached,
-        recorded,
         named,
         seeded,
         storage,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
-    let peers = crate::host::inputs::peers(&holder, &recorded, |_| None).unwrap_or_default();
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
     let unplanned = TestPlatform::heap(4096);
@@ -1194,64 +1254,29 @@ where
             }
         }
     };
-    let fencer = Fencer::new(&gate, connect, limits, arena, &turns);
     let mut plane = crate::failover::sim::Plane {
         listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let Some(started) = turns.read() else {
+    if turns.read().is_none() {
         return Err(Ending::clean("clock"));
-    };
-    let sources = Sources {
-        client: &mut client,
-        local: &mut gated.local,
-        plane: &mut plane,
-        refusals: &mut Refusals::default(),
-    };
-    let recovered = crate::host::recover(
-        &gate,
-        (role, reached),
-        (&inputs, &peers),
-        sources,
-        fencer,
-        Box::new(BootClock::default()),
-        (&mut status, started),
-    );
+    }
     let stop = |disk: Relayed<W::Inner>| {
         let capped = inside.borrow_mut().unwrap(disk.into_capped());
         rig.borrow_mut().stop_driver(capped)
     };
-    let tenure = match recovered {
-        Recovery::Tenure(tenure) => tenure,
-        Recovery::Waits => return Err(clocked(Ending::clean("Recovery::Waits"))),
-        Recovery::Ended(ended) => {
-            let released = match ended.device {
-                Release::Driver(disk) => stop(disk),
-                Release::Outstanding(table) => kept(&rig, table, "fencer-table"),
-                Release::Unconnected => Ok(()),
-            };
-            let ending = barred.borrow_mut().take().unwrap_or_else(|| Ending {
-                reason: (exit_reason(&ended.exit))
-                    .or_else(|| ended.refusal.map(|refusal| format!("{refusal:?}"))),
-                ..Ending::clean(exit_code(&ended.exit))
-            });
-            let stopped = match (released, ending.stopped) {
-                (Ok(()), stopped) => stopped,
-                (released, _) => self::stopped(released),
-            };
-            return Err(clocked(Ending { stopped, ..ending }));
-        }
-    };
     let storage = match &storage {
         Ok(storage) => storage,
         Err(ending) => {
-            let released = kept(&rig, tenure, "tenure");
-            return Err(clocked(Ending {
-                code: ending.code.clone(),
-                reason: ending.reason.clone(),
-                ..Ending::behind("", released)
-            }));
+            // `prepared` sizes a storage for each role that runs a sequence of this host, so the role read named
+            // none: an incarnation would run no sequence and touch no device, and would end as that role does.
+            let code = match role {
+                Role::Retired => exit_code(&Exit::Retired),
+                Role::Standby { .. } | Role::Unnamed => "Recovery::Waits".to_owned(),
+                Role::Fresh | Role::Restart => ending.code.clone(),
+            };
+            return Err(clocked(Ending::clean(code)));
         }
     };
     let endpoint = Endpoint {
@@ -1265,307 +1290,311 @@ where
         transport: owner_end,
         receive: &receive,
     };
-    let warm = tenure.warm().is_some();
     let link = crate::host::link::Link::default();
-    let mut discarded = std::io::sink();
-    let handover = Handover {
-        holder,
-        shard,
-        run: crate::host::link::tests::run(std::process::id()),
-        status: &link.status,
-        recovery: status,
-        tries: 1,
-        sink: &mut discarded,
-    };
-    let attachment = Attachment {
-        storage,
-        clock: ScriptedClock::trusted(),
-        depth: planner.table_depth,
-        tick: planner.tick,
-    };
+    let (mut discarded, mut recovery) = (std::io::sink(), Vec::new());
     let mut budget = EngineBudget::new(planner.budget);
-    let withdrawn = Cell::new(false);
-    let brought = crate::host::bring_up(
-        &gate,
-        *tenure,
-        attachment,
-        endpoint,
-        &mut budget,
-        None,
-        || {
-            let stopping =
-                gated.stop.load(Ordering::Acquire) || gated.requested.load(Ordering::Acquire);
-            if stopping && !withdrawn.replace(true) {
-                storage.withdraw();
-            }
-            turns.now()
+    let mut refusals = Refusals::default();
+    let unbound = |_: crate::failover::records::Host| None::<InstanceId>;
+    // The incarnation holds the local records for its whole run, beside the serving turns' reads of `gated`.
+    let mut local = FreshRecords {
+        lock: gated.local.lock,
+        host: gated.local.host,
+        metadata: gated.local.metadata,
+        binding: gated.local.binding.clone(),
+        key: gated.local.key,
+    };
+    // The serving loop reads `halt`: each serving turn copies `gated.stop` into it, and a refused open and the
+    // driver's return set it, so an exit that parks ends its park before the first role read.
+    let halt = AtomicBool::new(false);
+    let incarnation = Composition {
+        announce: Announce {
+            link: &link,
+            run: crate::host::link::tests::run(std::process::id()),
+            tries: std::num::NonZeroU32::MIN,
+            taken_us: 0,
         },
-        handover,
-    );
-    let owner = match brought {
-        Ok(owner) => owner,
-        Err(mut unbrought) => {
+        inputs: &inputs,
+        instance: &unbound,
+        execution: Execution::new([0; EXECUTION]),
+        client,
+        local: &mut local,
+        plane: &mut plane,
+        refusals: &mut refusals,
+        device: Device {
+            connect,
+            arena,
+            clock: &turns,
+        },
+        clock: Box::new(BootClock::default()),
+        recovery: &mut status,
+        attachment: Attachment {
+            storage,
+            clock: ScriptedClock::trusted(),
+            depth: planner.table_depth,
+            tick: planner.tick,
+        },
+        endpoint,
+        budget: &mut budget,
+        serving: incarnation::Serving {
+            plane: None,
+            bounds: BOUNDS,
+            periods,
+            capture: Some((CAPTURE, EngineBudget::unlimited())),
+            roll: None,
+            requests: None,
+            status_us: None,
+        },
+        stop: &halt,
+        record: &mut recovery,
+        sink: &mut discarded,
+        patience_us: gated.patience_us,
+    };
+    // The tests' hooks at the points inside the incarnation, and what the tenure reads of two of them.
+    let (short, handed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (ended_short, handed_over) = (Rc::clone(&short), Rc::clone(&handed));
+    let planted = move |point| match point {
+        Point::Unbrought => {
+            ended_short.set(true);
             UNBROUGHT.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().as_mut() {
                     hook();
                 }
             });
-            let fallen = crate::storage::contain(|| {
-                fall_back(&gate, &mut unbrought, &mut client, &mut status)
-            });
-            if fallen.is_err() {
-                unbrought.exit = Exit::Rerun(Rerun::Unwound);
-                unbrought.unpublished = None;
+        }
+        Point::Handed => handed_over.set(true),
+        Point::LaneEnds => LANE_ENDS.with(|ends| {
+            if let Some(ends) = ends.borrow_mut().as_mut() {
+                ends();
             }
-            let Unbrought {
-                exit,
-                custody,
-                unpublished,
-                ..
-            } = *unbrought;
-            let last = unpublished.map(|last| *last);
-            let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
-            // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
-            // returns the handed status counts as published.
-            let taken = handed.and_then(|_| link.status.take());
-            if taken.is_some() {
-                HANDED.set(taken);
+        }),
+    };
+    incarnation::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
+    let wires = Rc::clone(&net);
+    let (live, dutied) = (Cell::new(false), Cell::new(true));
+    let withdrawn = Cell::new(false);
+    // A stop request withdraws a bring-up between its attach and its end. Once the lane started, a clock read
+    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain; the reading
+    // the duties are built at stands for a turn until the accepted open is told.
+    let now = || {
+        if live.get() {
+            if !dutied.replace(false) {
+                let mut net = wires.borrow_mut();
+                net.kill(0);
+                net.release_tx();
             }
-            let unpublished = last.filter(|last| taken != Some(*last));
-            let fallback = match &fallen {
-                Ok(Fallback::Kept) => None,
-                Ok(Fallback::Dropped(_)) => Some("dropped"),
-                Ok(Fallback::Held(_)) => Some("held"),
-                Ok(Fallback::Refused(StoreError::Log)) => Some("dropped-log-error"),
-                Ok(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))) | Err(_) => {
-                    Some("unknown")
-                }
-                Ok(Fallback::Refused(_)) => Some("refused"),
-            };
-            let coded = |reason: OpenReason| Ending {
-                reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
-                ..match exit {
-                    Exit::Fault(_) => Ending::clean(exit_code(&exit)),
-                    _ => Ending::clean(reason.to_string()),
-                }
-            };
-            let (ending, released) = match custody {
-                Custody::Driver { disk, .. } => {
-                    let ending = Ending {
-                        reason: exit_reason(&exit),
-                        ..Ending::clean(exit_code(&exit))
-                    };
-                    (ending, stop(disk))
-                }
-                Custody::Volume { volume, .. } => {
-                    let ending = coded(OpenReason::Metadata(volume.metadata_outcome()));
-                    let patience = gated.patience_us;
-                    (ending, released(&rig, &turns, *volume, &stop, patience))
-                }
-                Custody::Owner(owner) => {
-                    let ending = coded(owner.open_reason());
-                    let ended = teardown(&gate, *owner, || turns.now(), gated.patience_us);
-                    let released = match ended {
-                        Ok(shutdown) => stop(shutdown.disk),
-                        Err(owner) => kept(&rig, owner, "shutdown"),
-                    };
-                    (ending, released)
-                }
-            };
-            let record = unpublished.map(|_| "final status unpublished".to_owned());
-            return Err(clocked(Ending {
-                stopped: self::stopped(released),
-                record,
-                fallback,
-                ..ending
-            }));
+        } else if !short.get() && storage.is_issued() {
+            let stopping =
+                gated.stop.load(Ordering::Acquire) || gated.requested.load(Ordering::Acquire);
+            if stopping && !withdrawn.replace(true) {
+                storage.withdraw();
+            }
+        }
+        turns.now()
+    };
+    let accepted: Cell<Option<Accepted>> = Cell::new(None);
+    let opened = |open: &Opening| {
+        let session = |g: &ShardGeneration, a: &ActivatedEpoch| {
+            (g.get(), session_of(g.get() as u32, a.get()))
+        };
+        dutied.set(true);
+        accepted.set(match open {
+            Opening::Warm(g, a) => Some((Opened::Warm, false, session(g, a))),
+            Opening::Cold(g, a) => Some((Opened::Cold, false, session(g, a))),
+            Opening::Fresh(g, a) => Some((Opened::Cold, true, session(g, a))),
+            Opening::Refused(_) => {
+                halt.store(true, Ordering::Release);
+                None
+            }
+        });
+    };
+    let (installed, observed) = (Cell::new(0), Cell::new(None::<u64>));
+    let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
+    let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
+        halt.store(true, Ordering::Release);
+        let serving = serving.borrow();
+        let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
+        let read = serving.is_some_and(Serving::reads_the_close);
+        let closed = read
+            .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
+            .flatten();
+        let released = match held {
+            Held::Driver { disk, .. } => stop(disk),
+            Held::Table { table, .. } => kept(&rig, table, "fencer-table"),
+            Held::Volume { kept: volume, .. } => {
+                let what = format!("close {:?}", volume.1);
+                kept(&rig, volume, &what)
+            }
+            Held::Owner(owner) => kept(&rig, owner, "shutdown"),
+        };
+        match serving.and_then(|serving| serving.closed(closed)) {
+            Some(cut) => Err(Cut::new(cut).behind(released)),
+            None => released,
         }
     };
-    let (open, code) = match (warm, role) {
-        (true, _) => (Opened::Warm, OpenReason::OpenedWarm),
-        (false, Role::Fresh) => (Opened::Cold, OpenReason::OpenedFresh),
-        (false, _) => (Opened::Cold, OpenReason::OpenedCold),
-    };
-    let code = code.to_string();
-    let installed = owner.recovery_report().warm.installed;
-    let session = (owner.tenure().generation().get(), owner.tenure().get());
-    let named_here = |client: Option<Client<_, _>>| {
-        let Some(mut client) = client else {
-            return Ok(false);
-        };
-        let read = (client.read::<ShardRecord>(Key::Shard(shard)))
-            .map_err(|error| format!("first publish read {}", store_code(&error)))?;
-        let checkpoint = read.value().checkpoint;
-        Ok(checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1))
-    };
-    let mut observed: Option<u64> = None;
-    let (exit, released, write, named_at_end) = std::thread::scope(|threads| {
-        let (submit, submitted) = mpsc::channel::<u64>();
+    let (incarnated, write) = std::thread::scope(|threads| {
+        let (submit, submitted) = mpsc::channel::<(u64, Accepted)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
-        let (seeded_here, code_here) = (&seeded, &code);
+        let seeded_here = &seeded;
         let writer = move || {
-            let Ok(turn_us) = submitted.recv() else {
+            let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+            let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
-                    .and_then(|()| scope.accepted(open, code_here, session))
+                    .and_then(|()| scope.accepted(open, &code, session))
             });
             let panicked = || "open record writer panicked".to_owned();
             let written = written.unwrap_or_else(|_| Err(panicked()));
             drop(report.send(written));
         };
-        let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
-            true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-            false => std::thread::Builder::new()
-                .name("open-record-writer".to_owned())
-                .spawn_scoped(threads, writer)
-                .map(drop),
-        };
-        let mut write = match spawned {
-            Ok(()) => Write::Idle,
-            Err(error) => Write::Done(Err(format!("open record writer {:?}", error.kind()))),
-        };
-        let lane = CpuSet::current()
-            .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
-            .map_err(|error| format!("lane {:?}", error.kind()));
-        let mut duties = lane.and_then(|lane| {
-            let read = turns.read().ok_or_else(|| "capture clock".to_owned())?;
-            let policy = CapturePolicy::new(
-                CAPTURE,
-                read.saturating_mul(1_000),
-                &mut EngineBudget::unlimited(),
-            )
-            .map_err(|error| format!("capture {error:?}"))?;
-            let records = Records {
-                holder,
-                instance: &|_| None,
+        let write = RefCell::new(Write::Idle);
+        // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
+        let lane = |client| {
+            live.set(true);
+            let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
+                true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                false => std::thread::Builder::new()
+                    .name("open-record-writer".to_owned())
+                    .spawn_scoped(threads, writer)
+                    .map(drop),
             };
-            let standby = StandbyGate::qualified();
-            Duties::new((&gate, standby), lane, records, None, BOUNDS, periods)
-                .capturing(policy, EngineBudget::unlimited())
-                .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
-        });
-        let link = std::rc::Rc::clone(&net);
-        let wire = Wire::new(
-            (&memory, &pool),
-            (near, net),
-            shard,
-            (gated.seed, &gated.shape.classes),
-        );
-        let mut serving = wire.map(|wire| Serving {
-            wire,
-            server: None,
-            ended: Vec::with_capacity(1),
-            drain: None,
-            drained: false,
-            cut: None,
-        });
-        let mut recovery = Vec::new();
-        let dutied = Cell::new(true);
-        let served = crate::host::serve(
-            &gate,
-            owner,
-            gated.stop,
-            || {
-                if !dutied.replace(false) {
-                    let mut net = link.borrow_mut();
-                    net.kill(0);
-                    net.release_tx();
-                }
-                turns.now()
-            },
-            |owner, now| {
+            if let Err(error) = spawned {
+                let why = format!("open record writer {:?}", error.kind());
+                *write.borrow_mut() = Write::Done(Err(why));
+            }
+            let wire = Wire::new(
+                (&memory, &pool),
+                (near, net),
+                shard,
+                (gated.seed, &gated.shape.classes),
+            );
+            *serving.borrow_mut() = Some(wire.map(|wire| Serving {
+                wire,
+                server: None,
+                ended: Vec::with_capacity(1),
+                drain: None,
+                drained: false,
+                cut: None,
+            }));
+            CpuSet::current().and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
+        };
+        let gates = (&gate, StandbyGate::qualified());
+        let starts = (lane, opened);
+        let incarnated = incarnate(
+            gates,
+            incarnation,
+            now,
+            starts,
+            |owner, duties, now| {
                 dutied.set(true);
-                let duties = match &mut duties {
-                    Ok(duties) => duties,
-                    Err(why) => return Some(Exit::Fault(why.clone())),
-                };
-                let serving = match &mut serving {
-                    Ok(serving) => serving,
-                    Err(why) => return Some(Exit::Fault(why.clone())),
-                };
-                if let Write::Done(Err(why)) = &write {
-                    return Some(Exit::Fault(why.clone()));
-                }
-                let exit = duties.turn(owner, now);
-                if let Err(why) = serving.turn(&gated, storage, now) {
-                    return Some(turned(exit, why));
-                }
-                match write {
-                    Write::Idle => {
-                        let checkpoint = (duties.open() == Open::Opened)
-                            .then(|| owner.report_entry(now, &duties.observed()))
-                            .flatten()
-                            .and_then(|entry| entry.checkpoint);
-                        let named = checkpoint.is_some_and(|named| named.session == session.1);
-                        if named && !turns.failed() && serving.wire.ready() {
-                            observed = Some(now);
-                            write = match submit.send(now) {
-                                Ok(()) => Write::Running,
-                                Err(_) => Write::Done(Err("open record writer".to_owned())),
-                            };
-                        }
+                installed.set(owner.recovery_report().warm.installed);
+                let mut serving = serving.borrow_mut();
+                let mut write = write.borrow_mut();
+                let mut ran = || {
+                    let serving = match serving.as_mut() {
+                        Some(Ok(serving)) => serving,
+                        Some(Err(why)) => return Some(Exit::Fault(why.clone())),
+                        None => return Some(Exit::Fault("operations".to_owned())),
+                    };
+                    if let Write::Done(Err(why)) = &*write {
+                        return Some(Exit::Fault(why.clone()));
                     }
-                    Write::Running => {
-                        if let Some(done) = polled(&reported) {
-                            let faulted = done.as_ref().err().cloned();
-                            write = Write::Done(done);
-                            if let Some(why) = faulted {
-                                return Some(turned(exit, why));
-                            }
-                            match serving.listen(scope, session.1) {
-                                Err(why) => return Some(turned(exit, why)),
-                                Ok(true) => (gated.opened)(),
-                                Ok(false) => {}
+                    if let Err(why) = serving.turn(&gated, storage, now) {
+                        return Some(Exit::Fault(why));
+                    }
+                    let (open, fresh, session) = accepted.get()?;
+                    match *write {
+                        Write::Idle => {
+                            let checkpoint = (duties.open() == Open::Opened)
+                                .then(|| owner.report_entry(now, &duties.observed()))
+                                .flatten()
+                                .and_then(|entry| entry.checkpoint);
+                            let named = checkpoint.is_some_and(|named| named.session == session.1);
+                            if named && !turns.failed() && serving.wire.ready() {
+                                observed.set(Some(now));
+                                *write = match submit.send((now, (open, fresh, session))) {
+                                    Ok(()) => Write::Running,
+                                    Err(_) => Write::Done(Err("open record writer".to_owned())),
+                                };
                             }
                         }
+                        Write::Running => {
+                            if let Some(done) = polled(&reported) {
+                                let faulted = done.as_ref().err().cloned();
+                                *write = Write::Done(done);
+                                if let Some(why) = faulted {
+                                    return Some(Exit::Fault(why));
+                                }
+                                match serving.listen(scope, session.1) {
+                                    Err(why) => return Some(Exit::Fault(why)),
+                                    Ok(true) => (gated.opened)(),
+                                    Ok(false) => {}
+                                }
+                            }
+                        }
+                        Write::Done(_) => {}
                     }
-                    Write::Done(_) => {}
-                }
-                exit
+                    None
+                };
+                let hooked = ran();
+                halt.store(gated.stop.load(Ordering::Acquire), Ordering::Release);
+                hooked
             },
-            &mut recovery,
-            gated.patience_us,
+            release,
+            || {},
         );
         drop(submit);
-        let read = serving.as_ref().is_ok_and(Serving::reads_the_close);
-        let closed = read
-            .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
-            .flatten();
-        let (exit, released) = match served {
-            Served::Ended { exit, shutdown } => {
-                let crate::net::Shutdown { disk, .. } = *shutdown;
-                (exit, stop(disk))
-            }
-            Served::Kept {
-                ending,
-                kept: owner,
-            } => (ending, kept(&rig, owner, "shutdown")),
-        };
-        let released = match serving.ok().and_then(|serving| serving.closed(closed)) {
-            Some(cut) => Err(Cut::new(cut).behind(released)),
-            None => released,
-        };
-        let client = duties.ok().map(|duties| {
-            LANE_ENDS.with(|ends| {
-                if let Some(ends) = ends.borrow_mut().as_mut() {
-                    ends();
-                }
-            });
-            duties.end()
-        });
+        let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());
             write = Write::Done(reported.recv().unwrap_or_else(lost));
         }
-        let named_at_end = match write {
-            Write::Done(Ok(())) => Ok(false),
-            _ => named_here(client),
-        };
-        (exit, released, write, named_at_end)
+        (incarnated, write)
     });
+    incarnation::AT.with(|at| drop(at.borrow_mut().take()));
+    let incarnation::Ending {
+        exit,
+        open: outcome,
+        fallback,
+        unpublished,
+        stopped: released,
+        client,
+        refusal: class,
+        ..
+    } = match incarnated {
+        Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
+        Incarnated::Ended(ending) => ending,
+    };
+    let released = match released {
+        incarnation::Stopped::Custody(released) => released,
+        incarnation::Stopped::Nothing(_) => Ok(()),
+    };
+    if let Opening::Refused(cause) = outcome {
+        return Err(clocked(refused(
+            (&exit, cause, class),
+            (barred.borrow_mut().take(), released),
+            (
+                fallback,
+                unpublished,
+                handed.get().then(|| link.status.take()),
+            ),
+        )));
+    }
+    let Some((open, fresh, session)) = accepted.get() else {
+        return Err(clocked(Ending::behind(exit_code(&exit), released)));
+    };
+    let (code, installed, observed) = (open_code(open, fresh), installed.get(), observed.get());
+    let named_at_end = match (&write, client) {
+        (Write::Done(Ok(())), _) | (_, None) => Ok(false),
+        (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
+            .map_err(|error| format!("first publish read {}", store_code(&error)))
+            .map(|read| {
+                let checkpoint = read.value().checkpoint;
+                checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1)
+            }),
+    };
     let written = match write {
         Write::Done(done) => Some(done),
         Write::Idle | Write::Running => None,
@@ -1767,41 +1796,5 @@ fn polled(reported: &mpsc::Receiver<Result<(), String>>) -> Option<Result<(), St
     }
 }
 
-fn released<'a, R, D, P>(
-    rig: &RefCell<&mut R>,
-    turns: &Turns<'_, '_, R>,
-    mut volume: crate::storage::Volume<'_, '_, P, D>,
-    stop: &dyn Fn(D) -> Result<(), Cut>,
-    patience_us: u64,
-) -> Result<(), Cut>
-where
-    R: CellRig<'a>,
-    D: Disk,
-    P: crate::storage::Platform,
-{
-    let mut out = Vec::with_capacity(16);
-    let first = turns.now();
-    let mut progress = volume.close();
-    while !matches!(progress, QuiesceProgress::Quiesced(_)) {
-        let Some(now) = turns.read() else {
-            break;
-        };
-        if now.saturating_sub(first) > patience_us {
-            break;
-        }
-        let _ = volume.poll_storage(now, &mut out);
-        out.clear();
-        progress = volume.close();
-    }
-    if !matches!(progress, QuiesceProgress::Quiesced(_)) {
-        let what = format!("close {progress:?}");
-        return kept(rig, volume, &what);
-    }
-    match volume.release_driver() {
-        Ok((_, disk)) => stop(disk),
-        Err(held) => {
-            let what = format!("release-driver {:?}", held.1);
-            kept(rig, held, &what)
-        }
-    }
-}
+#[path = "owner_refused_tests.rs"]
+mod refused_tests;

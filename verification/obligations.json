@@ -3852,7 +3852,7 @@
     {
       "id": "a-refused-open-prints-its-code-once",
       "property": "P8; ONE-CODE; CAUSE-KEPT",
-      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::serve::bring_up over a closed storage whose volume attach refuses; host::incarnation::incarnate over the same three refusals",
+      "transition": "the Display of host::cause::Cause over each kind of refusal; host::recover over a restart whose reservation nobody holds, over a fresh first acquisition whose reservation another host's pair holds, and over a connect of a restart and of a fresh role that returns an attach error, one that names no driver condition and one that names one; host::serve::bring_up over a closed storage whose volume attach refuses; host::incarnation::incarnate over the same three refusals; Volume::attach over a closed storage",
       "invariant": "a refused open keeps its typed cause and prints one reason code, the text ahead of the first space: a check of an ownership sequence prints with its module (fresh::Check::Variant, restart::Check::Variant, takeover::Check::Variant), an OpenReason prints its own Display, and an exit prints Exit::Variant, each followed by its fields behind a space; a restart or a fresh first acquisition its sequence refuses ahead of the attach ends with that sequence's check as its cause; an attach error that names no driver condition is the cause of the restart it holds, as SpdkAttachError::Variant, in place of the ready step that failed behind it, while a driver condition stays the restart's own check; on the fresh path, whose host-ID step names no cause, every attach error is the cause; a refused volume attach is the bring-up's cause, as AttachError::Variant, beside a fault whose text keeps the error's Debug form; a single-reach restart whose connect returns an attach error keeps the single-reach check, which wraps the error, as its cause",
       "job": "workspace",
       "tests": [
@@ -3865,7 +3865,8 @@
         "host::recover_reach_tests::a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps",
         "host::incarnation::tests::a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check",
         "host::incarnation::tests::a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_error",
-        "host::incarnation::tests::a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error"
+        "host::incarnation::tests::a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error",
+        "storage::volume::open::tests::attach_error_closed"
       ],
       "controls": [
         {
