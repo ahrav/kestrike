@@ -2374,6 +2374,49 @@ fn an_inline_module_of_a_block_keeps_its_own_constants() {
     }
 }
 
+/// A file declared by a block's inline module reads that module's constants
+/// and helpers through `super`, and the module reads the file's constants
+/// through `self`.
+#[test]
+fn an_external_child_of_a_block_module_belongs_to_that_module() {
+    let child = "#[path = \"child.rs\"] mod child;";
+    let parent = format!("mod inner {{ const RULE_TEXT: &str = \"actual\"; {child} }}");
+    let read = "fn raise() { Failure::Violation(0, super::RULE_TEXT); }";
+    for (root, file) in [
+        (format!("fn run() {{ {parent} }}"), read),
+        (
+            format!("const RULE_TEXT: &str = \"decoy\";\nfn run() {{ {parent} }}"),
+            "use super::RULE_TEXT; fn raise() { Failure::Violation(0, RULE_TEXT); }",
+        ),
+        (
+            format!(
+                "fn run() {{ {parent} }}\nfn other() {{ mod inner {{ const RULE_TEXT: &str = \"decoy\"; }} }}"
+            ),
+            read,
+        ),
+        (
+            format!(
+                "fn run() {{ mod inner {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {child} }} }}"
+            ),
+            "fn raise() { super::send(\"actual\"); }",
+        ),
+        (
+            format!(
+                "fn run() {{ mod inner {{ {child} fn raise() {{ Failure::Violation(0, self::child::RULE_TEXT); }} }} }}"
+            ),
+            "pub const RULE_TEXT: &str = \"actual\";",
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", &root), ("inner/child.rs", file)], false).scan();
+        assert!(report.failures.is_empty(), "{root}\n{file}: {report:?}");
+        assert_eq!(
+            report.rules,
+            BTreeSet::from(["actual".to_owned()]),
+            "{root}\n{file}"
+        );
+    }
+}
+
 /// The scan resolves calls to the block function when a same-named import
 /// appears in the same block, regardless of declaration order. A
 /// same-named import in a nested block makes each call and value use of

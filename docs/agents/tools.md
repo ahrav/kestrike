@@ -1010,8 +1010,27 @@ standard error and exit 2; a failed write to standard output exits 120.
 | record timeout | `--evidence`, `--index` | records the batch the total cut off | 0 |
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. The
-judge reads each evidence file once, refuses a link at an evidence name and a file above 1 GiB, and
-reads a FIFO, a socket or a device as no regular file from its status, ahead of any open.
+judge reads each evidence file once, refuses a link at an evidence name and a file above its bound, and
+reads a FIFO, a socket or a device as no regular file from its status, ahead of any open. The bound is
+1 GiB; `compare` holds each `compare-<arm>.argv` to 6 MiB and each `compare-<arm>.exit` to 64 bytes.
+
+The judge's reader is `read_file` of `crates/kestrike-tools/src/kani/evidence.rs`. It reads one name of
+the evidence directory under the bound its caller gives and returns the bytes of a regular file of at
+most that bound. It returns `Absent` where the status or the open of the name fails with `ENOENT` or
+`ENOTDIR`, and `Irregular` where the status of the name or of the opened descriptor shows a FIFO, a
+socket, a device or a directory. It refuses with a tool failure in four cases:
+
+- `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or holds a `/`;
+- `<name> is a symbolic link in the evidence directory` for a link at the name;
+- `<name> is larger than <bound> bytes` for a file whose reported length is above the bound;
+- `<name> changed while it was read` for a read whose count of bytes differs from the length the opened
+  descriptor reported. A rewrite that keeps the length passes this comparison.
+
+The reader closes the opened descriptor once. A failed close behind a whole read is the system's error;
+behind a refused or failed read, that read's refusal or error stands. The reader repeats a read that
+fails as interrupted and returns the 32nd such failure in a row as the system's error. `compare` gives
+`Absent` the line of its kind of arm file with `No such file or directory (os error 2)` and `Irregular`
+the line `<name> is no regular file`.
 
 The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
 and through `bash scripts/tool.sh judge-kani` started in a checkout the cases make, to the rows of
@@ -1933,7 +1952,10 @@ The tool `fis-controller` and its cases name Python in these places:
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
   `crates/kestrike-tools/src/hardware_lane/registry.rs` checks the profiles in the controller's process
-  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. The controller
+  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. That load
+  declares the inventory, so the check refuses a catalog that holds a record the catalog's shape rule
+  fails, as `select-tests` does; `hardware-lane run` and `judge` and the readiness judge run the same
+  check. The controller
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
   controller.
@@ -2051,6 +2073,19 @@ controls from `verification/obligations.json`.
   where no `--output` is given), `harness --module LANE` and `judged` (the options of `run`) print what
   the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit
   2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
+- Each command that declares the inventory holds each record of the catalog to the shape rule that
+  `bash scripts/tool.sh verify-receipts admit` holds it to, `check_shape` of
+  `crates/kestrike-tools/src/verify_receipts/shapes.rs`, before it takes a required target's tests from
+  the catalog's records. The check runs where a required target of a crate or of the `asan` entry
+  names a catalog job; an inventory whose targets name none declares without a read of the catalog's
+  records. `select-tests check` runs the rule on the loaded catalog whatever its targets name, ahead
+  of its own rules, which read the catalog's records themselves. It refuses the catalog at the first record the rule fails, as a tool failure
+  with the reason `malformed catalog record <index>`, ` with id <id>` for a map that holds one, `: ` and
+  the rule's sentence; `<index>` counts the records from 0. A `records` map or text holds no record:
+  each of its keys or code points is an item the rule fails, so the command refuses a map with a key
+  and a text with a code point at record 0. The receipt verifier declares the inventory from the
+  records the rule admits, and from none for a `records` map or text, so `verify-receipts admit`
+  reports each record, key and code point the rule fails.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 
@@ -2761,17 +2796,31 @@ The ends:
   behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
   command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
-  that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
-  arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
-  member of a group that was not cleared can still run. Each batch and each arm runs with an end
+  that failed. The lane's Kani loop breaks on 124, 125, 129, 130, 137 and 143, and `kani-compare` ends
+  behind an arm that exits 125, 129, 130, 137 or 143. Both loops read the code alone, so a command's
+  own exit of that number stops them as well. The batches and the two arms run in one target
+  directory. Behind a 125 a member of the group that was not cleared can still run, and behind a 137
+  the command of a tool that SIGKILL ended can still run. Each batch and each arm runs with an end
   file in the evidence, `<stem>.end` beside the batch's `<stem>.exit` and `compare-<arm>.end`, and
   behind a wait that returns 137 the lane starts the word `killed` of `lane-read`
   ([The lane's reads](#the-lanes-reads)), which reads the file and prints one line under
   the batch's or the arm's name that says what the file states: the command's end by SIGKILL, where the file
   holds `signal 9`; the supervisor's end by SIGKILL, where it is empty or absent or holds another stated end; and
   no end, as unknown, for a file that the word could not read or that holds any other content. `exit 137`
-  reads as the command's own exit. The TLC and Verus lanes fail at 125 ahead of
-  their judgments, with 125 in `exit.txt` and
+  reads as the command's own exit. The tool returns 129, 130 and 143 for a command it stopped at SIGHUP,
+  SIGINT or SIGTERM, behind its clear of the command's group, and for one that the signal ended. The
+  batch loop, whose `--drain` clears the group ahead of those codes as well, ends the run at them as at
+  the signal's stop. In `kani-compare`, whose arms run without `--drain`, the other members of the
+  group of an arm that the signal ended get no signal from a tool that recorded none itself, and they
+  can still run. The Kani judge refuses a run that stopped at 130 or 143 as an interrupted run, with
+  judgment code 3. A run that stopped at 125, 129 or 137 ahead of its last planned batch leaves a run
+  record that is not marked complete, which the judge refuses with judgment code 2. Behind a last or
+  only planned batch that exits one of those codes the record is marked complete, and the judge
+  refuses the first batch in planned order that fails a check of `judge_batch`. Inside a batch
+  `judge_batch` returns its first failed check: it checks the exit code behind the `Complete` line and
+  ahead of its last check, that the output holds the harness starts and results and then ends with
+  `Manual Harness Summary:` and the `Complete` line.
+  The TLC and Verus lanes fail at 125 ahead of their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the
   code in `exit.txt` and

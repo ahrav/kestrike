@@ -578,9 +578,11 @@ impl<'ast> Visit<'ast> for Index {
             self.block = enclosing_block;
             self.inline.pop();
         } else {
+            let label = format!("{}{}/", self.inline_name(), part.name);
             self.file.modules.push(modules::Declaration {
                 inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
                 external: part,
+                label,
                 place: item.ident.span().into(),
             });
         }
