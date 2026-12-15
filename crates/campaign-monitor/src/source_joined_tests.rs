@@ -673,7 +673,7 @@ fn own_and_empty(directory: &File) -> Result<(), String> {
         .map_err(|error| format!("the directory's status is unread: {error}"))?;
     // SAFETY: `geteuid` is valid to call in any thread state.
     let user = unsafe { libc::geteuid() };
-    let mode = status.mode() & 0o7777;
+    let mode = status.mode() & 0o777;
     if status.uid() != user || mode != 0o700 {
         return Err(format!("owner {}, mode {mode:o}", status.uid()));
     }
@@ -713,12 +713,23 @@ fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
     let path = scratch("held-directory-checks");
     let directory = private_directory(&path);
     let moded = |mode| directory.set_permissions(fs::Permissions::from_mode(mode));
+    let marked = moded(0o2700)
+        .and_then(|()| directory.metadata())
+        .map(|status| (status.mode() & 0o7777, own_and_empty(&directory)));
     let widened = moded(0o755).map(|()| own_and_empty(&directory));
     let narrowed = moded(0o700).map(|()| own_and_empty(&directory));
     let entry = created_within(&directory, "entry").map(drop);
     let filled = own_and_empty(&directory);
     let _ = fs::remove_file(format!("/proc/self/fd/{}/entry", directory.as_raw_fd()));
     remove_held(&path, &directory);
+    match marked {
+        Ok((0o2700, passed)) => assert_eq!(
+            passed,
+            Ok(()),
+            "mode 0700 beside the set-group-ID bit passes"
+        ),
+        other => eprintln!("not run: the set-group-ID row: the directory reads {other:?}"),
+    }
     assert!(
         matches!(widened, Ok(Err(_))),
         "mode 0755 is refused: {widened:?}"
