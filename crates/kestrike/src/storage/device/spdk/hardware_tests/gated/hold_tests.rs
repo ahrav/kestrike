@@ -1,29 +1,33 @@
-//! The wrapper in pass-through: the driver contract it meets, the lines it syncs ahead of what it passes on and hands
-//! over, its latch, and the record a cut tenure leaves.
+//! The recording wrapper: the driver contract it meets, the lines it makes durable ahead of what it passes on and
+//! hands over, its latch, the record's creation, and the record a cut tenure leaves.
 
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
 use super::super::cell::cap::Capped;
 use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
-use super::hold::{Header, HoldAt, PIECE, Recording, SYNCED, UNSYNCED, WRITES, Writes};
+use super::hold::{Header, HoldAt, Journal, PIECE, Recording, WRITES, Writes, standing};
 use super::instant::Instant;
 use super::owner::Inside;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::owner_setup;
 use crate::storage::device::disk_contract::meets_the_disk_contract;
-use crate::storage::device::sim::{Captured, Fault, QuiesceMode, SimControl, SimDisk};
+use crate::storage::device::sim::{
+    Captured, Fault, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, arena_with, attached, config_for};
 use crate::storage::{
     CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk,
-    IO_UNIT, Operation, PoolKind, RefusalReason, SubmitRefusal,
+    IO_UNIT, Operation, PoolKind, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -53,18 +57,78 @@ impl Drop for Scratch {
 
 fn header() -> Header {
     Header {
-        run: "made-run-1".to_owned(),
-        cycle: 4,
+        run: super::super::cell::sim::RUN.to_owned(),
+        cycle: super::super::cell::sim::CYCLE,
         ordinal: 1,
         instant: Instant::SegmentWrite,
     }
 }
 
-/// The record's lines behind its header. Each is whole: it ends with its line feed and parses.
-fn lines(dir: &Path) -> Vec<Value> {
+type Ahead = Box<dyn FnMut(&[Value])>;
+
+/// A journal double: the bytes appended, and how many of them a sync made durable.
+#[derive(Default)]
+struct Kept {
+    bytes: RefCell<Vec<u8>>,
+    durable: Cell<usize>,
+    /// The next append lands this many bytes of its line and fails.
+    torn: Cell<Option<usize>>,
+    /// While set, a sync fails and the appended bytes stay undurable.
+    unsynced: Cell<bool>,
+    /// While set, a sync returns `Ok` and makes nothing durable: the control of the cases that read `durable`.
+    idle: Cell<bool>,
+    /// Runs at each sync's entry with the lines durable ahead of it. It reads nothing of the wrapper.
+    ahead: RefCell<Option<Ahead>>,
+}
+
+impl Kept {
+    /// The lines a cut at this instant leaves: the whole lines of the durable prefix.
+    fn durable(&self) -> Vec<Value> {
+        let bytes = self.bytes.borrow();
+        let text = std::str::from_utf8(&bytes[..self.durable.get()]).unwrap();
+        text.split_inclusive('\n')
+            .map(|line| {
+                serde_json::from_str(line.strip_suffix('\n').expect("a whole line")).unwrap()
+            })
+            .collect()
+    }
+}
+
+struct Journaled(Rc<Kept>);
+
+impl Journal for Journaled {
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let landed = self.0.torn.take().unwrap_or(bytes.len()).min(bytes.len());
+        self.0
+            .bytes
+            .borrow_mut()
+            .extend_from_slice(&bytes[..landed]);
+        match landed == bytes.len() {
+            true => Ok(()),
+            false => Err(io::ErrorKind::WriteZero.into()),
+        }
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        let durable = self.0.durable();
+        if let Some(ahead) = self.0.ahead.borrow_mut().as_mut() {
+            ahead(&durable);
+        }
+        if self.0.unsynced.get() {
+            return Err(io::ErrorKind::Other.into());
+        }
+        if !self.0.idle.get() {
+            self.0.durable.set(self.0.bytes.borrow().len());
+        }
+        Ok(())
+    }
+}
+
+/// The lines of the record's file in `dir` behind its header. Each is whole: it ends with its line feed and parses.
+fn filed(dir: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
     let mut lines = text.split_inclusive('\n');
-    assert!(Header::parse(WRITES, lines.next().unwrap()).is_some());
+    assert_eq!(Header::parse(WRITES, lines.next().unwrap()), Some(header()));
     lines
         .map(|line| serde_json::from_str(line.strip_suffix('\n').expect("a whole line")).unwrap())
         .collect()
@@ -74,22 +138,23 @@ fn stated<'l>(lines: &'l [Value], member: &str) -> Vec<&'l Value> {
     (lines.iter()).filter_map(|line| line.get(member)).collect()
 }
 
+/// A wrapped simulated device over the journal double.
 struct Wrapped {
     held: HoldAt<SimDisk>,
     control: SimControl,
-    scratch: Scratch,
+    kept: Rc<Kept>,
     writes: Rc<RefCell<Writes>>,
 }
 
-fn wrapped(seed: u64) -> Wrapped {
-    let (disk, control) = attached(config_for(seed));
-    let scratch = Scratch::new();
-    let writes = Writes::begin(scratch.path(), &header()).unwrap();
+fn wrapped(config: SimConfig) -> Wrapped {
+    let (disk, control) = attached(config);
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let writes = Rc::new(RefCell::new(writes));
     Wrapped {
         held: HoldAt::new(disk, Rc::clone(&writes)),
         control,
-        scratch,
+        kept,
         writes,
     }
 }
@@ -98,38 +163,36 @@ fn token(raw: u64) -> CommandToken {
     CommandToken::from_raw(raw)
 }
 
-fn unit(at: u64) -> DeviceRange {
-    DeviceRange::new(at * UNIT, UNIT as u32).unwrap()
+fn units(at: u64, count: u64) -> DeviceRange {
+    DeviceRange::new(at * UNIT, (count * UNIT) as u32).unwrap()
 }
 
-/// P2: with no hold the wrapper meets the driver contract, bare and inside a cap below the device, and each of the
-/// contract's writes stands in the record.
+/// Runs the driver contract over `disk`, whose buffers the simulated device behind `control` reaches.
+fn contract<D: Disk>(disk: &mut D, control: &SimControl) {
+    let arena = arena_with(disk.geometry().queue_depth, 4);
+    control.set_quiesce(QuiesceMode::Reset);
+    // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
+    unsafe { meets_the_disk_contract(disk, &arena, Duration::ZERO, || control.tick(u32::MAX)) };
+    assert!(arena.release().is_ok());
+}
+
+/// PASS-THROUGH: the wrapper meets the driver contract, bare and inside a cap below the device, and the record's
+/// file states each write the device accepted.
 #[test]
-fn the_wrapper_with_no_hold_meets_the_disk_contract() {
+fn the_wrapper_meets_the_disk_contract_bare_and_inside_a_cap() {
     for capped in [false, true] {
-        let Wrapped {
-            held,
-            control,
-            scratch,
-            ..
-        } = wrapped(7);
-        let geometry = held.geometry();
-        let arena = arena_with(geometry.queue_depth, 4);
-        control.set_quiesce(QuiesceMode::Reset);
-        let progress = || control.tick(u32::MAX);
-        // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
-        unsafe {
-            if capped {
-                let cap = geometry.capacity - UNIT;
-                let mut disk = Capped::new(held, cap).unwrap_or_else(|_| panic!("a cap"));
-                meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, progress);
-            } else {
-                let mut disk = held;
-                meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, progress);
-            }
+        let (disk, control) = attached(config_for(7));
+        let scratch = Scratch::new();
+        let writes = Writes::begin(scratch.path(), &header()).unwrap();
+        let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        if capped {
+            let cap = held.geometry().capacity - UNIT;
+            let mut under = Capped::new(held, cap).unwrap_or_else(|_| panic!("a cap"));
+            contract(&mut under, &control);
+        } else {
+            contract(&mut held, &control);
         }
-        assert!(arena.release().is_ok());
-        let lines = lines(scratch.path());
+        let lines = filed(scratch.path());
         let writes = control.accepted(Operation::Write);
         assert!(writes >= 4, "the contract writes");
         let passed = stated(&lines, "write").len() - stated(&lines, "refused").len();
@@ -143,28 +206,32 @@ type Answers = (
     Vec<Completion>,
 );
 
-/// One script over `disk`: three writes of which the second fails on the device, a write the device refuses, a
-/// pick with room for two, a read of a root unit and one behind the root area, and a pick with room for all.
-fn scripted<D: Disk>(disk: &mut D, control: &SimControl) -> Answers {
+/// One script over `disk`: a write of one unit, a second that fails on the device with `failed`, a third of two
+/// units with other bytes in each, a fourth the device refuses, a pick with room for two, a read of a root unit
+/// and one behind the root area, and a pick with room for all.
+fn scripted<D: Disk>(disk: &mut D, control: &SimControl, failed: DeviceStatus) -> Answers {
     let arena = arena();
     let mut answers = Vec::new();
     let mut picked = Vec::with_capacity(16);
     let mut writes: Vec<_> = (0..4)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
         .collect();
-    for (at, buffer) in (0_u64..).zip(writes.iter_mut()) {
-        buffer.bytes_mut().fill(at as u8 + 1);
+    let ranges = [units(9, 1), units(10, 1), units(11, 2), units(13, 1)];
+    for (at, (buffer, range)) in (0_u64..).zip(writes.iter_mut().zip(ranges)) {
+        let filled = &mut buffer.bytes_mut()[..2 * IO_UNIT];
+        filled[..IO_UNIT].fill(at as u8 + 1);
+        filled[IO_UNIT..].fill(at as u8 + 101);
         if at == 3 {
             control.refuse_next(SubmitRefusal {
                 reason: RefusalReason::QueueFull,
                 code: Some(7),
             });
         }
-        let memory = buffer.range(UNIT as u32).unwrap();
+        let memory = buffer.range(range.byte_len()).unwrap();
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the script's last pick.
-        answers.push(unsafe { disk.submit_write(token(at + 1), unit(9 + at), memory) });
+        answers.push(unsafe { disk.submit_write(token(at + 1), range, memory) });
     }
-    control.fault(token(2), Fault::Status(DeviceStatus::Kernel(-5)));
+    control.fault(token(2), Fault::Status(failed));
     control.tick(64);
     disk.pick_completions(&mut CompletionSink::new(&mut picked, 2));
     let reads: Vec<_> = (0..2)
@@ -173,240 +240,78 @@ fn scripted<D: Disk>(disk: &mut D, control: &SimControl) -> Answers {
     for (at, buffer) in (0_u64..).zip(&reads) {
         let memory = buffer.range(UNIT as u32).unwrap();
         // SAFETY: as for the writes.
-        answers.push(unsafe { disk.submit_read(token(10 + at), unit(9 * at), memory) });
+        answers.push(unsafe { disk.submit_read(token(10 + at), units(9 * at, 1), memory) });
     }
     control.tick(64);
     disk.pick_completions(&mut CompletionSink::new(&mut picked, 16));
     (disk.geometry(), answers, picked)
 }
 
-fn completed(completion: &Completion) -> Value {
-    let DeviceStatus::Kernel(result) = completion.status else {
-        panic!("the fixture device answers in the kernel's form");
-    };
-    let number = completion.token.raw() - 1;
-    json!({ "completed": number, "status": { "kernel": result }, "ok": result == UNIT as i32 })
-}
-
-/// P2: one script over a bare device and over a wrapped device of the same seed gives the same geometry, the same
-/// answer to each submit and the same completions in the same order. The record states the script in order.
+/// PASS-THROUGH and the record's lines: one script over a bare device and over a wrapped device of the same seed
+/// gives the same geometry, the same answer to each submit and the same completions in the same order, in the
+/// kernel's status form and in NVMe's. The durable record states the script in order, with one digest for each
+/// piece of a write and the status of each completion.
 #[test]
 fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
-    let (mut bare, control) = attached(config_for(11));
-    let plain = scripted(&mut bare, &control);
-    let Wrapped {
-        mut held,
-        control,
-        scratch,
-        ..
-    } = wrapped(11);
-    assert_eq!(scripted(&mut held, &control), plain);
-    let (_, answers, picked) = plain;
-    let refused = SubmitRefusal {
-        reason: RefusalReason::QueueFull,
-        code: Some(7),
-    };
-    assert_eq!(answers[3], Err(refused));
-    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 5);
-    let of_writes: Vec<_> = (picked.iter())
-        .filter(|completion| completion.token.raw() < 10)
-        .collect();
-    assert_eq!((picked.len(), of_writes.len()), (5, 3), "{picked:?}");
-    let failed = (of_writes.iter()).find(|completion| completion.token == token(2));
-    assert_eq!(failed.unwrap().status, DeviceStatus::Kernel(-5));
-    let write = |number: u64| {
-        let digest = sha256_of(&[number as u8 + 1; PIECE]);
-        json!({ "write": number, "start": (9 + number) * UNIT, "len": UNIT, "sha256": [digest] })
-    };
-    let expected = vec![
-        write(0),
-        write(1),
-        write(2),
-        write(3),
-        json!({ "refused": 3, "reason": "QueueFull" }),
-        completed(of_writes[0]),
-        completed(of_writes[1]),
-        json!({ "read": { "start": 0, "len": UNIT } }),
-        completed(of_writes[2]),
+    let forms = [
+        (StatusForm::Kernel, DeviceStatus::Kernel(-5), "kernel"),
+        (StatusForm::Nvme, DeviceStatus::Nvme(0x0004), "nvme"),
     ];
-    assert_eq!(lines(scratch.path()), expected);
-}
-
-struct Hooked;
-
-impl Hooked {
-    fn with(hook: impl FnMut(&str) + 'static) -> Self {
-        SYNCED.with(|synced| *synced.borrow_mut() = Some(Box::new(hook)));
-        Self
+    for (form, failed, member) in forms {
+        let config = SimConfig {
+            form,
+            ..config_for(11)
+        };
+        let (mut bare, control) = attached(config);
+        let plain = scripted(&mut bare, &control, failed);
+        let Wrapped {
+            mut held,
+            control,
+            kept,
+            ..
+        } = wrapped(config);
+        assert_eq!(scripted(&mut held, &control, failed), plain, "{member}");
+        let (_, answers, picked) = plain;
+        let refused = SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: Some(7),
+        };
+        assert_eq!(answers[3], Err(refused));
+        assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 5);
+        let of_writes: Vec<_> = (picked.iter())
+            .filter(|completion| completion.token.raw() < 10)
+            .collect();
+        assert_eq!((picked.len(), of_writes.len()), (5, 3), "{picked:?}");
+        let completed = |completion: &Completion| {
+            let number = completion.token.raw() - 1;
+            let raw = match completion.status {
+                DeviceStatus::Kernel(result) => json!(result),
+                DeviceStatus::Nvme(raw) => json!(raw),
+            };
+            let ok = completion.status != failed;
+            assert_eq!(
+                ok,
+                number != 1,
+                "the second write alone fails: {completion:?}"
+            );
+            json!({ "completed": number, "status": { member: raw }, "ok": ok })
+        };
+        let digest = |fill: u64| sha256_of(&[fill as u8; PIECE]);
+        let write = |number: u64, at: u64| json!({ "write": number, "start": at * UNIT, "len": UNIT, "sha256": [digest(number + 1)] });
+        let two = [digest(3), digest(103)];
+        let expected = vec![
+            write(0, 9),
+            write(1, 10),
+            json!({ "write": 2, "start": 11 * UNIT, "len": 2 * UNIT, "sha256": two }),
+            write(3, 13),
+            json!({ "refused": 3, "reason": "QueueFull" }),
+            completed(of_writes[0]),
+            completed(of_writes[1]),
+            json!({ "read": { "start": 0, "len": UNIT } }),
+            completed(of_writes[2]),
+        ];
+        assert_eq!(kept.durable(), expected, "{member}");
     }
-}
-
-impl Drop for Hooked {
-    fn drop(&mut self) {
-        SYNCED.with(|synced| synced.borrow_mut().take());
-        UNSYNCED.set(false);
-    }
-}
-
-/// P1 at the wrapper: a write's line is whole in the record's file while the device has not yet accepted the write,
-/// and a sink with room for one completion takes one, behind its line, and leaves the rest with the device.
-#[test]
-fn a_write_s_line_stands_ahead_of_the_device_and_a_completion_s_ahead_of_the_sink() {
-    let Wrapped {
-        mut held,
-        control,
-        scratch,
-        ..
-    } = wrapped(13);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let (log, device, dir) = (Rc::clone(&seen), control.clone(), scratch.path().to_owned());
-    let hooked = Hooked::with(move |line| {
-        let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
-        assert!(text.ends_with(line), "the line is whole at its sync");
-        let value: Value = serde_json::from_str(line.trim_end()).unwrap();
-        let accepted = device.accepted(Operation::Write);
-        log.borrow_mut().push((value, accepted));
-    });
-    let arena = arena();
-    let buffers: Vec<_> = (0..3)
-        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
-        .collect();
-    for (at, buffer) in (0_u64..).zip(&buffers) {
-        let memory = buffer.range(UNIT as u32).unwrap();
-        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffers outlive the last pick.
-        unsafe { held.submit_write(token(at + 1), unit(9 + at), memory) }.unwrap();
-    }
-    control.tick(64);
-    let mut out = Vec::with_capacity(8);
-    held.pick_completions(&mut CompletionSink::new(&mut out, 1));
-    let first = lines(scratch.path());
-    assert_eq!((out.len(), stated(&first, "completed").len()), (1, 1));
-    held.pick_completions(&mut CompletionSink::new(&mut out, 0));
-    assert_eq!(out.len(), 1, "a sink with no room takes nothing");
-    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
-    drop(hooked);
-    let all = lines(scratch.path());
-    let numbers: Vec<u64> = (stated(&all, "completed").iter())
-        .map(|number| number.as_u64().unwrap())
-        .collect();
-    let handed: Vec<u64> = out
-        .iter()
-        .map(|completion| completion.token.raw() - 1)
-        .collect();
-    assert_eq!(numbers, handed, "each completion once, in the order handed");
-    assert_eq!(handed.len(), 3);
-    for (value, accepted) in seen.borrow().iter() {
-        if let Some(number) = value.get("write") {
-            assert_eq!(number.as_u64(), Some(*accepted as u64), "{value}");
-        }
-    }
-    assert_eq!(seen.borrow().len(), all.len(), "the hook saw each line");
-}
-
-/// A line that does not sync latches the record. A completion whose line failed stays with the wrapper, every later
-/// write is refused ahead of the device, and a read still passes and completes.
-#[test]
-fn a_line_that_does_not_sync_latches_the_wrapper_ahead_of_the_device_and_of_the_cache() {
-    let Wrapped {
-        mut held,
-        control,
-        scratch,
-        writes,
-    } = wrapped(17);
-    let _restored = Hooked::with(|_| {});
-    let arena = arena();
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    let memory = buffer.range(UNIT as u32).unwrap();
-    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the last pick.
-    unsafe { held.submit_write(token(1), unit(9), memory) }.unwrap();
-    control.tick(64);
-    UNSYNCED.set(true);
-    let mut out = Vec::with_capacity(8);
-    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
-    assert!(out.is_empty(), "no completion without its line");
-    assert!(writes.borrow().latched());
-    UNSYNCED.set(false);
-    let gone = SubmitRefusal {
-        reason: RefusalReason::DeviceGone,
-        code: None,
-    };
-    let other = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    let memory = other.range(UNIT as u32).unwrap();
-    // SAFETY: a refusal ends the obligation at once.
-    let refused = unsafe { held.submit_write(token(2), unit(10), memory) };
-    assert_eq!(refused, Err(gone), "the latch outlives the failure");
-    assert_eq!(control.accepted(Operation::Write), 1, "ahead of the device");
-    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let memory = read.range(UNIT as u32).unwrap();
-    // SAFETY: as for the first write.
-    unsafe { held.submit_read(token(3), unit(9), memory) }.unwrap();
-    control.tick(64);
-    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
-    let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
-    assert_eq!(tokens, [token(3)], "the write's completion stays withheld");
-    let lines = lines(scratch.path());
-    assert_eq!(
-        lines.len(),
-        1,
-        "the record ends at the last synced line: {lines:?}"
-    );
-    assert_eq!(lines[0]["write"], 0);
-}
-
-/// A write line that does not sync refuses the write ahead of the device.
-#[test]
-fn a_write_whose_line_does_not_sync_never_reaches_the_device() {
-    let Wrapped {
-        mut held, control, ..
-    } = wrapped(19);
-    let _restored = Hooked::with(|_| {});
-    let arena = arena();
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    UNSYNCED.set(true);
-    let memory = buffer.range(UNIT as u32).unwrap();
-    // SAFETY: a refusal ends the obligation at once.
-    let refused = unsafe { held.submit_write(token(1), unit(9), memory) };
-    assert_eq!(
-        refused.map_err(|refusal| refusal.reason),
-        Err(RefusalReason::DeviceGone)
-    );
-    assert_eq!(control.accepted(Operation::Write), 0);
-}
-
-type Simulated<'a> = super::super::cell::sim::Sim<'a>;
-
-/// The adapter puts the wrapper inside the cap: the driver it hands out reports the cap, refuses a range past it
-/// ahead of the record, and comes back as the rig's own capped driver.
-#[test]
-fn the_adapter_wraps_inside_the_cap_and_gives_the_rig_its_capped_driver_back() {
-    let (disk, control) = attached(config_for(23));
-    let cap = disk.geometry().capacity - UNIT;
-    let capped = Capped::new(disk, cap).unwrap_or_else(|_| panic!("a cap"));
-    let scratch = Scratch::new();
-    let writes = Writes::begin(scratch.path(), &header()).unwrap();
-    let mut recording = Recording::new(Doubled::new(), writes);
-    let pair = Run::of(1).pair;
-    let mut handed =
-        <Recording<Doubled> as Inside<'_, Simulated<'_>>>::wrap(&mut recording, capped, pair);
-    assert_eq!(handed.geometry().capacity, cap);
-    let arena = arena();
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-    let memory = buffer.range(UNIT as u32).unwrap();
-    let past = DeviceRange::new(cap, UNIT as u32).unwrap();
-    // SAFETY: a refusal ends the obligation at once.
-    let refused = unsafe { handed.submit_write(token(1), past, memory) };
-    assert_eq!(
-        refused.map_err(|refusal| refusal.reason),
-        Err(RefusalReason::InvalidRange)
-    );
-    assert!(
-        lines(scratch.path()).is_empty(),
-        "the cap refuses ahead of the record"
-    );
-    assert_eq!(control.accepted(Operation::Write), 0);
-    let back = <Recording<Doubled> as Inside<'_, Simulated<'_>>>::unwrap(&mut recording, handed);
-    assert_eq!(back.geometry().capacity, cap);
-    assert!(!recording.latched());
 }
 
 /// The `(start, length)` of each write the devices accepted, in their order.
@@ -444,20 +349,316 @@ fn passed(lines: &[Value]) -> Vec<(u64, u64)> {
         .collect()
 }
 
-fn recording(dir: &Path) -> Recording<Doubled> {
-    let header = Header {
-        run: super::super::cell::sim::RUN.to_owned(),
-        cycle: super::super::cell::sim::CYCLE,
-        ordinal: 1,
-        instant: Instant::SegmentWrite,
-    };
-    Recording::new(Doubled::new(), Writes::begin(dir, &header).unwrap())
+/// `watched` has `kept` judge RECORD-AHEAD at each sync's entry, where the newest line is not yet durable: the
+/// writes `devices` took by then are a prefix of the writes the durable record states. It returns the breaches.
+fn watched(kept: &Kept, devices: Rc<RefCell<Vec<SimControl>>>) -> Rc<RefCell<Vec<String>>> {
+    let breaches = Rc::new(RefCell::new(Vec::new()));
+    let found = Rc::clone(&breaches);
+    *kept.ahead.borrow_mut() = Some(Box::new(move |durable| {
+        let (taken, stated) = (taken(&devices.borrow()), passed(durable));
+        if !stated.starts_with(&taken) {
+            let breach =
+                format!("the medium took {taken:?} and the durable record states {stated:?}");
+            found.borrow_mut().push(breach);
+        }
+    }));
+    breaches
 }
 
-/// P1: a gated tenure through the recording adapter fills and is cut by a kill. Behind each line's sync, which is
-/// each point a cut can fall behind, every write the medium took stands in the record, in the medium's order.
+/// Three writes through a wrapped device, picked through sinks with room for one, none and all. It returns the
+/// breaches of RECORD-AHEAD: a write the device took, or a completion the sink took, that the durable record
+/// did not state by then.
+fn three_writes(idle: bool) -> Vec<String> {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(13));
+    kept.idle.set(idle);
+    let breaches = watched(&kept, Rc::new(RefCell::new(vec![control.clone()])));
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    for (at, buffer) in (0_u64..).zip(&buffers) {
+        let memory = buffer.range(UNIT as u32).unwrap();
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffers outlive the last pick.
+        unsafe { held.submit_write(token(at + 1), units(9 + at, 1), memory) }.unwrap();
+    }
+    control.tick(64);
+    let mut out = Vec::with_capacity(8);
+    for room in [1, 0, 8] {
+        held.pick_completions(&mut CompletionSink::new(&mut out, room));
+        let durable = kept.durable();
+        let lined: Vec<u64> = (stated(&durable, "completed").iter())
+            .map(|number| number.as_u64().unwrap())
+            .collect();
+        let handed: Vec<u64> = out.iter().map(|done| done.token.raw() - 1).collect();
+        if handed != lined || !passed(&durable).starts_with(&taken(std::slice::from_ref(&control)))
+        {
+            let breach =
+                format!("the sink holds {handed:?} and the durable record states {durable:?}");
+            breaches.borrow_mut().push(breach);
+        }
+    }
+    assert_eq!(out.len(), 3, "each completion once");
+    breaches.take()
+}
+
+/// RECORD-AHEAD at the wrapper: a write reaches the device only behind its durable line, and a completion the
+/// sink only behind its durable line, one at a time where the sink has room for one. The control is a journal
+/// whose sync makes nothing durable, which the same judgment refuses.
 #[test]
-fn a_tenure_cut_behind_a_line_s_sync_leaves_a_record_that_lacks_no_write_the_medium_took() {
+fn a_write_reaches_the_device_and_a_completion_the_sink_only_behind_its_durable_line() {
+    assert_eq!(three_writes(false), Vec::<String>::new());
+    assert!(
+        !three_writes(true).is_empty(),
+        "a sync that makes nothing durable"
+    );
+}
+
+const GONE: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::DeviceGone,
+    code: None,
+};
+
+/// LATCH behind a sync that fails with its line appended. The completions of two writes stay with the wrapper, the
+/// wrapper reports the device lost, a later write is refused ahead of the device, and a read still passes and
+/// completes. A proven stop then ends what the wrapper kept back: a pick with room reports nothing.
+#[test]
+fn a_line_that_does_not_sync_latches_the_wrapper_ahead_of_the_device_and_of_the_cache() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        writes,
+    } = wrapped(config_for(17));
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    for (at, buffer) in (0_u64..2).zip(&buffers) {
+        let memory = buffer.range(UNIT as u32).unwrap();
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffers outlive the last pick.
+        unsafe { held.submit_write(token(at + 1), units(9 + at, 1), memory) }.unwrap();
+    }
+    control.tick(64);
+    assert!(!held.lost());
+    kept.unsynced.set(true);
+    let mut out = Vec::with_capacity(8);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    assert!(out.is_empty(), "no completion without its durable line");
+    assert!(writes.borrow().latched() && held.lost());
+    let appended = kept.bytes.borrow().len();
+    assert!(
+        appended > kept.durable.get(),
+        "the line that did not sync stands, undurable"
+    );
+    kept.unsynced.set(false);
+    let memory = buffers[2].range(UNIT as u32).unwrap();
+    // SAFETY: as for the first writes; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(3), units(11, 1), memory) };
+    assert_eq!(refused, Err(GONE), "the latch outlives the failure");
+    assert_eq!(
+        control.accepted(Operation::Write),
+        2,
+        "refused ahead of the device"
+    );
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = read.range(UNIT as u32).unwrap();
+    // SAFETY: as for the first writes.
+    unsafe { held.submit_read(token(4), units(9, 1), memory) }.unwrap();
+    control.tick(64);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
+    assert_eq!(tokens, [token(4)], "the writes' completions stay withheld");
+    assert_eq!(
+        kept.bytes.borrow().len(),
+        appended,
+        "a latched record takes no line"
+    );
+    assert_eq!(stated(&kept.durable(), "write").len(), 2);
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    assert_eq!(out.len(), 1, "nothing is reported behind a proven stop");
+}
+
+/// LATCH behind an append that tears: the write is refused ahead of the device, and the record ends in the torn
+/// line with nothing more durable.
+#[test]
+fn a_write_whose_line_tears_never_reaches_the_device() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        writes,
+    } = wrapped(config_for(19));
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    kept.torn.set(Some(5));
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(1), units(9, 1), memory) };
+    assert_eq!(refused, Err(GONE));
+    assert_eq!(control.accepted(Operation::Write), 0);
+    assert!(writes.borrow().latched());
+    assert_eq!((kept.bytes.borrow().len(), kept.durable.get()), (5, 0));
+}
+
+/// A submit that unwinds in the inner driver leaves the wrapper usable: its line stands, later commands pass and
+/// complete, and a proven stop still ends it.
+#[test]
+fn a_submit_that_unwinds_leaves_the_wrapper_usable() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(29));
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    control.unwind_next(Some(Unwind::Submit));
+    let memory = buffers[0].range(UNIT as u32).unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the simulated device unwinds ahead of queueing the command, so it never reaches the buffer.
+        unsafe { held.submit_write(token(1), units(9, 1), memory) }
+    }));
+    assert!(unwound.is_err());
+    let memory = buffers[1].range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the pick.
+    unsafe { held.submit_write(token(2), units(10, 1), memory) }.unwrap();
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
+    assert_eq!(tokens, [token(2)]);
+    let durable = kept.durable();
+    assert_eq!(stated(&durable, "write").len(), 2, "{durable:?}");
+    assert_eq!(stated(&durable, "completed"), [&json!(1)]);
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+}
+
+type Simulated<'a> = super::super::cell::sim::Sim<'a>;
+
+/// The adapter puts the wrapper inside the cap: the driver it hands out reports the cap, refuses a range past it
+/// ahead of the record, and comes back as the rig's own capped driver.
+#[test]
+fn the_adapter_wraps_inside_the_cap_and_gives_the_rig_its_capped_driver_back() {
+    let (disk, control) = attached(config_for(23));
+    let cap = disk.geometry().capacity - UNIT;
+    let capped = Capped::new(disk, cap).unwrap_or_else(|_| panic!("a cap"));
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let mut recording = Recording::new(Doubled::new(), writes);
+    let pair = Run::of(1).pair;
+    let mut handed =
+        <Recording<Doubled> as Inside<'_, Simulated<'_>>>::wrap(&mut recording, capped, pair);
+    assert_eq!(handed.geometry().capacity, cap);
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let past = DeviceRange::new(cap, UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls; a refusal ends the obligation at once.
+    let refused = unsafe { handed.submit_write(token(1), past, memory) };
+    assert_eq!(
+        refused.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::InvalidRange)
+    );
+    assert!(
+        kept.bytes.borrow().is_empty(),
+        "the cap refuses ahead of the record"
+    );
+    assert_eq!(control.accepted(Operation::Write), 0);
+    let back = <Recording<Doubled> as Inside<'_, Simulated<'_>>>::unwrap(&mut recording, handed);
+    assert_eq!(back.geometry().capacity, cap);
+    assert!(!recording.latched());
+}
+
+/// The record's creation ends its header with the line feed only behind the sync of the file and of the
+/// directory. A creation whose directory sync fails leaves a first line the header's reading refuses, and the
+/// name then admits no second creation; a whole creation leaves the header a later tenure reads.
+#[test]
+fn a_creation_cut_ahead_of_its_directory_sync_leaves_no_header_that_reads() {
+    let scratch = Scratch::new();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let begun = Writes::begin(scratch.path(), &header());
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    let failed = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    assert_eq!(
+        reached.last(),
+        Some(&failed),
+        "premise: the directory sync fails"
+    );
+    assert!(begun.is_err());
+    let line = header().line(WRITES);
+    let left = std::fs::read_to_string(scratch.path().join(WRITES)).unwrap();
+    assert_eq!(
+        left,
+        line.trim_end_matches('\n'),
+        "the header without its line feed"
+    );
+    assert!(standing(scratch.path()).unwrap_err().contains("no header"));
+    let again = Writes::begin(scratch.path(), &header()).map(|_| ());
+    assert_eq!(
+        again.map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
+    );
+    let whole = Scratch::new();
+    assert_eq!(standing(whole.path()), Ok(None));
+    drop(Writes::begin(whole.path(), &header()).unwrap());
+    assert_eq!(standing(whole.path()), Ok(Some(header())));
+    assert_eq!(
+        std::fs::read_to_string(whole.path().join(WRITES)).unwrap(),
+        line
+    );
+}
+
+/// The record's file syncs each line with a data sync, and its creation syncs the file and then the directory
+/// ahead of the header's line feed. No case can see a sync call, so this one holds the source to the order.
+#[test]
+fn the_record_s_file_syncs_each_line_and_its_creation_syncs_the_file_then_the_directory() {
+    let source = include_str!("hold.rs");
+    let body = |from: &str| {
+        let body = &source[source.find(from).expect(from)..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let file = body("\nimpl Journal for File {");
+    let at = |body: &str, text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    assert!(
+        at(file, "self.write_all(bytes)") < at(file, "self.sync_data()"),
+        "{file}"
+    );
+    let line = body("\n    fn line(&mut self, value: &Value) -> bool {");
+    let synced = "(self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync())";
+    at(line, synced);
+    let begin =
+        body("\n    pub(crate) fn begin(dir: &Path, header: &Header) -> io::Result<Self> {");
+    let steps = [
+        "file.write_all(stated.as_bytes())?;",
+        "file.sync_all()?;",
+        "state::sync_directory(dir)?;",
+        "file.write_all(feed.as_bytes())?;",
+        "file.sync_data()?;",
+    ];
+    let order: Vec<usize> = steps.iter().map(|step| at(begin, step)).collect();
+    assert!(order.is_sorted(), "{begin}");
+}
+
+/// A gated tenure through the recording adapter over the journal double, filled and cut by a kill. It returns the
+/// breaches [`watched`] found at the tenure's syncs, and at its end.
+fn cut_tenure(idle: bool) -> Vec<String> {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -466,62 +667,87 @@ fn a_tenure_cut_behind_a_line_s_sync_leaves_a_record_that_lacks_no_write_the_med
     rig.watch = Some(Box::new(move |control| {
         attached.borrow_mut().extend(control.cloned());
     }));
-    let mut recording = recording(&setup.state);
-    let cuts = Rc::new(Cell::new(0_usize));
-    let (counted, dir, taking) = (Rc::clone(&cuts), setup.state.clone(), Rc::clone(&devices));
-    let hooked = Hooked::with(move |line| {
-        let (taken, stated) = (taken(&taking.borrow()), passed(&lines(&dir)));
-        assert!(
-            taken.len() <= stated.len() && taken[..] == stated[..taken.len()],
-            "behind {line} the medium took {taken:?} and the record states {stated:?}"
-        );
-        counted.set(counted.get() + 1);
-    });
+    let kept = Rc::new(Kept::default());
+    kept.idle.set(idle);
+    let breaches = watched(&kept, Rc::clone(&devices));
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let mut recording = Recording::new(Doubled::new(), writes);
     let first = killed(&setup, &mut rig, &mut recording, false);
-    drop(hooked);
     assert_eq!(first.tenured.open, Opened::Cold, "{:?}", first.tenured);
     assert!(first.filled.is_err(), "the kill cut the fill");
     assert!(!recording.latched());
-    let lines = lines(&setup.state);
-    assert_eq!(cuts.get(), lines.len(), "each line was a cut point");
-    assert_eq!(taken(&devices.borrow()), passed(&lines), "the whole record");
-    let writes = stated(&lines, "write");
-    let completed = stated(&lines, "completed");
-    assert!(writes.len() > 100, "the fill's segments: {}", writes.len());
-    assert!(
-        completed.len() < writes.len(),
-        "the kill left writes in flight"
-    );
-    let mut seen = Vec::new();
-    for line in &lines {
-        if let Some(number) = line.get("write") {
-            let pieces = line["len"].as_u64().unwrap().div_ceil(PIECE as u64);
-            assert_eq!(
-                line["sha256"].as_array().unwrap().len() as u64,
-                pieces,
-                "{line}"
-            );
-            seen.push(number);
-        }
-        if let Some(number) = line.get("completed") {
-            assert!(
-                seen.contains(&number),
-                "a completion behind its write: {line}"
-            );
-        }
+    let (taken, durable) = (taken(&devices.borrow()), kept.durable());
+    if taken != passed(&durable) {
+        let breach = format!("the medium took {taken:?} and the whole record states {durable:?}");
+        breaches.borrow_mut().push(breach);
     }
+    if !idle {
+        let (writes, completed) = (stated(&durable, "write"), stated(&durable, "completed"));
+        assert!(writes.len() > 100, "the fill's segments: {}", writes.len());
+        assert!(
+            completed.len() < writes.len(),
+            "the kill left writes in flight"
+        );
+        assert!(completed.iter().all(|number| writes.contains(number)));
+    }
+    breaches.take()
 }
 
-/// A tenure through the recording adapter opens and stops as the base's does: the rig gets its driver back and
-/// stops it, and the record holds the fresh sequence's activation write and root-slot commands.
+/// RECORD-AHEAD over a tenure: at each sync's entry, which is each point a host cut can fall on, the writes the
+/// medium took are a prefix of those the durable record states, and at the kill they are all of them. The
+/// control is a journal whose sync makes nothing durable.
 #[test]
-fn a_recorded_tenure_opens_and_stops_clean_and_states_the_fresh_sequence() {
+fn a_tenure_cut_at_any_sync_leaves_a_durable_record_that_lacks_no_write_the_medium_took() {
+    assert_eq!(cut_tenure(false), Vec::<String>::new());
+    assert!(
+        !cut_tenure(true).is_empty(),
+        "a sync that makes nothing durable"
+    );
+}
+
+/// LATCH over a tenure: the journal's syncs fail from the fourth line on. The tenure ends unopened, the record
+/// reads latched, and the medium took no write the durable record lacks.
+#[test]
+fn a_tenure_whose_record_latches_ends_with_no_write_the_durable_record_lacks() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let devices = Rc::new(RefCell::new(Vec::new()));
+    let attached = Rc::clone(&devices);
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    let kept = Rc::new(Kept::default());
+    let (failing, lines) = (Rc::clone(&kept), Cell::new(0));
+    *kept.ahead.borrow_mut() = Some(Box::new(move |_| {
+        lines.set(lines.get() + 1);
+        failing.unsynced.set(lines.get() > 3);
+    }));
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let mut recording = Recording::new(Doubled::new(), writes);
+    let tenured = tenured_by(&mut rig, &mut recording, &setup, Run::of(1));
+    assert!(recording.latched());
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    let (taken, durable) = (taken(&devices.borrow()), kept.durable());
+    assert_eq!(durable.len(), 3, "{durable:?}");
+    assert!(
+        passed(&durable).starts_with(&taken),
+        "{taken:?} {durable:?}"
+    );
+}
+
+/// A tenure through the recording adapter over the record's own file opens and stops as the base's does: the rig
+/// gets each driver back and stops it. The file states the fresh sequence's activation write and root-area
+/// commands, each write completed, and the digests of each write no later write covers are the medium's.
+#[test]
+fn a_recorded_tenure_opens_and_stops_clean_and_its_file_states_what_the_medium_holds() {
     use super::super::cell::measure::Stopped;
     use crate::failover::records::{ACTIVATION_UNIT, ROOT_UNITS};
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
-    let mut recording = recording(&setup.state);
+    let writes = Writes::begin(&setup.state, &header()).unwrap();
+    let mut recording = Recording::new(Doubled::new(), writes);
     let tenured = tenured_by(&mut rig, &mut recording, &setup, Run::of(1));
     assert_eq!(
         (tenured.open, &tenured.stopped),
@@ -534,20 +760,64 @@ fn a_recorded_tenure_opens_and_stops_clean_and_states_the_fresh_sequence() {
         "each driver came back to the rig's stop"
     );
     assert!(!recording.latched());
-    let lines = lines(&setup.state);
-    let starts: Vec<u64> = (lines.iter())
+    let lines = filed(&setup.state);
+    let ranges: Vec<(u64, u64)> = (lines.iter())
         .filter(|line| line.get("write").is_some())
-        .map(|line| line["start"].as_u64().unwrap())
+        .map(|line| {
+            (
+                line["start"].as_u64().unwrap(),
+                line["len"].as_u64().unwrap(),
+            )
+        })
         .collect();
+    let starts: Vec<u64> = ranges.iter().map(|(start, _)| *start).collect();
     assert!(starts.contains(&(ACTIVATION_UNIT * UNIT)), "{starts:?}");
     assert!(
         starts.iter().any(|start| *start < ROOT_UNITS * UNIT),
         "{starts:?}"
     );
-    assert!(!stated(&lines, "read").is_empty(), "a root slot's read");
-    assert_eq!(
-        stated(&lines, "write").len(),
-        stated(&lines, "completed").len(),
-        "a clean stop leaves no write in flight"
+    assert!(
+        !stated(&lines, "read").is_empty(),
+        "a read of the root area"
     );
+    let oks: Vec<bool> = (lines.iter())
+        .filter(|line| line.get("completed").is_some())
+        .map(|line| line["ok"].as_bool().unwrap())
+        .collect();
+    assert_eq!(oks, vec![true; ranges.len()], "each write completed");
+    let media = rig.media.borrow();
+    let written = lines.iter().filter(|line| line.get("write").is_some());
+    let mut held = 0;
+    for (at, line) in written.enumerate() {
+        let (start, len) = ranges[at];
+        let covered = |(later, span): &(u64, u64)| *later < start + len && start < later + span;
+        if ranges[at + 1..].iter().any(covered) {
+            continue;
+        }
+        let bytes = &media[start as usize..(start + len) as usize];
+        let digests: Vec<Value> = bytes
+            .chunks(PIECE)
+            .map(|piece| json!(sha256_of(piece)))
+            .collect();
+        assert_eq!(line["sha256"], Value::Array(digests), "{line}");
+        held += 1;
+    }
+    assert!(held > 0, "a write no later write covers");
+}
+
+/// The gated tenure composes the record once: it begins the record through `recorded`, runs the recorded tenure
+/// through `hold::tenured`, and counts a latched record as a tenure that did not serve.
+#[test]
+fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_record_latched() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    let begun = at("recorded(base, ordinal, armed)");
+    let ran = at("Some(writes) => super::hold::tenured(&mut rig, direct, writes, gated),");
+    assert!(begun < ran, "{body}");
+    assert!(ran < at("parted && served && !latched"), "{body}");
 }

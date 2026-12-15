@@ -21,8 +21,8 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
-use super::hold::{Header, WRITES, Writes};
-use super::instant::{self, Armed, Instant};
+use super::hold::{self, Armed, Header, WRITES, Writes};
+use super::instant::{self, Instant};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
@@ -41,32 +41,37 @@ pub(super) fn usage(why: &str) -> i32 {
     2
 }
 
-/// The network-disk kind's owner object, with what its command's words arm.
-pub(crate) struct Cased(pub(crate) Binder, pub(crate) Armed);
+/// The network-disk kind's owner object, with the instant a start hands to its owner's unit. The owner's own
+/// command builds it with none and reads its words in [`owner_under`].
+pub(crate) struct Cased(pub(crate) Binder, pub(crate) Option<Instant>);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
-    Ok(Box::new(Cased(binder, Armed::Nothing)))
+    Ok(Box::new(Cased(binder, None)))
 }
 
-/// `armed` reads what the command's words arm in the state directory `dir`, on the network-disk kind: its write
-/// path writes the activation record where a kind without one lands a second root slot, so that state is no point
-/// of it.
-pub(super) fn armed(var: Var<'_>, dir: &Path, base: &Base) -> Result<Armed, String> {
-    let armed = instant::armed(var, dir, (&base.run, base.cycle))?;
-    match armed.instant() {
-        Some(Instant::RootSlotLanded) => {
-            let rule = "root-slot-landed is no point of the network-disk kind";
-            Err(instant::refused(instant::INSTANT, rule))
-        }
-        _ => Ok(armed),
+/// `armed` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
+/// on the network-disk kind. `root-slot-landed` names the completion of a cold open's second write into the root
+/// area, the point of a kind with no activation record; this kind holds one, so its commands refuse the word.
+///
+/// # Errors
+///
+/// As [`instant::named`], and [`instant::refused`] for `root-slot-landed` and with the reason of [`hold::armed`].
+pub(super) fn armed(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<Armed, String> {
+    let named = instant::named(var)?;
+    if named == Some(Instant::RootSlotLanded) {
+        let rule = "root-slot-landed is no point of the network-disk kind";
+        return Err(instant::refused(rule));
     }
+    hold::armed(named, dir, scope).map_err(|why| instant::refused(&why))
 }
 
-/// `worded` is [`ebs`] with what the words of `var` arm in the binder's state directory.
+/// `worded` is [`ebs`] for a start: it refuses what [`armed`] refuses for the start's words and carries the
+/// instant they name.
 pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    let base = Reader(var).base()?;
-    let armed = armed(var, binder.state_dir(), &base)?;
-    Ok(Box::new(Cased(binder, armed)))
+    let reader = Reader(var);
+    let (run, cycle) = (reader.text("RUN")?, reader.number("CYCLE")?);
+    let armed = armed(var, binder.state_dir(), (&run, cycle))?;
+    Ok(Box::new(Cased(binder, armed.instant())))
 }
 
 /// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
@@ -148,7 +153,7 @@ impl Owner for Cased {
 
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
-        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        passed.extend(self.1.into_iter().flat_map(Instant::passed));
         passed
     }
 
@@ -274,7 +279,8 @@ pub(crate) fn owner_under(
     records: &Records<'_>,
 ) -> i32 {
     commands::owner_by(var, caller, kind, |exercise, given, binder| {
-        match armed(var, &exercise.base.state, &exercise.base) {
+        let base = &exercise.base;
+        match armed(var, &base.state, (&base.run, base.cycle)) {
             Ok(armed) => served(exercise, given, binder, records, armed),
             Err(why) => usage(&why),
         }
@@ -314,6 +320,10 @@ pub(crate) fn served(
 
 /// `recorded` begins the writes record of the cycle's first tenure under an instant. Every other tenure has none
 /// and runs the base's composition.
+///
+/// # Errors
+///
+/// The refusal `writes` where the record's creation fails; the tenure then ends with a refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Option<Writes>, Refused> {
     let Armed::First(instant) = armed else {
         return Ok(None);
@@ -387,8 +397,10 @@ fn tenure(
     }
     let placed = arena(shape, TestPlatform::linux())
         .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))))
-        .and_then(|placed| recorded(base, ordinal, armed).map(|writes| (placed, writes)));
-    let ((arena, (mut direct, limits)), writes) = match placed {
+        .and_then(|(arena, driver)| {
+            recorded(base, ordinal, armed).map(|writes| (arena, driver, writes))
+        });
+    let (arena, (mut direct, limits), writes) = match placed {
         Ok(placed) => placed,
         Err(refused) => {
             noted(&refusal(&refused.code));

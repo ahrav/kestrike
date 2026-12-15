@@ -1697,7 +1697,7 @@ pub(super) mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
-    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+    pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
     pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
@@ -1893,7 +1893,7 @@ pub(super) mod custody {
             std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        pub(super) fn started(&mut self, ordinal: u64) {
+        pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
@@ -1917,7 +1917,7 @@ pub(super) mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
-        pub(super) fn kind(
+        pub(in super::super) fn kind(
             &self,
             log: &Log,
         ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -2173,7 +2173,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     let base = cycle.base();
     let binder = super::commands::Cased(
         super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
-        super::instant::Armed::Nothing,
+        None,
     );
     let unit = super::super::cell::units::unit_name(&base, 1);
     let mut units = Lingering {

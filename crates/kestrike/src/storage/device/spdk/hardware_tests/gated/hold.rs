@@ -5,13 +5,17 @@
 //! Invariants:
 //!
 //! - RECORD-AHEAD: A write reaches the inner driver only behind the synced line that states it, and a write's
-//!   completion reaches the caller's sink only behind the synced line that states it.
-//! - LATCH: Behind a line that could not be written and synced, the wrapper refuses every write ahead of the inner
-//!   driver and hands on no write's completion, so the cache sees nothing the record lacks.
-//! - PASS-THROUGH: Every other call reaches the inner driver unchanged, and each completion is handed on once, with
-//!   the status and in the order the inner driver gave it.
+//!   completion reaches the caller's sink only behind the synced line that states it. A read that starts in the
+//!   root area has its line appended ahead of it, and a write the inner driver refused has one behind the refusal.
+//! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every write ahead of the inner
+//!   driver, hands on no write's completion and reports the device lost, so the cache sees no write taken and no
+//!   write completed that the record lacks. A read and an inner refusal pass on without their line.
+//! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on
+//!   at most once, with the status and in the order the inner driver gave it.
+//! - ONE-RECORD-A-CYCLE: A tenure records only where no entry stands at the record's name, and runs unrecorded
+//!   beside the record of its own run, cycle and instant. Any other entry there is a refused input.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, Write};
@@ -43,15 +47,6 @@ pub(crate) const WRITES: &str = "cell-writes";
 pub(crate) const PIECE: usize = IO_UNIT;
 const FORM: u64 = 1;
 const HEADER_LIMIT: u64 = 4096;
-
-type Synced = Box<dyn FnMut(&str)>;
-
-thread_local! {
-    /// `SYNCED` runs behind each line's sync, with the line.
-    pub(super) static SYNCED: RefCell<Option<Synced>> = const { RefCell::new(None) };
-    /// While `UNSYNCED` is set, a line's append fails on this thread with nothing written.
-    pub(super) static UNSYNCED: Cell<bool> = const { Cell::new(false) };
-}
 
 /// The first line of a record of the state directory: the record's name, the start that wrote it and the instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,14 +94,13 @@ impl Header {
     }
 }
 
-/// `standing` returns whether `dir` holds the writes record of `(run, cycle)`: `false` where no entry stands at the
-/// record's name.
+/// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name.
 ///
 /// # Errors
 ///
-/// The reason, for a record of another run or cycle, a first line that is no header of the record, and an entry
-/// that does not open or read.
-pub(crate) fn standing(dir: &Path, (run, cycle): (&str, u64)) -> Result<bool, String> {
+/// The reason, for a first line that is no header of the record, which a creation cut ahead of its last sync
+/// leaves, and for an entry that does not open or read.
+pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     let unread = |error: io::Error| format!("{WRITES} does not read: {:?}", error.kind());
     let opened = std::fs::OpenOptions::new()
         .read(true)
@@ -114,38 +108,102 @@ pub(crate) fn standing(dir: &Path, (run, cycle): (&str, u64)) -> Result<bool, St
         .open(dir.join(WRITES));
     let file = match opened {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unread(error)),
     };
     let mut line = String::new();
     let mut head = io::BufReader::new(io::Read::take(file, HEADER_LIMIT));
     head.read_line(&mut line).map_err(unread)?;
-    match Header::parse(WRITES, &line) {
-        Some(header) if header.run == run && header.cycle == cycle => Ok(true),
-        Some(header) => Err(format!(
-            "{WRITES} is of run {} and cycle {}: the wipe removes it ahead of a cycle's first start",
-            header.run, header.cycle
-        )),
-        None => Err(format!("{WRITES} opens with no header of the record")),
+    let header = Header::parse(WRITES, &line);
+    header
+        .map(Some)
+        .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+}
+
+/// What a command's tenure does with the writes record of its state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Armed {
+    /// The command names no instant: the base's composition, with no record.
+    Nothing,
+    /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records.
+    First(Instant),
+    /// The cycle's writes record stands: a later tenure of the cycle, which runs the base's composition.
+    Later(Instant),
+}
+
+impl Armed {
+    pub(crate) fn instant(self) -> Option<Instant> {
+        match self {
+            Self::Nothing => None,
+            Self::First(instant) | Self::Later(instant) => Some(instant),
+        }
     }
 }
 
-/// The writes record of one tenure: an append-only file whose every line is synced before [`Writes::line`]
-/// returns.
-#[derive(Debug)]
+/// `armed` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
+/// `(run, cycle)`. A command that names no instant reads no record.
+///
+/// # Errors
+///
+/// The reason, as [`standing`] and for a record of another run or cycle or of another instant than `named`.
+pub(crate) fn armed(
+    named: Option<Instant>,
+    dir: &Path,
+    (run, cycle): (&str, u64),
+) -> Result<Armed, String> {
+    let Some(instant) = named else {
+        return Ok(Armed::Nothing);
+    };
+    match standing(dir)? {
+        None => Ok(Armed::First(instant)),
+        Some(header) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
+            "{WRITES} is of run {} and cycle {}: the wipe removes it ahead of a cycle's first start",
+            header.run, header.cycle
+        )),
+        Some(header) if header.instant != instant => Err(format!(
+            "{WRITES} states the instant {}: both starts of a cycle take the same words",
+            header.instant.name()
+        )),
+        Some(_) => Ok(Armed::Later(instant)),
+    }
+}
+
+/// The file of a writes record as [`Writes`] drives it. `sync` returns once every appended byte is on stable
+/// storage. [`Writes::line`] calls both while the wrapper holds the record's one borrow, so an implementation
+/// reads nothing of the wrapper or its adapter.
+pub(crate) trait Journal {
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
+
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+impl Journal for File {
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_all(bytes)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.sync_data()
+    }
+}
+
+/// The writes record of one tenure. A line is on stable storage before [`Writes::line`] returns `true` for it; a
+/// latched record may end in a line that did not sync, whole or in part.
 pub(crate) struct Writes {
-    file: File,
+    journal: Box<dyn Journal>,
     next: u64,
     latched: bool,
 }
 
 impl Writes {
-    /// `begin` creates the record in `dir` with `header` as its first line, synced with the directory's entry.
+    /// `begin` creates the record in `dir` with `header` as its first line. The header's line feed is appended
+    /// and synced behind the sync of the file and of the directory's entry, so a creation cut ahead of either
+    /// leaves a first line that [`Header::parse`] refuses.
     ///
     /// # Errors
     ///
-    /// `AlreadyExists` where an entry stands at the record's name, and the error of the open, the write or either
-    /// sync; a record created ahead of a failed sync stays.
+    /// `AlreadyExists` where an entry stands at the record's name, and the error of the open, of a write or of a
+    /// sync; a record created ahead of a failed step stays.
     pub(crate) fn begin(dir: &Path, header: &Header) -> io::Result<Self> {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -153,14 +211,23 @@ impl Writes {
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
             .open(dir.join(WRITES))?;
-        file.write_all(header.line(WRITES).as_bytes())?;
+        let line = header.line(WRITES);
+        let (stated, feed) = line.split_at(line.len() - 1);
+        file.write_all(stated.as_bytes())?;
         file.sync_all()?;
         state::sync_directory(dir)?;
-        Ok(Self {
-            file,
+        file.write_all(feed.as_bytes())?;
+        file.sync_data()?;
+        Ok(Self::over(Box::new(file)))
+    }
+
+    /// `over` is the record of the lines appended to `journal` behind a header that stands there.
+    pub(crate) fn over(journal: Box<dyn Journal>) -> Self {
+        Self {
+            journal,
             next: 0,
             latched: false,
-        })
+        }
     }
 
     pub(crate) fn latched(&self) -> bool {
@@ -174,18 +241,8 @@ impl Writes {
             return false;
         }
         let line = format!("{value}\n");
-        let synced = match UNSYNCED.get() {
-            true => Err(io::ErrorKind::Other.into()),
-            false => (self.file.write_all(line.as_bytes())).and_then(|()| self.file.sync_data()),
-        };
+        let synced = (self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync());
         self.latched = synced.is_err();
-        if !self.latched {
-            SYNCED.with(|hook| {
-                if let Some(hook) = hook.borrow_mut().as_mut() {
-                    hook(&line);
-                }
-            });
-        }
         !self.latched
     }
 }
@@ -216,9 +273,9 @@ pub(crate) struct HoldAt<D> {
     disk: D,
     writes: Rc<RefCell<Writes>>,
     passed: Vec<Passed>,
-    /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order; the
-    /// flag states that the completion's line is synced.
-    picked: VecDeque<(Completion, bool)>,
+    /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
+    /// write's completion whose line did not sync, and what a pick that unwound left in `fresh`.
+    picked: VecDeque<Completion>,
     /// The buffer of one pick from the inner driver, of the queue depth's capacity.
     fresh: Vec<Completion>,
 }
@@ -248,8 +305,10 @@ impl<D: Disk> HoldAt<D> {
     /// live and no other path writes them during the call.
     unsafe fn stated(&mut self, device: DeviceRange, memory: DmaRange) -> Option<u64> {
         let len = memory.byte_len() as usize;
-        // SAFETY: The caller's preconditions make `len` mapped bytes at `memory.addr()` readable for this call
-        // with no writer, and the slice ends before the inner driver receives the range.
+        // SAFETY: A `DmaRange` is the prefix of one arena buffer, so `len` bytes at `memory.addr()` lie in one
+        // mapped allocation, and arena bytes are initialized. The caller's preconditions keep them free of a
+        // writer and of a live reference for this call, and the slice ends before the inner driver receives the
+        // range.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
         let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
         let mut writes = self.writes.borrow_mut();
@@ -267,16 +326,17 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `handed` moves picked completions into `sink` in their order while it has room. A write's completion
-    /// moves only behind its synced line; behind a latch it stays with the wrapper.
+    /// moves only behind its synced line; one whose line did not sync stays with the wrapper.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
-        let mut kept = VecDeque::new();
+        let mut withheld = VecDeque::new();
         while sink.remaining() > 0 {
-            let Some((completion, lined)) = self.picked.pop_front() else {
+            let Some(completion) = self.picked.pop_front() else {
                 break;
             };
             let at = (self.passed.iter()).position(|passed| passed.token == completion.token);
-            let lined = lined
-                || at.is_none_or(|at| {
+            let lined = match at {
+                None => true,
+                Some(at) => {
                     let Passed { number, len, .. } = self.passed[at];
                     let ok = completion.status.classify(len) == Classification::Success;
                     let line = json!({
@@ -285,32 +345,31 @@ impl<D: Disk> HoldAt<D> {
                         "ok": ok,
                     });
                     self.writes.borrow_mut().line(&line)
-                });
+                }
+            };
             if !lined {
-                kept.push_back((completion, false));
+                withheld.push_back(completion);
                 continue;
             }
-            match sink.push(completion) {
-                Ok(()) => {
-                    if let Some(at) = at {
-                        self.passed.swap_remove(at);
-                    }
-                }
-                Err(refused) => {
-                    self.picked.push_front((refused, true));
-                    break;
-                }
+            // A sink's remaining room never passes its vector's spare capacity, so a sink with room takes the push.
+            let pushed = sink.push(completion);
+            debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
+            if let Some(at) = at {
+                self.passed.swap_remove(at);
             }
         }
-        kept.append(&mut self.picked);
-        self.picked = kept;
+        withheld.append(&mut self.picked);
+        self.picked = withheld;
     }
 }
 
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
-// call, and reads a write's memory only inside `submit_write`, ahead of the inner call (I3). It reports a token only
-// from a completion the inner driver pushed, once, and drops what it holds at a proven stop (I2, I6). A completion it
-// keeps back frees no memory: the caller owns the buffer until a pick or a proven stop (I5).
+// call, and reads a write's memory only inside `submit_write`, ahead of the inner call (I3). Its own refusal, behind
+// a latch, returns ahead of the inner call and keeps nothing of the write (I1). It reports a token only from a
+// completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). Behind a latch
+// it never reports a write's completion, which leaves I2's one completion unreported until a proven stop: a
+// completion that is not picked leaves its buffer with the caller and frees none, and the wrapper reports the
+// device lost, which ends the caller's commands through it.
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -323,6 +382,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         if device.start() < ROOT_UNITS * IO_UNIT as u64 {
+            // A read passes on whether or not its line synced: the record's verdicts read no read line.
             let line = json!({ "read": { "start": device.start(), "len": device.byte_len() } });
             self.writes.borrow_mut().line(&line);
         }
@@ -377,12 +437,11 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.handed(sink);
-        self.fresh.clear();
+        // What an inner pick that unwound left in `fresh` joins the queue ahead of this pick's completions.
+        self.picked.extend(self.fresh.drain(..));
         let mut inner = CompletionSink::new(&mut self.fresh, sink.remaining());
         self.disk.pick_completions(&mut inner);
-        let fresh = self.fresh.drain(..).map(|completion| (completion, false));
-        self.picked.extend(fresh);
+        self.picked.extend(self.fresh.drain(..));
         self.handed(sink);
     }
 
@@ -393,6 +452,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn quiesce(&mut self) -> QuiesceStatus {
         let status = self.disk.quiesce();
         if status == QuiesceStatus::Stopped {
+            self.fresh.clear();
             self.picked.clear();
             self.passed.clear();
         }
@@ -404,7 +464,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     }
 
     fn lost(&self) -> bool {
-        self.disk.lost()
+        self.disk.lost() || self.writes.borrow().latched()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
