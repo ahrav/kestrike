@@ -29,6 +29,33 @@ const OVER_WATERMARK: [(&str, &str); 2] = [
         "fd0a2dccd819a873031649655fdb0cd70d915ec1",
     ),
 ];
+/// `OVER_COMMIT` holds these blob IDs for the six other paths of the overlay.
+const OVER_OTHERS: [(&str, &str); 6] = [
+    (
+        "quint/join_check.py",
+        "77f91bf5fcce4a45f8a764fa25719ee92ad4e3d7",
+    ),
+    (
+        "quint/joins.qnt",
+        "6e0766427d208b306860e9341c89b018fa850242",
+    ),
+    (
+        "quint/preserve.qnt",
+        "dfab7f6a97d35f712bcc14be6aa22c36dac5e54d",
+    ),
+    (
+        "quint/preserve_check.py",
+        "5a68f5d4ecce2706de7169b62ccec3b2192ac13b",
+    ),
+    (
+        "quint/suffix.qnt",
+        "54790127e25dac81b54c3fdfbb7812527b3c68bd",
+    ),
+    (
+        "quint/suffix_check.py",
+        "470c4c1ec6b82bcc86154e779538364ed708b53b",
+    ),
+];
 static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     recorded_tests::blobs(DOCUMENT)
         .unwrap()
@@ -105,7 +132,11 @@ fn the_recording_binds_every_frozen_script() {
     let over = get(head, "over");
     let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
     assert!(changed.iter().all(|path| OVER.contains_key(*path)));
-    for (path, second) in OVER_WATERMARK {
+    let second: Vec<_> = OVER_WATERMARK.into_iter().chain(OVER_OTHERS).collect();
+    let mut named: Vec<_> = second.iter().map(|(path, _)| *path).collect();
+    named.sort_unstable();
+    assert!(named.iter().copied().eq(OVER.keys().map(String::as_str)));
+    for (path, second) in second {
         assert_eq!(
             frozen_blob(path) != second,
             changed.contains(&path),
