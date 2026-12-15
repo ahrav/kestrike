@@ -835,7 +835,8 @@ when the step's test selection or the nightly pin changes.
   for batch N. The tool `lane-supervise` writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints
-  which of the batch and its supervisor SIGKILL ended
+  what the file states: a file that holds `exit 137` or `signal 9` states
+  the batch's end, and an empty or cut file states none
   ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
   reads the other three files. The
   lane writes `kani-run.json` as the batches run, and

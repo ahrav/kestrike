@@ -615,6 +615,16 @@ fn killed_batch(stub: &str) -> (String, Vec<String>) {
         (Some(1), "137\n"),
         "{step:?}"
     );
+    // The lane runs the second batch and the judge after `lane-read killed` returns for the
+    // first batch.
+    assert_eq!(
+        (
+            fixture.lane.read("evidence/kani-2.exit").as_str(),
+            fixture.lane.read("evidence/exit.txt").as_str()
+        ),
+        ("0\n", "2\n"),
+        "{step:?}"
+    );
     let said = step.stdout.lines().filter(|line| line.contains(" 137"));
     (
         fixture.lane.read("evidence/kani-1.end"),

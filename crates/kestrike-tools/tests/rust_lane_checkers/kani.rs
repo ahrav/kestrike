@@ -628,6 +628,16 @@ fn a_comparison_arm_reads_which_of_its_command_and_its_supervisor_sigkill_ended(
             ("137\n", end),
             "{killed}"
         );
+        // The lane continues to `compare-with` and the judge after `compare-without` exits with
+        // 137.
+        assert_eq!(
+            (
+                read_file(&evidence.join("compare-with.exit")).as_str(),
+                read_file(&evidence.join("exit.txt")).as_str()
+            ),
+            ("137\n", "2\n"),
+            "{killed}"
+        );
         let said: Vec<_> = step
             .stdout
             .lines()

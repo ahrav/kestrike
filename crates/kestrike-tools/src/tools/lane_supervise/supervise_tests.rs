@@ -1181,10 +1181,19 @@ fn closed(
     command: &[&str],
     close: fn(File) -> io::Result<()>,
 ) -> (u8, Vec<String>, Duration, String) {
+    written(command, Kernel::REAL.ended, close)
+}
+
+fn written(
+    command: &[&str],
+    ended: fn(&File, ExitStatus) -> io::Result<()>,
+    close: fn(File) -> io::Result<()>,
+) -> (u8, Vec<String>, Duration, String) {
     let scratch = Scratch::new("lane-supervise");
     let end = scratch.0.join("end");
     let lines = RefCell::new(Vec::new());
     let kernel = Kernel {
+        ended,
         close,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -1239,6 +1248,37 @@ fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
 }
 
 const ABSENT: &str = "/kestrike-absent/program";
+
+const PART: Duration = Duration::from_millis(150);
+
+/// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
+/// more than `BOUND`. The write and close share one deadline.
+#[test]
+fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit() {
+    let (code, lines, took, end) = written(
+        &["sh", "-c", "exit 5"],
+        |file, status| {
+            let wrote = stated(file, status);
+            thread::sleep(PART);
+            wrote
+        },
+        |file| {
+            thread::sleep(PART);
+            drop(file);
+            Ok(())
+        },
+    );
+    assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
+    assert!(
+        lines[0].starts_with("deadline: the end of sh (")
+            && lines[0].ends_with(
+                ") was not written to its end file: the call did not return within 200ms"
+            ),
+        "{lines:?}"
+    );
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert_eq!(end, "exit 5\n");
+}
 
 fn unclosed(lines: &[String], error: &str) -> bool {
     lines.len() == 2

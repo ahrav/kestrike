@@ -195,10 +195,10 @@ unset COPY_PID
 # outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
 # `--end FILE` after up to 10 seconds to create FILE and up to 10 more to write
-# the line and close FILE. If the
-# kernel holds a create, a write or a close of FILE in an uninterruptible
-# wait, the handler can reap the tool only after the call
-# returns. The handler waits only where its `kill` found the tool.
+# the line and close FILE. The handler's `wait` ends when the tool exits. If a
+# create, write, or close of FILE enters an uninterruptible wait, the tool can
+# exit only after the system call returns. The handler waits only if its `kill`
+# succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's

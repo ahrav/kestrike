@@ -1,18 +1,21 @@
 //! `killed` reports what the `lane-supervise --end FILE` end file establishes about status 137.
-//! It opens the file once, reads the entry's type at the opened descriptor and takes at most
-//! [`TAKEN`] bytes through that descriptor.
+//! On Linux it reads the file through [`entry`], which reopens only regular files for reading,
+//! and takes at most [`TAKEN`] bytes.
 
 use std::ffi::OsStr;
-use std::fs::File;
+#[cfg(any(target_os = "linux", test))]
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+use super::unheld::{DESCRIPTORS, Entry, Unopened, entry, on_procfs};
+#[cfg(any(target_os = "linux", test))]
 use crate::python_errors::strerror;
 use crate::tools::lane_supervise::end::Line;
 
 /// `TAKEN` is one byte more than the longest line, `signal 255` and its line feed, so a longer
 /// file reads as no line.
+#[cfg(any(target_os = "linux", test))]
 const TAKEN: u64 = 12;
 
 const SIGKILL: u8 = 9;
@@ -21,6 +24,7 @@ const SIGKILL: u8 = 9;
 const KILLED: u8 = 128 + SIGKILL;
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", test)), expect(dead_code))]
 enum Found {
     Absent,
     /// `Unread` carries the reason `killed` could not obtain a usable read. A read error discards
@@ -30,6 +34,7 @@ enum Found {
     Bytes(Vec<u8>),
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn reason(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(code) => format!("[Errno {code}] {}", strerror(code)),
@@ -37,26 +42,33 @@ fn reason(error: &io::Error) -> String {
     }
 }
 
-/// `O_NOFOLLOW` fails the open of a link at the last component. Under `O_NONBLOCK` the open of a
-/// FIFO returns without a writer, and the type check then refuses the FIFO. Only `ENOENT` reads
-/// as an absent file.
+#[cfg(target_os = "linux")]
 fn found(file: &OsStr) -> Found {
-    let opened = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(file);
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => return Found::Absent,
-        Err(error) => return Found::Unread(reason(&error)),
-    };
-    match file.metadata() {
-        Err(error) => Found::Unread(reason(&error)),
-        Ok(entry) if !entry.is_file() => Found::Unread("it is no regular file".to_owned()),
-        Ok(_) => held(&file),
+    found_within(Path::new(DESCRIPTORS), on_procfs, file)
+}
+
+#[cfg(target_os = "linux")]
+fn found_within(
+    descriptors: &Path,
+    procfs: impl Fn(&std::fs::File) -> io::Result<bool>,
+    file: &OsStr,
+) -> Found {
+    match entry(descriptors, procfs, file) {
+        Ok(Entry::Regular(file)) => held(&file),
+        Ok(Entry::Other(_)) => Found::Unread("it is no regular file".to_owned()),
+        Err(Unopened::Named(error)) if error.raw_os_error() == Some(libc::ENOENT) => Found::Absent,
+        Err(Unopened::Named(error) | Unopened::Reopened(error)) => Found::Unread(reason(&error)),
+        Err(Unopened::Refused(words)) => Found::Unread(words),
     }
 }
 
+/// [`entry`] uses `O_PATH` and `/proc/self/fd`, which Linux provides.
+#[cfg(not(target_os = "linux"))]
+fn found(_file: &OsStr) -> Found {
+    Found::Unread("the word killed needs Linux".to_owned())
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn held(source: impl Read) -> Found {
     let mut bytes = Vec::new();
     match source.take(TAKEN).read_to_end(&mut bytes) {
