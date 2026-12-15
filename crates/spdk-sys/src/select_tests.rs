@@ -1401,6 +1401,30 @@ fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath
     assert_eq!(applied, expected, "{}", built.stderr);
 }
 
+/// Returns the standard output of `bash` started on `words` in `krate`. `cdpath` sets Bash's `CDPATH`, and
+/// `None` clears the inherited value.
+fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
+    let mut command = Command::new("bash");
+    command.args(words).current_dir(krate).env_remove("CDPATH");
+    if let Some(cdpath) = cdpath {
+        command.env("CDPATH", cdpath);
+    }
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{words:?} under {cdpath:?}: {stderr}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Returns true where `text` is `digits` hexadecimal digits followed by one newline.
+fn one_digest(text: &str, digits: usize) -> bool {
+    text.strip_suffix('\n').is_some_and(|line| {
+        line.len() == digits && line.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 /// The build script, `regenerate.sh` and `record` start `native/header-digest.sh` by that relative
 /// path and compare the one line it prints, so a `CDPATH` of the caller changes neither the
 /// bindings it reads nor its output.
@@ -1418,29 +1442,250 @@ fn the_header_digest_reads_its_own_bindings_under_a_cdpath() {
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let digest = |cdpath: Option<&Path>| {
-        let mut command = Command::new("bash");
-        command
-            .arg("native/header-digest.sh")
-            .arg(&include)
-            .arg(std::format!("-I{}", include.display()))
-            .current_dir(&krate)
-            .env_remove("CDPATH");
-        if let Some(cdpath) = cdpath {
-            command.env("CDPATH", cdpath);
+    let flag = std::format!("-I{}", include.display());
+    let words = [
+        OsStr::new("native/header-digest.sh"),
+        include.as_os_str(),
+        OsStr::new(&flag),
+    ];
+    let plain = printed(&krate, &words, None);
+    assert!(one_digest(&plain, 64), "{plain:?}");
+    assert_eq!(printed(&krate, &words, Some(&decoy)), plain);
+}
+
+/// Copies this crate's `regenerate.sh` and each regular file directly under `native/` to the crate
+/// directory `dir`.
+fn crate_copy(dir: &Path) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::create_dir_all(dir.join("native")).unwrap();
+    std::fs::copy(manifest.join("regenerate.sh"), dir.join("regenerate.sh")).unwrap();
+    for entry in std::fs::read_dir(manifest.join("native")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dir.join("native").join(entry.file_name())).unwrap();
         }
-        let output = command.output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{cdpath:?}: {stderr}");
-        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn the_generator_and_output_digests_hash_their_own_files_under_a_cdpath() {
+    let tree = Tree::new("digest-cdpath");
+    let root = &tree.0;
+    let (krate, decoy) = (root.join("crate"), root.join("decoy"));
+    for (dir, text) in [(&krate, "own\n"), (&decoy, "other\n")] {
+        crate_copy(dir);
+        std::fs::write(dir.join("native/bindings.h"), text).unwrap();
+        std::fs::create_dir(dir.join("out")).unwrap();
+        for name in ["bindings.rs", "layout.inc", "layout_table.rs"] {
+            std::fs::write(dir.join("out").join(name), text).unwrap();
+        }
+    }
+    let rows: [(&[&str], usize); 2] = [
+        (&["native/generator-digest.sh"], 64),
+        (&["native/output-digest.sh", "out"], 16),
+    ];
+    for (words, digits) in rows {
+        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let plain = printed(&krate, &words, None);
+        assert!(one_digest(&plain, digits), "{words:?}: {plain:?}");
+        assert_eq!(printed(&krate, &words, Some(&decoy)), plain, "{words:?}");
+    }
+}
+
+/// The stand-ins derive their `--version` answers from the tool pins in `regenerate.sh`.
+fn required(tool: &str) -> String {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("regenerate.sh");
+    let text = std::fs::read_to_string(script).unwrap();
+    let start = std::format!("require {tool} ");
+    let line = text.lines().find(|line| line.starts_with(&start)).unwrap();
+    line.rsplit('"').nth(1).unwrap().to_string()
+}
+
+/// `bindgen` writes its `--raw-line` words as the bindings file, so a changed raw line changes the
+/// bindings' bytes.
+fn regeneration_stubs(stub: &Path) {
+    let version = |tool: &str| std::format!("echo '{}'", required(tool));
+    executable(
+        stub,
+        "pkg-config",
+        r#"case "$*" in
+  --cflags*) echo "-I$STUB_INCLUDE -include rte_config.h -mcpu=stand-in" ;;
+  --variable=includedir*) echo "$STUB_INCLUDE" ;;
+  --static*) echo -lrte_eal ;;
+esac
+"#,
+    );
+    executable(stub, "cc", "echo \"x: bindings.h $STUB_INCLUDE/own.h\"\n");
+    executable(
+        stub,
+        "clang",
+        &std::format!(
+            "case \" $* \" in *' --version '*) {} ;; esac\n\
+             while [ $# -gt 1 ]; do [ \"$1\" != -o ] || : > \"$2\"; shift; done\n",
+            version("clang")
+        ),
+    );
+    executable(
+        stub,
+        "rustfmt",
+        &std::format!("[ \"${{1:-}}\" != --version ] || {}\n", version("rustfmt")),
+    );
+    executable(
+        stub,
+        "rustc",
+        r#"case "${@: -1}" in
+  native/macro_closure.rs) body=': > "$2"' ;;
+  native/layout_table.rs) body=': > "$2"; : > "$3"' ;;
+esac
+printf '#!/usr/bin/env bash\n%s\n' "$body" > "$4"
+chmod +x "$4"
+"#,
+    );
+    executable(
+        stub,
+        "bindgen",
+        &std::format!(
+            "[ \"${{1:-}}\" != --version ] || {{ {}; exit; }}\n{}",
+            version("bindgen"),
+            r#"lines=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --output) output=$2 ;;
+    --raw-line) lines+=("$2") ;;
+  esac
+  shift
+done
+printf '%s\n' "${lines[@]}" > "$output"
+"#
+        ),
+    );
+}
+
+fn regeneration_tree(root: &Path, tops: &[&str]) -> PathBuf {
+    let (stub, include) = (root.join("stub"), root.join("include"));
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::create_dir(&include).unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    regeneration_stubs(&stub);
+    for top in tops {
+        crate_copy(&root.join(top).join("crates/spdk-sys"));
+    }
+    stub
+}
+
+/// The stand-in directory leads `PATH`, so `regenerate.sh` and the digest scripts start the stand-ins.
+fn regenerated(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> String {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    let root = stub.parent().unwrap();
+    let output = cleared(&path, root)
+        .arg("crates/spdk-sys/regenerate.sh")
+        .current_dir(top)
+        .env("STUB_INCLUDE", root.join("include"))
+        .envs(variables.iter().copied())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{variables:?}: {stderr}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// An absent `installs` or `outputs` directory reads as empty, so a tree the run left untouched
+/// compares as empty.
+fn generated(krate: &Path) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let names = |dir: &str| -> BTreeSet<String> {
+        match std::fs::read_dir(krate.join("src/generated").join(dir)) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => std::panic!("{dir} of {}: {error}", krate.display()),
+        }
     };
-    let plain = digest(None);
-    let hexadecimal = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let records = names("installs")
+        .into_iter()
+        .map(|name| {
+            let record = krate.join("src/generated/installs").join(&name);
+            let text = std::fs::read_to_string(record).unwrap();
+            (name, text)
+        })
+        .collect();
+    (records, names("outputs"))
+}
+
+/// `own` and `decoy` hold the same relative paths, which makes directory selection through `CDPATH`
+/// observable in where the record and the output land.
+#[test]
+fn the_regeneration_writes_its_own_checkout_under_a_cdpath() {
+    let tree = Tree::new("regenerate-cdpath");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own", "decoy"]);
+    let (own, decoy) = (root.join("own"), root.join("decoy"));
+    let stdout = regenerated(&own, &stub, &[("CDPATH", decoy.as_os_str())]);
     assert!(
-        plain.len() == 65 && plain.ends_with('\n') && hexadecimal(plain.trim_end()),
+        !stdout.contains(&*decoy.to_string_lossy()),
+        "the regeneration printed a directory of CDPATH: {stdout}"
+    );
+    let (records, outputs) = generated(&own.join("crates/spdk-sys"));
+    assert!(
+        records.len() == 1 && outputs.len() == 1,
+        "the regeneration writes one record and one output into its own checkout: \
+         {records:?} {outputs:?}"
+    );
+    assert!(
+        !decoy.join("crates/spdk-sys/src").exists(),
+        "the regeneration wrote into the checkout on CDPATH"
+    );
+}
+
+/// A noninteractive Bash runs the file `BASH_ENV` names ahead of its script, so text that file prints
+/// under a digest script precedes the script's digest line.
+#[test]
+fn the_regeneration_records_each_digest_script_s_answer_under_a_bash_env_that_prints() {
+    let tree = Tree::new("regenerate-bash-env");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let plain = generated(&krate);
+    let (records, outputs) = &plain;
+    assert!(records.len() == 1 && outputs.len() == 1, "{plain:?}");
+    let lines: Vec<&str> = records.values().next().unwrap().lines().collect();
+    let output = outputs.first().unwrap();
+    assert!(
+        lines.len() == 3
+            && lines[1]
+                .strip_prefix("Header digest: ")
+                .is_some_and(|digest| one_digest(&std::format!("{digest}\n"), 64))
+            && lines[2].strip_prefix("Output: ") == Some(output)
+            && one_digest(&std::format!("{output}\n"), 16),
         "{plain:?}"
     );
-    assert_eq!(digest(Some(&decoy)), plain);
+    let bindings = krate.join("src/generated/outputs").join(output);
+    let bindings = std::fs::read_to_string(bindings.join("bindings.rs")).unwrap();
+    let generator = printed(&krate, &[OsStr::new("native/generator-digest.sh")], None);
+    let recorded = std::format!("// Generator digest: {generator}");
+    assert!(
+        one_digest(&generator, 64) && bindings.contains(&recorded),
+        "{bindings}"
+    );
+    let startup = root.join("startup.sh");
+    for name in [
+        "header-digest.sh",
+        "generator-digest.sh",
+        "output-digest.sh",
+    ] {
+        // Each stand-in is a Bash script that reads `BASH_ENV` too, so the file prints where `$0` names
+        // the row's digest script.
+        let prints = std::format!("[[ $0 != native/{name} ]] || echo startup\n");
+        std::fs::write(&startup, prints).unwrap();
+        regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+        assert_eq!(generated(&krate), plain, "{name}");
+    }
 }
 
 /// A noninteractive Bash runs the file `BASH_ENV` names ahead of its script, and `build` reads the

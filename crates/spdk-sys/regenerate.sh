@@ -19,6 +19,9 @@
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
 set -euo pipefail
+# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
+# checkout, and Bash prints the directory it takes there.
+unset CDPATH
 cd "$(dirname "$0")"
 
 require() {
@@ -72,8 +75,10 @@ for flag in "${parse_flags[@]}"; do
 done
 source_args=(--target="$target" "${parse_flags[@]}" -Inative)
 reduced_args=(--target="$target" "${reduced_flags[@]}" -Inative)
-digest=$(native/header-digest.sh "$includedir" "${cflags[@]}")
-generator=$(native/generator-digest.sh)
+# Noninteractive Bash sources BASH_ENV before running a script, so stdout from BASH_ENV becomes part of the
+# captured digest.
+digest=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
+generator=$(command env -u BASH_ENV native/generator-digest.sh)
 
 functions='spdk_env_opts_init|spdk_env_init|spdk_env_fini|spdk_mem_register|spdk_mem_unregister|spdk_vtophys'
 functions+='|spdk_pci_addr_parse|spdk_pci_addr_fmt|spdk_pci_device_get_addr|spdk_pci_device_get_vendor_id|spdk_pci_device_get_device_id'
@@ -153,7 +158,7 @@ rustc --edition 2024 -o "$work/layout_table" native/layout_table.rs
 "$work/layout_table" "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "^($enums)$"
 rustfmt --edition 2024 "$out/layout_table.rs"
 
-output=$(native/output-digest.sh "$out")
+output=$(command env -u BASH_ENV native/output-digest.sh "$out")
 mkdir -p src/generated/outputs src/generated/installs
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
