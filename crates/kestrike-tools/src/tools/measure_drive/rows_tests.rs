@@ -329,12 +329,13 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
         assert!(rows > 0 && rows_us >= rows as u64, "phase {}", span.name);
         // The stand-in's clock where the phase's last turn ends is its start and a turn, and
         // what the end stamp holds beside it is the writer's time by then: the time the writer
-        // had taken where it took the phase's first row, so no row stands ahead of the stamp.
+        // had taken where it took the phase's opening line, which stands ahead of the first row,
+        // so no line of the phase stands ahead of the stamp.
         let turn_end_us = rig.turns[turns - 1].0 + TURN_US;
         assert_eq!(
-            starts_us[first],
+            starts_us[first - 1],
             end_us - turn_end_us,
-            "phase {} writes no row ahead of its end stamp",
+            "phase {} writes no line ahead of its end stamp",
             span.name
         );
     }

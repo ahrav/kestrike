@@ -426,7 +426,7 @@ impl Client for Rig {
         let admission = self.admitted(token, Call::Get, key);
         if admission == Admission::Admitted {
             self.gets.push((self.inner.now_us(), key));
-            self.inner.get(token, key);
+            assert_eq!(self.inner.get(token, key), Admission::Admitted);
         }
         admission
     }
@@ -435,7 +435,8 @@ impl Client for Rig {
         let admission = self.admitted(token, Call::Put, key);
         if admission == Admission::Admitted {
             self.puts.push((key, metadata.to_vec(), body.to_vec()));
-            self.inner.put(token, key, metadata, body);
+            let stand_in = self.inner.put(token, key, metadata, body);
+            assert_eq!(stand_in, Admission::Admitted);
         }
         admission
     }
