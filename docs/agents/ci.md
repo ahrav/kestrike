@@ -4028,7 +4028,8 @@ require:
   directory `crates/kestrike-tools/tests/suite_with_selection/`, the selector
   library's directory `crates/kestrike-tools/src/selector/`, whose judge the tool
   runs in its own process, or the stand-in writer's directory
-  `crates/kestrike-tools/tests/stand_in/`, through which the cases install their
+  `crates/kestrike-tools/tests/stand_in/` with the file it includes,
+  `crates/kestrike-tools/tests/restart/sigchld.rs`, through which the cases install their
   stand-ins, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
   selector library's judge, so a change to a
@@ -4118,7 +4119,8 @@ row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
 selector library's directory `crates/kestrike-tools/src/selector/`, the
-stand-in writer's directory `crates/kestrike-tools/tests/stand_in/` and the
+stand-in writer's directory `crates/kestrike-tools/tests/stand_in/`, the file
+`crates/kestrike-tools/tests/restart/sigchld.rs` that the writer includes, and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they

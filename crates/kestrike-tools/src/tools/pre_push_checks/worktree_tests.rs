@@ -615,21 +615,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
         let skipped = unrunnable(row.check, false);
         assert_eq!(
             skipped.is_some(),
-            matches!(
-                row.check,
-                Check::SelectTests
-                    | Check::Admit
-                    | Check::HostStop
-                    | Check::Gameday
-                    | Check::Suite
-                    | Check::TlaCheck
-                    | Check::CellStarts
-                    | Check::Replay
-                    | Check::Judges
-                    | Check::Reconcile
-                    | Check::Links
-                    | Check::LinksSelfTest
-            ),
+            row.check != Check::Contract,
             "{:?}",
             row.check
         );

@@ -330,6 +330,7 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
     for path in [
         "crates/kestrike-tools/tests/stand_in",
         "crates/kestrike-tools/tests/stand_in/mod.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs",
     ] {
         assert!(selected(path, unheld).contains(&Check::Suite), "{path}");
     }
@@ -352,6 +353,8 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/suite_with_selection_other.rs",
         "crates/kestrike-tools/tests/suite_with_selection.rs.orig",
         "crates/kestrike-tools/tests/stand_ins/mod.rs",
+        "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs.orig",
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::Suite),
