@@ -537,8 +537,16 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     );
 }
 
+/// When the first arm exits with 125, 129, 130, 137 or 143, the lane goes on to the judgment with
+/// that arm alone, and the judge reports its status.
 #[test]
 fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
+    for code in ["125", "129", "130", "137", "143"] {
+        assert_first_arm_ends_the_comparison(code);
+    }
+}
+
+fn assert_first_arm_ends_the_comparison(code: &str) {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
@@ -549,7 +557,7 @@ fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
     env.extend([
         ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("STUB_RUN", run.as_os_str()),
-        ("STUB_RUN_EXIT", OsStr::new("125")),
+        ("STUB_RUN_EXIT", OsStr::new(code)),
     ]);
     let root = tools_in(private_top(&lane));
     let words = ["kani-compare", harness.as_str()];
@@ -560,24 +568,24 @@ fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
     );
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
     assert_eq!(
         (
             read_file(&evidence.join("compare-without.txt")),
             read_file(&evidence.join("compare-without.exit"))
         ),
-        ("compared\n".to_owned(), "125\n".to_owned())
+        ("compared\n".to_owned(), format!("{code}\n"))
     );
     assert_eq!(
         names(&evidence, "compare-with.", ""),
         Vec::<String>::new(),
-        "the lane started the second arm"
+        "the lane started the second arm behind {code}"
     );
     let failure = read_file(&evidence.join("failure.txt"));
     assert!(
         failure.contains("the comparison refused: ")
-            && failure.contains("the run without the cbmc arguments exited 125"),
-        "{failure}"
+            && failure.contains(&format!("the run without the cbmc arguments exited {code}")),
+        "{code}: {failure}"
     );
 }
 

@@ -2690,10 +2690,12 @@ The ends:
   behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
   command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
-  that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
-  arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
-  member of a group that was not cleared can still run. The TLC and Verus lanes fail at 125 ahead of
-  their judgments, with 125 in `exit.txt` and
+  that failed. The lane's Kani loop breaks on 124, 125, 129, 130, 137 and 143, and `kani-compare` ends
+  behind an arm that exits 125, 129, 130, 137 or 143. The codes 129, 130 and 143 are those of a
+  command the tool stopped at SIGHUP, SIGINT or SIGTERM or that the signal ended. The loops stop on
+  these codes because the batches and the two arms run in one target directory, where a member of a
+  group that was not cleared, or a command whose supervisor SIGKILL ended, can still run.
+  The TLC and Verus lanes fail at 125 ahead of their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the
   code in `exit.txt` and

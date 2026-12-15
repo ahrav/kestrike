@@ -560,20 +560,39 @@ fn no_survivors(fixture: &BatchLane) {
     );
 }
 
+/// The lane stops after the first batch when `kani-1.exit` records 125, 129 (SIGHUP) or 137
+/// (SIGKILL). The run record lists only the first batch and sets `complete` to `false`.
 #[test]
 fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
+    for (code, stub, signal) in [
+        ("125", "STUB_UNREAD", ""),
+        ("129", "STUB_KILLED", "HUP"),
+        ("137", "STUB_KILLED", "KILL"),
+    ] {
+        assert_first_batch_ends_the_run(code, stub, signal);
+    }
+}
+
+fn assert_first_batch_ends_the_run(code: &str, stub: &str, signal: &str) {
     let fixture = BatchLane::new();
     let planned = &fixture.scheduled;
     assert!(planned.len() > 1, "the scheduled profile plans two batches");
-    let step = fixture.run("scheduled", &[("STUB_UNREAD", &planned[0][0])]);
+    let step = fixture.run(
+        "scheduled",
+        &[(stub, &planned[0][0]), ("STUB_SIGNAL", signal)],
+    );
     let report = fixture.report(&step);
-    assert_eq!(fixture.ran(), planned[..1], "{step:?}");
+    assert_eq!(fixture.ran(), planned[..1], "{code}: {step:?}");
     no_survivors(&fixture);
     assert_eq!(
         listed_batches(&fixture),
-        expected_files(planned.len(), 1..=1)
+        expected_files(planned.len(), 1..=1),
+        "{code}"
     );
-    assert_eq!(fixture.lane.read("evidence/kani-1.exit"), "125\n");
+    assert_eq!(
+        fixture.lane.read("evidence/kani-1.exit"),
+        format!("{code}\n")
+    );
     let run = fixture.record(RECORD);
     assert_eq!(
         (
@@ -581,7 +600,8 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
             member(&run, "timeout"),
             member(&run, "complete")
         ),
-        (1, &Value::Null, &Value::Bool(false))
+        (1, &Value::Null, &Value::Bool(false)),
+        "{code}"
     );
     assert_eq!(
         (
@@ -590,11 +610,11 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
             member(&report, "harnesses")
         ),
         (Some(1), &Value::Bool(false), &object(vec![])),
-        "{report:?}"
+        "{code}: {report:?}"
     );
     assert!(
         string(member(&report, "reason")).contains("run record is not marked complete"),
-        "{report:?}"
+        "{code}: {report:?}"
     );
 }
 

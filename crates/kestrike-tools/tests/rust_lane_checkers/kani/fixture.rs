@@ -15,6 +15,7 @@ use super::super::{
     record_launcher, string, text, written,
 };
 use super::{KANI, kani_toolchain};
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -199,6 +200,9 @@ impl BatchLane {
             self.lane
                 .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
         git_env(&mut command);
+        // Bash and lane-supervise keep an inherited ignored SIGHUP, and the batch case's SIGHUP row
+        // ends its batch by the stand-in's own SIGHUP.
+        defaulted(&mut command, &[libc::SIGHUP]);
         command
             .envs(borrowed(&self.env))
             .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
@@ -289,6 +293,7 @@ done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
 for name in "${names[@]}"; do
     if [ "$name" = "${STUB_UNREAD:-}" ]; then exit 125; fi
+    if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "$STUB_SIGNAL" "$$"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
         exec sleep 600
