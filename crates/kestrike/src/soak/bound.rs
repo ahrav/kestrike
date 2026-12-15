@@ -621,9 +621,14 @@ pub(super) fn torn_down<E: std::fmt::Debug>(
     finish: impl FnOnce(&Watchdog) -> Result<(), E>,
     release: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let finished = finish(&watchdog).map_err(|error| format!("environment finish: {error:?}"));
+    let finished = finish(&watchdog);
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
     drop(watchdog);
-    finished.and_then(|()| release())
+    finished
+        .map_err(|error| format!("environment finish: {error:?}"))
+        .and_then(|()| release())
 }
 
 /// Whether the last component of `mappings`, compared byte for byte, is `mappings`. A path that ends in `mappings/`

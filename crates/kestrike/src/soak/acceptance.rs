@@ -129,15 +129,25 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         &nvme,
         limits,
         &mut out,
-        phase_watchdog,
+        armed,
     )?;
     concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
 }
 
-/// Arms the deadline of one phase of the step. At expiry its supervisor parks the watchdog's worker, so the owner
-/// thread waits for good where it drops the watchdog, and the process keeps its custody until the host is contained.
-pub(super) fn phase_watchdog(bound: Duration) -> Result<Watchdog, String> {
-    parking_watchdog(bound, "the acceptance step outlived its deadline")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Deadline {
+    Attach,
+    Stop,
+    Teardown,
+}
+
+pub(super) fn armed(deadline: Deadline) -> Result<Watchdog, String> {
+    match deadline {
+        Deadline::Attach | Deadline::Stop => {
+            parking_watchdog(PHASE, "the acceptance step outlived its deadline")
+        }
+        Deadline::Teardown => teardown_watchdog(),
+    }
 }
 
 /// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by
@@ -205,8 +215,9 @@ fn joined(printed: &Result<(), String>, error: String) -> String {
 fn refused(
     registration: ArenaRegistration<'_>,
     printed: Result<(), String>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
 ) -> Result<Stepped, String> {
-    let (watchdog, _) = unregistered(registration).map_err(|error| joined(&printed, error))?;
+    let (watchdog, _) = unregistered(registration, arm).map_err(|error| joined(&printed, error))?;
     Ok(Stepped {
         judged: Judged::Refused,
         watchdog,
@@ -255,14 +266,15 @@ pub(super) fn step<N: Native>(
     nvme: &NvmeBinding,
     limits: ReservationLimits,
     out: &mut dyn Sink,
-    arm: impl Fn(Duration) -> Result<Watchdog, String>,
+    arm: impl Fn(Deadline) -> Result<Watchdog, String>,
 ) -> Result<Stepped, String> {
+    let teardown = || arm(Deadline::Teardown);
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.to_owned()));
+        return refused(registration, Err(STOPPED.to_owned()), teardown);
     }
-    let attaching = match arm(PHASE) {
+    let attaching = match arm(Deadline::Attach) {
         Ok(deadline) => deadline,
-        Err(error) => return refused(registration, Err(error)),
+        Err(error) => return refused(registration, Err(error), teardown),
     };
     let attached = attach::<N>(host, lock, &mut registration, provenance, nvme, limits);
     inside(attaching, "attach")?;
@@ -275,7 +287,7 @@ pub(super) fn step<N: Native>(
             } else {
                 refusal(out, error, provenance, nvme)
             };
-            return refused(registration, printed);
+            return refused(registration, printed, teardown);
         }
     };
     let (judged, printed) = if stopping {
@@ -293,8 +305,8 @@ pub(super) fn step<N: Native>(
     // The stop runs no native call ahead of its deadline: a deadline that cannot arm leaves the controller attached
     // under the parked thread.
     let deadline =
-        arm(PHASE).unwrap_or_else(|error| hold(&format!("the stop's deadline: {error}")));
-    let stopped = disk.stop(registration, SMOKE.patience);
+        arm(Deadline::Stop).unwrap_or_else(|error| hold(&format!("the stop's deadline: {error}")));
+    let stopped = disk.stop(registration, SMOKE.patience, teardown);
     inside(deadline, "stop").map_err(|error| joined(&printed, error))?;
     let watchdog = stopped.map_err(|error| joined(&printed, error))?;
     Ok(Stepped {

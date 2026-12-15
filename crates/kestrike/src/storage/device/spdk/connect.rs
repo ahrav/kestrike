@@ -282,10 +282,14 @@ impl<'l, N: Native> Inspected<'l, N> {
     /// As [`stop`].
     pub(crate) fn stop(
         self,
-        registration: ArenaRegistration<'_>,
+        mut registration: ArenaRegistration<'_>,
         patience: Duration,
+        arm: impl FnOnce() -> Result<Watchdog, String>,
     ) -> Result<Watchdog, String> {
-        stop(self.0, registration, patience)
+        let mut disk = self.0;
+        disabled(&mut disk, &mut registration, patience)?;
+        let (watchdog, undone) = unregistered(registration, arm)?;
+        detached(disk, &undone, watchdog)
     }
 
     #[cfg(test)]
@@ -326,6 +330,17 @@ pub fn stop<N: Native>(
     mut registration: ArenaRegistration<'_>,
     patience: Duration,
 ) -> Result<Watchdog, String> {
+    disabled(&mut disk, &mut registration, patience)?;
+    let (watchdog, undone) = unregistered(registration, teardown_watchdog)?;
+    detached(disk, &undone, watchdog)
+}
+
+/// If `quiesce()` returns `Stopped` after `patience` elapses, `disabled` still calls `disk.stop_proof()`.
+fn disabled<N: Native>(
+    disk: &mut SpdkDisk<'_, N>,
+    registration: &mut ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<(), String> {
     let stopping = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
         if stopping.elapsed() > patience {
@@ -337,33 +352,54 @@ pub fn stop<N: Native>(
     };
     registration
         .device_stopped(stopped)
-        .map_err(|error| format!("device stopped: {error:?}"))?;
-    let (watchdog, undone) = unregistered(registration)?;
-    match disk.detach(&undone) {
+        .map_err(|error| format!("device stopped: {error:?}"))
+}
+
+/// On a refused detach, `detached` calls [`Watchdog::disarm`] and retains the driver through `drop(watchdog)`.
+fn detached<N: Native>(
+    disk: SpdkDisk<'_, N>,
+    undone: &Unregistered<'_>,
+    watchdog: Watchdog,
+) -> Result<Watchdog, String> {
+    match disk.detach(undone) {
         Ok(()) => Ok(watchdog),
         Err(refused) => {
-            let error = "the controller stayed attached".to_owned();
+            let _ = watchdog.disarm();
             drop(watchdog);
             drop(refused);
+            Err("the controller stayed attached".to_owned())
+        }
+    }
+}
+
+/// `unregistered` unregisters `registration` under the watchdog returned by `arm`.
+///
+/// # Errors
+///
+/// `unregistered` propagates `arm` errors unchanged and prefixes unregistration errors with `unregister: `.
+pub(crate) fn unregistered<'a>(
+    registration: ArenaRegistration<'a>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
+) -> Result<(Watchdog, Unregistered<'a>), String> {
+    let watchdog = arm()?;
+    match registration.unregister(&watchdog) {
+        Ok(undone) => Ok((watchdog, undone)),
+        Err(retained) => {
+            let _ = watchdog.disarm();
+            drop(watchdog);
+            let error = format!("unregister: {:?}", retained.error);
+            drop(retained);
             Err(error)
         }
     }
 }
 
-pub(crate) fn unregistered(
-    registration: ArenaRegistration<'_>,
-) -> Result<(Watchdog, Unregistered<'_>), String> {
-    let watchdog = teardown_watchdog()?;
-    let undone = registration
-        .unregister(&watchdog)
-        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
-    Ok((watchdog, undone))
-}
+pub(crate) const TEARDOWN: Duration = Duration::from_secs(30);
 
 /// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
 /// indefinitely when it drops the watchdog.
 pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
-    parking_watchdog(Duration::from_secs(30), "the teardown watchdog expired")
+    parking_watchdog(TEARDOWN, "the teardown watchdog expired")
 }
 
 /// Arms a watchdog of `deadline` over [`Park`], which parks the watchdog's worker behind the notice `expired` when

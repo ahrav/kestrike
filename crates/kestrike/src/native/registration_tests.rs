@@ -127,6 +127,8 @@ struct State {
     dpdk_missing_page: Option<usize>,
     /// Expires the watchdog inside the named call.
     stall: Option<(Call, Expiry)>,
+    /// The first matching `Call` invokes the callback before returning.
+    inside: Option<(Call, Box<dyn FnOnce()>)>,
     /// Inside the stalled call: whether the containment request arrived, and
     /// whether the watchdog read expired before the call went on.
     stalled: Option<(bool, bool)>,
@@ -162,6 +164,7 @@ impl Fake {
             spdk_wrong_page: None,
             dpdk_missing_page: None,
             stall: None,
+            inside: None,
             stalled: None,
             calls: Vec::new(),
             extmem: None,
@@ -230,6 +233,19 @@ impl Fake {
             let contained = expiry.gate.recv_timeout(CONTAIN_WAIT).is_ok();
             let expired = super::watchdog::expired(&expiry.shared);
             self.0.borrow_mut().stalled = Some((contained, expired));
+        }
+        let inside = {
+            let mut s = self.0.borrow_mut();
+            match s.inside.take() {
+                Some((at, inside)) if at == call => Some(inside),
+                other => {
+                    s.inside = other;
+                    None
+                }
+            }
+        };
+        if let Some(inside) = inside {
+            inside();
         }
         let s = self.0.borrow();
         s.fail
@@ -493,8 +509,18 @@ pub(crate) fn unregister_refused<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
 ) -> ArenaRegistration<'a> {
+    unregister_refused_behind(env, arena, Box::new(|| {}))
+}
+
+/// The refused `SpdkUnregister` call invokes `inside` before returning `libc::EIO`.
+pub(crate) fn unregister_refused_behind<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    inside: Box<dyn FnOnce()>,
+) -> ArenaRegistration<'a> {
     let fake = Fake::iommu();
     fake.fail(Call::SpdkUnregister, libc::EIO);
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
