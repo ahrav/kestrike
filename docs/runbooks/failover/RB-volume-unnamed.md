@@ -105,7 +105,9 @@ volume record names. A shard of single reach takes no spare.
 
 A spare that the shard record names, short of retired, whose record names no shard has no retire act, no
 abandon and no flip in this build. The loop's rejection of it, its abandon of it, once it lists lost, and its
-flip to it each raise `Step(ForeignVolume)` with no store write. Its receipt stays `Created`, so no next attempt
+flip to it each raise `Step(ForeignVolume)` with no store write. The sealed status counts each of these
+refusals in `zones.events.errors.foreign-volume`, whose unit in `failover/report/status_contract.json` lists
+every refusal that count holds. Its receipt stays `Created`, so no next attempt
 opens for the shard, and the loop flips the shard to no spare. While that receipt reads pending and unheld it keeps
 one unit of `replacements_inflight_max`, so at a limit of 1 no other shard of the zone starts work that needs a
 free unit, and the shard's `Replace` step still counts as a designation for the deploy gate, which holds the
