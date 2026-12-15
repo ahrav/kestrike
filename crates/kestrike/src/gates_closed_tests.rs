@@ -50,10 +50,11 @@
 //! name; `Self` inside an
 //! `impl` of the subject counts there wherever it stands outside an item header, a return type, the place
 //! directly behind `:`, where a type annotation or a field's value stands, and a path. In every file the rule
-//! reads, a subject's name counts as well where the text gives the type another name, under which the
-//! declaring file could construct it: as the whole right side of a `type` alias or of an associated type, and
-//! ahead of the `as` of an import. A file that declares a tuple-struct subject holds no brace form that names
-//! the field `0` under any other name, the one form that constructs such a type through an alias. In a
+//! reads, a subject's name counts as well where the text can give the type another name, under which the
+//! declaring file could construct it: on the right side of a `type` alias or of an associated type, outside a
+//! function pointer type, and ahead of the `as` of an import. A file that declares a tuple-struct subject holds
+//! no brace form that names the field `0` under any other name, and an inherent `impl` of another name whose
+//! header names a subject is read as an `impl` of that subject, so `Self` in it counts. In a
 //! declaring file every
 //! module stands under `#[cfg(test)]`, so no module below it
 //! makes the type in a default build, and the file holds no `include!` and no `macro_rules!`.
@@ -66,8 +67,9 @@
 //! that reads as an item
 //! header or a return type, such as a cast to a function pointer type directly ahead of the construction; under
 //! a subject's name that an import gives to another type, or that a generic parameter gives to one outside the
-//! listed constructors; under another name that a projection or a generic alias in another file gives the
-//! qualification, whose fields have names, in its declaring file; or in an `unsafe` block that
+//! listed constructors; under another name that a macro or a text the rule does not read as an alias gives a
+//! subject, where the declaring file makes the qualification, whose fields have names, or makes a gate through
+//! `Self` in an `impl` of that name; or in an `unsafe` block that
 //! names no subject, such as a `transmute` whose target type is inferred. The `compile_fail` doctests on the gate
 //! types and in the three libraries' documentation hold the default build from outside the crate, and
 //! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text. The pinned stable toolchain's doc-test run
@@ -469,7 +471,9 @@ fn signature(tokens: &[&str], at: usize) -> bool {
 /// Each item-level `impl` block of `tokens`: the place of its `impl`, its body from the opening brace to the
 /// closing one, and the subject the block implements or implements a trait for. The body opens at the first `{`
 /// behind `impl` that stands outside parentheses, brackets and generic argument lists, so a braced const
-/// argument of the header is no body; the subject is read from the header without its braced groups.
+/// argument of the header is no body; the subject is read from the header without its braced groups. An
+/// inherent `impl` of another name whose header names a subject, as an alias with the subject as its argument
+/// does, is an `impl` of that subject.
 fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static str>)> {
     let item = |at: usize| {
         tokens[at] == "impl"
@@ -502,8 +506,9 @@ fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static
             }
             next += 1;
         }
-        let (owner, _) = implemented(&header, 0);
-        SUBJECTS.iter().copied().find(|subject| *subject == owner)
+        let (owner, via_trait) = implemented(&header, 0);
+        let named = |subject: &&str| *subject == owner || (!via_trait && header.contains(subject));
+        SUBJECTS.iter().copied().find(named)
     };
     (0..tokens.len())
         .filter(|at| item(*at))
@@ -515,25 +520,18 @@ fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static
         .collect()
 }
 
-/// Whether the path that ends in the name at `at` and opens at `first` is the whole right side of a `type`
-/// alias or of an associated type, in parentheses or not, which gives the type another name: behind the path
-/// stands `;`, ahead of it `=`, and walking back over the statement reaches `type` before a `;`, a `{` or a `}`.
-fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
-    let mut close = at + 1;
-    while tokens.get(close) == Some(&")") {
-        close += 1;
-    }
-    let mut open = first;
-    while open > 0 && tokens[open - 1] == "(" {
-        open -= 1;
-    }
-    if tokens.get(close) != Some(&";") || open == 0 || tokens[open - 1] != "=" {
-        return false;
-    }
-    for before in (0..open - 1).rev() {
+/// Whether the name at `at` stands on the right side of a `type` alias or of an associated type, which can give
+/// the type another name: walking back over the statement reaches `=` and then `type` before a `;`, a `{` or a
+/// `}`. A name behind the `fn` of a function pointer type, among its parameters or in its return type, is none:
+/// such an alias names a function's type.
+fn aliased(tokens: &[&str], at: usize) -> bool {
+    let mut assigned = false;
+    for before in (0..at).rev() {
         match tokens[before] {
             ";" | "{" | "}" => return false,
-            "type" => return true,
+            "fn" if !assigned => return false,
+            "=" => assigned = true,
+            "type" => return assigned,
             _ => {}
         }
     }
@@ -547,8 +545,8 @@ fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
 /// another. The token
 /// ahead of a bare value is the one ahead of the path that ends in it. `Self` in that file counts wherever it
 /// stands outside an item header, a return type, the place directly behind `:`, where a type annotation or a
-/// field's value stands, and a path ahead of `::`. In every file the name counts where the text gives the type
-/// another name: as the whole right side of a `type` alias or an associated type ([`aliased`]), and ahead of
+/// field's value stands, and a path ahead of `::`. In every file the name counts where the text can give the
+/// type another name: on the right side of a `type` alias or an associated type ([`aliased`]), and ahead of
 /// the `as` of an import, which a `;`, a `,` or a `}` closes behind the new name.
 fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
     let mut first = at;
@@ -559,7 +557,7 @@ fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
         first -= 1;
     }
     let before = if first == 0 { "" } else { tokens[first - 1] };
-    if aliased(tokens, first, at) {
+    if aliased(tokens, at) {
         return true;
     }
     match tokens.get(at + 1).copied().unwrap_or("") {
@@ -1847,7 +1845,9 @@ fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
 /// match arm and at the
 /// end of a path), ahead of `as` and in a type alias, and `Self` as a block's value and behind `&`; `Self` as a
 /// field's value directly behind `:` is none. In every other file it reads the name ahead of the `as` of an
-/// import and on the right side of a type alias or an associated type, and no cast of a qualified path. A
+/// import and on the right side of a type alias or an associated type, alone, in parentheses or as an
+/// argument, and neither a cast of a qualified path nor a name in a function pointer type; `Self` in an
+/// inherent `impl` of another name whose header names the subject reads as the subject. A
 /// declaration, an `impl` header with its generics, a return type, a pointer return type, a parameter type and a
 /// call of a constructor are no constructions, and `Self` in an `impl` of another type is none. An `unsafe`
 /// block, function and implementation each name the subjects they hold, `Self` inside an `impl` of a subject
@@ -1977,6 +1977,15 @@ fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_
     assert_eq!(unsafe_subjects(bodyless), [""; 0]);
     let associated = "impl Made for u8 { type Gate = (HostGate); }";
     assert_eq!(constructions(RECONCILE, associated), [loose("HostGate")]);
+    let wrapped = "type Kept = Id<HostGate>;";
+    assert_eq!(constructions(RECONCILE, wrapped), [loose("HostGate")]);
+    let pointed = "type Turn = for<'a> fn(&'a HostGate) -> Option<HostGate>;";
+    assert_eq!(constructions(RECONCILE, pointed), []);
+    let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, owned),
+        [held("HostGate", "Id::opened", &[], "")]
+    );
     let cast = "fn shown(gate: &HostGate) -> String { <HostGate as Shown>::shown(gate) }";
     assert_eq!(constructions(RECONCILE, cast), []);
 }
