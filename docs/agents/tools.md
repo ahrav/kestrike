@@ -2704,9 +2704,12 @@ The ends:
   group of an arm that the signal ended get no signal from a tool that recorded none itself, and they
   can still run. The Kani judge refuses a run that stopped at 130 or 143 as an interrupted run, with
   judgment code 3. A run that stopped at 125, 129 or 137 ahead of its last planned batch leaves a run
-  record that is not marked complete, which the judge refuses with judgment code 2; a last or only
-  planned batch that exits one of those codes is refused at the first check of `judge_batch` that its
-  output misses, its exit code the last of them.
+  record that is not marked complete, which the judge refuses with judgment code 2. Behind a last or
+  only planned batch that exits one of those codes the record is marked complete, and the judge
+  refuses the first batch in planned order that fails a check of `judge_batch`. Inside a batch
+  `judge_batch` returns its first failed check: it checks the exit code behind the `Complete` line and
+  ahead of its last check, that the output holds the harness starts and results and then ends with
+  `Manual Harness Summary:` and the `Complete` line.
   The TLC and Verus lanes fail at 125 ahead of their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the
