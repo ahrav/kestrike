@@ -437,11 +437,14 @@ impl Stages<TestPlatform> for Scripted {
         arena: &'a BufferArena<TestPlatform>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::HeaderPool) {
             return Err(MempoolError::Native(libc::ENOMEM));
         }
+        budget
+            .charge(POOL_CHARGES[0])
+            .map_err(MempoolError::Budget)?;
         // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
@@ -459,11 +462,14 @@ impl Stages<TestPlatform> for Scripted {
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
         descriptors: u32,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
+        budget
+            .charge(POOL_CHARGES[1])
+            .map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
@@ -475,11 +481,14 @@ impl Stages<TestPlatform> for Scripted {
         _: &'a PacketPool<'a>,
         _: &ArenaRegistration<'a>,
         device: &DeviceLease,
-        _: &mut EngineBudget,
+        budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
         if self.script.up(Stage::ReceivePool) {
             return Err(MempoolError::Kind);
         }
+        budget
+            .charge(POOL_CHARGES[2])
+            .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
         self.late = self.script.plants(Plant::LatePool).then_some(mock.state);
         Ok(pool(&mock, device))
@@ -794,6 +803,9 @@ fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
+/// `POOL_CHARGES` lists byte charges in header, payload, and receive pool order.
+const POOL_CHARGES: [usize; 3] = [3, 5, 11];
+
 /// One process's scripted stages, its caller's stage and its supervisor.
 struct Process {
     script: Rc<Script>,
@@ -1044,7 +1056,8 @@ fn stop_in_order(plant: Option<Plant>) {
     assert_eq!(process.unmaps(), 1);
     let armed = process.stages.armed;
     assert_eq!(armed, 1, "one teardown watchdog covers the release");
-    assert!(staged > 0, "the stages charged the budget the body got");
+    let total: usize = charges(PEERS.len()).iter().sum();
+    assert_eq!(staged, total, "the stages charged the body's budget");
     assert_eq!(process.charged, staged + BODY_CHARGE);
     assert_eq!(process.supervisor.requests(), 0);
 }
@@ -1960,17 +1973,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
 
 fn charges(peers: usize) -> [usize; 4] {
     let arena = config().arena.validate().unwrap().charge();
+    let ahead = arena + POOL_CHARGES.iter().sum::<usize>();
     let wire = Wire::charge(peers).unwrap();
     let table = peers * size_of::<Station>();
     let translations = POOLS[0].count as usize;
     let burst = Burst::<EnaPort<'_>>::charge(translations, peers, config().batch).unwrap();
-    [arena, wire, table, burst]
+    [ahead, wire, table, burst]
 }
 
-/// The wire stage charges the station table with the wire's own state. A
-/// limit of `arena + wire + table` lets the wire stage commit both charges.
-/// With one byte less, the wire stage returns `WireError::Budget` and leaves
-/// only the arena's charge committed.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1993,33 +2003,76 @@ fn the_wire_stage_charges_the_station_table_to_the_caller_s_budget() {
         requested,
     };
     for peers in [&[][..], &PEERS[..]] {
-        let [arena, wire, table, burst] = charges(peers.len());
-        let through = arena + wire + table;
+        let [ahead, wire, table, burst] = charges(peers.len());
+        let through = ahead + wire + table;
         let (body, last, charged) = start(through, peers);
         let short = BurstError::Budget(exceeded(through, through, burst));
         assert_eq!(body, Err(StartError::Burst(short)), "{peers:?}");
         assert_eq!((last, charged), (Some(Stage::Burst), through), "{peers:?}");
 
         let (used, requested) = match table {
-            0 => (arena, wire),
-            _ => (arena + wire, table),
+            0 => (ahead, wire),
+            _ => (ahead + wire, table),
         };
         let (body, last, charged) = start(through - 1, peers);
         let short = WireError::Budget(exceeded(through - 1, used, requested));
         assert_eq!(body, Err(StartError::Wire(short)), "{peers:?}");
-        assert_eq!((last, charged), (Some(Stage::Wire), arena), "{peers:?}");
+        assert_eq!((last, charged), (Some(Stage::Wire), ahead), "{peers:?}");
     }
 
     // Station validation reports an unbound peer before the wire stage checks the remaining budget.
-    let [arena, ..] = charges(1);
+    let [ahead, ..] = charges(1);
     let stranger = Ipv4Addr::new(10, 0, 3, 3);
-    let (body, last, charged) = start(arena, &[(stranger, 9000)]);
+    let (body, last, charged) = start(ahead, &[(stranger, 9000)]);
     let unbound = DataplaneError::Peer(stranger);
     assert_eq!(body, Err(StartError::Stations(unbound)));
-    assert_eq!((last, charged), (Some(Stage::Stations), arena));
+    assert_eq!((last, charged), (Some(Stage::Stations), ahead));
 
     let crowd = vec![PEERS[0]; MAX_PEERS + 1];
     let (body, last, charged) = start(usize::MAX, &crowd);
     assert_eq!(body, Err(StartError::Wire(WireError::Peers)));
-    assert_eq!((last, charged), (Some(Stage::Wire), arena));
+    assert_eq!((last, charged), (Some(Stage::Wire), ahead));
+}
+
+/// A limit of `total + BODY_CHARGE` admits the start, and the body reads
+/// `total` as used. With a limit of `total - 1`, the burst returns
+/// `BurstError::Budget` and the release completes over the earlier stages.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_stages_charge_the_caller_s_budget_to_its_limit() {
+    let [ahead, wire, table, burst] = charges(PEERS.len());
+    let total = ahead + wire + table + burst;
+
+    let mut process = Process::new();
+    process.limit = total + BODY_CHARGE;
+    let (ended, _) = process.served(None, None);
+    assert_eq!(ended.body.ok(), Some(total));
+    released(ended.release);
+    assert_eq!(process.charged, total + BODY_CHARGE);
+
+    let mut process = Process::new();
+    process.limit = total - 1;
+    let entered = Cell::new(false);
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        entered.set(true);
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let short = EngineBudgetExceeded {
+        limit: total - 1,
+        used: total - burst,
+        requested: burst,
+    };
+    let refused = StartError::Burst(BurstError::Budget(short));
+    assert_eq!(ended.body, Err(refused));
+    assert!(!entered.get(), "the burst's refusal precedes the body");
+    assert_eq!(process.charged, total - burst);
+    let down = release_of(&UP[..15]);
+    assert!(down.contains(&ReleaseStage::EnvironmentFinish));
+    assert_eq!(released(ended.release), down);
+    assert_eq!(downs(&log), down);
+    assert_eq!(process.unmaps(), 1);
+    assert_eq!(process.supervisor.requests(), 0);
 }
