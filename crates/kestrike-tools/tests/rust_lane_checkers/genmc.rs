@@ -450,7 +450,7 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     // The launcher builds the tools ahead of the lane's clearing, so the variable names the lock
     // file that build resolves from without it.
     let lock = top().join("Cargo.lock").display().to_string();
-    let ambient: [(&str, &str); 15] = [
+    let ambient: [(&str, &str); 19] = [
         ("RUSTC", "/elsewhere/rustc"),
         ("RUSTC_WRAPPER", "sccache"),
         ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
@@ -469,6 +469,10 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_RESOLVER_LOCKFILE_PATH", &lock),
+        ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
+        ("CARGO_HOST_LINKER", "/elsewhere/ld"),
+        ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
+        ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "true"),
     ];
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let dump = chain.lane.path("cargo-env-dump.txt");
@@ -504,6 +508,8 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
                     "CARGO_TARGET_",
                     "CARGO_PROFILE_",
                     "CARGO_BUILD_RUSTC",
+                    "CARGO_HOST_",
+                    "CARGO_UNSTABLE_",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -522,6 +528,155 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         Value::Object(Object::new()),
         "the lane recorded the cargo configuration"
     );
+    for name in ["sb_sc", "wrap_falsifier"] {
+        let recorded = chain.lane.read(&format!("evidence/genmc-{name}.env"));
+        let expected = [
+            format!("CASE={name}"),
+            format!("RUSTUP_TOOLCHAIN={NIGHTLY}"),
+            format!("RUSTC={rustc}"),
+            "RUSTC_WRAPPER=".to_owned(),
+            "RUSTC_WORKSPACE_WRAPPER=".to_owned(),
+        ];
+        assert_eq!(recorded.lines().collect::<Vec<_>>(), expected, "{name}");
+    }
+}
+
+/// Bash passes dotted names to child processes. `${!CARGO_HOST_@}` and `${!CARGO_UNSTABLE_@}` expand
+/// only to shell identifiers, so the dotted entries survive `unset`.
+#[test]
+fn the_genmc_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_the_environment() {
+    for name in ["CARGO_HOST_A.B", "CARGO_UNSTABLE_A.B"] {
+        let chain = genmc_toolchain(&key());
+        let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+        let ran = chain.run(
+            &["genmc", "pr"],
+            &[(name, OsStr::new("1")), ("STUB_RUN", run.as_os_str())],
+        );
+        assert_eq!(ran.code, Some(1), "{name}: {}", ran.stderr);
+        assert_eq!(
+            chain.lane.read("evidence/failure.txt"),
+            format!(
+                "ambient compiler, flag, target, profile or lock file overrides survived clearing: \
+                 {name} \n"
+            ),
+        );
+        assert!(
+            !exists(&chain.lane.path("evidence/cargo-config.json")),
+            "{name}: the lane recorded the cargo configuration"
+        );
+    }
+}
+
+/// The lane's four pins match the filter of its survivor read, so a `grep` that exits 1 there
+/// gave no complete read, as one that exits 2. The stand-in reads its input and prints nothing.
+#[test]
+fn the_genmc_lane_ends_at_a_grep_that_exits_1_or_2_on_its_survivor_read() {
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for exit in [1, 2] {
+        let chain = genmc_toolchain(&key());
+        executable(
+            &chain.lane.bin().join("grep"),
+            &format!(
+                "#!/bin/bash\ncase \" $* \" in\n  *\" -zaE \"*) cat > /dev/null; exit {exit} ;;\nesac\n\
+                 PATH=${{PATH#*:}} exec grep \"$@\"\n"
+            ),
+        );
+        let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+        let ran = chain.run(
+            &["genmc", "pr"],
+            &[
+                ("CARGO_UNSTABLE_A.B", OsStr::new("1")),
+                ("STUB_RUN", run.as_os_str()),
+            ],
+        );
+        ended.push((
+            exit,
+            ran.code,
+            chain.lane.read("evidence/failure.txt"),
+            exists(&chain.lane.path("evidence/cargo-config.json")),
+        ));
+        expected.push((
+            exit,
+            Some(1),
+            "the lane could not read its environment for the check of the overrides that survive \
+             clearing\n"
+                .to_owned(),
+            false,
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+/// The stand-in `env` answers the lane's `env -0` with the environment it was given, less the
+/// record of one pin or with that record a second time, and starts the host's `env` for every
+/// other call. The lane ends ahead of its record of Cargo's configuration and of any case.
+#[test]
+fn the_genmc_lane_requires_each_of_its_four_pins_once_in_the_environment_its_children_get() {
+    let pins = [
+        "RUSTUP_TOOLCHAIN",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for pin in pins {
+        let absent = format!("/usr/bin/env -0 | PATH=${{PATH#*:}} grep -zav '^{pin}='");
+        let twice = format!("/usr/bin/env -0\nprintf '{pin}=%s\\0' \"${pin}\"");
+        for (held, count) in [(absent, 0), (twice, 2)] {
+            let chain = genmc_toolchain(&key());
+            executable(
+                &chain.lane.bin().join("env"),
+                &format!("#!/bin/bash\n[ \"$*\" = -0 ] || exec /usr/bin/env \"$@\"\n{held}\n"),
+            );
+            let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+            let ran = chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
+            ended.push((
+                pin,
+                count,
+                ran.code,
+                chain.lane.read("evidence/failure.txt"),
+                exists(&chain.lane.path("evidence/cargo-config.json")),
+                names(&chain.lane.path("evidence"), "genmc-", ""),
+            ));
+            expected.push((
+                pin,
+                count,
+                Some(1),
+                format!(
+                    "the environment of the lane's children holds the lane's pin of {pin} {count} \
+                     times, where the lane exported it once\n"
+                ),
+                false,
+                Vec::new(),
+            ));
+        }
+    }
+    assert_eq!(ended, expected);
+}
+
+/// The startup file gives `RUSTC` and `RUSTUP_TOOLCHAIN` the attribute that writes each assigned
+/// value in upper case, in the lane's own shell. The lane's `unset` drops the attribute, so each
+/// case's record holds the compiler and the toolchain as the lane wrote them.
+#[test]
+fn the_genmc_lane_exports_its_pins_as_written_over_an_attribute_a_startup_file_gave_them() {
+    let chain = genmc_toolchain(&key());
+    let startup = chain.lane.path("startup.sh");
+    written(&startup, "declare -u RUSTC RUSTUP_TOOLCHAIN\n");
+    let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+    let step = chain.run(
+        &["genmc", "pr"],
+        &[
+            ("BASH_ENV", startup.as_os_str()),
+            ("STUB_RUN", run.as_os_str()),
+        ],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let failure = chain.lane.read("evidence/failure.txt");
+    assert!(failure.contains("the GenMC judgment refused"), "{failure}");
+    let rustc = chain.rustc.display().to_string();
+    assert_ne!(rustc, rustc.to_uppercase(), "the path holds a letter");
     for name in ["sb_sc", "wrap_falsifier"] {
         let recorded = chain.lane.read(&format!("evidence/genmc-{name}.env"));
         let expected = [

@@ -28,7 +28,7 @@ use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of, wa
 use super::units::{empty_census, slot_host};
 use super::world::{AttachFault, DetachFault, Event};
 
-fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
+pub(super) fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
     let wanted = |outcome: &&Outcome| {
         outcome.step.shard() == shard(number) && matches!(outcome.step, Step::Replace { .. })
     };
@@ -397,7 +397,7 @@ fn a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it
 /// attach steps request on one tick: shard 1's named standby, past `attach_stuck_us` with no unit, and shard 2's
 /// start, which holds the one unit. Every attach request is accepted without landing. Returns the cell, shard
 /// 3's record and the standby.
-fn two_attaches_requesting() -> (Cell, ShardRecord, Host) {
+pub(super) fn two_attaches_requesting() -> (Cell, ShardRecord, Host) {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     config.attach_stuck_us = 12 * config.tick_us;
@@ -435,7 +435,7 @@ fn attaching(step: &&Step) -> bool {
 }
 
 /// The attach requests shard `number`'s `Attach` steps sent among `outcomes`.
-fn sent(outcomes: &[Outcome], number: u32) -> usize {
+pub(super) fn sent(outcomes: &[Outcome], number: u32) -> usize {
     let requested = |outcome: &&Outcome| {
         outcome.step.shard() == shard(number)
             && attaching(&&outcome.step)
@@ -553,7 +553,7 @@ fn an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps
     assert_eq!(cell.fixture.world.provider.reads, 0);
 }
 
-fn recorded_third(cell: &mut Cell) -> VolumeId {
+pub(super) fn recorded_third(cell: &mut Cell) -> VolumeId {
     for _ in 0..40 {
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3);
