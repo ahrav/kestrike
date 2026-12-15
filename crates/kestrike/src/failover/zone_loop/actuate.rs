@@ -1526,7 +1526,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// volume whose record marks the entry gone or omits it.
     /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
-    /// `forget` drops a shard's owed abandon when a later survey shows the abandon was uncommitted.
+    /// `forget` drops a witnessless owed abandon when the survey reads the shard's volume record short of retired.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
