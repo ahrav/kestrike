@@ -579,19 +579,10 @@ fn probe_within(
     store: &Media,
     (session, reissue): (super::recovery::Session, bool),
 ) -> Result<Probe, super::volume::AttachError> {
-    struct Armed;
-    impl Drop for Armed {
-        fn drop(&mut self) {
-            super::volume::PLANT.set(None);
-        }
-    }
     let authority = crate::storage::ServingAuthority::fixture_under(session);
     let (mut volume, control) = attach_under(storage, arena, store, authority)?;
     control.record_attempts();
-    let _armed = reissue.then(|| {
-        super::volume::PLANT.set(Some(super::volume::Plant::GenerationReuse));
-        Armed
-    });
+    let _armed = reissue.then(|| Armed::arm(BootstrapPlant::GenerationReuse));
     let mut out = Vec::with_capacity(16);
     let mut first = MetadataOutcome::Bootstrapping;
     let mut last = MetadataOutcome::Bootstrapping;
@@ -778,8 +769,9 @@ impl RootProbe {
     }
 }
 
-/// The verdict `volume`'s bootstrap took for root slot `slot` from the slot's one probe; `None` while the slot is
-/// unprobed and once a second probe of the slot forwarded a verdict.
+/// The one verdict `volume`'s bootstrap took for root slot `slot` over its attach, as the bootstrap used it behind
+/// any plant; an unread slot's one verdict is `Some(RootProbe::Unread)`. `None` where no verdict reached the
+/// bootstrap for the slot, and where two or more did.
 pub(crate) fn forwarded_root<P: super::os::Platform, D: super::device::Disk>(
     volume: &Volume<'_, '_, P, D>,
     slot: super::recovery::Slot,
@@ -793,30 +785,35 @@ pub(crate) fn forwarded_root<P: super::os::Platform, D: super::device::Disk>(
 
 pub(crate) use super::volume::Plant as BootstrapPlant;
 
+/// `Armed` holds a plant armed on the thread that made it, and its drop puts back the plant the thread held before.
+struct Armed(Option<BootstrapPlant>);
+
+impl Armed {
+    fn arm(plant: BootstrapPlant) -> Self {
+        Self(super::volume::PLANT.replace(Some(plant)))
+    }
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        super::volume::PLANT.set(self.0);
+    }
+}
+
 /// Runs `body` with `plant` armed on the calling thread, and restores the thread's prior plant when `body` returns or
 /// unwinds.
 pub(crate) fn planted<R>(plant: BootstrapPlant, body: impl FnOnce() -> R) -> R {
-    struct Restore(Option<BootstrapPlant>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            super::volume::PLANT.set(self.0);
-        }
-    }
-    let _restore = Restore(super::volume::PLANT.replace(Some(plant)));
+    let _armed = Armed::arm(plant);
     body()
 }
 
-pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
-    use super::recovery::{Area, Probe, Slot, probe};
+/// The fixture's own decode of root slot `slot`'s block on `store`, which reads no volume.
+pub(crate) fn probed_root(store: &Media, slot: super::recovery::Slot) -> RootProbe {
+    use super::recovery::{Area, Probe, probe};
     let facts = facts(BUFFER);
     let profile = super::device::PersistenceProfile::derive(&facts).ok();
     let units = super::owner_fixture::PREFIX_UNITS;
     let area = profile.and_then(|profile| Area::new(profile, units, facts.block_write).ok());
-    let slot = match slot {
-        0 => Slot::A,
-        1 => Slot::B,
-        _ => return RootProbe::Unread,
-    };
     let media = store.borrow();
     let block = area.as_ref().and_then(|area| {
         let unit = usize::try_from(area.layout().unit).ok()?;

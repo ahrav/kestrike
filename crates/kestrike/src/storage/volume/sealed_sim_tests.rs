@@ -1256,10 +1256,11 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
     }
 }
 
-/// A sealed cold attach over a blank device probes slot A once and slot B at its own block and at each longer
-/// layout's position.
+/// A sealed cold attach over a blank device takes one verdict for slot A and four for slot B: its own block's and
+/// each longer layout's position's. Slot B's record reads `Repeated` behind its third verdict, once the last
+/// candidate's read is submitted, as it does behind its fourth.
 #[test]
-fn a_root_slot_probed_more_than_once_yields_no_single_forwarded_verdict() {
+fn a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one() {
     use super::super::volume_fixture::{RootProbe, forwarded_root};
     use super::metadata::Forwarded;
     let _facts = OneBlock::hold(BlockWrite::Sealed);
@@ -1268,9 +1269,23 @@ fn a_root_slot_probed_more_than_once_yields_no_single_forwarded_verdict() {
     let (disk, control) = over(&store);
     let mut volume = attach(&storage, &arena, disk);
     let unprobed = [Slot::A, Slot::B].map(|slot| volume.forwarded(slot) == &Forwarded::Unprobed);
-    assert_eq!(unprobed, [true, true], "ahead of the first probe");
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    assert_eq!(unprobed, [true, true], "ahead of the first verdict");
     let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    for _ in 0..64 {
+        if read_starts(&control).len() == blank.len() {
+            break;
+        }
+        tick(&mut volume, &control);
+    }
+    assert_eq!(read_starts(&control), blank, "the last candidate's read");
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+    assert_eq!(
+        volume.forwarded(Slot::B),
+        &Forwarded::Repeated,
+        "behind slot B's third verdict"
+    );
+    assert_eq!(forwarded_root(&volume, Slot::B), None);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     assert_eq!(read_starts(&control), blank);
     let invalid: Probed = Some(Err(Undecodable::Invalid));
     assert_eq!(volume.forwarded(Slot::A), &Forwarded::Once(invalid));
@@ -1278,6 +1293,32 @@ fn a_root_slot_probed_more_than_once_yields_no_single_forwarded_verdict() {
     let single = [Slot::A, Slot::B].map(|slot| forwarded_root(&volume, slot));
     let invalid = RootProbe::Refused(Undecodable::Invalid);
     assert_eq!(single, [Some(invalid), None]);
+}
+
+/// `planted` arms its plant for its body and puts back the plant the thread held before, when the body returns and
+/// when it unwinds. The reissue probe arms its own plant the same way, so an outer plant stands again behind it.
+#[test]
+fn a_plant_scope_puts_back_the_thread_s_prior_plant_on_return_and_on_unwind() {
+    use super::super::volume_fixture::{BootstrapPlant, attach_probing, planted};
+    use super::PLANT;
+    let (outer, inner) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    assert_eq!(PLANT.get(), None);
+    planted(outer, || {
+        assert_eq!(PLANT.get(), Some(outer));
+        planted(inner, || assert_eq!(PLANT.get(), Some(inner)));
+        assert_eq!(PLANT.get(), Some(outer), "behind an inner scope");
+        let (storage, arena) = (plain(2), root_arena());
+        let probe = attach_probing(&storage, &arena, &media(MEDIA), session_at(1, 1), true);
+        assert!(probe.is_ok(), "the reissue probe attaches");
+        assert_eq!(PLANT.get(), Some(outer), "behind the reissue probe");
+    });
+    assert_eq!(PLANT.get(), None, "behind the outer scope");
+    let unwound = std::panic::catch_unwind(|| planted(outer, || panic!("the scope unwinds")));
+    assert!(unwound.is_err());
+    assert_eq!(PLANT.get(), None, "behind an unwound scope");
 }
 
 const ARBITRARY: u64 = 0x0725_B1A4_C0DE_5EED;

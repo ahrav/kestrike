@@ -80,9 +80,12 @@ pub(super) struct Metadata<'a> {
     /// The finished load and coverage a test assumes for a warm bootstrap, staged at the root gate's pass.
     #[cfg(test)]
     pub(super) assumed: Option<Box<Assumed>>,
-    /// What each root slot's probes forwarded to `Volume::probed` over this attach: slot A's record, then slot B's.
+    /// The verdicts `Volume::probed` took for each root slot over this attach: slot A's record, then slot B's.
     #[cfg(test)]
     pub(super) forwarded: [Forwarded; 2],
+    /// Whether a probe read of each root slot's nominal block returned its bytes ahead of the slot's first forwarded verdict: slot A's flag, then slot B's.
+    #[cfg(test)]
+    pub(super) returned: [bool; 2],
     /// `helpers` runs the warm bootstrap's slot, conversion and free jobs, and a serving tenure's capture encodes; dropping the helper pool joins its threads. `attempts` counts the helper pools started; each pool takes its count as its tag.
     pub(super) helpers: Option<super::helpers::Helpers>,
     /// The cancelled pool the first encode's pool replaced, its threads finishing the jobs queued before the cancel; the volume's drop joins them.
@@ -314,6 +317,8 @@ impl<'a> Metadata<'a> {
             assumed: None,
             #[cfg(test)]
             forwarded: [Forwarded::Unprobed, Forwarded::Unprobed],
+            #[cfg(test)]
+            returned: [false; 2],
             helpers: None,
             retired: None,
             loaded: None,
@@ -754,6 +759,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.confirmed();
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
+                #[cfg(test)]
+                if recorded.block == slot.block()
+                    && metadata.forwarded[slot.block() as usize] == Forwarded::Unprobed
+                {
+                    metadata.returned[slot.block() as usize] = true;
+                }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 metadata.copies.keep(command.recorded.block, block);
                 let step = match metadata.wider.take() {
@@ -927,38 +938,43 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.decided(&a, &probed);
     }
 
-    /// [`probed`](Self::probed) uses the returned verdict for `slot`. An armed plant replaces an `Invalid` decode
-    /// among a warm bootstrap's gate probes: `Plant::InvalidAsUnread` returns an unread slot and
-    /// `Plant::InvalidAsOtherLayout` returns `ForeignLayout`. The slot's [`Forwarded`] holds the returned verdict as
-    /// `Once` after the slot's first probe, becomes `Repeated` on its second probe, and stays `Repeated` thereafter.
+    /// [`probed`](Self::probed) uses the returned verdict for `slot`. An armed plant replaces the first verdict a warm
+    /// bootstrap forwards for the slot, the one its root gate takes for the pair, where that verdict is an `Invalid`
+    /// decode: `Plant::InvalidAsUnread` returns an unread slot and `Plant::InvalidAsOtherLayout` returns
+    /// `ForeignLayout`. Each later verdict of the slot passes as it arrived: a scan candidate's, a widened read's and
+    /// a cold read's. The slot's [`Forwarded`] holds the first returned verdict as `Once`, becomes `Repeated` when a
+    /// second verdict arrives for the slot, and stays `Repeated` thereafter.
     #[cfg(test)]
     fn forward(&mut self, slot: Slot, probed: Probed) -> Probed {
-        let torn = self.warm_rooting() && invalid(&probed);
+        let warm = self.warm_rooting();
+        let seen = &mut self.metadata.forwarded[slot.block() as usize];
+        let first = *seen == Forwarded::Unprobed;
+        let replaced = first && warm && invalid(&probed);
         let probed = match PLANT.with(std::cell::Cell::get) {
-            Some(Plant::InvalidAsUnread) if torn => None,
-            Some(Plant::InvalidAsOtherLayout) if torn => Some(Err(Undecodable::ForeignLayout)),
+            Some(Plant::InvalidAsUnread) if replaced => None,
+            Some(Plant::InvalidAsOtherLayout) if replaced => Some(Err(Undecodable::ForeignLayout)),
             _ => probed,
         };
-        let [a, b] = &mut self.metadata.forwarded;
-        let seen = match slot {
-            Slot::A => a,
-            Slot::B => b,
-        };
-        *seen = match seen {
-            Forwarded::Unprobed => Forwarded::Once(probed.clone()),
-            Forwarded::Once(_) | Forwarded::Repeated => Forwarded::Repeated,
+        *seen = if first {
+            Forwarded::Once(probed.clone())
+        } else {
+            Forwarded::Repeated
         };
         probed
     }
 
-    /// What `slot`'s probes forwarded to the bootstrap over this attach.
+    /// The record of the verdicts [`probed`](Self::probed) took for `slot` over this attach.
     #[cfg(test)]
     pub(crate) fn forwarded(&self, slot: Slot) -> &Forwarded {
-        let [a, b] = &self.metadata.forwarded;
-        match slot {
-            Slot::A => a,
-            Slot::B => b,
-        }
+        &self.metadata.forwarded[slot.block() as usize]
+    }
+
+    /// Whether a probe read of `slot`'s nominal block ended with a `Read` terminal ahead of the slot's first
+    /// forwarded verdict. The record is made where the terminal is applied, before its bytes are decoded, so it is
+    /// independent of the verdict [`probed`](Self::probed) then takes.
+    #[cfg(test)]
+    pub(crate) fn root_returned(&self, slot: Slot) -> bool {
+        self.metadata.returned[slot.block() as usize]
     }
 
     /// `cold_root` records the cold attach's decision, which can be false even when the warm root gate passes.
@@ -1309,20 +1325,23 @@ pub(crate) enum Plant {
     /// The RESET writes the highest valid root generation in place of the tenure's session.
     GenerationReuse,
     SkipsOtherRoots,
-    /// A warm bootstrap's gate forwards a root slot whose read decoded `Invalid` as an unread slot.
+    /// A warm bootstrap forwards a root slot's first verdict as an unread slot where the read decoded `Invalid`.
     InvalidAsUnread,
-    /// A warm bootstrap's gate forwards a root slot whose read decoded `Invalid` as `ForeignLayout`.
+    /// A warm bootstrap forwards a root slot's first verdict as `ForeignLayout` where the read decoded `Invalid`.
     InvalidAsOtherLayout,
 }
 
-/// `Forwarded` tracks the verdicts one root slot's probes forward to `Volume::probed` during one attach.
+/// `Forwarded` counts the verdicts `Volume::probed` takes for one root slot during one attach and keeps the first,
+/// as the bootstrap uses it behind any plant. A read that hands `Volume::probed` no verdict leaves the record as it
+/// is: a confirming read, a read that plans a wider one, and a failed read that ends the bootstrap.
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Forwarded {
-    /// The slot's state from the attach until its first probe forwards a verdict.
+    /// No verdict has reached `Volume::probed` for the slot over this attach.
     Unprobed,
+    /// One verdict reached `Volume::probed` for the slot; the `None` of an unread slot is such a verdict.
     Once(Probed),
-    /// `Repeated` marks two or more probes of the same slot during one attach.
+    /// Two or more verdicts reached `Volume::probed` for the slot.
     Repeated,
 }
 

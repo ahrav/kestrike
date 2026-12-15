@@ -1725,6 +1725,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         crate::storage::volume_fixture::forwarded_root(&self.volume, slot)
     }
 
+    /// See `Volume::root_returned`.
+    #[cfg(test)]
+    pub(crate) fn root_returned(&self, slot: crate::storage::Slot) -> bool {
+        self.volume.root_returned(slot)
+    }
+
     /// See `PutCore::track_validated`.
     #[cfg(test)]
     pub(crate) fn track_put_validation(&mut self) {
