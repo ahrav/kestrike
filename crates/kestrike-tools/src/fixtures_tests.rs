@@ -402,13 +402,25 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
             !stands(&marker) && !stands(&directory.join("ran")),
             "{row}: the row's directory holds a marker ahead of its starts"
         );
+        let configured = std::cell::Cell::new(0_usize);
         let outcome = run(
             OsStr::new(NAME),
             &[],
             &directory,
-            Stdio::null,
+            || {
+                configured.set(configured.get() + 1);
+                Stdio::null()
+            },
             Some(Duration::from_secs(120)),
         );
+        match row {
+            "all" => assert_eq!(configured.get(), 0, "{row}: `run` called `stdout_factory`"),
+            "plain" => assert!(
+                configured.get() > 0,
+                "{row}: the start configured no stdout"
+            ),
+            _ => {}
+        }
         match error {
             None => {
                 outcome.unwrap_or_else(|failure| panic!("{row}: Quint starts: {failure}"));
@@ -827,9 +839,8 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
     assert_eq!(
         outcome,
         Err(format!(
-            "{}: {}",
-            top.join("quint/put.qnt").display(),
-            std::io::Error::from_raw_os_error(libc::EISDIR)
+            "{}: the entry is no regular file",
+            top.join("quint/put.qnt").display()
         )),
         "the read's error comes ahead of the close's"
     );
@@ -1256,11 +1267,10 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
         Style::Record,
         &mut close,
     );
-    assert!(
-        read.as_ref().is_err_and(|error| {
-            error.starts_with("t: the trace is unreadable: ") && !error.ends_with("close failed")
-        }),
-        "a directory opens and fails its read: {read:?}"
+    assert_eq!(
+        read,
+        Err("t: the trace is unreadable: the entry is no regular file".to_owned()),
+        "a directory opens and fails the regular-file check ahead of its read"
     );
     assert_eq!(
         read_trace(
@@ -1306,4 +1316,239 @@ fn a_sequential_rewrite_cannot_change_the_trace_length() {
         fs::read_to_string(output.join("first.itf.json")).unwrap(),
         ONE_STATE
     );
+}
+
+fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
+    read_trace(
+        file,
+        &seeded("t", 0),
+        Style::Record,
+        &mut crate::fixtures::close,
+    )
+}
+
+/// Both readers open a regular file with `O_NONBLOCK` set, so the open of a FIFO with no writer returns at once.
+/// Each read-write peer supplies a writer so the reader can reach the file-type check even if it opens the FIFO in blocking mode.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
+    use rustix::fs::{CWD, Mode, OFlags, fcntl_getfl, mkfifoat};
+    use std::cell::RefCell;
+
+    let scratch = Scratch::new("read-fifo");
+    let regular = scratch.0.join("r.itf.json");
+    fs::write(&regular, "{}").expect("the regular trace is written");
+    let flags = RefCell::new(Vec::new());
+    let mut flagged = |file: fs::File| {
+        flags.borrow_mut().push(fcntl_getfl(&file)?);
+        crate::fixtures::close(file)
+    };
+    let trace = read_trace(&regular, &seeded("t", 0), Style::Record, &mut flagged);
+    assert!(trace.is_ok(), "the regular trace is read: {trace:?}");
+    let model = super::write::read_model(&regular, flagged);
+    assert_eq!(model, Ok(b"{}".to_vec()));
+    let flags = flags.into_inner();
+    assert_eq!(flags.len(), 2, "each reader closes its one descriptor");
+    for flag in flags {
+        assert!(
+            flag.contains(OFlags::NONBLOCK),
+            "the open sets O_NONBLOCK: {flag:?}"
+        );
+    }
+    for name in ["t.itf.json", "m.qnt"] {
+        let file = scratch.0.join(name);
+        mkfifoat(CWD, &file, Mode::from_raw_mode(0o600)).expect("the FIFO is made");
+    }
+    let (file, model) = (scratch.0.join("t.itf.json"), scratch.0.join("m.qnt"));
+    let peers = [&file, &model].map(|fifo| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .expect("the case holds the FIFO open")
+    });
+    let refusal = format!("{}: the entry is no regular file", file.display());
+    assert_eq!(recorded(&file), Err(refusal));
+    let refusal = format!("{}: the entry is no regular file", model.display());
+    assert_eq!(
+        super::write::read_model(&model, crate::fixtures::close),
+        Err(refusal)
+    );
+    drop(peers);
+}
+
+#[test]
+fn a_trace_or_model_past_the_bound_is_refused() {
+    use super::write::{LIMIT, fits, read_model};
+    use std::cell::RefCell;
+    use std::io::Seek;
+
+    let largest = usize::try_from(LIMIT + 1).expect("the sparse length fits a usize");
+    fits(largest).expect("the soft RLIMIT_FSIZE admits a sparse file one byte past the bound");
+    let scratch = Scratch::new("read-bound");
+    let file = scratch.0.join("t.itf.json");
+    let sparse = fs::File::create(&file).expect("the trace is made");
+    sparse.set_len(LIMIT).expect("the trace takes its length");
+    let parsed = format!("{}: expected a value at byte 0", file.display());
+    assert_eq!(recorded(&file), Err(parsed));
+    assert_eq!(
+        read_model(&file, crate::fixtures::close).map(|bytes| bytes.len() as u64),
+        Ok(LIMIT)
+    );
+    sparse
+        .set_len(LIMIT + 1)
+        .expect("the trace grows past the bound");
+    drop(sparse);
+    let offsets = RefCell::new(Vec::new());
+    let mut placed = |mut opened: fs::File| {
+        offsets.borrow_mut().push(opened.stream_position()?);
+        crate::fixtures::close(opened)
+    };
+    let refusal = format!("{}: the file holds more than {LIMIT} bytes", file.display());
+    let trace = read_trace(&file, &seeded("t", 0), Style::Record, &mut placed);
+    assert_eq!(trace, Err(refusal.clone()));
+    assert_eq!(
+        read_model(&file, placed).map(|bytes| bytes.len()),
+        Err(refusal)
+    );
+    assert_eq!(
+        offsets.into_inner(),
+        [0, 0],
+        "each reader refuses the file before its first read"
+    );
+}
+
+#[test]
+fn the_writers_bound_is_the_judges_bound() {
+    assert_eq!(super::write::LIMIT, crate::quint_check::FIXTURE_LIMIT);
+}
+
+#[test]
+fn a_link_at_a_trace_or_model_path_fails_the_open() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new("read-link");
+    let target = scratch.0.join("target.itf.json");
+    fs::write(&target, "{}").expect("the target is written");
+    let file = scratch.0.join("t.itf.json");
+    std::os::unix::fs::symlink(&target, &file).expect("the link is made");
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&file)
+        .expect_err("this platform refuses a link at the last component under O_NOFOLLOW");
+    let refusal = format!("{}: {probe}", file.display());
+    assert_eq!(recorded(&file), Err(refusal.clone()));
+    assert_eq!(
+        super::write::read_model(&file, crate::fixtures::close),
+        Err(refusal)
+    );
+    let missing = scratch.0.join("missing.itf.json");
+    let absent = format!(
+        "{}: {}",
+        missing.display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(recorded(&missing), Err(absent));
+}
+
+#[test]
+fn a_read_past_or_short_of_the_given_size_is_refused() {
+    use super::write::sized;
+
+    assert_eq!(sized(&b"abc"[..], 3).expect("three bytes read"), b"abc");
+    assert_eq!(sized(&b""[..], 0).expect("no byte read"), b"");
+    let grew = sized(&b"abcd"[..], 3).expect_err("a fourth byte grew the file");
+    assert_eq!(grew.kind(), std::io::ErrorKind::FileTooLarge);
+    assert_eq!(grew.to_string(), "the file grew while it was read");
+    let shrank = sized(&b"ab"[..], 3).expect_err("a third byte is missing");
+    assert_eq!(shrank.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(shrank.to_string(), "the file shrank while it was read");
+    let mut stream = &b"abcdefgh"[..];
+    sized(&mut stream, 3).expect_err("a fourth byte grew the file");
+    assert_eq!(stream, b"efgh", "the read takes one byte past the size");
+    let unreserved = sized(&b""[..], u64::MAX).expect_err("no room is reserved");
+    assert_eq!(unreserved.kind(), std::io::ErrorKind::OutOfMemory);
+    struct Failing;
+    impl std::io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the device failed"))
+        }
+    }
+    let failed = sized(Failing, 3).expect_err("the read fails");
+    assert_eq!(failed.kind(), std::io::ErrorKind::Other);
+    assert_eq!(failed.to_string(), "the device failed");
+}
+
+/// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_file_whose_read_differs_from_its_size_is_refused() {
+    use super::write::read_model;
+
+    let stat = Path::new("/proc/self/stat");
+    let grew = format!("{}: the file grew while it was read", stat.display());
+    assert_eq!(read_model(stat, crate::fixtures::close), Err(grew.clone()));
+    assert_eq!(recorded(stat), Err(grew));
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let reported = fs::metadata(online).map(|status| status.len());
+    let held = fs::read(online).map(|bytes| bytes.len() as u64);
+    assert!(
+        matches!((&reported, &held), (Ok(reported), Ok(held)) if reported > held),
+        "this host's sysfs reports {reported:?} bytes for {} and holds {held:?}",
+        online.display()
+    );
+    assert_eq!(
+        read_model(online, crate::fixtures::close),
+        Err(format!(
+            "{}: the file shrank while it was read",
+            online.display()
+        ))
+    );
+    let mem = Path::new("/proc/self/mem");
+    assert_eq!(
+        read_model(mem, crate::fixtures::close),
+        Err(format!(
+            "{}: {}",
+            mem.display(),
+            std::io::Error::from_raw_os_error(libc::EIO)
+        ))
+    );
+}
+
+/// `/proc/self/mem` fails its first read with `EIO`, and `/proc/self/stat` reports a size of 0 but yields bytes, triggering the growth check.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_read_is_reported_ahead_of_a_failed_close() {
+    use super::write::read_model;
+    use std::cell::Cell;
+
+    let closes = Cell::new(0_usize);
+    let mut failing = |file: fs::File| {
+        closes.set(closes.get() + 1);
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::other("the close failed"))
+    };
+    let mem = Path::new("/proc/self/mem");
+    let eio = std::io::Error::from_raw_os_error(libc::EIO);
+    let read = read_model(mem, failing);
+    assert_eq!(read, Err(format!("{}: {eio}", mem.display())));
+    let trace = read_trace(mem, &seeded("t", 0), Style::Record, &mut failing);
+    assert_eq!(trace, Err(format!("{}: {eio}", mem.display())));
+    let stat = Path::new("/proc/self/stat");
+    let grew = format!("{}: the file grew while it was read", stat.display());
+    assert_eq!(read_model(stat, failing), Err(grew));
+    assert_eq!(closes.get(), 3, "each opened file is closed once");
+    let scratch = Scratch::new("read-close");
+    let opened = fs::File::open(&scratch.0).expect("the directory opens");
+    let drained = crate::fixtures::drained(opened, failing);
+    let eisdir = drained.expect_err("a directory fails its read");
+    assert_eq!(eisdir.raw_os_error(), Some(libc::EISDIR), "{eisdir}");
+    let regular = scratch.0.join("r");
+    fs::write(&regular, "abc").expect("the file is written");
+    let opened = fs::File::open(&regular).expect("the file opens");
+    let closed = crate::fixtures::drained(opened, failing);
+    let closed = closed.expect_err("the close fails after a whole read");
+    assert_eq!(closed.to_string(), "the close failed");
+    assert_eq!(closes.get(), 5, "`drained` closes each file once");
 }
