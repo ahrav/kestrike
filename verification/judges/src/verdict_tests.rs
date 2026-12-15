@@ -892,3 +892,34 @@ fn a_test_that_prints_the_guards_words_without_its_colon_is_credited() {
     let verdict = judged(&out, 0);
     assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
 }
+
+#[test]
+fn a_failure_names_how_many_panics_its_thread_printed_and_a_wrong_message_names_both() {
+    let caught = PANIC.replace("assertion `left == right` failed", "a caught panic");
+    let verdict = judged(&out(&block_failed(&format!("{caught}{PANIC}"))), 101);
+    assert!(
+        verdict
+            .detail
+            .ends_with("(the last of 2 panics of the test's thread)"),
+        "{}",
+        verdict.detail
+    );
+    let verdict = judged(&out(&block_failed(PANIC)), 101);
+    assert!(
+        !verdict.detail.contains("the last of"),
+        "{}",
+        verdict.detail
+    );
+    let labeled = format!("test {PATH} - should panic ... ");
+    let note = format!(
+        "{PANIC}note: panic did not contain expected string\n      panic message: `a`\n expected substring: `b`"
+    );
+    let failing = block_failed(&note).replace(&format!("test {PATH} ... "), &labeled);
+    let verdict = judged(&out(&failing), 101);
+    assert_eq!(verdict.outcome, Outcome::Mismatch, "{}", verdict.detail);
+    assert!(
+        verdict.detail.contains("panic did not contain expected string; the test's thread panicked at crates/kestrike/src/index/geometry.rs:621:25"),
+        "{}",
+        verdict.detail
+    );
+}
