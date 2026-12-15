@@ -39,8 +39,8 @@ use crate::bind::{
 /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
 /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
 /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
-/// presence, if the receipt's opened parent is the soak store or is the locked directory with the receipt at a
-/// reserved name, and if the receipt is a regular file with more than one link at the last check.
+/// presence, and if the receipt's opened parent is the soak store or is the locked directory with the receipt at a
+/// reserved name.
 /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
 /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
 /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
@@ -102,13 +102,6 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             still_store(state, scanned.as_ref())?;
             if let Some(record) = entry.record(state)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
-            }
-            let links = file
-                .metadata()
-                .map_err(|error| format!("receipt: {error}"))?
-                .nlink();
-            if own.is_file() && links > 1 {
-                return Err(LINKED.to_owned());
             }
             Ok(own)
         });
@@ -223,7 +216,6 @@ impl<'p> Entry<'p> {
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
-const LINKED: &str = "KESTRIKE_SOAK_RECEIPT names a regular file with more than one link";
 
 /// `blocking` clears `O_NONBLOCK` from the open file description of `file`, which every duplicate of its
 /// descriptor shares.

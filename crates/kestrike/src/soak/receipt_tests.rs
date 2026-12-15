@@ -427,38 +427,6 @@ fn an_existing_record_moved_aside_during_the_alias_scan_and_put_back_is_refused_
     }
 }
 
-/// `BEHIND_OPEN` moves `record` outside `state` before the alias scan; `BEHIND_ALIAS` restores it after the scan.
-#[test]
-fn an_outside_link_to_a_store_record_the_scan_misses_is_refused_and_the_record_keeps_its_bytes() {
-    let state = state("receipt-linked-aside");
-    let store = state.join(STORE_DIR);
-    fs::create_dir(&store).unwrap();
-    let record = store.join("shard-0");
-    fs::write(&record, b"a shard record").unwrap();
-    let outside = state.with_extension("receipts");
-    fs::create_dir(&outside).unwrap();
-    let receipt = outside.join("receipt");
-    fs::hard_link(&record, &receipt).unwrap();
-    let aside = state.with_extension("record-aside");
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let (at, moved) = (record.clone(), aside.clone());
-    BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
-    let (at, moved) = (record.clone(), aside.clone());
-    BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
-    let refused = open_receipt(&receipt, &lock).err();
-    let moved = BEHIND_OPEN.take().is_none() && BEHIND_ALIAS.take().is_none();
-    let kept = fs::read(&record).unwrap();
-    drop(lock);
-    fs::remove_dir_all(&outside).unwrap();
-    remove(&state);
-    assert!(
-        moved,
-        "premise: the record stood aside through the scan and back for the last checks"
-    );
-    assert_eq!(refused, Some(LINKED.to_owned()));
-    assert_eq!(kept, b"a shard record", "the record keeps its bytes");
-}
-
 #[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
@@ -1169,10 +1137,8 @@ fn an_existing_receipt_whose_parent_was_opened_in_a_stand_in_opens_where_its_pat
         fs::rename(&path, &other).unwrap();
         fs::rename(&held, &path).unwrap();
     })));
-    let second = stand_in.join("receipt");
-    BEHIND_OPEN.set(Some(Box::new(move || fs::remove_file(&second).unwrap())));
     let opened = open_receipt(&state.join("receipt"), &lock).map(drop);
-    let restored = BEHIND_PARENT.take().is_none() && BEHIND_OPEN.take().is_none();
+    let restored = BEHIND_PARENT.take().is_none();
     let truncated = fs::read(state.join("receipt")).unwrap();
     drop(lock);
     fs::remove_dir_all(&stand_in).unwrap();
