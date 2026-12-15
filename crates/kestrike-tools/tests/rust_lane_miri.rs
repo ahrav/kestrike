@@ -516,7 +516,11 @@ fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
 
 #[test]
 fn a_caller_s_measure_install_tick_reaches_no_build_the_lane_starts() {
-    for startup in [None, Some("declare -n KESTRIKE_MEASURE_INSTALL_RUN\n")] {
+    let named = r#"printf 'ran\n' >> "$STARTUP_RECORD"
+declare -n KESTRIKE_MEASURE_INSTALL_RUN
+declare -p KESTRIKE_MEASURE_INSTALL_RUN >> "$STARTUP_RECORD"
+"#;
+    for startup in [None, Some(named)] {
         let lane = Lane::new();
         let corpus = Corpus::load("miri");
         let mut command = step(&lane, "miri");
@@ -529,12 +533,21 @@ fn a_caller_s_measure_install_tick_reaches_no_build_the_lane_starts() {
             lane.tree()
                 .create(Path::new("startup.sh"), text.as_bytes())
                 .unwrap();
-            command.env("BASH_ENV", lane.path("startup.sh"));
+            command
+                .env("BASH_ENV", lane.path("startup.sh"))
+                .env("STARTUP_RECORD", lane.path("startup-record.txt"));
         }
         configure_corpus(&lane, &mut command, &corpus, false, "");
         let got = lane.run(command);
         assert_eq!(got.code, Some(1), "{startup:?}: {got:?}");
         assert_eq!(miri_calls(&lane).len(), 5, "{startup:?}: {got:?}");
+        if startup.is_some() {
+            assert_eq!(
+                lane.read("startup-record.txt"),
+                "ran\ndeclare -nx KESTRIKE_MEASURE_INSTALL_RUN=\"shipped\"\n",
+                "the startup file makes the variable a name reference in the lane's shell"
+            );
+        }
         let dump = lane.read("cargo-env-dump.txt");
         assert!(
             dump.contains("\nPATH=") || dump.starts_with("PATH="),

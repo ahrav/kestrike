@@ -238,15 +238,31 @@ mod short_stack {
         std::hint::black_box(&frame);
     }
 
+    /// The parent uses `HELD` to verify that the child reached the stack budget before overflowing.
+    const HELD: &str = "the budget holds the read's place\n";
+
     #[test]
-    fn a_frame_of_max_depth_entries_overflows_a_read_within_the_budget() {
-        const NAME: &str = "a_frame_of_max_depth_entries_overflows_a_read_within_the_budget";
+    fn a_frame_of_max_depth_entries_overflows_the_stack_budget_of_a_read() {
+        const NAME: &str = "a_frame_of_max_depth_entries_overflows_the_stack_budget_of_a_read";
         if crate::restart::started_again(FRAME).is_some() {
+            let core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which names `core`.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const core) },
+                0
+            );
             on_small_stack(|| {
                 let ceiling = stack_floor()
                     .checked_add(STACK)
                     .expect("the stack ends in memory");
-                below(ceiling, &mut entries);
+                below(ceiling, &mut || {
+                    std::io::Write::write_all(&mut std::io::stderr(), HELD.as_bytes())
+                        .expect("the line is written");
+                    entries();
+                });
             });
             return;
         }
@@ -265,6 +281,10 @@ mod short_stack {
             Some(libc::SIGABRT),
             "a frame of {MAX_DEPTH} entries of {ENTRY} bytes within {STACK} bytes ends the child \
              by its abort: {stderr}"
+        );
+        assert!(
+            stderr.contains(HELD),
+            "the child reaches the budget's ceiling ahead of the frame: {stderr}"
         );
         assert!(
             stderr.contains("has overflowed its stack"),
