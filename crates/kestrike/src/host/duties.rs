@@ -206,7 +206,7 @@ pub enum Open {
     /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, or the owner withdrew.
+    /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
     Stopped,
 }
 
@@ -1233,6 +1233,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(
                 WriteRefused::Tenure
                 | WriteRefused::Chain
+                | WriteRefused::Layout
+                | WriteRefused::Manifest
                 | WriteRefused::Store(
                     StoreError::Successor(_)
                     | StoreError::Codec(_)

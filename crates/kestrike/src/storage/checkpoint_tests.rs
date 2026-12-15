@@ -3353,6 +3353,19 @@ fn suffix_set(attempts: u32) -> PossiblyNamed {
     )
 }
 
+/// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout, so a storage attached
+/// cold admits that layout for its suffix.
+fn suffix_storage() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
+    let mut config = storage_config(4);
+    let units = suffix_set(1).layout().units;
+    let grown = (units - config.volume.metadata_units) as usize * crate::storage::IO_UNIT;
+    config.volume.raw_bytes += grown;
+    config.volume.metadata_units = units;
+    let platform = crate::storage::test_platform::TestPlatform::heap(PAGE);
+    storage_from(&config, &index_config(&[4], (1, 1), 2), platform)
+}
+
 /// The checkpoint a [`tenure`] record names at slot 0, below every capture a test stages.
 fn prior() -> NamedCheckpoint {
     named(0, 0)
@@ -3799,8 +3812,8 @@ fn open_bounds() -> SuffixBounds {
 
 #[test]
 fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
-    use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
-    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    let s = suffix_storage();
     let atomic = crate::storage::device::BlockWrite::Atomic;
     s.set_attached_pair((shard(), (3 << 32) | 10)).unwrap();
     s.set_block_write(atomic).unwrap();
@@ -3862,8 +3875,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
 #[test]
 fn open_suffix_reserves_up_to_the_last_lsn() {
     use crate::storage::LSN_LIMIT;
-    use crate::storage::publish_tests::{index_config, storage};
-    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let s = suffix_storage();
     let atomic = crate::storage::device::BlockWrite::Atomic;
     s.set_attached_pair((shard(), SESSION)).unwrap();
     s.set_block_write(atomic).unwrap();
@@ -3897,12 +3909,11 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
 
 #[test]
 fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_record_and_the_log() {
-    use crate::storage::publish_tests::{index_config, storage};
     let atomic = crate::storage::device::BlockWrite::Atomic;
     let predecessor = suffix(SESSION, 0, 0, 10);
     let session = SESSION + 2;
     for verdict in [None, Some(atomic)] {
-        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let s = suffix_storage();
         s.set_attached_pair((shard(), session)).unwrap();
         if let Some(write) = verdict {
             s.set_block_write(write).unwrap();
@@ -5152,8 +5163,7 @@ fn attached_as(
     write: BlockWrite,
     pair: Option<(Shard, u64)>,
 ) -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
-    use crate::storage::publish_tests::{index_config, storage};
-    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let s = suffix_storage();
     if let Some(pair) = pair {
         s.set_attached_pair(pair).unwrap();
     }
@@ -5541,5 +5551,178 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
         assert!(!opened, "{write:?}: the call opens nothing");
         let after = (record_state(&store, shard()), log_state(&attached));
         assert_eq!(after, before, "{write:?}");
+    }
+}
+
+/// The log opens only at a suffix that starts at or above `suffix_floor` of the record. A suffix starting below the
+/// floor yields `Err(WriteRefused::Manifest)`; a busy set returns the read with the log closed.
+#[test]
+fn an_opening_over_an_own_suffix_that_starts_below_the_cut_is_refused_with_the_log_unopened() {
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (start, opens) in [(39, false), (40, true)] {
+            let recorded = suffix(SESSION, start, start, 44);
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 1,
+                checkpoint: Some(prior()),
+                cut: 40,
+                ancestry: crate::failover::records::Ancestry::new(&[recorded]).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let layout = *suffix_set(1).layout();
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+            let attached = attached_as(write, Some((shard(), SESSION)));
+            let current = read(&mut host);
+            assert_eq!(
+                settled_floor(&possible, current.value()),
+                Some(40),
+                "premise: the set is settled, and the record's floor is its cut"
+            );
+            let before = record_state(&store, shard());
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                (current, own()),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let opened = opened.map(|(_, opened)| opened);
+            let after = (record_state(&store, shard()), log_state(&attached));
+            if opens {
+                assert_eq!(opened, Ok(true), "{write:?}: the control opens at the cut");
+                assert_eq!(after, (before, (true, recorded)), "{write:?}");
+            } else {
+                assert_eq!(opened, Err(WriteRefused::Manifest), "{write:?}");
+                let unopened = (false, suffix(0, 0, 0, 0));
+                assert_eq!(after, (before, unopened), "{write:?}: no request, no log");
+            }
+        }
+    }
+}
+
+/// `open_suffix` requires a named checkpoint with `slot < layout.slots` and `units` in `1..=layout.slot_units`
+/// before it reserves a suffix.
+#[test]
+fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves_nothing() {
+    let layout = *suffix_set(1).layout();
+    let fitting = named(layout.slots - 1, 0);
+    let past = named(layout.slots, 0);
+    let wide = NamedCheckpoint {
+        units: layout.slot_units + 1,
+        ..fitting
+    };
+    let cases = [
+        (past, Some("one unit in a slot past the layout's slots")),
+        (wide, Some("more units than a slot holds")),
+        (fitting, None),
+    ];
+    let own_suffix = suffix(SESSION, 40, 40, 44);
+    let chains = [&[][..], &[own_suffix][..]];
+    let writes = [BlockWrite::Atomic, BlockWrite::Sealed];
+    for (write, chain) in writes
+        .into_iter()
+        .flat_map(|write| chains.map(|c| (write, c)))
+    {
+        for (checkpoint, refused) in cases {
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 1,
+                checkpoint: Some(checkpoint),
+                cut: 40,
+                ancestry: crate::failover::records::Ancestry::new(chain).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(checkpoint));
+            let attached = attached_as(write, Some((shard(), SESSION)));
+            let current = read(&mut host);
+            let before = record_state(&store, shard());
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                (current, own()),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let opened = opened.map(|(_, opened)| opened);
+            let after = (record_state(&store, shard()), log_state(&attached));
+            let reserved = chain.len();
+            if let Some(why) = refused {
+                let refusal = Err(WriteRefused::Manifest);
+                assert_eq!(opened, refusal, "{write:?} {reserved}: {why}");
+                let unopened = (false, suffix(0, 0, 0, 0));
+                let unchanged = (before, unopened);
+                assert_eq!(after, unchanged, "{write:?} {reserved}: {why}: no request");
+            } else {
+                assert_eq!(opened, Ok(true), "{write:?} {reserved}: the control opens");
+                assert_eq!(after.1, (true, own_suffix), "{write:?} {reserved}: its log");
+                // The control reserves its suffix by one write where the record holds none.
+                assert_eq!(after.0 == before, reserved == 1, "{write:?} {reserved}");
+            }
+        }
+    }
+}
+
+/// The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the storage's
+/// attached volume admits: the recorded layout of a warm attach, and a layout over the metadata prefix of a cold one.
+#[test]
+fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_before_any_request() {
+    let loaded = *suffix_set(1).layout();
+    let narrow = Layout {
+        slot_units: 2,
+        entries: crate::failover::records::UNIT_ENTRIES as u32,
+        ..loaded
+    };
+    let wider = Layout {
+        units: loaded.units + 1,
+        ..loaded
+    };
+    assert_eq!(
+        (narrow.check_floor(), wider.check_floor()),
+        (Ok(()), Ok(()))
+    );
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (warm, refused) in [(true, narrow), (false, wider)] {
+            let attached = suffix_storage();
+            attached.set_attached_pair((shard(), SESSION)).unwrap();
+            if warm {
+                attached.set_loaded_layout(loaded).unwrap();
+            }
+            attached.set_block_write(write).unwrap();
+            let store = opened_record(shard(), 1);
+            let mut host = client(&store);
+            let current = read(&mut host);
+            let before = record_state(&store, shard());
+            let mut possible = PossiblyNamed::new((shard(), SESSION), refused, Some(prior()));
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                (current.clone(), own()),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let opened = opened.map(|(_, opened)| opened);
+            assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {warm}");
+            let after = (record_state(&store, shard()), log_state(&attached));
+            let unopened = (false, suffix(0, 0, 0, 0));
+            assert_eq!(
+                after,
+                (before, unopened),
+                "{write:?} {warm}: no request, no log"
+            );
+            let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+            let control = open_suffix(
+                &mut host,
+                &mut possible,
+                (current, own()),
+                (&attached, &[]),
+                open_bounds(),
+            );
+            let control = control.map(|(_, opened)| opened);
+            assert_eq!(control, Ok(true), "{write:?} {warm}: the control opens");
+        }
     }
 }

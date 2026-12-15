@@ -84,8 +84,6 @@ pub(super) struct Metadata<'a> {
     pub(super) helpers: Option<super::helpers::Helpers>,
     /// The cancelled pool the first encode's pool replaced, its threads finishing the jobs queued before the cancel; the volume's drop joins them.
     pub(super) retired: Option<super::helpers::Helpers>,
-    /// The layout a warm load read its source under, from the load's start on.
-    pub(super) loaded: Option<crate::failover::records::Layout>,
     pub(super) attempts: u64,
     /// The gate that admits medium commands, held from the gate on.
     pub(super) fenced: Option<Fenced>,
@@ -311,7 +309,6 @@ impl<'a> Metadata<'a> {
             assumed: None,
             helpers: None,
             retired: None,
-            loaded: None,
             attempts: 0,
             fenced: None,
             unit: None,

@@ -695,6 +695,13 @@ pub enum WriteRefused {
     /// `MAX_CHAIN` suffixes or a suffix would span more than the region's blocks, a reservation's record names no
     /// checkpoint, or no suffix is of the session a certification names.
     Chain,
+    /// The set's layout is not the layout the storage's attached volume writes its checkpoint units and suffix
+    /// blocks under: after a warm attach, the layout the load reads under.
+    Layout,
+    /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
+    /// layout, so no warm load reads it, or the tenure's own last suffix starts below the lowest LSN a replay of the
+    /// record reads. A retry of the opening reads the same record, so its caller stops in place of retrying.
+    Manifest,
     /// The client returned an error. The write may have committed when the error followed a request: a refusal
     /// before any request leaves the set, and every other error keeps the write's slot in it. A Confirm, a chain
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
@@ -819,6 +826,17 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
 pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
     let required = suffix_start(record).saturating_sub(suffix_floor(record));
     (required, delta_blocks(layout))
+}
+
+/// The first prefix unit of the slot `named` names under `layout`, where the checkpoint's coordinates fit the layout:
+/// its slot is one of the layout's slots and its unit count lies between one and a slot's units. `None` for every
+/// other checkpoint. A warm load reads a checkpoint only at coordinates this admits, and a suffix is reserved and
+/// opened only over such a checkpoint.
+fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
+    let first = layout.prefix_unit(named.slot, 0)?;
+    (1..=layout.slot_units)
+        .contains(&named.units)
+        .then_some(first)
 }
 
 /// The floor of `record`'s required history: the lowest LSN its replay reads, the cut or the first suffix's start
@@ -951,6 +969,9 @@ pub struct SuffixBounds {
 /// `open_suffix` propagates the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
+/// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false`, so the log maps its blocks only by a layout the attached volume admits.
+/// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, the coordinates a warm load refuses, so a suffix is reserved and opened only over a checkpoint a warm load reads.
+/// It returns `WriteRefused::Manifest` with the log unopened, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -963,6 +984,17 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     }
     if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
         return Err(WriteRefused::Tenure);
+    }
+    // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
+    // volume admits for its writes.
+    if !storage.admits_layout(possible.layout()) {
+        return Err(WriteRefused::Layout);
+    }
+    // A warm load reads the named checkpoint at its slot under the layout, so a suffix is reserved and opened only
+    // over a checkpoint whose slot and unit count fit the layout.
+    let named = read.value().checkpoint;
+    if !named.is_some_and(|named| named_slot(possible.layout(), &named).is_some()) {
+        return Err(WriteRefused::Manifest);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     let (shard, session) = possible.tenure;
@@ -982,6 +1014,11 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         read = reserve_suffix(client, possible, (&read, own), suffix)?;
     }
     let last = own_last(&read);
+    // The log opens at its suffix's start and a replay reads from the record's floor, so a suffix that starts below
+    // the floor would have the log take records no replay reads.
+    if last.is_some_and(|suffix| suffix.start < suffix_floor(read.value())) {
+        return Err(WriteRefused::Manifest);
+    }
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
@@ -1368,10 +1405,8 @@ impl SlotReader {
         if !read_len.is_power_of_two() || read_len < IO_UNIT as u64 || read_len > READ_LEN {
             return Err(ReaderRefusal::Slot);
         }
-        let first = layout
-            .prefix_unit(named.slot, 0)
-            .ok_or(ReaderRefusal::Slot)?;
-        if named.units == 0 || named.units > layout.slot_units || destinations == 0 {
+        let first = named_slot(layout, &named).ok_or(ReaderRefusal::Slot)?;
+        if destinations == 0 {
             return Err(ReaderRefusal::Slot);
         }
         let unit = IO_UNIT as u64;
