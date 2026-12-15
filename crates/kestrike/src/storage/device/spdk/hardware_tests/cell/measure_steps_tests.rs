@@ -3399,6 +3399,85 @@ fn a_measure_s_probe_reads_the_stop_mark_in_the_directory_its_lock_holds() {
 }
 
 #[test]
+fn a_cut_measure_seals_unlocked_where_the_lock_it_takes_again_holds_another_directory() {
+    use super::measure::{held_identity, resealed, sealing_inputs};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&path);
+    let inputs = inputs(&path);
+    let user = owner(&path);
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    killed(&path, &line);
+    let theirs = [
+        ("cell-identity", other.as_str()),
+        ("cell-record", "another run's record\n"),
+        ("cell-samples", "another run's samples\n"),
+    ];
+    let moving = |_: &OwnerLock| {
+        std::fs::rename(&path, &aside).unwrap();
+        super::owner_tests::private(&path);
+        for (name, bytes) in theirs {
+            std::fs::write(path.join(name), bytes).unwrap();
+        }
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let Admitted { device, lock, left } = admit_by(&inputs.base(), user, moving, claimed).unwrap();
+    assert_eq!(Err(Unclaimed::Left(left.clone().unwrap())), unresolved());
+    let admitted = held_identity(&lock);
+    assert_eq!(admitted, Some(identity_of(&aside)), "the renamed directory");
+    let saved = Inputs {
+        state: lock.0.state_dir().to_owned(),
+        ..inputs.clone()
+    };
+    let (cut, standing) = begun(&super::binding::held_state(&lock), &device, left).unwrap_err();
+    assert!(cut.starts_with("identity-unsynced: "), "{cut}");
+    drop(lock);
+    let kept: Vec<_> = (theirs.iter())
+        .map(|(name, _)| identity_of(&path.join(name)))
+        .collect();
+
+    let sealing = resealed(&saved.state, admitted, None);
+    assert!(
+        sealing.is_none(),
+        "the lock at the saved path holds another directory"
+    );
+    let unjudged = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let unreleased = handed_back(standing, |_| panic!("a release ran"));
+    let end = ended(
+        (&saved, "ebs"),
+        Err(cut.clone()),
+        unreleased,
+        unjudged,
+        provenance(),
+    );
+    let sealed_in = sealing_inputs(&saved, sealing.as_ref());
+    let mut out = Vec::new();
+    assert_eq!(finished(&sealed_in, end, sealing.is_some(), &mut out), 1);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(
+        printed.contains("\nRECORD ") && printed.contains("\"unsynced\":"),
+        "{printed}"
+    );
+    for ((name, bytes), entry) in theirs.iter().zip(&kept) {
+        let held = state::read(&path, name).unwrap();
+        assert_eq!(held.as_deref(), Some(*bytes), "{name} keeps its bytes");
+        assert_eq!(identity_of(&path.join(name)), *entry, "{name}: its inode");
+    }
+    assert_eq!(entries(&path).len(), theirs.len() + 1, "and the lock file");
+
+    let sealing = resealed(&aside, admitted, None);
+    assert!(
+        sealing.is_some(),
+        "the admitted directory under its new path"
+    );
+}
+
+#[test]
 fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_start_with_1() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();

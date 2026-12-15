@@ -1600,6 +1600,22 @@ pub(crate) fn published(
     (lock, digest)
 }
 
+pub(crate) fn held_identity(lock: &OwnerLock) -> Option<(u64, u64)> {
+    let meta = fs::metadata(binding::held_state(lock)).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+pub(crate) fn resealed(
+    state: &Path,
+    admitted: Option<(u64, u64)>,
+    custody: Option<OwnerLock>,
+) -> Option<OwnerLock> {
+    custody.or_else(|| {
+        let lock = OwnerLock::acquire(state).ok()?;
+        (admitted.is_some() && held_identity(&lock) == admitted).then_some(lock)
+    })
+}
+
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
 pub(crate) fn shed(mut ran: Ran) -> Ran {
     if ran.samples.whole() {
@@ -2089,6 +2105,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
+    let admitted_dir = held_identity(&lock);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -2179,12 +2196,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
-    let (sealing, digest) = match &ran {
-        Ok(ran) => published(&inputs.state, ran.samples.text(), custody),
-        Err(_) => (
-            custody.or_else(|| OwnerLock::acquire(&inputs.state).ok()),
-            None,
-        ),
+    let (sealing, digest) = match (&ran, resealed(&inputs.state, admitted_dir, custody)) {
+        (Ok(ran), custody @ Some(_)) => published(&inputs.state, ran.samples.text(), custody),
+        (_, custody) => (custody, None),
     };
     provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
