@@ -1,0 +1,269 @@
+//! The rules a readable step record is held to against the runbook at one commit, and the line a
+//! record that keeps them earns.
+//!
+//! [`check`] upholds two properties of a record that is handed over. No agent signs the marked
+//! step: a signer passes only as a person the marked step's Action item names outside braces, so
+//! at a runbook whose Action item names role slots alone every signer is refused, and no step
+//! ahead of the marked step carries a signature member. Each step ahead of the marked step has
+//! its record: under [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
+//!
+//! A partial record never earns a full pass: [`Mode::Partial`] returns [`Pass::Partial`] for
+//! every record it passes. A pass credits no signature: [`Pass::TwoPerson`] says that the two
+//! signers' names are persons the Action item names, and nothing of who wrote them.
+
+use std::fmt;
+
+use super::record::{MARKED, Marked, Record, Taken};
+use super::runbook::{Runbook, Step, slot};
+
+/// The path of the runbook a step record is taken against, from the tree's top.
+pub const PATH: &str = "docs/runbooks/failover/RB-activation.md";
+
+/// The five words a step's `result` reads, as a refusal lists them.
+const RESULTS: &str = "holds, precondition-false, blocked, part and open";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The check of a full record: every step ahead of the marked step closed, and the marked
+    /// step's member present.
+    Strict,
+    /// The check of the members a record holds so far.
+    Partial,
+}
+
+/// What a record that keeps the rules earns. `Display` writes the line the tool prints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// The strict check passed and the marked step's member is unsigned.
+    HandedOver,
+    /// The strict check passed and two persons the Action item names signed the marked step.
+    TwoPerson,
+    /// Every member present passed. Each list holds steps ahead of the marked step: `closed`,
+    /// `part`, and `open`, which also holds each step with no member.
+    Partial {
+        closed: Vec<u64>,
+        part: Vec<u64>,
+        open: Vec<u64>,
+    },
+}
+
+impl fmt::Display for Pass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let listed = |steps: &[u64]| match steps {
+            [] => "none".to_owned(),
+            steps => steps
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        match self {
+            Self::HandedOver => f.write_str("handed over"),
+            Self::TwoPerson => f.write_str("two-person"),
+            Self::Partial { closed, part, open } => write!(
+                f,
+                "partial: closed {}; in part {}; open {}",
+                listed(closed),
+                listed(part),
+                listed(open)
+            ),
+        }
+    }
+}
+
+/// How far a step ahead of the marked step has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Closed,
+    Part,
+    Open,
+}
+
+/// `taken` holds one member of `steps` to its step of the runbook and returns how far the step
+/// has come, or `None` for a result outside the five words.
+fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<State> {
+    let result = member.result.as_str();
+    let mut refuse = |reason: String| refusals.push(format!("step {} {reason}", step.number));
+    if member.title != step.title {
+        refuse(format!(
+            "is titled `{}`, and the runbook titles it `{}`",
+            member.title, step.title
+        ));
+    }
+    if member.signed {
+        refuse("carries a signature member, and no step ahead of the marked step is signed".into());
+    }
+    for (index, formed) in member.evidence.iter().enumerate() {
+        if !formed {
+            refuse(format!(
+                "holds evidence entry {}, neither a counted exercise run nor a ruled decision",
+                index + 1
+            ));
+        }
+    }
+    let state = match result {
+        "holds" | "precondition-false" | "blocked" => State::Closed,
+        "part" => State::Part,
+        "open" => State::Open,
+        _ => {
+            refuse(format!("reads the result `{result}`, none of {RESULTS}"));
+            return None;
+        }
+    };
+    if matches!(
+        (result, member.holds),
+        ("holds", false) | ("precondition-false", true)
+    ) {
+        refuse(format!(
+            "reads `{result}` beside a precondition that reads {}",
+            member.holds
+        ));
+    }
+    if state == State::Closed && member.evidence.is_empty() {
+        refuse(format!("reads `{result}` and has no evidence entry"));
+    }
+    Some(state)
+}
+
+/// `signed` holds the marked step's member to the runbook's marked step and its names.
+fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
+    let marked = runbook.marked;
+    if member.step != marked {
+        refusals.push(format!(
+            "`{MARKED}` names step {}, and the runbook marks step {marked}",
+            member.step
+        ));
+    }
+    // A role slot's name stands with or without its braces, and a person's name as written.
+    let unbraced = |name| slot(name).filter(|slot| runbook.slots.contains(slot));
+    let handed = member.handed_to.iter().map(String::as_str);
+    let mut handed: Vec<&str> = handed.map(|name| unbraced(name).unwrap_or(name)).collect();
+    let mut names: Vec<&str> = runbook
+        .slots
+        .iter()
+        .chain(&runbook.persons)
+        .copied()
+        .collect();
+    handed.sort_unstable();
+    names.sort_unstable();
+    if handed != names {
+        refusals.push(format!(
+            "step {marked} is handed to [{}], and its Action item names [{}]",
+            handed.join(", "),
+            names.join(", ")
+        ));
+    }
+    let signers = &member.signed_by;
+    for signer in signers {
+        if !runbook.persons.contains(&signer.as_str()) {
+            refusals.push(format!(
+                "step {marked}: the signer `{signer}` is no person the step's Action item names \
+                 outside braces"
+            ));
+        }
+    }
+    let two = matches!(signers.as_slice(), [one, other] if one != other);
+    if !signers.is_empty() && !two {
+        refusals.push(format!(
+            "step {marked} is signed by [{}], and two different persons sign it or none does",
+            signers.join(", ")
+        ));
+    }
+}
+
+/// `check` holds `record` to `runbook` under `mode`.
+///
+/// # Errors
+///
+/// `check` returns one sentence for each rule the record breaks, each naming its step or its
+/// signer: first those of the member `runbook`, then those of each step ahead of the marked step
+/// in the runbook's order, then each member of `steps` that names no step ahead, then those of
+/// the marked step's member.
+pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass, Vec<String>> {
+    let strict = mode == Mode::Strict;
+    let marked = runbook.marked;
+    let mut refusals = Vec::new();
+    for (member, found, held) in [
+        ("path", record.path.clone(), PATH.to_owned()),
+        (
+            "revision",
+            record.revision.to_string(),
+            runbook.revision.to_string(),
+        ),
+        (
+            "marked_step",
+            record.marked_step.to_string(),
+            marked.to_string(),
+        ),
+    ] {
+        if found != held {
+            refusals.push(format!(
+                "the record's runbook has the {member} `{found}`, and the runbook that marks step \
+                 {marked} has `{held}`"
+            ));
+        }
+    }
+    let (mut closed, mut part, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    for step in runbook.ahead() {
+        let number = step.number;
+        let mut members = record.steps.iter().filter(|member| member.step == number);
+        let (state, reads) = match (members.next(), members.count()) {
+            (None, _) => (State::Open, "is absent".to_owned()),
+            (Some(member), 0) => match taken(member, step, &mut refusals) {
+                Some(state) => (state, format!("reads `{}`", member.result)),
+                None => continue,
+            },
+            (Some(_), more) => {
+                refusals.push(format!(
+                    "step {number} stands {} times in `steps`",
+                    more + 1
+                ));
+                continue;
+            }
+        };
+        match state {
+            State::Closed => closed.push(number),
+            State::Part => part.push(number),
+            State::Open => open.push(number),
+        }
+        if strict && state != State::Closed {
+            refusals.push(format!(
+                "step {number} {reads}, and the strict check takes each step ahead of step \
+                 {marked} closed"
+            ));
+        }
+    }
+    for member in &record.steps {
+        if !runbook
+            .ahead()
+            .iter()
+            .any(|step| step.number == member.step)
+        {
+            refusals.push(format!(
+                "step {} is no step ahead of the marked step {marked}",
+                member.step
+            ));
+        }
+    }
+    match &record.marked {
+        Some(member) => signed(member, runbook, &mut refusals),
+        None if strict => refusals.push(format!(
+            "the record holds no member `{MARKED}` for the marked step {marked}"
+        )),
+        None => {}
+    }
+    if !refusals.is_empty() {
+        return Err(refusals);
+    }
+    // No refusal stands: under the strict check the marked step's member is present, and a
+    // `signed_by` that holds a name holds two different persons of the Action item.
+    Ok(match (&record.marked, mode) {
+        (_, Mode::Partial) => Pass::Partial { closed, part, open },
+        (Some(member), Mode::Strict) if !member.signed_by.is_empty() => Pass::TwoPerson,
+        (_, Mode::Strict) => Pass::HandedOver,
+    })
+}
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+mod tests;
