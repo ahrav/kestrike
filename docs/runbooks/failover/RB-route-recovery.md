@@ -83,16 +83,19 @@ recorded as unread.
   `load-refused-clock` alarm takes its route from the firing report's entry alone, as step G1 read it: where that
   entry's `entries.load_cause` reads `clock`, or it reads `entries.load_refusal` `unrestorable` and its
   `entries.load_cause` is absent or cannot be read, the alarm goes to [the section on a warm load refused
-  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation, under the key that entry
-  gives (writer host, shard, volume, `entries.tenure`). The `load-refused` and `load-refused-clock` alarms whose
-  firing entries give one key are one execution of step C1, whose precondition joins them. An alarm that step G1
-  recorded as uncorrelated takes no route and no key from a later report: its label and its cause are unread and
+  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation. That entry gives the key
+  (writer host, shard, volume, `entries.tenure`) only where its `entries.tenure` is read and names an activated
+  epoch. Where its `entries.tenure` reads null, cannot be read or names an epoch no session activated, the entry
+  gives no key: the alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its
+  own through step C1, which says that the entry gives no key. The `load-refused` and `load-refused-clock` alarms
+  whose firing entries give one key are one execution of step C1, whose precondition joins them. An alarm that step
+  G1 recorded as uncorrelated takes no route and no key from a later report: its label and its cause are unread and
   rule out no clock refusal, so it goes to step C1's branch for an uncorrelated alarm, joined to no C1 record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and
   the route taken, to step C1 or to the escalation; for a `load-refused` or `load-refused-clock` alarm, the key its
-  firing entry gave, or the word uncorrelated.
+  firing entry gave, the words that the entry gives no key, or the word uncorrelated.
 
 ## Reading `owner-attach-ended` beside `need-fresh`
 
@@ -300,7 +303,12 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   RB-blocker's step 3; or an alarm that step G1 recorded as uncorrelated, which runs this step's branch for it.
   Before the reads, look in `{evidence_store}` for a C1 record of the same entry (writer host, shard, volume,
   `entries.tenure`), under the key that the firing entry of step G1, or the entry RB-blocker's step 3 read, gives.
-  Where one stands and names the escalation it sent, verify that reference before it holds back an escalation: it is
+  An entry gives that key only where its `entries.tenure` is read and names an activated epoch. An entry whose
+  `entries.tenure` reads null, cannot be read or names an epoch no session activated gives no key: keep the fields
+  read from it, look for no C1 record and attach it to none, run this step for it and send an escalation of its
+  own, which says that the entry gives no key.
+  Where a C1 record of the entry stands and names the escalation it sent, verify that reference before it holds back
+  an escalation: it is
   verified where `{escalation_owner}` acknowledges the escalation it names, for the same entry. Behind a verified
   reference, attach the new alarm's or handoff's record to the C1 record and to that escalation, classify the new
   record's fields under the Action's inconsistency rule, and run the host reads no second time. A reference that
@@ -421,7 +429,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   Where the inconsistency rule names the report inconsistent, the escalation carries the words that the report is
   inconsistent and the fields that differ. For an uncorrelated alarm the escalation carries, in the entry's place,
   the alarm record, its series, its time and the word uncorrelated, and names the entry, its tenure, its cause and
-  its `slot_withheld` as unread.
+  its `slot_withheld` as unread. For an entry that gives no key the escalation carries the entry with the fields
+  read from it and the words that the entry gives no key.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
@@ -434,5 +443,5 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   escalation's reference with `{escalation_owner}`'s acknowledgment of it, or the words that the reference is
   unverified or that an earlier escalation may stand; for an uncorrelated alarm, in the entry's place, the alarm
   record, its series, its time and the word uncorrelated, with the entry, its tenure, its cause and its
-  `slot_withheld` recorded as unread; and the held bring-up's line recorded as unread, or as missing, partial or
-  ambiguous with its join.
+  `slot_withheld` recorded as unread; for an entry that gives no key, the words that the entry gives no key; and
+  the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
