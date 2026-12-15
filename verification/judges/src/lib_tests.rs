@@ -106,6 +106,14 @@ fn the_installed_handler_unblocks_and_records_the_judges_interrupt_and_terminati
     };
     assert!(blocked);
     install().expect("the handler installs");
+    // SAFETY: an all-zero `sigaction` is a valid value for `sigaction` to fill.
+    let mut held: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action makes `sigaction` only read SIGXFSZ's disposition into `held`.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGXFSZ, std::ptr::null(), &mut held) },
+        0
+    );
+    assert_eq!(held.sa_sigaction, libc::SIG_IGN);
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // SAFETY: `raise` takes a signal number; the handler `install` set records it.
         assert_eq!(unsafe { libc::raise(signal) }, 0);

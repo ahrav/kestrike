@@ -290,7 +290,9 @@ group it made for the phase, SIGKILL to that group 10 seconds after that
 send on the same clock, records 124, 130 or 143, and exits 3. The judge sets
 SIGCHLD to its default, so each exited child stays a zombie, holding its
 process and group ids, until the judge has sent its last signal to the
-group. The phase's own child has a parent-death SIGKILL; its descendants do
+group. It ignores SIGXFSZ, so a write of its own past a file-size limit fails
+with `EFBIG` and refuses the run; each phase's program starts with SIGXFSZ at
+its default. The phase's own child has a parent-death SIGKILL; its descendants do
 not. Where the judge itself is killed, they are the grader's to stop: those
 in the group by the group id in `FILE.evidence/<phase>.pgid`, and any that
 left the group by their own ids.
