@@ -159,8 +159,11 @@ pub use bindings::*;
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
 /// digest against the selected install record and the generator digest
-/// against the selected output's bindings. A bindings-only build names the
-/// record it read in their place.
+/// against the selected output's bindings. The header digest is taken with
+/// the install's prefix replaced by the record's: for an install under
+/// another prefix it is the record's digest, which differs from the digest
+/// of the install's raw bytes. A bindings-only build names the record it
+/// read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]

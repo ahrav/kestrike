@@ -30,8 +30,9 @@ list=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | grep "^$includedir/" 
 mapfile -t headers <<<"$list"
 names=$(mktemp -d)
 trap 'rm -rf "$names"' EXIT
-# The paths of the headers that hold the install's lead, each between two line feeds. grep -F reads the lead as
-# fixed bytes and exits 1 where no header holds it.
+# The paths of the headers that hold the install's lead, each between two line feeds. One grep finds them, so
+# the filter below starts for those headers alone; grep -F reads the lead as fixed bytes and exits 1 where no
+# header holds it.
 holders=$'\n'
 if [ "$from" != "$to" ]; then
   holders+=$(grep -lF -e "$from" -- "${headers[@]}")$'\n' || [ $? -eq 1 ]

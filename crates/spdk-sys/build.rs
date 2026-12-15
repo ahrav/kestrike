@@ -136,13 +136,10 @@ fn main() {
     // An install at another prefix than its record's holds the record's
     // headers apart from that prefix, so the digest is taken with the
     // install's prefix replaced by the record's.
-    let relocation = select::prefixes(&prefix, &includedir, &install.target)
-        .into_iter()
-        .flat_map(|[from, to]| ["--prefixes", from, to]);
     let headers = Digest::start(
         "native/header-digest.sh",
-        relocation
-            .chain(iter::once(includedir.as_str()))
+        select::digest_words(&prefix, &includedir, &install.target)
+            .into_iter()
             .chain(cflags.iter().map(String::as_str)),
     );
     let generator = Digest::start("native/generator-digest.sh", iter::empty::<&str>());

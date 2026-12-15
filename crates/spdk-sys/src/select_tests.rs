@@ -4,8 +4,8 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, prefixes, recorded,
-    recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
+    prefixes, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -285,8 +285,10 @@ fn the_install_s_flags_open_with_its_include_root_once() {
 /// slash behind it or none, and a record whose include root ends in another name, ends in a slash
 /// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
 /// than `-Inative`. Each checked-in record's include root gives the prefix it was taken at, so an
-/// install at that prefix is digested with two equal prefixes. `native/install.sh record` holds
-/// the same rule, and the case
+/// install at that prefix is digested with two equal prefixes. The words the build script hands
+/// the digest script open with `--prefixes`, the install's prefix and the record's, in that
+/// order, ahead of the include root, and are the include root alone where the rule gives no
+/// prefixes. `native/install.sh record` holds the same rule, and the case
 /// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest` of the
 /// tools crate holds it there.
 #[test]
@@ -298,6 +300,11 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         prefixes("/opt/spdk", install, &local),
         Some(["/opt/spdk", "/usr/local"])
     );
+    assert_eq!(
+        digest_words("/opt/spdk", install, &local),
+        ["--prefixes", "/opt/spdk", "/usr/local", install]
+    );
+    assert_eq!(digest_words("/opt", install, &local), [install]);
     assert_eq!(
         prefixes("/usr/local", "/usr/local/include", &local),
         Some(["/usr/local", "/usr/local"])

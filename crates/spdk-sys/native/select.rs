@@ -260,9 +260,9 @@ pub fn include_root(cflags: &[String], includedir: &str) -> Result<(), String> {
 /// `rte_build_config.h` forms the one line that holds it, and `includedir`
 /// its include root. The record's prefix is the include root of its target
 /// line `recorded` without [`INCLUDE`]. An install whose include root is
-/// another path than its prefix and [`INCLUDE`], and a record whose include
-/// root does not end in [`INCLUDE`], give `None`. `native/install.sh record`
-/// holds the same rule.
+/// another path than its prefix and [`INCLUDE`], and a record whose line
+/// names no include root or one that does not end in [`INCLUDE`], give
+/// `None`. `native/install.sh record` holds the same rule.
 pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Option<[&'a str; 2]> {
     let root = recorded
         .split(' ')
@@ -270,6 +270,17 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
         .strip_prefix("-I")?;
     let record = root.strip_suffix(INCLUDE)?;
     (includedir.strip_suffix(INCLUDE) == Some(prefix)).then_some([prefix, record])
+}
+
+/// The words `native/header-digest.sh` takes ahead of the install's flags
+/// for the digest the build compares with the record of the target line
+/// `recorded`: the option `--prefixes` with the install's prefix and the
+/// record's where [`prefixes`] gives them, then the include root.
+pub fn digest_words<'a>(prefix: &'a str, includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
+    match prefixes(prefix, includedir, recorded) {
+        Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
+        None => std::vec![includedir],
+    }
 }
 
 /// A libdpdk install that links `-lasan` requires exactly one Rust sanitizer

@@ -174,11 +174,17 @@ measure() (
   printf 'Archive: %s\n' "${sums[@]}"
 )
 
+# Tells whether TOKEN of a target line names an include root other than the crate's own `-Inative`. The first such
+# token of a line is the install's include root, as select.rs (names_include_root) reads it.
+names_include_root() {
+  [[ $1 == -I* && $1 != -Inative ]]
+}
+
 normalize_include_root() {
   local token tokens out=() replaced=
   read -r -a tokens <<<"$1"
   for token in "${tokens[@]}"; do
-    if [ -z "$replaced" ] && [[ $token == -I* && $token != -Inative ]]; then
+    if [ -z "$replaced" ] && names_include_root "$token"; then
       out+=("-I<includedir>")
       replaced=1
     else
@@ -188,12 +194,12 @@ normalize_include_root() {
   printf '%s' "${out[*]}"
 }
 
-# Prints the include root the target LINE names, its first `-I` token other than `-Inative`, without the `-I`.
-include_root() {
+# Prints the install's include root as the target LINE names it, without the `-I`.
+include_root_of() {
   local token tokens
   read -r -a tokens <<<"$1"
   for token in "${tokens[@]}"; do
-    if [[ $token == -I* && $token != -Inative ]]; then
+    if names_include_root "$token"; then
       printf '%s' "${token#-I}"
       return
     fi
@@ -233,7 +239,7 @@ record() (
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # The prefix rule select.rs (prefixes) applies: the digest is taken with the install's prefix, which its DPDK
   # metadata names, replaced by the record's, where each of the two include roots is its prefix and `/include`.
-  root=$(include_root "$recorded")
+  root=$(include_root_of "$recorded")
   configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
   if [ "$includedir" = "$configured/include" ] && [[ $root == */include ]]; then
     digest+=(--prefixes "$configured" "${root%/include}")

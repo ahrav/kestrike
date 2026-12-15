@@ -911,10 +911,11 @@ fn shown(install: &Path) -> String {
     shown
 }
 
-/// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers for the
-/// install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root `<install>/include`,
-/// the flags that open with it, and as the DPDK prefix the value of `STUB_DPDK_PREFIX`, or the
-/// install's path where that variable is unset. It exits 1 on every other query.
+/// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers four queries
+/// for the install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root
+/// `<install>/include`, the flags that open with it, the static libraries of libdpdk, and as the
+/// DPDK prefix the value of `STUB_DPDK_PREFIX`, or the install's path where that variable is
+/// unset. It exits 1 on every other query.
 fn relocatable_pkg_config(lane: &Lane) {
     let stub = format!(
         concat!(
@@ -1172,13 +1173,14 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
     assert_ne!(moved, raw, "the header names the install's prefix");
 }
 
-/// A prefix is replaced as the bytes it holds, and only behind a double quote. The first install's
-/// prefix holds `.` and `+`. Its `rte_build_config.h` also holds two quoted paths that a reading
-/// of the prefix as a pattern would match, one with another byte in the place of `.` and one with
-/// the byte ahead of `+` repeated, and the prefix with no quote ahead of it. A twin at another
-/// prefix holds those three lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
+/// A prefix is replaced as the bytes it holds, and only behind a double quote and ahead of a
+/// slash. The first install's prefix holds `.` and `+`. Its `rte_build_config.h` also holds three
+/// quoted paths that a wider reading of the prefix would match, one with another byte in the
+/// place of `.`, one with the byte ahead of `+` repeated and one with the prefix as the leading
+/// part of a longer name, and the prefix with no quote ahead of it. A twin at another prefix
+/// holds those four lines byte for byte and names its own prefix on `RTE_EAL_PMD_PATH`.
 /// Digested with the twin's prefix as the record's, the first has the twin's raw digest, so the
-/// three lines stayed as they were. The last row puts every byte that `sed` reads as syntax into
+/// four lines stayed as they were. The last row puts every byte that `sed` reads as syntax into
 /// both prefixes, and the script prints the digest computed here.
 #[test]
 fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
@@ -1188,7 +1190,8 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let (prefix, record) = (shown(&dotted), shown(&twin));
     let decoys = format!(
         "#define AS_ANY_BYTE \"{0}/optXd/spdk+dpdk/lib\"\n\
-         #define AS_A_REPEAT \"{0}/opt.d/spdkkdpdk/lib\"\n/* {prefix}/include */\n",
+         #define AS_A_REPEAT \"{0}/opt.d/spdkkdpdk/lib\"\n\
+         #define AS_A_LEADING_PART \"{prefix}-asan/lib\"\n/* {prefix}/include */\n",
         lane.dir().display()
     );
     for install in [&dotted, &twin] {
@@ -1202,7 +1205,8 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
     let (from, to) = ("/o.p*t/[x]/^a$/b\\c&d|e", "/r&\\1/x\\");
     let text = format!(
         "#define HELD \"{from}/lib\" \"{from}/\"\n\
-         #define AS_ANY_BYTE \"/oXp*t/[x]/^a$/b\\c&d|e/lib\"\n/* {from}/include */\n"
+         #define AS_ANY_BYTE \"/oXp*t/[x]/^a$/b\\c&d|e/lib\"\n\
+         #define AS_A_LEADING_PART \"{from}x/lib\"\n/* {from}/include */\n"
     );
     written(&twin.join("include/spdk/version.h"), text);
     let swapped = digest(&lane, &krate, Some([from, to]), &twin);
@@ -1241,37 +1245,48 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
 /// each of the two include roots is its prefix and `/include`, and of the raw bytes otherwise.
 /// Each row names a record's include root and the prefix the install's DPDK metadata names, `None`
 /// for the install's own path, and tells whether the two give prefixes. The install is the second
-/// of the pair. Where they do, its digest is the first's, and where they do not, its raw digest:
-/// `record` accepts the record that holds that value and refuses the one that holds the other,
-/// naming that value as the install's. The rows that give none: a record's root that ends in
-/// another name or in a slash, and an install whose metadata names another directory, its own
-/// with a slash behind it, or none.
+/// of the pair, and its `rte_build_config.h` names the row's prefix, so a digest taken with that
+/// prefix replaced is the first's and differs from the raw one. Where the row gives prefixes the
+/// install's digest is the first's, and where it gives none, its raw digest: `record` accepts
+/// the record that holds that value and refuses the one that holds the other, naming that value
+/// as the install's. The rows that give none: a record's root that ends in another name or in a
+/// slash, and an install whose metadata names a directory beside its include root, its own
+/// with a slash behind it, the directory above it, or none.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
     let pair = relocated(&lane, digest_crate(&lane));
     let machine = machine();
-    let raw = digest(&lane, &pair.krate, None, &pair.second);
     let (root, second) = (shown(&pair.first.join("include")), shown(&pair.second));
-    let (ended, aside, slashed) = (
+    let (ended, aside, slashed, above) = (
         format!("{root}/"),
         format!("{second}/usr"),
         format!("{second}/"),
+        shown(lane.dir()),
     );
-    let rows: [(&str, Option<&str>, bool); 6] = [
+    let rows: [(&str, Option<&str>, bool); 7] = [
         (&root, None, true),
         ("/elsewhere/headers", None, false),
         (&ended, None, false),
         (&root, Some(&aside), false),
         (&root, Some(&slashed), false),
+        (&root, Some(&above), false),
         (&root, Some(""), false),
     ];
+    let config = pair.second.join("include/rte_build_config.h");
     for (root, prefix, gives) in rows {
+        let row = format!("the record root {root} and the install prefix {prefix:?}");
+        let named = prefix.unwrap_or(&second);
+        written(
+            &config,
+            build_config(named, "#define RTE_CACHE_LINE_SIZE 64\n"),
+        );
+        let raw = digest(&lane, &pair.krate, None, &pair.second);
+        assert_ne!(raw, pair.digest, "{row}: the header names no prefix");
         let (taken, other) = match gives {
             true => (&pair.digest, &raw),
             false => (&raw, &pair.digest),
         };
-        let row = format!("the record root {root} and the install prefix {prefix:?}");
         written(&pair.record, relocatable_head(&machine, root, taken));
         let step = recorded(&lane, &pair.krate, &pair.second, prefix);
         assert_eq!(step.code, Some(0), "{row}: {}", step.stderr);
