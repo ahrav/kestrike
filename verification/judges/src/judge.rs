@@ -365,7 +365,6 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
     }
     let record = ledger::json(&recorded)?;
     same(prepared, &record)?;
-    copy_stops(dir, &INDEX)?;
     let fields = (
         record.get("inputs"),
         record.get("starts"),
@@ -380,6 +379,7 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
     };
     ran.inputs = inputs.clone();
     ran.starts = starts.clone();
+    copy_stops(dir, &INDEX)?;
     decide(lane, prepared, dir, &mut ran.lines, &mut |_, _, _| Ok(()))
 }
 

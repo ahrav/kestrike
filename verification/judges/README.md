@@ -85,13 +85,17 @@ A live or a mutant run:
    files with `git ls-files`, copies each regular file in chunks of 1 MiB into
    a fresh scratch directory under `TMPDIR` (mode 0700, outside the root),
    checking the copy's deadline and the stop flag before each chunk, and
-   takes the sha256 of each input: each tracked file under `crates/` and
-   `.cargo/`, the root `Cargo.toml` and `Cargo.lock`; a tracked symbolic
-   link and a tracked path under `target/` exit 2;
-2. writes `record.json` into the new directory `FILE.evidence/`, where the
-   copy's Git steps also write their streams, status and group id; a stop
-   during the copy writes `copy.status`, and a replay of evidence with no
-   record reads the copy's stop as incomplete;
+   takes the sha256 of each input: every tracked file the copy holds but
+   the records that grading itself rewrites, `verification/ledger.json` and
+   `verification/CLAIM.md`, which the copy holds undigested; a tracked
+   symbolic link and a tracked path under `target/` exit 2;
+2. writes `identity.json` (the row, mode, command and tool digests) into the
+   new directory `FILE.evidence/` before the copy and `record.json`, which
+   adds the inputs, after it; the copy's Git steps write their streams,
+   status and group id there too, and a stop during the copy writes
+   `copy.status`. A replay of evidence with no record checks the row and
+   command of `identity.json` and reads a stop of the copy as incomplete,
+   and a replay reads a stop of the copy's index steps the same way;
 3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
    copy's `mutant.path`, where `old` occurs exactly once and no component of
    the path is a symbolic link;
@@ -278,7 +282,7 @@ tracked tree and a full build of the lane.
     "row": "<row id>",
     "mode": "live | mutant | replay",
     "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}},
-    "inputs": {"<path>": "<sha256>"},
+    "inputs": {"<tracked path but the ledger and the claim>": "<sha256>"},
     "judge": "<sha256 over the judge's compiled sources>",
     "tool": {"cargo": {"pin": "1.99.0", "line": "<probe line>", "sha256": "<sha256>"}},
     "outcome": "credited | mismatch | tool-failure | incomplete",

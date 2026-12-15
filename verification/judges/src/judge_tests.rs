@@ -866,6 +866,12 @@ fn a_copy_stopped_before_its_record_replays_as_incomplete() {
     let (code, detail) = replay(&workspace_words(), &dir, "indexed.json");
     assert_eq!(code, 3, "a stop of the copy's index: {detail}");
     assert!(detail.contains("(143)"), "{detail}");
+    let written = ledger::json(&fixture.path("indexed.json")).expect("the receipt");
+    assert_eq!(
+        written["key"]["inputs"]["Cargo.toml"],
+        tree::sha256(b"[workspace]\n"),
+        "the replay keeps the recorded inputs"
+    );
 }
 
 #[test]
@@ -979,6 +985,7 @@ fn copied_inputs(scratch: &Scratch, name: &str, readme: &str) -> BTreeMap<String
     fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
     fs::write(root.join("scripts/fixture.txt"), readme).expect("a file the lane reads");
     fs::write(root.join("verification/ledger.json"), name).expect("the ledger");
+    fs::write(root.join("verification/CLAIM.md"), name).expect("the claim");
     for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
         let ran = std::process::Command::new("git")
             .args(args)
@@ -1014,7 +1021,8 @@ fn a_tracked_file_outside_crates_that_changes_makes_the_inputs_differ() {
         "a changed fixture makes a receipt's key stale"
     );
     assert_eq!(first["Cargo.toml"], second["Cargo.toml"]);
-    for rewritten in tree::REWRITTEN {
+    for rewritten in ["verification/ledger.json", "verification/CLAIM.md"] {
         assert!(!first.contains_key(rewritten), "{rewritten}");
     }
+    assert_eq!(first.len(), 2, "the manifest and the fixture: {first:?}");
 }
