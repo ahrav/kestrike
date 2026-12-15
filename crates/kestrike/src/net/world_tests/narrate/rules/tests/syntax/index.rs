@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering::Relaxed;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -998,6 +998,9 @@ impl Index {
                 }
                 return;
             }
+            // An alias of a name's own spelling binds what the name alone
+            // binds, so the scan reads the alias as the unrenamed import.
+            UseTree::Rename(alias) if name(&alias.ident) == name(&alias.rename) => false,
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
                 let local = match self.lookup(&original) {
@@ -1039,9 +1042,9 @@ impl Index {
         }
     }
 
-    /// The scan treats a borrow or a compound assignment as a possible write
-    /// to the place it names: a path, or a dereference, field or index of a
-    /// place.
+    /// A mutable borrow, `&mut` or a `ref mut` binding, and a compound
+    /// assignment are possible writes to the place each names: a path, or a
+    /// dereference, field or index of a place.
     fn mark_place_written(&mut self, expr: &Expr) {
         match peel(expr) {
             place @ Expr::Path(_) => self.mark_written(place),
@@ -1158,9 +1161,13 @@ impl Index {
                     rest if keyword == "const" || keyword == "static" => rest,
                     _ => continue,
                 };
+                // A path separator joins its two colons. A header's colon
+                // stands alone ahead of a type that opens with `::`, as in
+                // `NAME: ::path`.
                 if let [TokenTree::Ident(ident), TokenTree::Punct(colon), rest @ ..] = header
                     && colon.as_char() == ':'
-                    && !matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':')
+                    && !(colon.spacing() == Spacing::Joint
+                        && matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':'))
                 {
                     constants.insert(name(ident));
                 }
