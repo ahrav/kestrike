@@ -52,6 +52,8 @@ pub(crate) const LATE: &str = "a recovery passed the settle bound";
 pub(crate) const WITHDRAWN: &str = "a tenure that no fault deposed stopped serving";
 pub(crate) const SETTLE_ROWS: &str =
     "the settle rows of a run with no reconciler are not one for each shard of its shape";
+pub(crate) const UNTIMED: &str =
+    "a restart run's settle row holds other rounds than its shard's recoveries after a crash";
 
 pub(crate) const ROLES: &str = "a host's roles exceed the owners its recovery share divides over";
 pub(crate) const READS: &str = "a host's recovery reads passed twice its share";

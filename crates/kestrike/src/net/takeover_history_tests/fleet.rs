@@ -2319,6 +2319,21 @@ fn judge(
         }
         judged => judged,
     };
+    let timed = |row: &oracles::Settle| {
+        let crashed = |shard: &ShardReport| {
+            let behind = shard.recoveries.iter().filter(|r| r.after_crash);
+            behind.map(|r| r.rounds).eq(row.rounds.iter().copied())
+        };
+        placed(row.shard).is_some_and(crashed)
+    };
+    let by_recoveries = |judged: Verdict| match judged {
+        failed @ Verdict::Fail(..) => failed,
+        judged => match evidence.settle.iter().find(|row| !timed(row)) {
+            Some(row) => Verdict::Fail(oracles::UNTIMED, format!("shard {}", row.shard.get())),
+            None => judged,
+        },
+    };
+    let restarted = || oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes);
     Verdicts {
         one_owner: oracles::one_owner(&evidence.histories, &evidence.activations),
         keeps_volume: oracles::keeps_volume(
@@ -2331,7 +2346,7 @@ fn judge(
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => by_roster(oracles::unsettled(&evidence.settle)),
-            (false, false) => by_roster(oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes)),
+            (false, false) => by_recoveries(by_roster(restarted())),
         },
         within_share: oracles::within_share(&evidence.host_use),
         untouched: oracles::untouched(

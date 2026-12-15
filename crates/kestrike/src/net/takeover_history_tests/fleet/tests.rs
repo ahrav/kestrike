@@ -877,6 +877,103 @@ fn a_reconciler_incarnation_logged_in_a_scenario_that_runs_none_selects_no_recon
         "a repair's report with no reconciler incarnation logged"
     );
 }
+
+#[test]
+fn a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let judged = |legal: &Report, edit: Edit<'_>| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let restarts = passing(&Config::six(1));
+    assert_eq!(restarts.config.scenario, hosts::Scenario::Restarts);
+    let recovered = restarts.shards[2].recoveries[1];
+    assert!(recovered.after_crash && recovered.rounds <= SETTLE_ROUNDS);
+    assert_eq!(restarts.evidence.settle[2].rounds, [recovered.rounds]);
+    let late = SETTLE_ROUNDS + 1;
+    let slow: Edit<'_> = &|report| report.shards[2].recoveries[1].rounds = late;
+    let emptied: Edit<'_> = &|report| {
+        slow(report);
+        report.evidence.settle[2].rounds.clear();
+    };
+    let relabeled: Edit<'_> = &|report| {
+        slow(report);
+        let shard = report.evidence.settle[2].shard;
+        report.evidence.settle[2] = Settle {
+            shard,
+            ..report.evidence.settle[3].clone()
+        };
+    };
+    let unlisted: Edit<'_> = &|report| report.evidence.settle[2].rounds.clear();
+    let surplus: Edit<'_> = &|report| report.evidence.settle[2].rounds.push(1);
+    let unbacked = Verdict::Fail(oracles::UNTIMED, "shard 3".to_string());
+    let forms: [(&str, Edit<'_>); 5] = [
+        (
+            "a recovery past the bound beside its shard's unchanged settle row",
+            slow,
+        ),
+        (
+            "a recovery past the bound beside a settle row that holds no rounds",
+            emptied,
+        ),
+        (
+            "a recovery past the bound beside a copy of the next shard's row under its shard's id",
+            relabeled,
+        ),
+        (
+            "a settle row that holds no rounds beside a recovery inside the bound",
+            unlisted,
+        ),
+        (
+            "a settle row that holds one more recovery than its shard's row",
+            surplus,
+        ),
+    ];
+    let mut passed = Vec::new();
+    for (name, edit) in forms {
+        let report = judged(&restarts, edit);
+        let read = (report.verdicts.settles.clone(), report.credit());
+        let required = (unbacked.clone(), unbacked.clone());
+        passed.extend(Some((name, read)).filter(|(_, read)| *read != required));
+    }
+    assert!(passed.is_empty(), "{passed:#?}");
+
+    let both: Edit<'_> = &|report| {
+        slow(report);
+        report.evidence.settle[2].rounds = vec![late];
+    };
+    let failed = Verdict::Fail(oracles::LATE, format!("shard 3 took {late} rounds"));
+    let report = judged(&restarts, both);
+    assert_eq!(
+        (report.verdicts.settles.clone(), report.credit()),
+        (failed.clone(), failed),
+        "a recovery past the bound that its shard's settle row holds"
+    );
+    let booted = judged(&restarts, &|report| {
+        report.shards[2].recoveries[0].rounds = late
+    });
+    assert!(!restarts.shards[2].recoveries[0].after_crash);
+    assert_eq!(
+        (booted.verdicts.settles.clone(), booted.credit()),
+        (Verdict::Pass, Verdict::Pass),
+        "a boot recovery, which follows no crash, past the bound"
+    );
+
+    let hosted = passing(&Config::host_loss(1));
+    let unrun = Verdict::Unrun(oracles::NO_RECONCILER);
+    assert_eq!(hosted.verdicts.settles, unrun);
+    let padded = judged(&hosted, &|report| {
+        report.evidence.settle[3].rounds.push(late)
+    });
+    assert_eq!(
+        (padded.verdicts.settles.clone(), padded.credit()),
+        (unrun, Verdict::Pass),
+        "a host run's settle verdict judges no rounds"
+    );
+}
+
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
 /// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
 /// summary name it.
