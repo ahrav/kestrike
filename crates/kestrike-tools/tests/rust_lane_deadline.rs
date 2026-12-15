@@ -25,7 +25,7 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{executable, waitable};
+use crate::restart::{executable, own_proc, waitable};
 use crate::rust_lane::{Lane, scanned};
 
 /// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
@@ -959,6 +959,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
 
 #[test]
 fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
+    own_proc();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
         (
@@ -974,12 +975,19 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
     for (name, named) in rows {
         let lane = Lane::new();
         let text = format!(
-            "{}{named}kill -TERM $$\nsleep 60\n",
+            "{}kill() {{ echo \"$*\" >> \"$EVIDENCE/signalled\"; return 1; }}\n\
+             {named}builtin kill -TERM $$\nsleep 60\n",
             prelude(&lane, &bodies)
         );
         let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let signalled = match fs::read_to_string(lane.path("signalled")) {
+            Ok(words) => Some(words),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{name}: signalled: {error}"),
+        };
+        assert_eq!(signalled, None, "{name}: the handler called kill");
         let other = lane.read("other");
         let stands = Path::new("/proc").join(other.trim()).exists();
         assert_eq!(stands, name == "a process of another parent", "{name}");
