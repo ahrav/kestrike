@@ -3,6 +3,8 @@
 //! in order on a clock that reads 0 as the driver starts, and the outcome the client decided. The
 //! closed loops hold `concurrency` requests in flight and never more.
 
+use std::io::Write;
+
 use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, POPULATION, RATE, Rig, Sample, UNIX_US,
     WORKLOAD, content, drive, owner,
@@ -266,6 +268,22 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         );
         assert_eq!((*last, full.len() as u64), (1, turns), "{flying:?}");
     }
+}
+
+/// The slow writer's record of a line is the writer's time at the line's first byte, for a write
+/// that holds two lines and behind a write that holds no byte, so the case below reads a line's
+/// time whatever writes the driver makes of it.
+#[test]
+fn the_slow_writer_records_its_time_at_the_first_byte_of_each_line() {
+    let mut slow = Rig::default().slow_writer();
+    let writes: [&[u8]; 4] = [b"a\nb\n", b"", b"c", b"\n"];
+    for bytes in writes {
+        assert_eq!(slow.write(bytes).ok(), Some(bytes.len()));
+    }
+    assert_eq!(
+        (slow.out, slow.line_starts_us),
+        (b"a\nb\nc\n".to_vec(), vec![0, 0, 2])
+    );
 }
 
 #[test]

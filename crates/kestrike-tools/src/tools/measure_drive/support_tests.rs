@@ -402,8 +402,14 @@ pub(super) struct Slow {
 impl Write for Slow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let written_us = self.written_us.get();
-        if self.out.last().is_none_or(|last| *last == b'\n') {
-            self.line_starts_us.push(written_us);
+        // A byte opens a line where it is the file's first or stands behind a line feed, in this
+        // write or the one ahead of it.
+        let mut ahead = self.out.last().copied().unwrap_or(b'\n');
+        for byte in bytes {
+            if ahead == b'\n' {
+                self.line_starts_us.push(written_us);
+            }
+            ahead = *byte;
         }
         self.written_us.set(written_us + 1);
         self.out.extend_from_slice(bytes);
