@@ -119,10 +119,10 @@ run once its confirmation holds.
   boot. The run directories stay under the state root until the host has rebooted after
   the last of them; the operator archives and removes older ones between sessions so the
   state root's file system keeps room for a run.
-- `check build --survey` builds and publishes the measure executable and `kestrike-tools`
-  alone, under the same recipe line, link, lock, probe and listing as `check build`, for
-  the survey's runs before the driver exists; `commands.build` publishes all three or
-  none.
+- `check build` publishes the measure executable and `kestrike-tools` once both pass, and
+  then builds the driver; a refused driver step exits 1, names its cause and leaves those
+  two published. `check build --survey` stops before the driver step and exits 0, for the
+  survey's runs before the driver exists.
 - A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
   cell, or another session holds it; the host lock orders the contract's own.
 

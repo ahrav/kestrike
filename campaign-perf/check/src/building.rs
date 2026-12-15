@@ -101,24 +101,56 @@ pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), Strin
     unarmed(&measure.path)?;
     let said = cargo(top, &target, &tools_arguments, &[], &held)?;
     let tools = Staged::copy(&artifact(&said.artifacts)?, &out, TOOLS_NAME)?;
-    let mut staged = vec![measure, tools];
-    if !survey {
+    finish(&out, vec![measure, tools], &held, || {
+        if survey {
+            return Ok(None);
+        }
+        bench(top)?;
         let driver_target = directory(&target.join("campaign-perf-bench"))?;
         let said = cargo(top, &driver_target, &driver_arguments, &[], &held)?;
-        staged.push(Staged::copy(
-            &artifact(&said.artifacts)?,
-            &out,
-            DRIVER_NAME,
-        )?);
-    }
+        Staged::copy(&artifact(&said.artifacts)?, &out, DRIVER_NAME).map(Some)
+    })?;
+    drop(held);
+    Ok(())
+}
+
+/// `finish` publishes `staged` and then runs the driver step, so a refused driver step leaves the
+/// measure executable and `kestrike-tools` published and names its cause.
+pub(crate) fn finish(
+    out: &Path,
+    staged: Vec<Staged>,
+    held: &Link,
+    driver: impl FnOnce() -> Result<Option<Staged>, String>,
+) -> Result<(), String> {
     held.unmoved()?;
     for staged in staged {
         staged.publish().inspect_err(|_| {
-            let _ = unpublish(&out);
+            let _ = unpublish(out);
         })?;
     }
-    sync_directory(&out)?;
-    drop(held);
+    sync_directory(out)?;
+    let driver = driver().map_err(|cause| {
+        format!("the driver step: {cause}; {MEASURE_NAME} and {TOOLS_NAME} stand published")
+    })?;
+    if let Some(driver) = driver {
+        held.unmoved()?;
+        driver.publish()?;
+        sync_directory(out)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn bench(top: &Path) -> Result<(), String> {
+    let directory = Path::new(DRIVER).parent().unwrap_or(Path::new(""));
+    for name in ["Cargo.lock", "src/main.rs"] {
+        let path = directory.join(name);
+        if !fs::symlink_metadata(top.join(&path)).is_ok_and(|found| found.is_file()) {
+            return Err(format!(
+                "{} is no regular file of the checkout",
+                path.display()
+            ));
+        }
+    }
     Ok(())
 }
 

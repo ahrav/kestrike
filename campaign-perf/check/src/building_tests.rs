@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
 use crate::building::{
-    Link, Staged, artifact, assignments, bounded, built, executable, listed, probed, refused,
-    unpublish,
+    Link, Staged, artifact, assignments, bench, bounded, built, executable, finish, listed, probed,
+    refused, unpublish,
 };
 
 /// Each case gets a fresh directory by exclusive create under the system's temporary directory.
@@ -266,6 +266,38 @@ fn a_link_in_a_directory_others_may_write_is_refused_before_its_lock_is_made() {
     let path = path.to_str().expect("UTF-8");
     assert!(Link::point(path, &scratch.0, Duration::ZERO).is_err());
     assert!(!shared.join("link.lock").exists());
+}
+
+#[test]
+fn a_missing_bench_lock_leaves_the_two_products_published_and_names_its_cause() {
+    let scratch = Scratch::new("bench-lock");
+    let top = scratch.0.join("top");
+    let sources = top.join("campaign-perf/bench/src");
+    fs::create_dir_all(&sources).expect("made");
+    fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).expect("made");
+    let built = scratch.0.join("built");
+    fs::write(&built, b"bytes").expect("written");
+    let held = Link::point(&link_in(&scratch), &top, Duration::ZERO).expect("pointed");
+    let staged = ["measure", "kestrike-tools"]
+        .map(|name| Staged::copy(&built, &out, name).expect("staged"))
+        .into();
+    let refusal = finish(&out, staged, &held, || bench(&top).map(|()| None))
+        .expect_err("the driver step is refused");
+    assert!(
+        refusal.contains("campaign-perf/bench/Cargo.lock"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("stand published"), "{refusal}");
+    for name in ["measure", "kestrike-tools"] {
+        assert_eq!(fs::read(out.join(name)).expect("published"), b"bytes");
+    }
+    assert!(!out.join("driver").exists());
+    fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
+    assert_eq!(bench(&top), Ok(()));
+    fs::remove_file(sources.join("main.rs")).expect("removed");
+    assert!(bench(&top).is_err_and(|cause| cause.contains("campaign-perf/bench/src/main.rs")));
 }
 
 #[test]

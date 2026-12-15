@@ -31,7 +31,7 @@ Run from the root of the checkout as root on the cell.
 through the link CAMPAIGN_PERF_BUILD_LINK names, an absolute path in normal form in a directory that
 its owner alone writes; it keeps <link>.lock and <link>.staged beside the link. It publishes the
 measure executable, kestrike-tools and the driver under target/campaign-perf/, and with --survey the
-first two alone. It exits 1 for a refused build.
+first two alone. It publishes those two before the driver step and exits 1 for a refused build.
 `verify` makes one measure run on the volume CAMPAIGN_PERF_DEVICE names and overwrites that volume's
 metadata units and the workload's objects inside --bytes: name a disposable volume of this cell alone,
 with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
