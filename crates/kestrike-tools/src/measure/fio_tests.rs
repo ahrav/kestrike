@@ -2468,6 +2468,36 @@ fn a_flushed_jobs_sync_samples_equal_its_syncs() {
     }
 }
 
+/// At queue depth 1, disjoint request intervals total at most `job_runtime`. If a `write-rate`
+/// job's write and sync samples sum to more than `job_runtime`, its write and sync intervals
+/// overlap.
+#[test]
+fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time() {
+    let job = "write-rate";
+    for (name, output, runtime_ms) in [
+        ("mixed", FLUSHED, 1000u128),
+        ("restarts", RESTARTED, 30_001),
+        ("paced", PACED, 1000),
+    ] {
+        let stands = whole(output, job, "job_runtime", runtime_ms);
+        assert_eq!(stands, output, "{name}: the run's time");
+        let read = |side: &str, key: &str| -> u128 {
+            let text = &output[figure(output, job, side, key)];
+            let digits = text.split('.').next().expect("a figure");
+            digits.parse().expect("a count or whole nanoseconds")
+        };
+        let spent = |side: &str| read(side, "N") * read(side, "mean");
+        assert!(
+            spent("write") + spent("sync") > runtime_ms * 1_000_000,
+            "{name}: samples timed each from its own start fit the run's time"
+        );
+        assert!(
+            read("sync", "mean") > read("write", "mean"),
+            "{name}: a sync sample that spans a write is longer than the write"
+        );
+    }
+}
+
 #[test]
 fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_refused() {
     let long = whole(OUTPUT, "read-rate", "job_runtime", 1_000_000);

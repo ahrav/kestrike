@@ -81,8 +81,9 @@ raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max,
 windows in which a byte completed. Under raw_flush both write jobs run at depth 1. write, the rated
 job, holds sync=dsync: fio opens DEVICE with O_DSYNC, each write completes with its data flushed,
 and raw-write-p99 holds the write with its flush. write-rate, which holds no rate, holds fsync=1
-and end_fsync=1: fio issues a sync behind each write and times it apart, and raw-write-rate holds
-the write and its sync.
+and end_fsync=1: fio issues a sync behind each write and reports it on the job's sync side, where
+its lat_ns counts from the submission of the write before it, and raw-write-rate holds the write
+and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
 request a second; a section runs below its cap where the device is slower. Every rated section with

@@ -666,8 +666,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "write, the rated job, holds sync=dsync: fio opens DEVICE with O_DSYNC, each write \
              completes with its data flushed, and raw-write-p99 holds the write with its flush.",
             "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
-             behind each write and times it apart, and raw-write-rate holds the write and its \
-             sync.",
+             behind each write and reports it on the job's sync side, where its lat_ns counts \
+             from the submission of the write before it, and raw-write-rate holds the write and \
+             its sync.",
             "offsets past that take a smaller size of the split",
             "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
              their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
