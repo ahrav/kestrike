@@ -4823,12 +4823,21 @@ pull request that cites a mutation report, follow
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
   `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
-  `rust-lane.sh sweep` end with exit 2 and one line on standard error, ahead
-  of their cleanup and of every write, at an
-  `EVIDENCE` that is a symbolic link or holds a `..` step.
+  `rust-lane.sh sweep`, the summaries of those four lanes
+  (`rust-lane.sh summary kani`, `summary genmc`, `summary miri` and
+  `summary sweep`) and `rust-lane.sh toolchains`, which a job of each runs
+  ahead of its lane in the same `EVIDENCE`, end with exit 2 and one line on
+  standard error, ahead of their cleanup, of the default summary path inside
+  `EVIDENCE`, of `mkdir -p` and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
+  path as `printf %q` quotes it.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
-  on a filesystem that supports hard links. Where the link of `unheld.txt`
+  on a filesystem that supports hard links. Each is created at a staging name
+  that `mktemp -u` gives, by an `O_EXCL` open under the umask 077, so each
+  has the mode 0600; the lane refuses an entry that stands at the staging
+  name ahead of the open, and removes the staging name only while it names
+  the file the lane holds. Where the link of `unheld.txt`
   or `miri-env.txt` fails, the lane ends with that record's refusal; where
   the link of `failure.txt` fails, `fail` prints its `::error::` line, its
   create line on standard error and its summary entry, and writes no

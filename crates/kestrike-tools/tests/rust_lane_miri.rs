@@ -764,28 +764,53 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
     );
 }
 
-/// `miri` and `sweep` validate `EVIDENCE` before writing evidence.
+const GUARDED: [(&str, &[&str]); 7] = [
+    ("miri", &["miri"]),
+    ("summary miri", &["summary", "miri"]),
+    ("sweep", &["sweep"]),
+    ("summary sweep", &["summary", "sweep"]),
+    ("summary kani", &["summary", "kani", "pr"]),
+    ("summary genmc", &["summary", "genmc", "pr"]),
+    ("toolchains", &["toolchains"]),
+];
+
 #[test]
-fn the_miri_lanes_refuse_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+fn the_guarded_lanes_their_summaries_and_the_toolchain_step_refuse_a_linked_or_parent_evidence_path()
+ {
+    let lane = Lane::new();
+    provision(&lane);
+    executable(
+        &lane.bin().join("rustup"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RUSTUP_CALLS\"\nexit 1\n",
+    );
+    let archive = lane.path("archive");
+    fs::create_dir(&archive).expect("the archive is made");
+    let record = archive.join("miri-env.txt");
+    fs::write(&record, "archived\n").expect("the archived record is written");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o444))
+        .expect("the archived record loses its write bit");
+    let failure = archive.join("failure.txt");
+    fs::write(&failure, "archived failure\n").expect("the archived failure is written");
+    let linked = lane.path("linked");
+    symlink(&archive, &linked).expect("the link is made");
     let mut ended = Vec::new();
     let mut expected = Vec::new();
-    for (scope, inventory) in [("miri", "miri"), ("sweep", "miri_sweep")] {
-        let lane = Lane::new();
-        provision(&lane);
-        let archive = lane.path("archive");
-        fs::create_dir(&archive).expect("the archive is made");
-        let record = archive.join("miri-env.txt");
-        fs::write(&record, "archived\n").expect("the archived record is written");
-        fs::set_permissions(&record, fs::Permissions::from_mode(0o444))
-            .expect("the archived record loses its write bit");
-        let failure = archive.join("failure.txt");
-        fs::write(&failure, "archived failure\n").expect("the archived failure is written");
-        let linked = lane.path("linked");
-        symlink(&archive, &linked).expect("the link is made");
-        for path in [linked, lane.path("evidence/../archive")] {
+    for path in [linked, lane.path("evidence/../archive")] {
+        for (guarded, words) in GUARDED {
+            let inventory = if guarded.ends_with("sweep") {
+                "miri_sweep"
+            } else {
+                "miri"
+            };
             let corpus = Corpus::load(inventory);
-            let mut command = scoped(&lane, scope);
-            command.env("EVIDENCE", &path).env("STUB_RUN_EXIT", "101");
+            let mut command = lane.lane(lane.dir(), Path::new("scripts/rust-lane.sh"), words);
+            command
+                .env("HOME", lane.path("home"))
+                .env("RUNNER_TEMP", lane.dir())
+                .env("EVIDENCE", &path)
+                .env("RUSTUP_CALLS", lane.path("rustup-calls.txt"))
+                .env("STUB_RUN_EXIT", "101")
+                .env_remove("GITHUB_STEP_SUMMARY");
             configure_corpus(&lane, &mut command, &corpus, false, &failed_run(&corpus));
             let got = lane.run(command);
             let mut names: Vec<String> = fs::read_dir(&archive)
@@ -798,7 +823,7 @@ fn the_miri_lanes_refuse_an_evidence_path_that_is_a_link_or_holds_a_parent_step(
             names.sort();
             let shown = path.display().to_string();
             ended.push((
-                scope,
+                guarded,
                 shown.clone(),
                 got.code,
                 got.stdout,
@@ -810,33 +835,53 @@ fn the_miri_lanes_refuse_an_evidence_path_that_is_a_link_or_holds_a_parent_step(
                     .map(|status| status.mode() & 0o7777),
                 fs::read_to_string(&failure).ok(),
                 lane.path("evidence").exists(),
+                lane.path("summary.md").exists(),
+                lane.path("rustup-calls.txt").exists(),
             ));
             expected.push((
-                scope,
+                guarded,
                 shown.clone(),
                 Some(2),
                 String::new(),
                 format!(
-                    "{scope}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+                    "{guarded}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
                 ),
                 vec!["failure.txt".to_owned(), "miri-env.txt".to_owned()],
                 Some("archived\n".to_owned()),
                 Some(0o444),
                 Some("archived failure\n".to_owned()),
                 false,
+                false,
+                false,
             ));
         }
     }
     assert_eq!(ended, expected);
+    let mut command = scoped(&lane, "miri");
+    command.env("EVIDENCE", lane.path("evidence\n/../archive"));
+    let got = lane.run(command);
+    let lead = "miri: the evidence path is a symbolic link or holds a `..` step: $'";
+    assert_eq!(
+        (
+            got.code,
+            got.stderr.lines().count(),
+            got.stderr.starts_with(lead)
+        ),
+        (Some(2), 1, true),
+        "{got:?}"
+    );
+    assert!(!lane.path("evidence\n").exists());
 }
 
 #[test]
-fn a_link_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create_line() {
+fn an_entry_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create_line() {
     let corpus = Corpus::load("miri");
     let rows = [
         "a symbolic link to an empty outside.txt",
         "a hard link to an empty outside.txt",
         "a symbolic link to an absent name",
+        "a FIFO",
+        "a symbolic link to the null device",
     ];
     let mut ended = Vec::new();
     let mut expected = Vec::new();
@@ -850,6 +895,8 @@ fn a_link_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create
             }
             "a hard link to an empty outside.txt" => format!("ln -- {}", shell_word(&outside)),
             "a symbolic link to an absent name" => format!("ln -s -- {}", shell_word(&absent)),
+            "a FIFO" => "mkfifo --".to_owned(),
+            "a symbolic link to the null device" => "ln -s -- /dev/null".to_owned(),
             _ => panic!("{row} names no entry"),
         };
         executable(
@@ -886,6 +933,77 @@ fn a_link_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create
         ));
     }
     assert_eq!(ended, expected);
+}
+
+#[test]
+fn a_file_moved_onto_the_staging_name_of_miri_env_txt_behind_its_link_stays_as_it_stands() {
+    let lane = Lane::new();
+    let other = lane.path("other.txt");
+    fs::write(&other, "another writer's file\n").expect("the other file is written");
+    executable(
+        &lane.bin().join("mktemp"),
+        "#!/bin/bash\ncase \"$*\" in\n  *miri-env.txt.XXXXXXXXXX)\n    \
+         printf '%s\\n' \"$EVIDENCE/miri-env.txt.staged\"; exit 0 ;;\nesac\n\
+         PATH=${PATH#*:} exec mktemp \"$@\"\n",
+    );
+    executable(
+        &lane.bin().join("ln"),
+        &format!(
+            "#!/bin/bash\nPATH=${{PATH#*:}} ln \"$@\" || exit\ncase \"${{!#}}\" in\n  \
+             */miri-env.txt) PATH=${{PATH#*:}} mv -f -- {} \"$EVIDENCE/miri-env.txt.staged\" ;;\nesac\n",
+            shell_word(&other)
+        ),
+    );
+    let (code, verdict, setups, records) = ended_at_the_corpus(&lane);
+    assert_eq!(
+        (
+            code,
+            verdict,
+            setups,
+            records,
+            fs::read_to_string(lane.path("evidence/miri-env.txt.staged")).ok()
+        ),
+        (
+            Some(1),
+            Some(CORPUS_VERDICT.to_owned()),
+            1,
+            Some(4),
+            Some("another writer's file\n".to_owned())
+        )
+    );
+}
+
+#[test]
+fn the_miri_record_keeps_the_owner_only_mode_under_a_group_writable_umask() {
+    let corpus = Corpus::load("miri");
+    let lane = Lane::new();
+    provision(&lane);
+    let mut command = lane.command("bash");
+    command
+        .args(["-c", "umask 002 && exec bash scripts/rust-lane.sh miri"])
+        .current_dir(lane.dir())
+        .env("HOME", lane.path("home"))
+        .env("RUNNER_TEMP", lane.dir())
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(&lane, &mut command, &corpus, false, &failed_run(&corpus));
+    let got = lane.run(command);
+    let mode = |name: &str| {
+        fs::symlink_metadata(lane.path(name))
+            .ok()
+            .map(|status| status.mode() & 0o7777)
+    };
+    assert_eq!(
+        (
+            got.code,
+            mode("evidence/miri-env.txt"),
+            lane.read("evidence/miri-env.txt").lines().count(),
+            mode("evidence/setup.txt"),
+            mode("evidence/pins.txt"),
+        ),
+        (Some(1), Some(0o600), 4, Some(0o664), Some(0o664)),
+        "{got:?}"
+    );
 }
 
 #[test]

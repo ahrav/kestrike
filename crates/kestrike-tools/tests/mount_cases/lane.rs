@@ -313,7 +313,7 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(
         at("$(standing)")
             < at(
-                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  made=$(mktemp -u \"$EVIDENCE/unheld.txt.XXXXXXXXXX\" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] \\\n    && { exec {log}> \"$made\"; } 2> /dev/null && opened=1\n"
+                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  mask=$(umask)\n  made=$(mktemp -u \"$EVIDENCE/unheld.txt.XXXXXXXXXX\" 2> /dev/null) && [[ ! -e $made && ! -L $made ]] && {\n    umask 077\n    { exec {log}> \"$made\"; } 2> /dev/null && [ -f \"/proc/self/fd/$log\" ] && [ ! -s \"/proc/self/fd/$log\" ] && opened=1\n    umask \"$mask\"\n  }\n"
             )
     );
     assert!(
@@ -1283,6 +1283,118 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
     );
 }
 
+/// `staging` is a `command` function for `refusing_behind`: it records in staged.txt the name
+/// that `command -p mktemp` prints, runs `ahead` on that name before printing it, and runs
+/// `behind` after a `command -p ln` that links failure.txt.
+fn staging(ahead: &str, behind: &str) -> String {
+    format!(
+        "command() {{\n  if [[ $1 == -p && $2 == mktemp ]]; then\n    local staged\n    \
+         staged=$(builtin command \"$@\") || return\n    printf '%s\\n' \"$staged\" > \"$PWD/staged.txt\"\n    \
+         {ahead}\n    printf '%s\\n' \"$staged\"\n    return\n  fi\n  builtin command \"$@\" || return\n  \
+         if [[ $1 == -p && $2 == ln && ${{!#}} == */failure.txt ]]; then\n    {behind}\n  fi\n}}\n"
+    )
+}
+
+#[test]
+fn an_entry_at_the_staging_name_of_failure_txt_stays_and_fail_ends_with_the_create_line() {
+    let reason = "a refusal of the lane";
+    let lead = "rust-lane.sh: the lane could not create failure.txt in the evidence for its \
+                refusal: an entry stands at the staging name ";
+    let rows = [
+        "mkfifo -- \"$staged\"",
+        "ln -s -- /dev/null \"$staged\"",
+        "ln -s -- \"$PWD/outside.txt\" \"$staged\"",
+        "ln -- \"$PWD/outside.txt\" \"$staged\"",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for put in rows {
+        let scratch = Scratch::new();
+        let evidence = scratch.0.join("evidence");
+        fs::create_dir(&evidence).expect("the evidence directory is made");
+        let outside = scratch.0.join("outside.txt");
+        fs::write(&outside, "outside\n").expect("the outside file is written");
+        let prelude = staging(put, ":");
+        let ran = refusing_behind(&scratch.0, &evidence, reason, &prelude, None);
+        let staged = fs::read_to_string(scratch.0.join("staged.txt"))
+            .expect("the stand-in recorded the staging name");
+        let staged = Path::new(staged.trim_end());
+        let stands = entry(staged);
+        if stands == "a FIFO" {
+            drop(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(staged),
+            );
+        }
+        ended.push((
+            put,
+            ran.map(|Ran { code, out, err }| {
+                (code, out, err.starts_with(lead) && err.lines().count() == 1)
+            }),
+            stands,
+            entry(&evidence.join("failure.txt")),
+            fs::read_to_string(&outside).ok(),
+            fs::read_to_string(scratch.0.join("summary.md")).ok(),
+        ));
+        let planted = match put {
+            _ if put.starts_with("mkfifo") => "a FIFO".to_owned(),
+            _ if put.starts_with("ln -s -- /dev/null") => "a link to /dev/null".to_owned(),
+            _ if put.starts_with("ln -s") => format!("a link to {}", outside.display()),
+            _ => "a file of 2 links holding \"outside\\n\"".to_owned(),
+        };
+        expected.push((
+            put,
+            Some((Some(1), format!("::error::{reason}\n"), true)),
+            planted,
+            "no entry (entity not found)".to_owned(),
+            Some("outside\n".to_owned()),
+            Some(format!("- red: {reason}\n")),
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it_stands() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    fs::write(scratch.0.join("other.txt"), "another writer's file\n")
+        .expect("the other file is written");
+    let reason = "a refusal of the lane";
+    let prelude = staging(
+        ":",
+        "mv -f -- \"$PWD/other.txt\" \"$(< \"$PWD/staged.txt\")\"",
+    );
+    let Ran { code, out, err } = refusing_behind(&scratch.0, &evidence, reason, &prelude, None)
+        .expect("fail ended within 20 seconds");
+    let staged = fs::read_to_string(scratch.0.join("staged.txt"))
+        .expect("the stand-in recorded the staging name");
+    let published = evidence.join("failure.txt");
+    assert_eq!(
+        (
+            code,
+            out,
+            err,
+            entry(&published),
+            fs::symlink_metadata(&published)
+                .ok()
+                .map(|status| status.mode() & 0o7777),
+            entry(Path::new(staged.trim_end())),
+        ),
+        (
+            Some(1),
+            format!("::error::{reason}\n"),
+            String::new(),
+            format!("a file of 1 links holding {:?}", format!("{reason}\n")),
+            Some(0o600),
+            "a file of 1 links holding \"another writer's file\\n\"".to_owned(),
+        )
+    );
+}
+
 /// The stand-in tool replaces the log's name and then reads the opened log with the real tool.
 #[test]
 fn a_log_name_replaced_during_the_read_of_a_passing_run_ends_the_lane() {
@@ -1372,6 +1484,54 @@ fn an_opened_log_that_is_no_new_empty_file_ends_the_lane_ahead_of_the_run() {
         ));
     }
     assert_eq!(ended, expected);
+}
+
+#[test]
+fn a_file_moved_onto_the_staging_name_of_unheld_txt_behind_its_link_stays_as_it_stands() {
+    let cases = cases();
+    let before = |scratch: &Path| {
+        fs::write(scratch.join("other.txt"), "another writer's file\n")
+            .expect("the other file is written");
+        stand_in(
+            scratch,
+            "mktemp",
+            "#!/bin/bash\nprintf '%s\\n' \"$EVIDENCE/made\"\n",
+        );
+        stand_in(
+            scratch,
+            "ln",
+            "#!/bin/bash\nPATH=${PATH#*:} ln \"$@\" || exit\ncase \"${!#}\" in\n  \
+             */unheld.txt) mv -f -- \"$PWD/other.txt\" \"$EVIDENCE/made\" ;;\nesac\n",
+        );
+    };
+    let plan = Plan {
+        before: Some(&before),
+        ..Plan::printing(output(&passing(&cases), &cases))
+    };
+    let lane = lane(&plan);
+    let held = lane.evidence().join("unheld.txt");
+    assert_eq!(
+        (
+            lane.ran.code,
+            lane.ran.err.as_str(),
+            entry(&lane.evidence().join("made")),
+            lane.read("evidence/unheld.txt").as_deref(),
+            fs::symlink_metadata(&held)
+                .ok()
+                .map(|status| status.mode() & 0o7777),
+            lane.started(),
+        ),
+        (
+            Some(0),
+            "",
+            "a file of 1 links holding \"another writer's file\\n\"".to_owned(),
+            Some(plan.output.as_str()),
+            Some(0o600),
+            true,
+        ),
+        "{}",
+        lane.ran.out
+    );
 }
 
 #[test]

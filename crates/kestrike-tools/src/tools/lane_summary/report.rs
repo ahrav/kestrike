@@ -7,8 +7,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -21,6 +22,7 @@ use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{Stop, get, members, printing, utf8};
+use crate::verify_receipts::{READ_LIMIT, bounded_read};
 
 /// How a command the summary started ended.
 pub struct Ran {
@@ -222,6 +224,36 @@ impl Summary<'_> {
     }
 }
 
+/// `failure` returns the trimmed text of `evidence/failure.txt`, or `None` if opening the path
+/// yields `ENOENT` or `ENOTDIR`. The open fails on a symbolic link at the name, returns at once
+/// for a FIFO and keeps a terminal from becoming the process's controlling terminal, and
+/// [`bounded_read`] verifies that the opened file is regular before reading any bytes.
+///
+/// # Errors
+///
+/// `failure` reports with the path every other open error, an opened file that fails the
+/// regular-file check, a file larger than [`READ_LIMIT`] bytes, and invalid UTF-8.
+fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
+    let path = evidence.join("failure.txt");
+    let file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(refused(&path, &error)),
+    };
+    let bytes = bounded_read(file, READ_LIMIT)
+        .map_err(|unread| Stop::refused(format!("{}: {unread}", path.display())))?;
+    let text = String::from_utf8(bytes)
+        .map(newlines)
+        .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))?;
+    Ok(Some(Text::from(text.as_str()).strip()))
+}
+
 /// The text of the file at `path` as UTF-8, with `\r\n` and a lone `\r` read as `\n`.
 ///
 /// # Errors
@@ -288,9 +320,7 @@ pub fn report(
         failure: None,
         revision: Text::new(),
     };
-    if summary.exists("failure.txt")? {
-        summary.failure = Some(Text::from(summary.read("failure.txt")?.as_str()).strip());
-    }
+    summary.failure = failure(&summary.evidence)?;
     let git = (host.run)(&[
         OsStr::new("git"),
         OsStr::new("rev-parse"),

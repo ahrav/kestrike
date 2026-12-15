@@ -11,11 +11,12 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{Value, parse};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::shell_word;
@@ -1051,4 +1052,51 @@ fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
         shown.contains("- reason: the declared inventory was not read: the launcher failed"),
         "{step:?}"
     );
+}
+
+#[test]
+fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_the_limit() {
+    let lane = Lane::new();
+    let root = lane.path("root");
+    for directory in [&root, &root.join("evidence")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    let outside = lane.path("outside.txt");
+    write(&outside, "a refusal the writer did not make\n");
+    let named = root.join("evidence/failure.txt");
+    let lead = "lane-summary: evidence/failure.txt: ";
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for row in [
+        "a FIFO",
+        "a symbolic link to outside.txt",
+        "a symbolic link to the null device",
+    ] {
+        unlink(&named, true);
+        match row {
+            "a FIFO" => mknodat(CWD, &named, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
+                .map_err(io::Error::from),
+            "a symbolic link to outside.txt" => symlink(&outside, &named),
+            _ => symlink("/dev/null", &named),
+        }
+        .unwrap_or_else(|error| panic!("{row}: {error}"));
+        let step = report(&lane, &root, &["miri", "evidence", ""]);
+        let refused = if row == "a FIFO" {
+            step.stderr == format!("{lead}it is no regular file\n")
+        } else {
+            step.stderr.starts_with(lead) && step.stderr.lines().count() == 1
+        };
+        ended.push((row, step.code, step.stdout, refused));
+        expected.push((row, Some(1), String::new(), true));
+    }
+    assert_eq!(ended, expected);
+    unlink(&named, false);
+    write(&named, "the lane's refusal\n");
+    let step = report(&lane, &root, &["miri", "evidence", ""]);
+    assert_eq!(step.stderr, "", "{step:?}");
+    holds(&step.stdout, ": red\n");
+    holds(&step.stdout, "\n- reason: the lane's refusal\n");
 }
