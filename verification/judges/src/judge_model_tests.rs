@@ -1246,7 +1246,9 @@ fn live_tlc_in(fixture: Fixture, java: &str) -> (Fixture, PathBuf, i32, Value) {
     fs::write(bin.join("java"), java).expect("a stand-in");
     fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
     fs::write(bin.join("tla2tools.jar"), "jar").expect("a jar");
-    fs::write(bin.join("CommunityModules.jar"), "companion").expect("a companion jar");
+    for companion in ["CommunityModules-deps.jar", "CommunityModules.jar"] {
+        fs::write(bin.join(companion), "companion").expect("a companion jar");
+    }
     let path = bin.clone().into_os_string();
     let env = |asked: &str| (asked == "PATH").then(|| path.clone());
     let receipt = fixture.scratch.path().join("receipt.json");
@@ -1294,7 +1296,7 @@ fn a_live_tlc_run_starts_a_staged_copy_of_the_jar_alone() {
         assert!(jar.ends_with("/artifact-0/tla2tools.jar"), "{started}");
         assert_ne!(jar, logical);
     }
-    assert!(!started.contains("CommunityModules.jar"), "{started}");
+    assert!(!started.contains("CommunityModules"), "{started}");
     let listed: Vec<&str> = started.lines().filter(|line| !line.contains(' ')).collect();
     assert!(listed.contains(&"tla2tools.jar"), "{started}");
 }
