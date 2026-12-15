@@ -205,6 +205,7 @@ fn a_status_reads_only_its_own_forms() {
         ("sent 130\n", Some(Status::Sent(130))),
         ("sent 143\n", Some(Status::Sent(143))),
         ("unstarted\n", Some(Status::Unstarted)),
+        ("failed\n", Some(Status::Failed)),
     ];
     for (text, status) in read {
         assert_eq!(Status::parse(text), status, "{text:?}");
@@ -221,6 +222,8 @@ fn a_status_reads_only_its_own_forms() {
         "sent 137\n",
         " exit 0\n",
         "exit 0\n\n",
+        "failed",
+        "failed 0\n",
         "",
     ] {
         assert_eq!(Status::parse(text), None, "{text:?}");
@@ -249,6 +252,7 @@ fn each_stop_is_incomplete_and_each_unsent_signal_but_sigkill_a_tool_failure() {
             "(143)",
         ),
         (Status::Unstarted, Outcome::ToolFailure, "did not start"),
+        (Status::Failed, Outcome::ToolFailure, "failed their checks"),
     ];
     for (status, outcome, shown) in cases {
         let verdict = ended("run", status).expect_err("a stop gives no exit code");

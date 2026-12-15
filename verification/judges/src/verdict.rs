@@ -19,6 +19,9 @@ pub fn ended(name: &str, status: Status) -> Result<i32, Verdict> {
             )))
         }
         Status::Unstarted => Err(refuse(format!("the {name} phase did not start"))),
+        Status::Failed => Err(refuse(format!(
+            "the {name} phase's streams or process group failed their checks after its end"
+        ))),
     }
 }
 

@@ -217,11 +217,31 @@ const WRITER: &str = "KESTRIKE_JUDGES_NONBLOCKING_WRITER";
 
 const BLOCK: usize = 8 << 20;
 
+/// The case that starts a helper sets the helper's variable to its own process id. A helper
+/// acts only where the value matches its parent's process id.
+fn started_by_a_phase(variable: &str) -> bool {
+    // SAFETY: `getppid` takes no arguments and always succeeds.
+    let parent = unsafe { libc::getppid() };
+    std::env::var(variable).is_ok_and(|value| value == parent.to_string())
+}
+
+fn helper(test: &str) -> Vec<String> {
+    let exe = std::env::current_exe().expect("the test binary");
+    [
+        exe.display().to_string(),
+        "--exact".to_owned(),
+        format!("phase::tests::{test}"),
+        "--nocapture".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+    .into()
+}
+
 /// The sink case runs this writer in a child process, so its standard output uses the selected
 /// sink.
 #[test]
 fn a_nonblocking_writer_runs_where_a_phase_starts_it() {
-    if std::env::var_os(WRITER).is_none() {
+    if !started_by_a_phase(WRITER) {
         return;
     }
     let mut text = vec![b'x'; BLOCK];
@@ -244,16 +264,8 @@ fn a_nonblocking_writer_runs_where_a_phase_starts_it() {
 
 #[test]
 fn a_file_sink_keeps_what_a_nonblocking_writer_prints_after_a_large_write() {
-    let exe = std::env::current_exe().expect("the test binary");
-    let argv: Vec<String> = [
-        exe.display().to_string(),
-        "--exact".to_owned(),
-        "phase::tests::a_nonblocking_writer_runs_where_a_phase_starts_it".to_owned(),
-        "--nocapture".to_owned(),
-        "--test-threads=1".to_owned(),
-    ]
-    .into();
-    let env = [(WRITER.to_owned(), "1".to_owned())];
+    let argv = helper("a_nonblocking_writer_runs_where_a_phase_starts_it");
+    let env = [(WRITER.to_owned(), std::process::id().to_string())];
     for (sink, kept) in [(Sink::File, true), (Sink::Pipe, false)] {
         let scratch = fresh();
         let phase = Phase {
@@ -282,4 +294,132 @@ fn a_file_sink_keeps_what_a_nonblocking_writer_prints_after_a_large_write() {
         assert_eq!(out.len() > BLOCK, kept, "{sink:?}");
         assert_eq!(recorded(&scratch, "status"), "exit 0\n");
     }
+}
+
+#[test]
+fn a_helper_variable_set_before_the_suite_starts_leaves_the_runner_to_its_summary() {
+    let argv = helper("a_nonblocking_writer_runs_where_a_phase_starts_it");
+    for value in ["1", "0"] {
+        let ran = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env(WRITER, value)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the test binary runs");
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{value}: {out}");
+        assert!(
+            out.contains("test result: ok. 1 passed"),
+            "{value}: {} bytes",
+            out.len()
+        );
+        assert!(!out.contains("verdict"), "{value}");
+    }
+}
+
+const GROUP: &str = "KESTRIKE_JUDGES_GROUP_HELPER";
+
+const REJOIN: &str = "KESTRIKE_JUDGES_GROUP_REJOIN";
+
+#[test]
+fn a_group_helper_runs_where_a_phase_starts_it() {
+    if !started_by_a_phase(GROUP) {
+        return;
+    }
+    let rejoin = std::env::var_os(REJOIN).is_some();
+    let mut ends = [0; 2];
+    let pause = libc::timespec {
+        tv_sec: 3,
+        tv_nsec: 0,
+    };
+    // SAFETY: After `fork` each child calls only async-signal-safe functions on live locals
+    // and ends in `_exit`.
+    unsafe {
+        if libc::pipe(ends.as_mut_ptr()) != 0 {
+            libc::_exit(3);
+        }
+        let leader = libc::getpid();
+        match libc::fork() {
+            -1 => libc::_exit(3),
+            0 => {
+                let member = libc::fork();
+                if member <= 0 {
+                    libc::_exit(if member == 0 { 0 } else { 3 });
+                }
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let flags = libc::WEXITED | libc::WNOWAIT;
+                libc::waitid(libc::P_PID, member as libc::id_t, &mut info, flags);
+                libc::setpgid(0, 0);
+                libc::write(ends[1], b"x".as_ptr().cast(), 1);
+                if rejoin {
+                    while libc::kill(leader, 0) == 0 {}
+                    libc::setpgid(0, leader);
+                }
+                libc::nanosleep(&pause, std::ptr::null_mut());
+                libc::_exit(0);
+            }
+            _ => {
+                let mut byte = 0_u8;
+                libc::read(ends[0], (&raw mut byte).cast(), 1);
+                libc::_exit(0);
+            }
+        }
+    }
+}
+
+fn grouped(rejoin: bool, grace: u64) -> (Judged<Status>, Duration, Scratch) {
+    let argv = helper("a_group_helper_runs_where_a_phase_starts_it");
+    let mut env = vec![(GROUP.to_owned(), std::process::id().to_string())];
+    if rejoin {
+        env.push((REJOIN.to_owned(), "1".to_owned()));
+    }
+    let scratch = fresh();
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &env,
+        seconds: 60,
+        sink: Sink::File,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace,
+        stop: &stop,
+    };
+    let began = Instant::now();
+    let ran = run(&phase, &context, &mut Clock::default());
+    (ran, began.elapsed(), scratch)
+}
+
+#[test]
+fn a_zombie_left_in_a_file_sinks_group_ends_the_phase_before_its_grace() {
+    let (ran, took, scratch) = grouped(false, 2);
+    assert_eq!(ran.expect("the phase ends"), Status::Exited(0));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+}
+
+#[test]
+fn a_group_that_holds_a_live_member_after_exit_0_records_the_phase_as_failed() {
+    let mut failed = 0;
+    for _ in 0..10 {
+        let (ran, _, scratch) = grouped(true, 1);
+        let status = recorded(&scratch, "status");
+        match ran {
+            Ok(ended) => assert_eq!(status, ended.line()),
+            Err(verdict) => {
+                assert!(
+                    verdict.detail.contains("outlived its SIGKILL"),
+                    "{}",
+                    verdict.detail
+                );
+                assert_eq!(status, "failed\n");
+                failed += 1;
+                break;
+            }
+        }
+    }
+    assert_eq!(failed, 1, "no run saw the joined group");
 }
