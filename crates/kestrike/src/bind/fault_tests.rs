@@ -507,7 +507,11 @@ impl Publication {
     /// `left`, and that the directory holds nothing beside the record and
     /// that staging file.
     fn failed(&self, result: io::Result<()>, errno: i32, left: Option<&[u8]>) {
-        assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+        let (error, failed) = (result.unwrap_err(), io::Error::from_raw_os_error(errno));
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (failed.kind(), failed.to_string())
+        );
         assert_eq!(
             bytes(&staging(&self.path)).as_deref(),
             left,
