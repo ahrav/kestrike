@@ -3085,17 +3085,16 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         RecordStep::DirectoryOpen,
         RecordStep::DirectorySync,
     ];
-    let failures = [(libc::EIO, 3), (libc::ENOENT, 1)];
-    let failures = failures
+    let failures = [libc::EIO, libc::ENOENT]
         .into_iter()
-        .flat_map(|failure| removal.map(|step| (failure, step)));
-    for ((errno, count), step) in failures {
+        .flat_map(|errno| removal.map(|step| (errno, step)));
+    for (errno, step) in failures {
         for through_the_lock in [false, true] {
             let at = format!("{step:?} with errno {errno}");
             local.hold(&own).unwrap();
             fs::write(&path, planted).unwrap();
             SCRIPT.set(Some(Script {
-                outcomes: vec![(step, Scripted::Errno(errno)); count],
+                outcomes: vec![(step, Scripted::Errno(errno))],
                 reached: vec![],
                 observe: Box::new(|_| {}),
             }));
@@ -3103,8 +3102,17 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
             };
-            let steps: Vec<_> = SCRIPT.take().unwrap().reached;
-            let steps: Vec<_> = steps.into_iter().map(|reached| reached.0).collect();
+            let script = SCRIPT.take().unwrap();
+            assert!(
+                script.outcomes.is_empty(),
+                "{at}: the scripted fault was consumed: {:?}",
+                script.outcomes
+            );
+            let steps: Vec<_> = script
+                .reached
+                .into_iter()
+                .map(|reached| reached.0)
+                .collect();
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
             assert_eq!(hold_files(&setup), 1, "{at}: the hold stands");
             let bytes = fs::read(&path).unwrap();
@@ -3125,7 +3133,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             } else if step == RecordStep::Unlink {
                 assert_eq!(
                     bytes, planted,
-                    "{at}: a failed unlink's entry is not replaced"
+                    "{at}: the scripted errno leaves the entry, which the second probe finds standing"
                 );
                 assert_eq!(
                     steps,
@@ -3144,6 +3152,24 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                     "{at}: the release wrote the hold back with its record"
                 );
                 assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+                assert_eq!(
+                    steps,
+                    [
+                        RecordStep::Probe,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::Unlink,
+                        RecordStep::DirectorySync,
+                        RecordStep::Probe,
+                        RecordStep::TemporaryUnlink,
+                        RecordStep::Create,
+                        RecordStep::Write,
+                        RecordStep::FileSync,
+                        RecordStep::Rename,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::DirectorySync
+                    ],
+                    "{at}: the write-back runs through its own directory sync"
+                );
             }
             assert_eq!(local.held(&own), Ok(true), "{at}");
             assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
