@@ -1482,8 +1482,9 @@ pub(crate) fn handoff_cycles(
                 [Trigger::Transfer, Trigger::Requested][draw]
             });
             super::roll_tests::reset();
-            let flip = FLIP_AT.with(Cell::get);
-            if let Some((_, _, n)) = flip.filter(|&(s, c, _)| (s, c) == (seed, at)) {
+            if let Some((planted_seed, planted_cycle, n)) = FLIP_AT.with(Cell::get)
+                && (planted_seed, planted_cycle) == (seed, at)
+            {
                 match warm_objects().remove(&n) {
                     Some(warm) => held.insert(n, warm),
                     None => held.remove(&n),
@@ -1556,7 +1557,7 @@ const PINNED: [&str; 3] = [
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
-/// objects 1 to 4, filled object 1 again and filled object 8. The plant puts one object of the expectation back to
+/// objects 1 and 3, filled object 1 again and filled object 8. The plant puts one object of the expectation back to
 /// the warm volume's, and the cycle function returns that seed and cycle with the comparison's mismatch for the
 /// object, in its three forms: the refill of object 1 served against its warm bytes held, object 3 missing against
 /// its warm bytes held, and the fill of object 8 served against none held.
@@ -1580,13 +1581,15 @@ fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed
         ),
     ];
     for (object, opens, holds) in cases {
-        let failure = with_cell(&FLIP_AT, Some((2, 2, object)), || {
+        let planted = with_cell(&FLIP_AT, Some((2, 2, object)), || {
             crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
-        })
-        .expect_err("the flipped expectation differs from what the tenure serves");
+        });
+        let Err(failure) = planted else {
+            panic!("object {object}: the flipped expectation equals what the tenure serves");
+        };
         assert!(
             failure.starts_with(opens) && failure.contains(holds),
-            "{failure}"
+            "object {object}: {failure}"
         );
     }
 }
