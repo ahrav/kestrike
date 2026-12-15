@@ -159,18 +159,21 @@ fn released(key: &Key) -> Option<fs::File> {
     Some(held.swap_remove(at).1)
 }
 
-/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
-/// `lodged` links its file there stays in place, and `lodged` returns `false`. The file has no name until that
-/// link, so `lodged` reads, replaces and removes no other entry of `dir`.
+/// `lodged` returns `Ok(true)` when the directory sync succeeds and the subsequent check finds the linked file at
+/// `dir/name`. Where the link finds an entry at `dir/name`, `lodged` preserves that entry and returns `Ok(false)` at
+/// once. The link gives the file its first name, at `dir/name`; `lodged` leaves every other entry in `dir`
+/// untouched.
 pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
     match linked(dir, name, bytes)? {
         Some(file) => settled(dir, name, &file).map(|()| true),
-        None => sync_directory(dir).map(|()| false),
+        None => Ok(false),
     }
 }
 
 /// `lodged_first` installs a record's first write and preserves existing entries. If `<name>.tmp` exists,
-/// `lodged_first` returns an error recognized by [`foreign_staging`] before writing.
+/// `lodged_first` returns an error recognized by [`foreign_staging`] before writing. If the link encounters an
+/// existing entry or the check after the directory sync finds a different file at `dir/name`, `lodged_first`
+/// returns an error recognized by [`replaced`], which takes precedence over a directory sync error.
 pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let staging = dir.join(format!("{name}.tmp"));
     if entry(&staging)?.is_some() {
@@ -181,9 +184,9 @@ pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
             ForeignStaging(held),
         ));
     }
-    match lodged(dir, name, bytes)? {
-        true => Ok(()),
-        false => Err(another(dir, name)),
+    match linked(dir, name, bytes)? {
+        Some(file) => settled(dir, name, &file),
+        None => Err(another(dir, name)),
     }
 }
 
@@ -193,7 +196,7 @@ pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
     let key = key(dir, name)?;
     let Some(file) = linked(dir, name, bytes)? else {
-        return sync_directory(dir).map(|()| false);
+        return Ok(false);
     };
     let settled = settled(dir, name, &file);
     if !settled.as_ref().is_err_and(gone) {
@@ -232,10 +235,14 @@ fn linked(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Option<fs::File>> 
     }
 }
 
-/// `settled` syncs `dir` and returns `Ok` where `dir/name` then holds `file`.
+/// `settled` syncs `dir` and then checks that `dir/name` holds `file`. An error recognized by [`replaced`] takes
+/// precedence over a sync error, and a sync error over the check's other errors.
 fn settled(dir: &Path, name: &str, file: &fs::File) -> io::Result<()> {
-    sync_directory(dir)?;
-    installed(&dir.join(name), file)
+    let synced = sync_directory(dir);
+    match installed(&dir.join(name), file) {
+        Err(error) if replaced(&error) => Err(error),
+        checked => synced.and(checked),
+    }
 }
 
 fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {

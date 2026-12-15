@@ -2137,21 +2137,16 @@ fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic()
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         };
         if arrives {
-            let arrival = dir.join(&name);
-            let arrive = move || super::owner_tests::put(&arrival, b"1\n").unwrap();
+            let (arrival, arrived) = (dir.join(&name), root.join("arrived"));
+            let arrive = move || {
+                super::owner_tests::put(&arrival, b"1\n").unwrap();
+                super::owner_tests::put(&arrived, b"").unwrap();
+            };
             super::state::PLACING.set(Some(Box::new(arrive)));
         }
         super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let synced = root.join("synced");
-        let mut syncs = 0;
-        let observe = Box::new(move |step: super::binding::RecordStep| {
-            syncs += usize::from(step == super::binding::RecordStep::DirectorySync);
-            if syncs == 2 && step == super::binding::RecordStep::DirectorySync {
-                super::owner_tests::put(&synced, b"").unwrap();
-            }
-        });
         let end = || end_published_by(&base, 1, Ended::Clean, &mut planting);
-        let (exit, _) = super::owner_tests::scripted(Vec::new(), observe, end);
+        let (exit, _) = super::owner_tests::scripted(Vec::new(), Box::new(|_| {}), end);
         super::owner_tests::put(&root.join("ended"), format!("{exit}").as_bytes()).unwrap();
         return;
     }
@@ -2165,17 +2160,18 @@ fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic()
         std::fs::create_dir(&state).unwrap();
         super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
         let base = super::exercise_tests::base(&state);
-        // Another writer's entry stays in both rows; the arriving one stays behind the owner's link and its sync.
+        // Both rows preserve another writer's end entry, including one that arrives after the owner reads the name
+        // as absent.
         let stands = "1\n".to_owned();
         let status = Err(format!(
             "{name} is no record of this run, cycle and ordinal"
         ));
         let (text, ended) = stalled(case, (ROOT, root), || {
-            let synced = !arrives || root.join("synced").exists();
+            let arrived = !arrives || root.join("arrived").exists();
             match state::read(&state, &name)? {
-                Some(held) if held == stands && synced => Ok(()),
+                Some(held) if held == stands && arrived => Ok(()),
                 held => Err(std::io::Error::other(format!(
-                    "{name} holds {held:?}, and the second directory sync is reached: {synced}"
+                    "{name} holds {held:?}, and the entry arrived inside the owner's install: {arrived}"
                 ))),
             }
         });

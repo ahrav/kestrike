@@ -790,3 +790,71 @@ fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_s
     assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
     assert_eq!(reached.len(), 3, "{reached:?}");
 }
+
+#[test]
+fn a_failed_directory_sync_leaves_each_install_s_collision_and_its_identity_check_in_force() {
+    use super::binding::{RecordStep, Scripted};
+    use super::state::{lodged, lodged_first, replaced};
+    use std::os::unix::fs::MetadataExt;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Row {
+        FirstLinkFindsAnEntry,
+        FirstLinkReplacedAtTheSync,
+        PlainLinkFindsAnEntry,
+    }
+    let rows = [
+        Row::FirstLinkFindsAnEntry,
+        Row::FirstLinkReplacedAtTheSync,
+        Row::PlainLinkFindsAnEntry,
+    ];
+    for row in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let plant = {
+            let (record, side, planted) = (record.clone(), dir.join("side"), planted.clone());
+            move || {
+                std::fs::write(&side, b"another\n").unwrap();
+                std::fs::rename(&side, &record).unwrap();
+                planted.set(Some(std::fs::symlink_metadata(&record).unwrap().ino()));
+            }
+        };
+        let mut at_sync = None;
+        match row {
+            Row::FirstLinkReplacedAtTheSync => at_sync = Some(plant),
+            _ => plant(),
+        }
+        let observe = Box::new(move |step| {
+            if step == RecordStep::DirectorySync
+                && let Some(plant) = at_sync.take()
+            {
+                plant();
+            }
+        });
+        let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        let (returned, reached) =
+            super::owner_tests::scripted(vec![failed], observe, || match row {
+                Row::PlainLinkFindsAnEntry => lodged(dir, "record", b"one\n"),
+                _ => lodged_first(dir, "record", b"one\n").map(|()| true),
+            });
+        let label = format!("{row:?}: {returned:?}, {reached:?}");
+        match (row, returned) {
+            (Row::PlainLinkFindsAnEntry, Ok(false)) => {}
+            (Row::FirstLinkFindsAnEntry | Row::FirstLinkReplacedAtTheSync, Err(error))
+                if replaced(&error) => {}
+            _ => panic!("{label}"),
+        }
+        let synced = reached
+            .iter()
+            .any(|(step, _)| *step == RecordStep::DirectorySync);
+        assert_eq!(synced, row == Row::FirstLinkReplacedAtTheSync, "{label}");
+        let planted = planted
+            .get()
+            .expect("the premise: the other file was planted");
+        let inode = std::fs::symlink_metadata(&record).unwrap().ino();
+        assert_eq!(inode, planted, "{label}: the other file by its inode");
+        assert_eq!(std::fs::read(&record).unwrap(), b"another\n", "{label}");
+        assert_eq!(names(dir), ["record"], "{label}");
+    }
+}
