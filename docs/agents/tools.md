@@ -1193,19 +1193,41 @@ a failed write.
 
 `bash scripts/tool.sh tla-check --jar <jar>` runs the finite TLC suite on Linux. The caller supplies
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
+The runner reads `--output` and each of `TMPDIR`, `TEMP` and `TMP` in its lexical form, with empty
+and `.` components dropped, so a trailing slash or a `.` component names the directory the other
+components name; it makes a missing parent of `--output` and creates the evidence directory with
+mode 0700. A jar whose lookup fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, and a jar path
+that names no regular file, are a usage error; any other failed lookup of the jar, `EACCES` and
+`ENAMETOOLONG` among them, ends the command with exit 1 and the path's error ahead of the
+`--workers` and `--case` checks.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
 SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
 An interruption before the summary write leaves no `results.json`. Once the
 entry's stream writer observes a recorded signal, it refuses further writes.
+A failure of a step on a Java child, the pipe of its captured output, the reader thread, a read of
+the output or the wait for and the end of the child, names that step ahead of the system's error,
+and output that is not UTF-8 names its source: `java -version output`, `SANY output`, the model a
+mutation edits or the jar's manifest.
 
 SANY and TLC receive the jar path as native filename bytes. The evidence line
 also prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after
 spawn. The supervisor accepts bytes when a nonblocking probe obtains the result by
 the final probe and both the capture timestamp and the observed exit meet the original
-deadline. It opens a process descriptor after launch
+deadline.
+
+The observation rule holds for every Java child, `java -version`, SANY and TLC alike. Each
+reading is of the monotonic clock. The count starts at the reading the supervisor takes once the
+child runs and its process descriptor is open. The supervisor observes the exit at the reading it
+takes behind the poll that reaps the exit status, and the end of captured output at the reading
+the capture reader takes when its read meets end of file, its byte bound or an error. The child
+ends in time when the exit and, for captured output, its end both stand at readings no later than
+the start plus the deadline; a later reading of either fails the run with the deadline's message,
+so a child that exits late and a child whose output a background process holds open past the
+deadline each fail alone. The supervisor waits between probes no longer than the time the deadline
+leaves, and the deadline's passage ends the count. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
@@ -1258,7 +1280,11 @@ models are the files of `tla/`, both under the top.
   the jar's digest and manifest version, each `.tla` and `.cfg` digest, and the compiled `tla_check`
   source digest in `identity.json` and
   `pins.txt` of the evidence directory, which it makes with its parents. `java -version` has 60
-  seconds to end; the jar is read once, up to 256 MiB.
+  seconds to end; the jar is read once, up to 256 MiB. The source digest covers every file the build
+  hashes under `crates/kestrike-tools/src/tla_check`, `command.rs` and `run.rs` among them, the two
+  modules the runner library compiles on Linux alone; the judge compiles on Linux alone as well, and
+  the registry case `the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone` holds
+  the library's Linux-gated modules to that list.
 - `judge` checks the identity record, the static contract of the registry against the runner's cases and
   the models, the lane's recorded command, its output's first line, its exit and each case's result,
   retained inputs and logs, and writes `report.json`, then `receipt.json`, which binds the report's

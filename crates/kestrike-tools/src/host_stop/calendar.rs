@@ -2,6 +2,9 @@
 //! `LaunchTime` and a stop's transition reason. A second is admitted when `time.strptime` admits it:
 //! a year from 1 to 9999, a month from 1 to 12, a day of that month, an hour to 23, a minute to 59
 //! and a second to 61.
+//!
+//! [`days_from_civil`] and [`civil_from_days`] convert between proleptic Gregorian dates and signed
+//! day offsets from the Unix epoch.
 
 /// `posix_seconds` is the POSIX seconds of the calendar second that `text` spells as
 /// `YYYY-MM-DD?HH:MM:SS`, one ASCII character standing at `?` that the caller's own pattern checks, or
@@ -33,7 +36,7 @@ pub fn posix_seconds(text: &str) -> Option<i64> {
 }
 
 /// The days of `month` in `year`, or `None` for a month outside 1 to 12.
-fn days_in(year: i64, month: i64) -> Option<i64> {
+pub(crate) fn days_in(year: i64, month: i64) -> Option<i64> {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
@@ -44,9 +47,11 @@ fn days_in(year: i64, month: i64) -> Option<i64> {
     }
 }
 
-/// The days from 1970-01-01 to the day of the proleptic Gregorian calendar, by eras of 400 years
-/// that start on 1 March (Hinnant, *chrono-Compatible Low-Level Date Algorithms*, `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+/// `days_from_civil` counts days since the Unix epoch using 400-year Gregorian eras that start on 1
+/// March (Hinnant, *chrono-Compatible Low-Level Date Algorithms*, `days_from_civil`). `month` runs
+/// from 1 to 12 and `day` from 1 through the last day of that month. Dates before the Unix epoch
+/// yield negative offsets.
+pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;
@@ -54,6 +59,26 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * shifted + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// `civil_from_days` gives the `(year, month, day)` that lies `days` days from the Unix epoch, the
+/// inverse of [`days_from_civil`] (Hinnant, `civil_from_days`).
+pub(crate) const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 #[cfg(test)]

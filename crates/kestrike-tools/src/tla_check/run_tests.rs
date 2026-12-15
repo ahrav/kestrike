@@ -246,6 +246,48 @@ pub(in crate::tla_check) fn java_pid(path: &Path) -> Option<libc::pid_t> {
     (pid > 0 && pid.to_string() == text).then_some(pid)
 }
 
+/// The thread-local clock holds its first reading until `java_pid` of `stamp` first returns `Some`
+/// during a read, and from that read on it advances at the pace of [`Instant::now`].
+struct HeldClock {
+    stamp: PathBuf,
+    origin: Option<Instant>,
+    seen: Option<Instant>,
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Option<HeldClock>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn held_clock() -> Option<Instant> {
+    HELD.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let held = slot.as_mut()?;
+        let real = Instant::now();
+        let origin = *held.origin.get_or_insert(real);
+        if held.seen.is_none() && java_pid(&held.stamp).is_some() {
+            held.seen = Some(real);
+        }
+        Some(
+            held.seen
+                .map_or(origin, |seen| origin + real.saturating_duration_since(seen)),
+        )
+    })
+}
+
+fn hold_clock(stamp: &Path) {
+    HELD.with(|slot| {
+        *slot.borrow_mut() = Some(HeldClock {
+            stamp: stamp.to_owned(),
+            origin: None,
+            seen: None,
+        });
+    });
+}
+
+fn release_clock() -> Option<Instant> {
+    HELD.with(|slot| slot.borrow_mut().take().and_then(|held| held.seen))
+}
+
 pub(in crate::tla_check) fn plant_sources(root: &Path, files: &Object) {
     assert!(files.iter().all(|(name, _)| {
         name.to_str()
@@ -854,6 +896,11 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
     }
 }
 
+/// The thread-local clock holds its first reading until it observes the stalled stand-in's
+/// `java.pid`, so the stalled step's 500 ms timeout starts when the clock observes the file. After
+/// `run_with` returns, the test measures elapsed time from the clock's first observation of
+/// `java.pid` and requires that elapsed time to be less than four seconds, one second shorter than
+/// the stand-in's sleep.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -885,7 +932,8 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             ..LIMITS
         };
         let mut out = Vec::new();
-        let began = Instant::now();
+        let case_dir = output.join("bounded");
+        hold_clock(&case_dir.join("java.pid"));
         let result = run_with(
             &case,
             Paths {
@@ -899,15 +947,17 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             limits,
             None,
         );
-        let case_dir = output.join("bounded");
-        assert!(began.elapsed() < Duration::from_secs(4));
+        let seen = release_clock();
         assert!(case_dir.join("model.cfg").is_file());
         match stalled {
             None => {
                 result.unwrap();
+                assert_eq!(seen, None, "no stand-in stamps its PID");
                 assert!(case_dir.join("tlc.log").is_file());
             }
             Some(name) => {
+                let seen = seen.expect("the clock saw the stand-in's PID stamp");
+                assert!(seen.elapsed() < Duration::from_secs(4));
                 assert!(
                     matches!(result, Err(RunFailure::Limit(ref text)) if text.contains(name)),
                     "{result:?}"
@@ -1376,7 +1426,7 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
     ));
     let ended = job.supervise(&mut launched, None);
     assert!(
-        matches!(ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::ECHILD))
+        matches!(ended, Err(RunFailure::Step { step, error }) if step == "the wait for java" && error.raw_os_error() == Some(libc::ECHILD))
     );
 }
 
@@ -1433,7 +1483,7 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
         .unwrap();
     let ended = job.supervise(&mut launched, None);
     assert!(
-        matches!(&ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::EBADF)),
+        matches!(&ended, Err(RunFailure::Step { step, error }) if step == "the wait for java" && error.raw_os_error() == Some(libc::EBADF)),
         "{:?}",
         ended.map(|(status, _)| status.code())
     );
@@ -2890,4 +2940,164 @@ fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
     assert!(began.elapsed() < Duration::from_secs(4));
     let pid = java_pid(&scratch.0.join("java.pid")).expect("Java records its PID before writing");
     assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
+}
+
+fn made_source(root: &Path) -> (PathBuf, PathBuf) {
+    let source = root.join("source");
+    let output = root.join("output");
+    directory(&source);
+    directory(&output);
+    new_file(&source.join("M.tla"), b"---- MODULE M ----\n====\n").unwrap();
+    new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
+    (source, output)
+}
+
+fn made_run(
+    case: &Case,
+    (source, output): (&Path, &Path),
+    environ: &Environ,
+    limits: Limits,
+) -> Result<Object, RunFailure> {
+    run_with(
+        case,
+        Paths {
+            source,
+            output,
+            jar: Path::new("made.jar"),
+        },
+        &Integer::from(1_u64),
+        environ,
+        &mut Vec::new(),
+        limits,
+        None,
+    )
+}
+
+#[test]
+fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
+    for late in ["exit", "end of file", "neither"] {
+        let scratch = Scratch::new("tlc-late-observation");
+        let script = match late {
+            "exit" => {
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n"
+            }
+            "end of file" => {
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 10 &\nexit 0\n"
+            }
+            _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
+        };
+        let env = java(&scratch.0, script);
+        let job = Java {
+            args: &[],
+            directory: Some(&scratch.0),
+            environ: &env,
+            limit: Duration::from_millis(500),
+            interrupt: None,
+            expiry: "capture deadline",
+        };
+        let began = Instant::now();
+        let result = job.captured(1024, "made output");
+        assert!(began.elapsed() < Duration::from_secs(5), "{late}");
+        let pid = java_pid(&scratch.0.join("java.pid")).expect("the stand-in records its PID");
+        assert!(
+            matches!(process::held(pid as u32), Ok(process::Held::Gone)),
+            "{late}: the direct child is reaped"
+        );
+        match late {
+            "neither" => {
+                let (exit, bytes) = result.unwrap();
+                assert_eq!(
+                    (exit.code(), bytes.as_slice()),
+                    (Some(0), b"timely".as_slice())
+                );
+            }
+            _ => assert!(
+                matches!(result, Err(RunFailure::Limit(ref text)) if text == "capture deadline"),
+                "{late}: {result:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
+    let scratch = Scratch::new("tlc-held-sany");
+    let (source, output) = made_source(&scratch.0);
+    let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+    let env = java(
+        &scratch.0,
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 & exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
+    );
+    let limits = Limits {
+        sany: Duration::from_millis(500),
+        ..LIMITS
+    };
+    let began = Instant::now();
+    let error = made_run(&case, (&source, &output), &env, limits).unwrap_err();
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        error.to_string(),
+        "bounded: tla2sany.SANY did not end within 0.5 seconds"
+    );
+    let case_dir = output.join("bounded");
+    assert!(case_dir.join("model.cfg").is_file());
+    assert!(!case_dir.join("sany.log").exists());
+    assert!(!case_dir.join("tlc.log").exists());
+}
+
+#[test]
+fn run_case_refuses_an_occupied_case_directory_and_a_missing_output_parent() {
+    let scratch = Scratch::new("tlc-case-directory");
+    let (source, output) = made_source(&scratch.0);
+    let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+    let run = |output: &Path| {
+        run_case(
+            &case,
+            &source,
+            output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &Vec::new(),
+            &mut Vec::new(),
+        )
+    };
+    let occupied = output.join("bounded");
+    directory(&occupied);
+    new_file(&occupied.join("kept"), b"earlier").unwrap();
+    let error = run(&output).unwrap_err();
+    assert!(
+        matches!(error, RunFailure::IoAt { ref path, ref error } if *path == occupied && error.kind() == io::ErrorKind::AlreadyExists),
+        "{error:?}"
+    );
+    assert_eq!(names_in(&occupied), ["kept"]);
+    assert_eq!(fs::read(occupied.join("kept")).unwrap(), b"earlier");
+
+    let missing = scratch.0.join("absent");
+    let error = run(&missing).unwrap_err();
+    assert!(
+        matches!(error, RunFailure::IoAt { ref path, ref error } if *path == missing.join("bounded") && error.kind() == io::ErrorKind::NotFound),
+        "{error:?}"
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn an_anchor_that_stands_twice_stops_a_non_killing_mutation_before_java() {
+    let scratch = Scratch::new("tlc-twice-anchor");
+    let (source, output) = made_source(&scratch.0);
+    let model = b"---- MODULE M ----\nA == TRUE\nB == TRUE\n====\n";
+    fs::write(source.join("M.tla"), model).unwrap();
+    let mut case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
+    case.mutation = Some(("TRUE".into(), "FALSE".into()));
+    assert_eq!(killing(&case).unwrap(), None, "the case kills no property");
+    let env = java(&scratch.0, "#!/bin/sh\n: > ../../started\nexit 98\n");
+    let error = made_run(&case, (&source, &output), &env, LIMITS).unwrap_err();
+    assert!(
+        matches!(error, RunFailure::Invalid(ref text) if text == "bounded: mutation target is not unique"),
+        "{error:?}"
+    );
+    let case_dir = output.join("bounded");
+    assert_eq!(fs::read(case_dir.join("M.tla")).unwrap(), model);
+    assert_eq!(names_in(&case_dir), ["M.tla"]);
+    assert!(!scratch.0.join("started").exists());
 }

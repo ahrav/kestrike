@@ -1,6 +1,9 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 use crate::paths::tests::Scratch;
-use crate::tla_check::recorded_support::{member, object_of, rows, text_of};
+use crate::tla_check::recorded_support::{hex, member, object_of, rows, text_of};
+use crate::tla_check::run::new_file;
 use crate::tla_check::run::tests::{directory, java, java_pid, plant_sources, printed_line};
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
@@ -17,15 +20,6 @@ fn available() -> Vec<Case> {
             case.tier = tier.to_owned();
             case
         })
-        .collect()
-}
-
-fn hex(text: &str) -> Vec<u8> {
-    let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
-    assert!(remainder.is_empty());
-    pairs
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
 
@@ -117,6 +111,7 @@ fn command_replays_each_recorded_result_file_and_exit() {
             jar_bound: JAR_BOUND,
             version_limit: VERSION_LIMIT,
             interrupt: None,
+            close: crate::fixtures::close,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
@@ -202,6 +197,7 @@ fn a_broken_progress_stream_still_leaves_the_result_file() {
             jar_bound: JAR_BOUND,
             version_limit: VERSION_LIMIT,
             interrupt: None,
+            close: crate::fixtures::close,
         };
         let mut pipe = OneLine::default();
         let mut success = Vec::new();
@@ -255,7 +251,10 @@ fn timestamp_formats_whole_seconds_and_leading_fractional_zeroes() {
 #[test]
 fn an_invalid_version_line_preserves_the_nonzero_java_exit() {
     for (exit, expected) in [
-        (0, "invalid utf-8 sequence of 1 bytes from index 0"),
+        (
+            0,
+            "java -version output is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+        ),
         (7, "java -version failed with exit 7"),
     ] {
         let scratch = Scratch::new("tlc-version-exit");
@@ -270,6 +269,7 @@ fn an_invalid_version_line_preserves_the_nonzero_java_exit() {
             jar_bound: JAR_BOUND,
             version_limit: VERSION_LIMIT,
             interrupt: None,
+            close: crate::fixtures::close,
         };
         assert_eq!(runtime(&facts).unwrap_err().to_string(), expected);
     }
@@ -278,11 +278,14 @@ fn an_invalid_version_line_preserves_the_nonzero_java_exit() {
 #[test]
 fn jar_and_version_limits_stop_before_the_result_record() {
     let records = rows("command_recorded.json", DOCUMENT);
-    for fault in ["jar", "version"] {
+    for fault in ["jar", "version", "held version output"] {
         let scratch = Scratch::new("tlc-start-limit");
         let mut arguments = records.first().unwrap().arguments.clone();
         if fault == "version" {
             arguments[1] = string("#!/bin/sh\nexec /usr/bin/sleep 5\n");
+        }
+        if fault == "held version output" {
+            arguments[1] = string("#!/bin/sh\n/usr/bin/sleep 10 &\nexit 0\n");
         }
         let Invocation { args, env, output } = placed(&scratch.0, &arguments);
         let facts = Facts {
@@ -290,12 +293,13 @@ fn jar_and_version_limits_stop_before_the_result_record() {
             environ: &env,
             now: fixed_now,
             jar_bound: if fault == "jar" { 4 } else { JAR_BOUND },
-            version_limit: if fault == "version" {
-                Duration::from_millis(500)
-            } else {
+            version_limit: if fault == "jar" {
                 VERSION_LIMIT
+            } else {
+                Duration::from_millis(500)
             },
             interrupt: None,
+            close: crate::fixtures::close,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let start = std::time::Instant::now();
@@ -333,6 +337,7 @@ fn a_case_failure_precedes_the_failure_to_write_its_results() {
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: None,
+        close: crate::fixtures::close,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(command(&scratch.0, &args, &facts, &mut out, &mut err), 1);
@@ -342,14 +347,16 @@ fn a_case_failure_precedes_the_failure_to_write_its_results() {
 }
 
 #[test]
-fn an_interrupt_reaps_java_without_publishing_results() {
+fn a_signal_reaps_java_at_each_stage_without_publishing_results() {
     use crate::process_support::{Pinned, Stat};
     use std::process::Stdio;
     use std::time::Instant;
 
     const ROLE: &str = "KESTRIKE_TLC_INTERRUPT_TEST_DIR";
+    const HOLD: &str = "KESTRIKE_TLC_HOLD";
+    const STAMP: &str = "KESTRIKE_TLC_STAMP";
     const TEST: &str =
-        "tla_check::command::tests::an_interrupt_reaps_java_without_publishing_results";
+        "tla_check::command::tests::a_signal_reaps_java_at_each_stage_without_publishing_results";
     if let Some(path) = std::env::var_os(ROLE) {
         let root = PathBuf::from(path);
         let args = [
@@ -358,10 +365,16 @@ fn an_interrupt_reaps_java_without_publishing_results() {
             "--output".into(),
             root.join("output").into_os_string(),
             "--case".into(),
-            "put".into(),
+            "first".into(),
         ];
-        let code = run(&super::super::recorded_support::top(), &args);
-        let pid = java_pid(&root.join("output/put/java.pid")).unwrap();
+        let code = run_at(
+            &root,
+            &args,
+            &available(),
+            io::stdout().as_fd(),
+            io::stderr().as_fd(),
+        );
+        let pid = java_pid(Path::new(&std::env::var_os(STAMP).unwrap())).unwrap();
         let own = libc::pid_t::try_from(std::process::id()).unwrap();
         assert!(
             Stat::read(pid)
@@ -372,16 +385,33 @@ fn an_interrupt_reaps_java_without_publishing_results() {
     }
 
     let records = rows("command_recorded.json", DOCUMENT);
-    for stop in [false, true] {
+    let script = format!(
+        "#!/bin/sh\nstage=tlc\ncase $1 in -version) stage=version;; esac\ncase $5 in tla2sany.SANY) stage=sany;; esac\nif [ \"$stage\" = \"${HOLD}\" ]; then printf '%s\\n' \"$$\" > \"${STAMP}\"; n=0; while [ ! -f \"${STAMP}.release\" ] && [ \"$n\" -lt 300 ]; do /usr/bin/sleep .1; n=$((n+1)); done; fi\ncase $stage in version) printf '%s\\n' Java;; sany) printf 'Semantic processing of module %s\\n' \"${{6%.tla}}\";; tlc) printf '%s\\n' '{}';; esac\n",
+        super::super::COMPLETED,
+        HOLD = HOLD,
+        STAMP = STAMP,
+    );
+    for (stage, signal) in [
+        ("tlc", None),
+        ("tlc", Some(libc::SIGINT)),
+        ("version", Some(libc::SIGTERM)),
+        ("version", Some(libc::SIGHUP)),
+        ("sany", Some(libc::SIGTERM)),
+        ("sany", Some(libc::SIGHUP)),
+    ] {
+        let label = format!("{stage} {signal:?}");
         let scratch = Scratch::new("tlc-interrupt");
         let mut arguments = records.first().unwrap().arguments.clone();
-        arguments[1] = string(
-            "#!/bin/sh\ncase $1 in -version) printf '%s\\n' Java; exit 0;; esac\ncase $5 in tla2sany.SANY) printf 'Semantic processing of module %s\\n' \"${6%.tla}\";; tlc2.TLC) printf '%s\\n' \"$$\" > java.pid; attempts=0; while [ ! -f release ] && [ \"$attempts\" -lt 300 ]; do /usr/bin/sleep .1; attempts=$((attempts+1)); done;; *) exit 98;; esac\n",
-        );
+        arguments[1] = string(script.as_str());
         let Invocation {
             mut env, output, ..
         } = placed(&scratch.0, &arguments);
+        let stamp = scratch.0.join("java.pid");
         env.push((ROLE.into(), scratch.0.clone().into_os_string()));
+        env.push((HOLD.into(), stage.into()));
+        env.push((STAMP.into(), stamp.clone().into_os_string()));
+        let stderr = scratch.0.join("stderr");
+        let errors = File::create_new(&stderr).unwrap();
         let exe = std::env::current_exe().unwrap();
         let mut role = process::spawned(
             OsStr::new("/usr/bin/env"),
@@ -389,19 +419,20 @@ fn an_interrupt_reaps_java_without_publishing_results() {
             process::Overlong::Refused,
             &mut |command| {
                 command
-                    .args(["--default-signal=INT", "--"])
+                    .args(["--default-signal=INT,TERM,HUP", "--"])
                     .arg(&exe)
                     .args(["--exact", TEST])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    .stderr(errors.try_clone()?);
                 Ok(())
             },
         )
         .unwrap();
+        drop(errors);
+        let shown = || fs::read_to_string(&stderr).unwrap_or_default();
         let pinned = Pinned::child(&role);
         let parent = libc::pid_t::try_from(role.id()).unwrap();
-        let stamp = output.join("put/java.pid");
         let began = Instant::now();
         let java = loop {
             if let Some(pid) = java_pid(&stamp)
@@ -411,32 +442,42 @@ fn an_interrupt_reaps_java_without_publishing_results() {
                 break process;
             }
             assert!(
-                began.elapsed() < Duration::from_secs(10),
-                "the role did not start TLC"
+                !pinned.ended() && began.elapsed() < Duration::from_secs(10),
+                "{label}: the role did not start the held stage:\n{}",
+                shown()
             );
             std::thread::sleep(Duration::from_millis(5));
         };
-        let release = output.join("put/release");
-        if stop {
-            assert!(pinned.signal(libc::SIGINT).unwrap());
-        } else {
-            new_file(&release, b"").unwrap();
+        let release = stamp.with_extension("pid.release");
+        match signal {
+            Some(signal) => assert!(pinned.signal(signal).unwrap()),
+            None => new_file(&release, b"").unwrap(),
         }
         let status = process::exited_within(&mut role, Duration::from_secs(6), None).unwrap();
-        if status.is_none() && stop {
-            new_file(&release, b"").unwrap();
+        if status.is_none() {
+            let _ = new_file(&release, b"");
         }
         let status = status.expect("the role finishes before its Java stand-in's fallback");
-        assert_eq!(status.code(), Some(if stop { 130 } else { 1 }));
         pinned.released();
+        let expected = signal.map_or(0, |signal| 128 + signal);
+        assert_eq!(status.code(), Some(expected), "{label}:\n{}", shown());
+        assert_eq!(
+            shown(),
+            "",
+            "{label}: the entry's streams refuse writes behind a signal"
+        );
         assert!(
             Stat::read(java.pid)
                 .unwrap()
-                .is_none_or(|found| found.start != java.start)
+                .is_none_or(|found| found.start != java.start),
+            "{label}: the held Java child is reaped"
         );
         match fs::read(output.join("results.json")) {
-            Ok(bytes) => assert!(!stop && bytes.ends_with(b"\n")),
-            Err(error) => assert!(stop && error.kind() == io::ErrorKind::NotFound, "{error}"),
+            Ok(bytes) => assert!(signal.is_none() && bytes.ends_with(b"\n"), "{label}"),
+            Err(error) => assert!(
+                signal.is_some() && error.kind() == io::ErrorKind::NotFound,
+                "{label}: {error}"
+            ),
         }
     }
 }
@@ -460,6 +501,7 @@ fn the_environment_supplies_the_jar_and_the_parent_of_the_evidence() {
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: None,
+        close: crate::fixtures::close,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
@@ -528,6 +570,7 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: None,
+        close: crate::fixtures::close,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let args = [
@@ -844,6 +887,7 @@ fn the_three_java_starts_merge_both_streams_in_write_order() {
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: None,
+        close: crate::fixtures::close,
     };
     let mut err = Vec::new();
     assert_eq!(
@@ -887,6 +931,7 @@ fn a_failed_stream_keeps_exit_120_when_result_writing_also_fails() {
         jar_bound: JAR_BOUND,
         version_limit: VERSION_LIMIT,
         interrupt: None,
+        close: crate::fixtures::close,
     };
     let mut err = Vec::new();
     assert_eq!(
@@ -903,4 +948,438 @@ fn a_failed_stream_keeps_exit_120_when_result_writing_also_fails() {
         .into_bytes()
     );
     assert_eq!(fs::read(&result).unwrap(), b"old");
+}
+
+fn made_facts<'a>(available: &'a [Case], environ: &'a Environ) -> Facts<'a> {
+    Facts {
+        available,
+        environ,
+        now: fixed_now,
+        jar_bound: JAR_BOUND,
+        version_limit: VERSION_LIMIT,
+        interrupt: None,
+        close: crate::fixtures::close,
+    }
+}
+
+fn failing_close(file: File) -> io::Result<()> {
+    crate::fixtures::close(file)?;
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_close_only_fault_of_the_result_file_reaches_the_command_exit() {
+    let records = rows("command_recorded.json", DOCUMENT);
+    for (label, failing_case, broken) in [
+        ("alone", false, false),
+        ("behind a case failure", true, false),
+        ("behind a broken stream", false, true),
+    ] {
+        let scratch = Scratch::new("tlc-result-close");
+        let mut arguments = records.first().unwrap().arguments.clone();
+        if failing_case {
+            arguments[1] = string(
+                "#!/bin/sh\ncase $1 in -version) printf '%s\\n' 'Java'; exit 0;; esac\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) exit 4;; *) exit 98;; esac\n",
+            );
+        }
+        let Invocation { args, env, output } = placed(&scratch.0, &arguments);
+        let available = available();
+        let facts = Facts {
+            close: failing_close,
+            ..made_facts(&available, &env)
+        };
+        let (mut printed, mut pipe, mut err) = (Vec::new(), OneLine::default(), Vec::new());
+        let out: &mut dyn Write = if broken { &mut pipe } else { &mut printed };
+        let exit = command(&scratch.0, &args, &facts, out, &mut err);
+        let result = output.join("results.json");
+        let fault = format!(
+            "tla-check: {}: Input/output error (os error 5)\n",
+            result.display()
+        );
+        let expected = if failing_case {
+            format!(
+                "tla-check: first: unexpected TLC outcome or exit 4; see {}\n{fault}",
+                output.join("first/tlc.log").display()
+            )
+        } else {
+            fault
+        };
+        assert_eq!(exit, if broken { 120 } else { 1 }, "{label}");
+        assert_eq!(String::from_utf8(err).unwrap(), expected, "{label}");
+        let printed = String::from_utf8(printed).unwrap();
+        assert!(!printed.contains("expected outcomes verified"), "{label}");
+        let kept = json::parse_unique(&fs::read_to_string(&result).unwrap()).unwrap();
+        let Value::Array(results) = member(object_of(&kept), "results") else {
+            panic!("{label}: results is no array");
+        };
+        let reached = match (failing_case, broken) {
+            (true, _) | (_, true) => 0,
+            _ => 3,
+        };
+        assert_eq!(results.len(), reached, "{label}: the written bytes stay");
+    }
+}
+
+struct Interrupting<'a> {
+    written: Vec<u8>,
+    at: Option<&'a str>,
+    interrupt: &'a process::Interrupt,
+}
+
+impl Write for Interrupting<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.written.extend_from_slice(buffer);
+        let text = String::from_utf8_lossy(&self.written);
+        if let Some(at) = self.at
+            && text.lines().any(|line| line.starts_with(at))
+            && text.ends_with('\n')
+        {
+            self.interrupt.record(libc::SIGINT);
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
+    let records = rows("command_recorded.json", DOCUMENT);
+    for at in [None, Some("PASS last ")] {
+        let scratch = Scratch::new("tlc-publication-cutoff");
+        let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
+        let interrupt = process::Interrupt::new();
+        let available = available();
+        let facts = Facts {
+            interrupt: Some(&interrupt),
+            ..made_facts(&available, &env)
+        };
+        let mut out = Interrupting {
+            written: Vec::new(),
+            at,
+            interrupt: &interrupt,
+        };
+        let mut err = Vec::new();
+        let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
+        for case in ["first", "later", "last"] {
+            assert!(
+                output.join(case).join("tlc.log").is_file(),
+                "{at:?}: {case}"
+            );
+        }
+        let printed = String::from_utf8(out.written).unwrap();
+        let results = output.join("results.json");
+        if at.is_some() {
+            assert_eq!(exit, 130);
+            assert_eq!(err, b"tla-check: interrupted by signal 2\n");
+            assert!(!printed.contains("expected outcomes verified"));
+            assert!(!results.exists());
+        } else {
+            assert_eq!(exit, 0, "{err:?}");
+            assert!(printed.ends_with("All 3 expected outcomes verified.\n"));
+            assert!(results.is_file());
+        }
+    }
+}
+
+fn evidence_of(out: &[u8]) -> PathBuf {
+    let printed = String::from_utf8(out.to_vec()).unwrap();
+    let line = printed.lines().next().unwrap();
+    PathBuf::from(line.strip_prefix("Evidence: ").unwrap())
+}
+
+#[test]
+fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
+    use std::os::unix::fs::symlink;
+
+    let records = rows("command_recorded.json", DOCUMENT);
+    let scratch = Scratch::new("tlc-composed");
+    let top = &scratch.0;
+    let Invocation { env, .. } = placed(top, &records[0].arguments);
+    let jar = top.join("tlc.jar");
+    let locked = top.join("locked");
+    directory(&locked);
+    let long = top.join("x".repeat(300)).join("tlc.jar");
+    let looped = top.join("loop");
+    symlink(&looped, &looped).unwrap();
+    let plain = top.join("plain");
+    new_file(&plain, b"").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let usage = |line: &str| (2, format!("{USAGE}\ntla-check: error: {line}\n"));
+    let absent = usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar");
+    let os = |path: &Path, error: &str| (1, format!("tla-check: {}: {error}\n", path.display()));
+    let given = |words: &[&OsStr]| words.iter().map(|word| word.to_os_string()).collect();
+    let jar = jar.as_os_str();
+    let cases: Vec<(&str, Vec<OsString>, (u8, String))> = vec![
+        (
+            "--jar operand",
+            given(&["--jar".as_ref()]),
+            usage("argument --jar: expected one argument"),
+        ),
+        (
+            "--output operand",
+            given(&["--jar".as_ref(), jar, "--output".as_ref()]),
+            usage("argument --output: expected one argument"),
+        ),
+        (
+            "--case operand",
+            given(&["--jar".as_ref(), jar, "--case".as_ref()]),
+            usage("argument --case: expected one argument"),
+        ),
+        (
+            "--workers operand",
+            given(&["--jar".as_ref(), jar, "--workers".as_ref()]),
+            usage("argument --workers: expected one argument"),
+        ),
+        (
+            "--tier operand",
+            given(&["--jar".as_ref(), jar, "--tier".as_ref()]),
+            usage("argument --tier: expected one argument"),
+        ),
+        (
+            "an absent jar ahead of the workers",
+            given(&[
+                "--jar".as_ref(),
+                top.join("missing.jar").as_os_str(),
+                "--workers".as_ref(),
+                "0".as_ref(),
+            ]),
+            absent.clone(),
+        ),
+        (
+            "a looping jar link reads as absent",
+            given(&[
+                "--jar".as_ref(),
+                looped.as_os_str(),
+                "--workers".as_ref(),
+                "0".as_ref(),
+            ]),
+            absent.clone(),
+        ),
+        (
+            "a jar directory reads as absent",
+            given(&["--jar".as_ref(), top.join("tla").as_os_str()]),
+            absent.clone(),
+        ),
+        (
+            "a refused jar lookup ahead of the workers and cases",
+            given(&[
+                "--jar".as_ref(),
+                locked.join("tlc.jar").as_os_str(),
+                "--workers".as_ref(),
+                "0".as_ref(),
+                "--case".as_ref(),
+                "unknown".as_ref(),
+            ]),
+            os(&locked.join("tlc.jar"), "Permission denied (os error 13)"),
+        ),
+        (
+            "an overlong jar name",
+            given(&[
+                "--jar".as_ref(),
+                long.as_os_str(),
+                "--workers".as_ref(),
+                "0".as_ref(),
+            ]),
+            os(&long, "File name too long (os error 36)"),
+        ),
+        (
+            "the workers ahead of the cases",
+            given(&[
+                "--jar".as_ref(),
+                jar,
+                "--workers".as_ref(),
+                "0".as_ref(),
+                "--case".as_ref(),
+                "unknown".as_ref(),
+            ]),
+            usage("--workers must be positive"),
+        ),
+        (
+            "an unknown case",
+            given(&["--jar".as_ref(), jar, "--case".as_ref(), "unknown".as_ref()]),
+            usage("unknown cases: ['unknown']"),
+        ),
+        (
+            "an output under a regular file",
+            given(&[
+                "--jar".as_ref(),
+                jar,
+                "--output".as_ref(),
+                plain.join("out").as_os_str(),
+            ]),
+            os(&plain.join("out"), "File exists (os error 17)"),
+        ),
+        (
+            "an occupied output spelled with a dot",
+            given(&[
+                "--jar".as_ref(),
+                jar,
+                "--output".as_ref(),
+                top.join("tla/.").as_os_str(),
+            ]),
+            os(&top.join("tla"), "File exists (os error 17)"),
+        ),
+    ];
+    let available = available();
+    let facts = made_facts(&available, &env);
+    let before = fs::read_dir(top).unwrap().count();
+    for (label, args, (exit, stderr)) in cases {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = command(top, &args, &facts, &mut out, &mut err);
+        assert_eq!(
+            (code, String::from_utf8(err).unwrap()),
+            (exit, stderr),
+            "{label}"
+        );
+        assert!(out.is_empty(), "{label}");
+        assert_eq!(fs::read_dir(top).unwrap().count(), before, "{label}");
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn output_and_temporary_paths_read_in_their_lexical_form() {
+    use std::os::unix::fs::symlink;
+
+    let records = rows("command_recorded.json", DOCUMENT);
+    let scratch = Scratch::new("tlc-spellings");
+    let top = &scratch.0;
+    let Invocation { env, .. } = placed(top, &records[0].arguments);
+    directory(&top.join("real"));
+    symlink(top.join("real"), top.join("link")).unwrap();
+    let temporary = top.join("temporary");
+    directory(&temporary);
+    let jar = top.join("tlc.jar").into_os_string();
+    let spelled = |text: &str| top.join(text).into_os_string();
+    for (label, output, made) in [
+        (
+            "absent parents",
+            Some(spelled("a/b/out")),
+            top.join("a/b/out"),
+        ),
+        (
+            "a trailing slash",
+            Some(spelled("slashed/")),
+            top.join("slashed"),
+        ),
+        ("dot parts", Some(spelled("./dotted/.")), top.join("dotted")),
+        (
+            "a linked parent",
+            Some(spelled("link/out")),
+            top.join("real/out"),
+        ),
+        ("a temporary parent with dot parts", None, temporary.clone()),
+    ] {
+        let mut env = env.clone();
+        env.push(("TMPDIR".into(), spelled("./temporary/./")));
+        let mut args = vec!["--jar".into(), jar.clone(), "--case".into(), "first".into()];
+        if let Some(output) = output {
+            args.extend(["--output".into(), output]);
+        }
+        let available = available();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = command(
+            top,
+            &args,
+            &made_facts(&available, &env),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{label}: {}", String::from_utf8_lossy(&err));
+        let evidence = evidence_of(&out);
+        if label.starts_with("a temporary") {
+            assert_eq!(evidence.parent(), Some(made.as_path()), "{label}");
+        } else {
+            assert_eq!(evidence, made, "{label}");
+        }
+        let mode = fs::metadata(&evidence).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{label}");
+        assert!(evidence.join("results.json").is_file(), "{label}");
+    }
+}
+
+/// A umask is process-wide, so the case runs again in a child started after `umask 0`, where each
+/// directory mode check can detect excess permissions that the parent's umask could hide.
+#[test]
+fn one_umask_fixture_holds_module_entries_and_directory_modes() {
+    const ROLE: &str = "KESTRIKE_TLC_UMASK_ROLE";
+    const TEST: &str = "one_umask_fixture_holds_module_entries_and_directory_modes";
+    if crate::restart::started_again(ROLE).is_none() {
+        let mut launcher = std::process::Command::new("/bin/sh");
+        launcher
+            .arg("-c")
+            .arg("umask 0 && exec \"$0\" \"$@\"")
+            .arg(std::env::current_exe().unwrap());
+        crate::restart::rerun(launcher, module_path!(), TEST, ROLE);
+        return;
+    }
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let records = rows("command_recorded.json", DOCUMENT);
+    let available = available();
+    for entry in [None, Some("directory"), Some("fifo")] {
+        let scratch = Scratch::new("tlc-umask");
+        let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
+        let extra = scratch.0.join("tla/Extra.tla");
+        match entry {
+            Some("directory") => directory(&extra),
+            Some(_) => crate::red_green::evidence::tests::mkfifo(&extra),
+            None => {}
+        }
+        let mut args = args;
+        args.extend(["--case".into(), "first".into()]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = command(
+            &scratch.0,
+            &args,
+            &made_facts(&available, &env),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(mode(&output), 0o700, "{entry:?}: the evidence directory");
+        assert_eq!(
+            mode(&output.join("first")),
+            0o700,
+            "{entry:?}: the case directory"
+        );
+        let err = String::from_utf8(err).unwrap();
+        if entry.is_some() {
+            assert_eq!(
+                (code, err.as_str()),
+                (1, "tla-check: Extra.tla is no regular file\n")
+            );
+            assert!(!output.join("first/model.cfg").exists(), "{entry:?}");
+        } else {
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(
+                mode(&output.join("first/Small.tla")),
+                mode(&scratch.0.join("tla/Small.tla"))
+            );
+        }
+    }
+    let scratch = Scratch::new("tlc-umask-temporary");
+    let Invocation { mut env, .. } = placed(&scratch.0, &records[0].arguments);
+    let temporary = scratch.0.join("temporary");
+    directory(&temporary);
+    env.push(("TMPDIR".into(), temporary.clone().into_os_string()));
+    let args = [
+        "--jar".into(),
+        scratch.0.join("tlc.jar").into_os_string(),
+        "--case".into(),
+        "first".into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(
+        &scratch.0,
+        &args,
+        &made_facts(&available, &env),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    let evidence = evidence_of(&out);
+    assert_eq!(evidence.parent(), Some(temporary.as_path()));
+    assert_eq!(mode(&evidence), 0o700, "the temporary evidence directory");
 }

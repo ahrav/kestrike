@@ -17,7 +17,7 @@
 //! [`reply`] makes the one call through the [`Seam`] and reads its output as one strict JSON object;
 //! every other check reads files alone.
 
-mod calendar;
+pub(crate) mod calendar;
 mod call;
 mod checked;
 mod constants;

@@ -1420,3 +1420,38 @@ fn a_path_below_the_top_holds_names_alone() {
         Some(Value::Object(Object::new()))
     );
 }
+
+#[test]
+fn the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone() {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = fs::read_to_string(package.join("src/tla_check/mod.rs")).expect("the root reads");
+    let mut gated = Vec::new();
+    let mut lines = root.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line != "#[cfg(target_os = \"linux\")]" {
+            continue;
+        }
+        let module = lines.peek().and_then(|next| {
+            let item = next.strip_suffix(';')?;
+            item.strip_prefix("pub mod ")
+                .or_else(|| item.strip_prefix("mod "))
+        });
+        if let Some(module) = module {
+            gated.push(format!("src/tla_check/{module}.rs"));
+        }
+    }
+    assert_eq!(gated, ["src/tla_check/command.rs", "src/tla_check/run.rs"]);
+    let hashed = crate::judges::files("tla_check").expect("the build enrolls the runner");
+    let sources: Vec<PathBuf> = super::runner_sources().collect();
+    for module in &gated {
+        assert!(hashed.contains(&module.as_str()), "{module} is hashed");
+        assert!(
+            sources.contains(&Path::new("crates/kestrike-tools").join(module)),
+            "{module} is a runner source"
+        );
+    }
+    assert!(
+        hashed.iter().all(|path| path.starts_with("src/tla_check/")),
+        "the runner digest covers the runner's directory alone"
+    );
+}
