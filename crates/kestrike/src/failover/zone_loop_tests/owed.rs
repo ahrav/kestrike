@@ -812,3 +812,40 @@ fn a_retired_state_write_that_commits_behind_the_next_survey_leaves_the_receipt_
     assert_eq!(writes(&cell, from), []);
     waits_for_the_operator(&mut cell, replacement, 6);
 }
+
+/// An entry kept behind a retired-state write that returned unknown resumes on a retired record from either
+/// writer: the write itself, committed with its reply lost, or another reconciler's rejection behind a write
+/// that committed nothing. The volume lists `in_use`, and the next step settles the shard record, takes the
+/// witness and opens attempt 2.
+#[test]
+fn an_unknown_retired_state_write_is_resumed_by_a_retired_record_of_either_writer() {
+    for own in [true, false] {
+        let (mut cell, _) = lost_zone();
+        let replacement = recorded(&mut cell);
+        cell.fixture.world.volume(replacement, error());
+        let written = versions(&cell, Key::Volume(replacement));
+        let unknown = answers(&cell, Arm::Timeout { commit: own });
+        assert_eq!(
+            retiring(&mut cell, replacement, unknown),
+            UNKNOWN,
+            "own {own}"
+        );
+        let witnessed = (cell.zone.owed.get(&shard(1))).map(|owing| owing.retired.is_some());
+        assert_eq!(witnessed, Some(false), "own {own}");
+        let committed = versions(&cell, Key::Volume(replacement)) - written;
+        assert_eq!(committed, usize::from(own), "own {own}");
+        if !own {
+            let rejected = rejection(&cell, replacement);
+            peer(&cell).retire_spare(shard(1), &rejected).unwrap();
+        }
+        assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+        cell.fixture.world.volume(replacement, in_use());
+        let from = cell.fixture.world.events().len();
+        assert_eq!(step_of(&mut cell, 1), ABANDONED, "own {own}");
+        let sent = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+        assert_eq!(writes(&cell, from), sent, "own {own}");
+        let next = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+        assert_eq!(next, Some((2, Phase::Open)), "own {own}");
+        assert!(cell.zone.owed.is_empty(), "own {own}");
+    }
+}
