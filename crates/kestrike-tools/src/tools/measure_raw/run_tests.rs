@@ -383,6 +383,54 @@ fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
 }
 
 #[test]
+fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
+    let scratch = Scratch::new("measure-raw-run-sealed");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let samples = scratch.0.join("state").join(SAMPLES);
+    fs::write(&samples, b"{\"jobs\": []}\n").expect("the samples are written");
+    let admitted = Arc::clone(&run.admitted);
+    let (told, heard) = std::sync::mpsc::channel();
+    let judge = Instant::now() + Duration::from_millis(500);
+    let read = within(judge, &|| false, None, move |watch| {
+        let (readings, made) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
+        let go = || {
+            readings.set(readings.get() + 1);
+            let open = watch.open();
+            if readings.get() == 7 {
+                let left = judge.saturating_duration_since(Instant::now());
+                std::thread::sleep(left + Duration::from_millis(50));
+            }
+            open
+        };
+        let counted = |bytes: Vec<u8>| {
+            made.set(made.get() + 1);
+            Taken::of(bytes)
+        };
+        let sealed = admitted.sealed(SAMPLES, OUTPUT_MAX_BYTES, &go, &counted);
+        let sealed = sealed.map(|taken| taken.bytes().len());
+        let _ = told.send((sealed, readings.get(), made.get()));
+    });
+    assert!(matches!(read, Err(Unfinished::Late)), "{read:?}");
+    let (sealed, readings, made) = heard
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the worker answers");
+    assert_eq!(made, 0, "a memory file was made behind the judge's bound");
+    assert_eq!(
+        sealed,
+        Err(
+            "cell-samples: its sealed copy is not made: the command left the call at its \
+             bound, ahead of the call's next step"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        readings, 8,
+        "the read takes seven readings and the memory file one"
+    );
+}
+
+#[test]
 fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them() {
     let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
     let far = Instant::now() + Duration::from_secs(600);

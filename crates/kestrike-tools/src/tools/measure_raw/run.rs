@@ -217,9 +217,12 @@ there is withdrawn as the next sentences state, and an entry that does not read 
 one that may stand.
 Where the removal of cell-record.tmp, the directory sync or the check behind the link fails,
 the command requires cell-record
-to hold the file it wrote, moves it to cell-record.withdrawn, removes it there where it is
-still that file, says so, and exits 1. Where that removal or its sync fails in turn, it says
-that cell-record may stand. It reads the identity of the entry at cell-record ahead of the
+to hold the file it wrote, moves it to cell-record.withdrawn and removes it there where it is
+still that file. Whatever that removal returns, it removes its own file at cell-record.tmp the
+same way. Behind both removals it syncs the directory, says that the installed entry is removed
+again, and exits 1. Where a removal or that sync fails in turn, or the command has left the
+call ahead of that sync, it says that cell-record may stand, and it names cell-record.tmp where
+that file's removal failed. It reads the identity of the entry at cell-record ahead of the
 directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
 command reads as another writer's stays as it is: the command says that the name holds another
 file and exits 1. An entry that takes a name between that reading and the command's move of
@@ -241,7 +244,8 @@ which leaves that run's record 4 seconds; and the limit's last second for the pu
 for the lines. A write of the lines that would start in that last second, or behind a recorded
 signal, is refused with no byte written. A call that has not returned at its bound stays
 behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a link, a
-rename, a change of a mode and a reading of a file's or a name's status) such a call reads
+rename, a change of a mode, a reading of a file's or a name's status and the making of a memory
+file) such a call reads
 whether the command has left it or its bound has passed, and starts
 no step from then on; the removal of a file the call itself made is the one step it still
 starts. A call that waits where a signal ends the wait, such as a write to a pipe that takes
@@ -300,6 +304,7 @@ struct Admitted {
 
 type Closed = (String, Collected);
 type Unstepped = (String, Option<Arc<Pair>>);
+type Made<'m> = &'m dyn Fn(Vec<u8>) -> io::Result<Taken>;
 
 struct Pair {
     samples: Result<Taken, String>,
@@ -614,15 +619,23 @@ impl Admitted {
         }
     }
 
-    fn sealed(&self, name: &str, limit: u64, watch: &Watch) -> Result<Taken, String> {
-        let bytes = self.state.read(name, limit, &|| watch.open())?;
-        Taken::of(bytes).map_err(|error| format!("{name}: its sealed copy is not made: {error}"))
+    fn sealed(
+        &self,
+        name: &str,
+        limit: u64,
+        go: state::Go<'_>,
+        made: Made<'_>,
+    ) -> Result<Taken, String> {
+        let bytes = self.state.read(name, limit, go)?;
+        let unmade = |error: io::Error| format!("{name}: its sealed copy is not made: {error}");
+        go().and_then(|()| made(bytes)).map_err(unmade)
     }
 
     fn given(&self, watch: &Watch) -> Pair {
+        let go = || watch.open();
         Pair {
-            samples: self.sealed(SAMPLES, OUTPUT_MAX_BYTES, watch),
-            receipt: self.sealed(RECEIPT, FILE_MAX_BYTES, watch),
+            samples: self.sealed(SAMPLES, OUTPUT_MAX_BYTES, &go, &Taken::of),
+            receipt: self.sealed(RECEIPT, FILE_MAX_BYTES, &go, &Taken::of),
         }
     }
 

@@ -437,10 +437,14 @@ impl State {
         };
         let unsynced =
             |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
-        let withdrawn = self
-            .retire(name, &file)
-            .and_then(|()| cleared())
-            .and_then(|()| synced(held).map_err(unsynced));
+        let retired = self.retire(name, &file);
+        let staged =
+            cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
+        let withdrawn = match (retired, staged) {
+            (Ok(()), Ok(())) => go().and_then(|()| synced(held)).map_err(unsynced),
+            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
+            (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
+        };
         Err(match withdrawn {
             Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
             Err(left) => format!(

@@ -619,6 +619,118 @@ fn a_publication_refused_ahead_of_a_step_starts_none_from_there_and_installs_no_
 }
 
 #[test]
+fn a_withdrawal_behind_a_refused_reading_starts_no_directory_sync() {
+    let scratch = Scratch::new("measure-raw-state-left-sync");
+    for refused in 8..=11_u32 {
+        let path = directory(&scratch, &format!("state-{refused}"), 0o700);
+        let state = State::admitted(&path).expect("the directory is admitted");
+        let readings = std::cell::Cell::new(0_u32);
+        let (syncs, late) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
+        let go = || {
+            readings.set(readings.get() + 1);
+            match readings.get() >= refused {
+                true => Err(io::Error::other("left at its bound")),
+                false => Ok(()),
+            }
+        };
+        let counted = |held: &File| {
+            syncs.set(syncs.get() + 1);
+            if readings.get() >= refused {
+                late.set(late.get() + 1);
+            }
+            held.sync_all()
+        };
+        let reason = state
+            .published(RECORD, b"own\n", &counted, &go)
+            .expect_err("the publication is refused at a reading");
+        assert_eq!(
+            late.get(),
+            0,
+            "{refused}: a directory sync started behind the refused reading"
+        );
+        assert_eq!(
+            syncs.get(),
+            u32::from(refused >= 10),
+            "{refused}: the one sync is the publication's own, ahead of its tenth reading"
+        );
+        assert_eq!(
+            reason,
+            "cell-record: left at its bound; the installed entry is not removed for certain: \
+             its removal is not synced: left at its bound, so cell-record may stand",
+            "{refused}"
+        );
+        assert_eq!(
+            readings.get(),
+            refused + 1,
+            "{refused}: one reading stands ahead of the withdrawal's sync"
+        );
+        assert!(names(&path).is_empty(), "{refused}: {:?}", names(&path));
+    }
+}
+
+#[test]
+fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() {
+    let scratch = Scratch::new("measure-raw-state-withdrawn-staging");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let (record, aside) = (path.join(RECORD), path.join("cell-record.tmp.withdrawn"));
+    let calls = std::cell::Cell::new(0_u32);
+    let taken = std::cell::Cell::new(true);
+    let go = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            8 => {
+                if taken.get() {
+                    replaced(&record);
+                }
+                Err(io::Error::other("left at its bound"))
+            }
+            _ => Ok(()),
+        }
+    };
+    let kept = "cell-record holds another file than the one written, and that entry stays as it is";
+    let stated = |left: &str| {
+        format!(
+            "cell-record: left at its bound; the installed entry is not removed for certain: \
+             {left}, so cell-record may stand"
+        )
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &go)
+        .expect_err("the record's name holds another writer's entry");
+    assert_eq!(reason, stated(kept));
+    assert_eq!(
+        names(&path),
+        [RECORD],
+        "the command's file stands at cell-record.tmp"
+    );
+    let stands = fs::read(&record).expect("the entry reads");
+    assert_eq!(stands, b"another writer's\n");
+
+    fs::remove_file(&record).expect("the entry is removed");
+    fs::write(&aside, b"another writer's\n").expect("the aside name is taken");
+    calls.set(0);
+    let reason = state
+        .publish(RECORD, b"own\n", &go)
+        .expect_err("neither entry is removed");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let unstaged = format!("cell-record.tmp is not removed: {exists}");
+    assert_eq!(reason, stated(&format!("{kept}; {unstaged}")));
+    let both = [RECORD, "cell-record.tmp", "cell-record.tmp.withdrawn"];
+    assert_eq!(names(&path), both);
+
+    fs::remove_file(&record).expect("the entry is removed");
+    fs::remove_file(path.join("cell-record.tmp")).expect("the staged file is removed");
+    calls.set(0);
+    taken.set(false);
+    let reason = state
+        .publish(RECORD, b"own\n", &go)
+        .expect_err("the staged file is not removed");
+    assert_eq!(reason, stated(&unstaged));
+    assert_eq!(names(&path), both[1..]);
+}
+
+#[test]
 fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
     let scratch = Scratch::new("measure-raw-state-left-read");
     let path = directory(&scratch, "state", 0o700);
