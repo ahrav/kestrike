@@ -556,7 +556,7 @@ impl FileLog {
     /// The record writer appends `.tmp` to each record path for staging.
     /// Reserving that suffix keeps record paths distinct from staging paths.
     pub fn new(path: PathBuf) -> io::Result<Self> {
-        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
         Ok(Self { path, table: None })
     }

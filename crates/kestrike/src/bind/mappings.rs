@@ -30,13 +30,19 @@ pub(crate) const MAPPINGS_NAME: &str = "mappings";
 /// a record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
-/// `staged_record` maps a staging name to its record's name. A case-folding directory resolves every ASCII
-/// spelling of [`STAGING_SUFFIX`] to one entry, so the match ignores the case of ASCII letters.
-pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
-    let at = name.len().checked_sub(STAGING_SUFFIX.len())?;
-    name[at..]
-        .eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes())
-        .then_some(&name[..at])
+/// `staged_record` maps a staging name to its record's name, each read as the name's ASCII bytes alone.
+/// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
+/// `staged_record` matches the suffix case-insensitively.
+/// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
+/// `staged_record` treats a trailing period as significant: `record.tmp.` returns `None`.
+pub(crate) fn staged_record(name: &[u8]) -> Option<Vec<u8>> {
+    let mut ascii: Vec<u8> = name.iter().copied().filter(u8::is_ascii).collect();
+    let at = ascii.len().checked_sub(STAGING_SUFFIX.len())?;
+    if !ascii[at..].eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes()) {
+        return None;
+    }
+    ascii.truncate(at);
+    Some(ascii)
 }
 
 /// `check_record_name` reserves names recognized by [`staged_record`] for staging entries.
@@ -442,6 +448,7 @@ impl Mappings {
     /// behind the rename, the write runs the directory sync and returns an
     /// error of kind `Other`.
     pub fn write(&self, path: &Path) -> io::Result<()> {
+        check_record_name(HeldDirectory::split(path)?.1)?;
         Self::write_bytes(path, self.encoded()?.as_bytes())
     }
 
@@ -453,6 +460,7 @@ impl Mappings {
     /// `write_in` returns `InvalidInput` for a record [`write`](Self::write) refuses, and the errors of
     /// [`write_bytes_in`](Self::write_bytes_in).
     pub(crate) fn write_in(&self, directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        check_record_name(name)?;
         Self::write_bytes_in(directory, name, self.encoded()?.as_bytes())
     }
 
@@ -538,7 +546,9 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        let (directory, name) = HeldDirectory::containing(path)?;
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
         let file = Self::installed_in(&directory, name, bytes)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
@@ -701,6 +711,7 @@ impl Mappings {
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
+    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,

@@ -1920,8 +1920,12 @@ fn watermark_round_trips_through_its_file_log() {
         ("mark.TMP", true),
         ("mark.Tmp", true),
         (".tmp", true),
+        ("mark.t\u{ad}mp", true),
+        ("mark.tmp\u{200b}", true),
         ("", false),
         ("..", false),
+        ("mark/", false),
+        ("mark/.", false),
     ];
     let seen = refused.map(|(name, _)| {
         let path = match name {
