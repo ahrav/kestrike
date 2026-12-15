@@ -2906,6 +2906,10 @@ unsafe impl super::Disk for Recording {
     fn lost(&self) -> bool {
         self.0.lost()
     }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.0.loss_word()
+    }
 }
 
 struct Silent(SimDisk);
@@ -2947,6 +2951,24 @@ unsafe impl super::Disk for Silent {
     fn lost(&self) -> bool {
         self.0.lost()
     }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.0.loss_word()
+    }
+}
+
+#[test]
+fn the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    use super::loss_pairing::{gone, reports, reset};
+    let (disk, control) = sim(config(37));
+    reports::<Recording>(&mut Recording(disk), gone(&control), reset(&control));
+}
+
+#[test]
+fn the_silent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    use super::loss_pairing::{gone, reports, reset};
+    let (disk, control) = sim(config(37));
+    reports::<Silent>(&mut Silent(disk), gone(&control), reset(&control));
 }
 
 #[test]

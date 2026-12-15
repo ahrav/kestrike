@@ -26,6 +26,7 @@
 //! completion when the sink has zero spare slots.
 //!
 //! The loss plants change the answers of [`Broken`]'s `lost`, `loss_word` or `quiesce`.
+//! Their cases run `loss_pairing::reports` or `loss_pairing::unlatched`, and `Whole` and `PendingFor(3)` pass `reports`.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -40,7 +41,7 @@ use super::{
 
 /// What a [`Broken`] device changes.
 #[derive(Clone, Copy)]
-enum Plant {
+pub(super) enum Plant {
     /// Accepts the first submit the simulated device refuses for this reason and reports a success for it at the next pick.
     AcceptRefused(RefusalReason),
     /// Reports the first completion the simulated device delivers again at the next pick.
@@ -63,6 +64,7 @@ enum Plant {
     DropsLossWord,
     /// `loss_word` returns the word of `own`, which stays clear across a loss.
     OwnWord,
+    /// Answers each of the first `n` quiesce calls `Pending`.
     PendingFor(usize),
     Fails,
     /// Once a quiesce returned `Stopped`, `loss_word` returns the word of a fresh latch.
@@ -85,7 +87,7 @@ enum Plant {
 }
 
 /// The simulated device behind one [`Plant`].
-struct Broken {
+pub(super) struct Broken {
     disk: SimDisk,
     control: SimControl,
     plant: Plant,
@@ -256,7 +258,7 @@ unsafe impl Disk for Broken {
     }
 }
 
-fn broken(plant: Plant) -> (Broken, SimControl) {
+pub(super) fn broken(plant: Plant) -> (Broken, SimControl) {
     let (disk, control) = sim(config(37, Mode::Direct));
     control.set_quiesce(QuiesceMode::Reset);
     let disk = Broken {

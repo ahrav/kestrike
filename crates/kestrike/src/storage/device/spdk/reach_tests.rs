@@ -3215,9 +3215,34 @@ unsafe impl Disk for Recording<'_> {
         self.0.lost()
     }
 
+    fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.0.loss_word()
+    }
+
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
     }
+}
+
+#[test]
+fn the_recording_wrapper_forwards_its_scripted_driver_s_loss_and_word() {
+    SCRIPT.take();
+    let disk = SpdkDisk::<Scripted>::scripted(
+        "scripted:recording-loss-pairing",
+        super::disk_tests::limits(4),
+    );
+    let refused = |disk: &mut Recording<'_>| {
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+        assert!(
+            super::disk_tests::submit_one(&mut disk.0, 0).is_err(),
+            "the script refuses the submit"
+        );
+    };
+    crate::storage::device::loss_pairing::reports::<Recording<'_>>(
+        &mut Recording(disk),
+        refused,
+        |disk| disk.quiesce(),
+    );
 }
 
 type Cold<'s, 'a, 'l> =

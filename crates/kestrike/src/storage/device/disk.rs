@@ -375,6 +375,7 @@ pub unsafe trait Disk {
     /// When the driver latches device loss, it sets the flag exposed by `loss_word`.
     /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
     /// A driver with a loss latch overrides `loss_word`.
+    /// An implementation reads only data it owns and stays callable after a proven stop.
     fn loss_word(&self) -> Option<LossWord> {
         None
     }

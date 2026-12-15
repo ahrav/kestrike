@@ -127,6 +127,9 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/sim_tests.rs", "LateStore"),
     row!(Wrapper, "device/disk_contract_control_tests.rs", "Broken"),
+    row!(Wrapper, "device/spdk/reach_tests.rs", "Recording"),
+    row!(Wrapper, "device/table_tests.rs", "Recording"),
+    row!(Wrapper, "device/table_tests.rs", "Silent"),
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/table_charge_tests.rs", "Reserving"),
     row!(NoLatch, "device/refused_report_bytes_tests.rs", "Reporting"),
@@ -360,11 +363,12 @@ const PAIR: &str = "unsafe impl Disk for Pair<A, B> {} unsafe impl Disk for Pair
 #[test]
 fn an_implementor_with_no_row_fails_the_collecting_check() {
     let sources = planted(
-        "unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D where D: Disk {} unsafe impl Disk for m::Quiet {}",
+        "unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D where D: Disk {} unsafe impl<T: X> Disk for <T as X>::Y {} unsafe impl Disk for m::Quiet {}",
     );
     let found = findings(&sources, &[]);
     let want = [
         "a.rs: `&mutD` implements `Disk` and holds no row",
+        "a.rs: `<TasX>::Y` implements `Disk` and holds no row",
         "a.rs: `Stray` implements `Disk` and holds no row",
         "a.rs: `m::Quiet` implements `Disk` and holds no row",
     ];

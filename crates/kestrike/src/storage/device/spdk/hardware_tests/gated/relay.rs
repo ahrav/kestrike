@@ -124,7 +124,6 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
 pub(crate) struct Relayed<D> {
     disk: Capped<Sampled<D>>,
     lost: Rc<Cell<bool>>,
-    word: Option<LossWord>,
 }
 
 impl<D: Disk> Relayed<D> {
@@ -132,12 +131,10 @@ impl<D: Disk> Relayed<D> {
         let bytes = capped.geometry().capacity;
         let sampled = Sampled::new(capped.into_inner());
         let lost = Rc::clone(&sampled.lost);
-        let word = sampled.loss_word();
         sampled.sample();
-        let word = sampled.loss_word();
         let disk =
             Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
-        Self { disk, lost, word }
+        Self { disk, lost }
     }
 
     pub(crate) fn into_capped(self) -> Capped<D> {
@@ -219,7 +216,7 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     }
 
     fn loss_word(&self) -> Option<LossWord> {
-        self.word.clone()
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

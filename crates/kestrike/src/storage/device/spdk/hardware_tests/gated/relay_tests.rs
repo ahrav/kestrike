@@ -40,6 +40,18 @@ fn the_relay_s_word_reads_the_loss_of_the_driver_it_samples() {
     reports::<Relayed<SimDisk>>(&mut disk, gone(&control), reset(&control));
 }
 
+#[test]
+#[should_panic(expected = "a word taken behind the fault misses the loss")]
+fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing() {
+    use crate::storage::device::disk_contract_control_tests::{Broken, Plant, broken};
+    let (disk, control) = broken(Plant::FreshAtFault);
+    let cap = disk.geometry().capacity;
+    let capped = Capped::new(disk, cap)
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut disk = Relayed::over(capped);
+    reports::<Relayed<Broken>>(&mut disk, gone(&control), reset(&control));
+}
+
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));

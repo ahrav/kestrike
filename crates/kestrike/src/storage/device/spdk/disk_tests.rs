@@ -1843,7 +1843,7 @@ fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its
     });
 }
 
-fn submit_one(
+pub(super) fn submit_one(
     disk: &mut SpdkDisk<'_, Scripted>,
     token: u64,
 ) -> Result<(), crate::storage::device::SubmitRefusal> {
