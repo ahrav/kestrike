@@ -244,10 +244,7 @@ pub(crate) trait Owner: Steps {
         ahead: Ahead<'_>,
     ) -> Result<Recorded, String>;
 
-    /// Whether the owner's parting hand reads the block node of the released record back, ahead of a clean end: `true`
-    /// for a kind whose release names the device by a stated serial, which a node of the record's address and
-    /// namespace confirms.
-    fn parts_by_read(&self) -> bool;
+    fn waits_behind_its_bind(&self) -> bool;
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String>;
@@ -290,7 +287,7 @@ impl Owner for Binder {
         Binder::release_under(self, lock, serial, whole)
     }
 
-    fn parts_by_read(&self) -> bool {
+    fn waits_behind_its_bind(&self) -> bool {
         false
     }
 }
@@ -979,14 +976,6 @@ impl Hand<'_> {
         None
     }
 
-    /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
-    /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
-    /// `parts_by_read` the hand's wait for the read of the released record's block node ends at it too. The hand
-    /// runs that read on a thread of its own and waits for its answer what the clock leaves of `until`, read again
-    /// behind the thread's start, so a read that the device holds leaves the owner's thread free at `until` and
-    /// stays on its own thread until the kernel returns it. A node that is unread at `until`, or whose read has
-    /// given no answer then, ends the parting as a failed one, and so does a read that returned fewer than the
-    /// 4,096 bytes it asked for or an error: the parting's words then hold that read's label.
     pub(crate) fn parted(
         &self,
         boot: String,
@@ -994,40 +983,9 @@ impl Hand<'_> {
         stopped: Stopped,
         (lock, until): (OwnerLock, Option<u64>),
     ) -> bool {
-        let until_us = until.unwrap_or(0);
         let freed = |lock: OwnerLock| {
-            let left = || left_of((self.clock)(), until_us);
-            let unended = || inside((self.clock)(), until_us);
-            let release =
-                || (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended);
-            let ahead = |late: &str| match inside((self.clock)(), until_us) {
-                true => Ok(()),
-                false => Err(late.to_owned()),
-            };
-            let by_read = self.binder.parts_by_read();
-            let passed = "no device step: the parting's end has passed or is unread";
-            let freed = match by_read.then(|| ahead(passed)) {
-                None => release().map(drop),
-                Some(Err(passed)) => Err(passed),
-                Some(Ok(())) => {
-                    let mut now = || (self.clock)();
-                    let to_end = || super::tools::until((self.clock)(), until_us);
-                    let read = |admitted: &Recorded| {
-                        let node = (self.read)(self.binder, self.serial, admitted)?;
-                        read_within(node, &to_end).transpose()
-                    };
-                    let pause = || (self.pause)(NODE_POLL.min(to_end()));
-                    let late = "the block node's read returned at or past the parting's end";
-                    let whole = |label: String| match label == WHOLE_READ {
-                        true => ahead(late),
-                        false => Err(format!("the block node's read answered {label}")),
-                    };
-                    released_then(release, || until_us, read, &mut now, pause)
-                        .and_then(|read| read)
-                        .and_then(whole)
-                }
-            };
-            freed.map_err(|error| format!("release: {error}"))
+            let released = self.released(lock, binding, until);
+            released.map_err(|error| format!("release: {error}"))
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
@@ -1059,6 +1017,56 @@ impl Hand<'_> {
             ));
         }
         parted
+    }
+
+    /// The block-node read uses the record that `release_within` returns. `until` is the parting's end, and `None`
+    /// counts as an end that has passed. A binder that `waits_behind_its_bind` takes `until` as its release's end:
+    /// `released` starts that release only on a clock reading before `until`, and the read's window ends at
+    /// `until`. Every other binder's release runs whatever the clock reads, and its read's window is one whole limit
+    /// from the first clock reading behind the release. The call returns `Ok` only where the read answers
+    /// `WHOLE_READ` and the clock reading behind that answer is inside the window. Block-node verification can
+    /// fail after `release_within` returns `Ok`.
+    pub(crate) fn released(
+        &self,
+        lock: OwnerLock,
+        binding: &Recorded,
+        until: Option<u64>,
+    ) -> Result<(), String> {
+        let until_us = until.unwrap_or(0);
+        let unended = || inside((self.clock)(), until_us);
+        let waits = self.binder.waits_behind_its_bind();
+        let passed = "the parting's end has passed or is unread";
+        if waits && !unended() {
+            return Err(format!("no device step: {passed}"));
+        }
+        let left = || left_of((self.clock)(), until_us);
+        let admitted =
+            (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended)?;
+        let unread = |why: &str| format!("the block node is unread: {why}");
+        let (end_us, bound) = match waits {
+            true if unended() => (until_us, "the parting's end"),
+            true => return Err(unread(passed)),
+            false => match window(&mut || (self.clock)(), self.base.limit_s) {
+                Some(end_us) => (end_us, "the end of its limit"),
+                None => return Err(unread("the clock is unread behind the release")),
+            },
+        };
+        let to_end = || super::tools::until((self.clock)(), end_us);
+        let read = || {
+            let node = (self.read)(self.binder, self.serial, &admitted)?;
+            read_within(node, &to_end).transpose()
+        };
+        let pause = || (self.pause)(NODE_POLL.min(to_end()));
+        let label = super::measure::awaited(read, &mut || (self.clock)(), end_us, pause)
+            .ok_or_else(|| format!("the volume's block node did not return by {bound}"))??;
+        if label != WHOLE_READ {
+            return Err(format!("the block node's read answered {label}"));
+        }
+        match (self.clock)() {
+            Some(now) if now < end_us => Ok(()),
+            Some(_) => Err(format!("the block node's read returned at or past {bound}")),
+            None => Err("the clock is unread behind the block node's read".to_owned()),
+        }
     }
 }
 
