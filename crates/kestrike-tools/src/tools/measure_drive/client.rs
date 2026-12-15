@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 
 /// The answer to [`Client::get`] and [`Client::put`]. A call answered `Busy` leaves the client with
 /// nothing of the request, so the driver may give the call's token to a later call.
+///
+/// `Busy` names a lack of room that a later turn clears: the driver offers the call again at
+/// every turn until it is admitted. A client that cannot serve a request admits it and hands it
+/// over as `Refused` or `Failed`, or the run does not end.
+#[must_use = "a call answered busy left the client with nothing of the request"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
     Admitted,
@@ -34,6 +39,10 @@ pub struct Decided {
 
 /// A key is the tape's number. Among the requests a client holds admitted, each token names one.
 ///
+/// A run takes a client of its own: as the run starts the client holds no admitted request and
+/// no decision to hand over, and a run that stops leaves it with the requests it had admitted, so
+/// that client serves no later run.
+///
 /// The driver offers requests between two turns alone and ends a phase when every admitted
 /// request has been decided. So a turn returns without waiting for a decision, or a request
 /// whose time comes meanwhile is offered late; and one later turn hands over each admitted
@@ -50,7 +59,10 @@ pub trait Client {
     /// The names and whole numbers that the samples header holds as the run's members.
     fn members(&self) -> BTreeMap<String, u64>;
 
-    /// One monotonic clock, in microseconds.
+    /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with
+    /// the reading it takes, so a time the client saved at an earlier turn is no reading. The
+    /// clock goes on while the driver takes turns with no request in flight, or a request whose
+    /// time has not come never comes due and a saturation never ends.
     fn now_us(&self) -> u64;
 
     /// The client's wall clock, in microseconds since the Unix epoch.

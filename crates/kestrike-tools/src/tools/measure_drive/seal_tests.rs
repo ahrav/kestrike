@@ -1,7 +1,8 @@
 //! The driver's own files name paths under `std`, `core`, `self` and `super` alone, and under
 //! `super` the driver's own files alone. They hold no module, no clock of the standard library and
 //! no read of the environment, so a program outside this crate compiles them by `#[path]` beside
-//! each other and they read time through the client interface alone.
+//! each other and they read time through the client interface alone. A plan and a tape hold
+//! private fields alone, so the driver's loops run on values their readers made.
 
 use std::fs;
 use std::path::PathBuf;
@@ -39,23 +40,28 @@ const KEYWORDS: [&str; 22] = [
 ];
 
 /// The names no driver's file holds: the crate's root, another crate, a module of its own, a
-/// macro of its own, a file a macro loads, the environment, the standard library's clocks, and the
-/// two hashed collections, which the product crate's lint refuses in the code it compiles.
+/// macro of its own, a file a macro loads, the environment, the standard library's clocks, the
+/// two hashed collections, which the product crate's lint refuses in the code it compiles, and
+/// `cfg`, under which a `use` binds its names in one build and not in another.
 #[rustfmt::skip]
-const REFUSED: [&str; 14] = [
+const REFUSED: [&str; 15] = [
     "crate", "extern", "mod", "macro_rules", "include", "include_str", "include_bytes", "env",
-    "option_env", "Instant", "SystemTime", "UNIX_EPOCH", "HashMap", "HashSet",
+    "option_env", "Instant", "SystemTime", "UNIX_EPOCH", "HashMap", "HashSet", "cfg",
 ];
 
 fn directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tools/measure_drive")
 }
 
-/// Refuses a text that names a path outside `std`, `core`, `self` and `super`. A `use` opens with
-/// one of the four, `super` is followed by a driver's file, and every other path opens with one of
-/// the four, a primitive type, a name the text's `use` declarations hold, or a name that begins
-/// with an upper-case letter: a type, a trait or a variant, which reaches the text through its
-/// `use` declarations, its own items or the prelude. A path that opens with `::` is refused.
+/// Refuses a text that names a path outside `std`, `core`, `self` and `super`. A `use` stands at
+/// the file's top level and opens with one of the four, `super` is followed by a driver's file,
+/// and every other path opens with one of the four, a primitive type, a name a `use` of the text
+/// binds, or a name that begins with an upper-case letter: a type, a trait or a variant, which
+/// reaches the text through its `use` declarations, its own items or the prelude. A `use` binds
+/// the last segment of each path of its tree, the name behind `as` in that segment's place, and
+/// for `self` the module ahead of the braces; it stands at the top level, so a name it binds is
+/// bound in the whole text. A path that opens with `::` is refused: a `::` continues a path only
+/// behind a name of its own group.
 fn scan(text: &str) -> Result<(), String> {
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {:?}", refusal.line(), refusal.reason()))?;
@@ -69,20 +75,29 @@ fn scan(text: &str) -> Result<(), String> {
     };
     let before = |at: usize| at.checked_sub(1).map_or("", word);
     let stems: Vec<&str> = DRIVER.map(|name| name.trim_end_matches(".rs")).to_vec();
+    let binds = |at: usize| match (word(at), word(at + 1)) {
+        ("as", _) | (_, "::" | "as") => None,
+        ("self", _) => entries[at]
+            .group()
+            .and_then(|open| open.checked_sub(2))
+            .map(word),
+        (name, _) => Some(name),
+    };
     let mut imported = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
         let ends = |next: &usize| word(*next) == ";" && entries[*next].group() == entry.group();
         if ident(at) && word(at) == "use" {
             let end = (at..entries.len()).find(ends).unwrap_or(entries.len());
-            imported.extend((at + 1..end).filter(|next| ident(*next)).map(word));
+            let names = (at + 1..end).filter(|next| ident(*next));
+            imported.extend(names.filter_map(binds));
         }
     }
     for (at, entry) in entries.iter().enumerate() {
         let refused = |what: &str| Err(format!("line {}: {what}", entry.line()));
         let name = word(at);
         if !ident(at) {
-            let rooted = at > 0 && ident(at - 1) && !KEYWORDS.contains(&before(at));
-            if name == "::" && !rooted {
+            let named = at > 0 && ident(at - 1) && entries[at - 1].group() == entry.group();
+            if name == "::" && !(named && !KEYWORDS.contains(&before(at))) {
                 return refused("a path that opens with ::");
             }
             continue;
@@ -90,13 +105,17 @@ fn scan(text: &str) -> Result<(), String> {
         if REFUSED.contains(&name) {
             return refused(&format!("names {name}"));
         }
+        if name == "use" && entry.group().is_some() {
+            return refused("a use inside a block");
+        }
         if name == "use" && !ROOTS.contains(&word(at + 1)) {
             return refused("a use that opens outside std, core, self and super");
         }
         if name == "super" && word(at + 1) == "::" && !stems.contains(&word(at + 2)) {
             return refused("a path under super outside the driver's own files");
         }
-        let opens = word(at + 1) == "::" && !matches!(before(at), "::" | ".");
+        let joined = |next: usize| entries.get(next).map(Entry::group) == Some(entry.group());
+        let opens = joined(at + 1) && word(at + 1) == "::" && !matches!(before(at), "::" | ".");
         let lower = name.starts_with(|first: char| !first.is_ascii_uppercase());
         let held = ROOTS.contains(&name) || PRIMITIVES.contains(&name) || imported.contains(&name);
         if opens && lower && !held {
@@ -137,6 +156,21 @@ fn the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone() {
 }
 
 #[test]
+fn a_plan_and_a_tape_hold_private_fields_alone() {
+    for (name, opening) in [
+        ("plan.rs", "pub struct Plan {\n"),
+        ("tape.rs", "pub struct Tape {\n"),
+    ] {
+        let text = fs::read_to_string(directory().join(name)).expect("the file reads");
+        let (_, behind) = text.split_once(opening).expect("the type is declared");
+        let (fields, _) = behind.split_once("\n}").expect("the declaration ends");
+        assert!(fields.contains(": "), "{name} declares fields");
+        let visible = |line: &&str| line.trim_start().starts_with("pub");
+        assert_eq!(fields.lines().find(visible), None, "{name}");
+    }
+}
+
+#[test]
 fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_driver_uses() {
     for planted in [
         "use kestrike_tools::measure::tape;",
@@ -162,14 +196,67 @@ fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_drive
         "macro_rules! root { () => { $crate::json::parse } }",
         "use std::collections::HashMap;",
         "fn f() -> std::collections::HashSet<u64> { Default::default() }",
+        "fn f(a: u32, b: bool) -> u32 { if b { return a } ::std::process::id() }",
+        "fn f(a: i32) -> bool { match a { 0 => { true } ::libc::EINTR => { false } _ => { false } } }",
+        "fn f() { #[allow(unused)] ::std::process::id(); }",
+        "fn f() { use std::io as regex; }\nfn g() { let _ = regex::Regex::new(\"a\"); }",
+        "#[cfg(any())]\nuse std::io as regex;\nfn g() { let _ = regex::Regex::new(\"a\"); }",
+        "use std::io::Write;\nfn f() { let _ = io::stdout(); }",
+        "use std::io as other;\nfn f() { let _ = io::stdout(); }",
     ] {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scan(planted).is_err(), "{planted}");
+    }
+    // Each name the scan refuses by itself, in a form no other rule refuses.
+    for (planted, named) in [
+        ("extern \"C\" { fn getpid() -> i32; }", "extern"),
+        (
+            "macro_rules! twice { ($x:expr) => { $x + $x } }",
+            "macro_rules",
+        ),
+        ("include!(\"plan.rs\");", "include"),
+        (
+            "const BYTES: &[u8] = include_bytes!(\"plan.rs\");",
+            "include_bytes",
+        ),
+        (
+            "const HOME: Option<&str> = option_env!(\"HOME\");",
+            "option_env",
+        ),
+        (
+            "fn f() { let _ = std::time::UNIX_EPOCH.elapsed(); }",
+            "UNIX_EPOCH",
+        ),
+        ("#[cfg(unix)]\nfn f() {}", "cfg"),
+    ] {
+        let refusal = format!("line 1: names {named}");
+        assert_eq!(scan(planted), Err(refusal), "{planted}");
+    }
+    for (planted, refusal) in [
+        (
+            "fn f() { use std::io as regex; }",
+            "line 1: a use inside a block",
+        ),
+        (
+            "use std::io::Write;\nfn f() { let _ = io::stdout(); }",
+            "line 2: a path under io",
+        ),
+        (
+            "fn f(a: u32, b: bool) -> u32 { if b { return a } ::std::process::id() }",
+            "line 1: a path that opens with ::",
+        ),
+        (
+            "fn f(b: bool) -> u32 { if b { return u32::MAX } ::std::process::id() }",
+            "line 1: a path that opens with ::",
+        ),
+    ] {
+        assert_eq!(scan(planted), Err(refusal.to_owned()), "{planted}");
     }
     for taken in [
         "use std::collections::{BTreeMap, BTreeSet};\nfn f() -> BTreeMap<u64, u64> { BTreeMap::new() }",
         "use core::fmt;\nfn f(f: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }",
         "use std::io::{self, Write};\nfn f() -> io::Result<()> { io::stdout().flush() }",
+        "use std::io as other;\nfn f() -> other::Result<()> { other::stdout().flush() }",
         "use super::client::{Client, Decided};\nuse super::tape::Request;",
         "pub(super) fn f(x: u64) -> usize { usize::try_from(x).unwrap_or(usize::MAX) }",
         "fn f(words: &[&str]) -> Option<Vec<u64>> { words.iter().map(|word| word.parse().ok()).collect::<Option<Vec<u64>>>() }",

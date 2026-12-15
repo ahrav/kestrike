@@ -954,8 +954,10 @@ number of the host's pages, since the kernel counts whole pages under an address
 adds less than one page. A reduced start loses its reduction rounded up to whole pages. The
 image's read (`Image::read`) returns each refusal by name, among them a listing whose `LOAD`
 segments overlap or descend, whose first segment holds
-no file bytes, or whose file type is not `DYN`, and the case
-`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+no file bytes, whose file type is not `DYN`, or whose program-header lines differ in number from
+the count the listing announces. The cases
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` and
+`a_listing_cut_short_of_its_announced_program_headers_is_refused` plant
 each refusal the read returns. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
@@ -3007,132 +3009,3 @@ host without the pinned toolchain, and the first of them starts the launcher onc
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.
-
-## The tool measure-drive
-
-```sh
-bash scripts/tool.sh measure-drive plan --workload FILE --run RUN
-bash scripts/tool.sh measure-drive dry --plan FILE --tape FILE --samples FILE
-```
-
-The tool holds the measuring driver, the in-process half of the end-to-end measure of a device kind
-on a pair of hosts; the entry of 2026-12-15 under "What is committed" in `docs/DECISIONS.md` says why
-the tree holds it. The driver runs a kind's seeded tape against a cache through one small client
-interface, compares every returned byte with content it generates itself, and writes a samples file
-of form 2, one row for each request. A second program, outside this tool, reads that file into
-`MEASURE` lines.
-
-The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
-`samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`. They name
-paths under `std`, `core`, `self` and `super` alone, declare no module, and read time through the
-client interface alone: no clock of the standard library and no read of the environment. The product
-crate takes no dependency on the tools crate, so a program that links the driver with a hosted
-client compiles these files by `#[path]` beside each other. The
-case `the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone` holds the files to
-that. `mod.rs`, `command.rs` and `stand_in.rs` are the tool around the driver. Every file of the
-directory whose name does not end in `_tests.rs` is a sealed input of a kind's workload once the
-kind's workload file names it: a change of one behind the seal breaks the seal at every later commit.
-The root declares one test module, `cases_tests.rs`, which declares the unit test files, so a case
-joins or leaves the directory with no change of a sealed file.
-
-The client interface (`client.rs`) is six operations. `get(token, key)` and
-`put(token, key, metadata, body)` are each answered `admitted` or `busy`; a call answered `busy`
-leaves the client with nothing of the request. `poll` is one client turn and hands over each request
-the turn decided as a hit with its metadata and body, a miss, published, refused or failed, with the
-index of the configured owner endpoint that answered, counted from 0, or none. `members` is a map of
-names to whole numbers, `now_us` one monotonic clock and `unix_us` the client's wall clock, both in
-microseconds. The driver offers requests between two turns alone and ends a phase when every
-admitted request has been decided, so a turn returns without waiting for a decision, and one later
-turn hands over each admitted request, once. A key is the tape's number. The content of key `k` (`content.rs`) is the byte stream
-whose word `j`, eight bytes in little endian, is `splitmix(splitmix(k) + j)` with wrapping addition,
-`splitmix` being the first SplitMix64 output of a state; the metadata is the stream's first bytes
-and the body the bytes behind them.
-
-`plan` prints the driver's second input beside the tape, from a workload file read by the workload
-reader: six lines, each a name, a space and its values, `run` (RUN, 1 to 64 bytes of lower-case
-letters, digits and hyphens), `object_bytes` and `metadata_bytes` (one number a class), `concurrency`,
-`steady_s` and `saturation_s`. The plan's reader takes a text only where the same six lines write it
-again byte for byte. The tape is the output of `measure-tape tape` for the workload and one of its
-seeds; the driver's reader takes each line in its written form alone and refuses a class the plan
-holds no size for.
-
-`dry` runs the driver on the stand-in client and creates the samples file at the path of
-`--samples`, which must name no entry. The stand-in (`stand_in.rs`) is an in-memory store that admits
-every request, decides it at the next turn, steps its own clock by 1,000 microseconds a turn, names
-the owner 0, holds no member and reads the wall clock as 0; it keeps every object of the run in
-memory, so a dry run suits a small workload. Two runs on the same plan and tape write the same
-bytes. The tool exits 0 where the plan is printed or the samples file closed, 1 where the driver
-stopped ahead of the closing line (the samples file stays as the driver wrote it) or the plan is not
-printed whole, and 2 for a usage fault, an input that is refused or unread, an entry at the path of
-`--samples` and a target other than 64-bit Linux on x86-64 or aarch64, with standard output empty
-and no file created.
-
-The run has three phases and one read-back, on the sample clock, which is `now_us` less its reading
-as the driver starts. The header's `members` and `zero_unix_us` are read once at that instant.
-
-- `load` puts the content of each row of the tape's `load` section, in its order, with up to
-  `concurrency` requests in flight. A fill the client refuses or fails is a row.
-- `steady` is the open loop over the first `rate * steady_s` rows of the `open` section. Request `i`
-  is intended at the phase's begin plus its row's offset, whatever is in flight. Each turn the driver
-  offers, in the tape's order, every call whose time has come; a call answered `busy` keeps its
-  intended time and its place and is offered again on the next turn. A GET that misses is answered
-  by a PUT of the same key with the key's content, offered every turn until admitted.
-- The read-back, behind the steady phase, GETs the key of every acknowledged steady fill once, with
-  up to `concurrency` in flight, and compares it as a hit. It writes no row. A read-back that differs,
-  misses, is refused or fails ends the run.
-- `saturation` GETs the rows of the `saturation` section in their order, from its start again where
-  it ends, with up to `concurrency` in flight, and starts a request only while less than
-  `saturation_s` seconds have passed since the phase's begin. A miss is a row and gets no fill.
-
-A request's `start_us` is read ahead of the call the client answers `admitted`, and its `end_us`
-behind the `poll` call that handed its decision over, so a sample ends at the end of the client
-turn that decided it. In `steady` a request's `attempted_us` is read ahead of its first call. In
-`load` and `saturation` `intended_us` and `attempted_us` equal `start_us`, also for a request the
-client answered `busy` first. A steady fill holds its GET's `intended_us`, the
-first offer of its PUT as `attempted_us`, the PUT's admission as `start_us` and the turn that reads
-it published as `end_us`. The driver retries no request that was refused or failed.
-
-The samples file (`samples.rs`) holds the header
-`{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,...},"zero_unix_us":Z}`
-with the tape header's kind, seed and digest and the plan's run, then `load`, `steady` and
-`saturation`, each opened by `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`
-with rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between.
-A phase's `end_us` is read where its last turn ends, ahead of the writing of its rows, so a phase's
-span holds none of the writer's time.
-`op` is `get` or `fill`, `outcome` is `hit`, `miss`, `acked`, `refused` or `error`, `bytes` is the
-body size of the key's class, `compared` is the count of returned bytes, metadata and body, that the
-driver compared for a hit and `null` otherwise, and `owner` is the index `poll` handed over or
-`null`. The rows of a phase are written when it closes, in the tape's order, and a steady fill
-stands directly behind the row of its miss. The last line of a run that closed is
-`{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`: `hits` counts the rows whose
-outcome is `hit`, `compared_bytes` sums their `compared` (the bytes a read-back compares are not
-among them), `fills` counts the `fill` rows whose outcome is `acked`, and `read_back` counts the
-acknowledged steady fills, each read back once.
-
-For every hit, in `steady`, in `saturation` and in the read-back, the driver compares the metadata
-and the body with the key's content, lengths included. At a hit that differs, and at a read-back
-that is no hit, it stops: it takes the other decisions of that turn, whose requests ended with it,
-writes the rows of the open phase that have ended, in the tape's order, then
-`{"failed":{"phase":P,"key":K,"why":W,"offset":N}}` for the first such decision as the file's last
-line, and no closing line. `P` is `steady`, `saturation` or `read_back`; the driver
-writes no failed line of the phase `load`. `W` is `differs` with the first offset at which the
-returned metadata and body differ from the content, a missing or a surplus byte counting as a
-difference, or `miss`, `refused` or `error` with `null`. A request that stops the run gets no
-row. A decision that the interface rules out (one that names no request in flight, a GET that ends
-as published, a PUT that ends as a hit or a miss) stops the run with neither last line.
-
-The cases of `crates/kestrike-tools/src/tools/measure_drive/`: `samples_tests.rs` holds the writer
-to the form's fixture lines, `command_tests.rs` runs the two commands on a workload of kind `io2`
-(the dry run closes, and a second run writes the same bytes), and `seal_tests.rs` holds the
-driver's own files to the paths they may name. The other cases run the driver on the stand-in
-behind a rig that plants faults and records what the driver asked, and read the tape and the
-samples file through the repository's JSON reader: `rows_tests.rs` holds the file's form, one row
-for each request and fill, each phase's end at the end of its last turn, the saturation phase's
-span, the closed loops' bound of `concurrency`, and the content the driver puts against a second
-copy of the rule, which it holds to a value computed apart from the crate; `schedule_tests.rs`
-holds the open loop, `bytes_tests.rs` the stop at a hit that differs and `read_back_tests.rs` the
-read-back. Four controls among them run a second driver, compiled from `driver.rs` and `closed.rs`
-by `#[path]` beside one planted sibling and the crate's compiled `client`, `samples` and `tape`.
-`planted_compare_tests.rs` also compiles `steady.rs` and plants a `content` whose comparison is a
-constant false, over the crate's own generator; `planted_loop_tests.rs` plants a `steady` that
-sends in a closed loop of one slot. Each control shows the check of its property fire.

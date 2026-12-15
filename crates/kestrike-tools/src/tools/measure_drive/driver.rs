@@ -5,7 +5,10 @@
 //! request's `start_us` is read ahead of the call the client answers `admitted`, and its `end_us`
 //! behind the `poll` call that handed its decision over. In the steady phase `attempted_us` is
 //! read ahead of a request's first call; in the closed loops it is the request's `start_us`. The
-//! rows of a phase are written when it closes, in the tape's order.
+//! content of a fill is generated ahead of the stamps of its call, so no stamp of a request holds
+//! the driver's own work. The rows of a phase are written when it closes, in the tape's order, and
+//! a phase's begin and end are read around its turns alone: no span holds a write of the samples
+//! file.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
@@ -33,8 +36,9 @@ pub enum Stop {
         key: u64,
         cause: Cause,
     },
-    /// The client handed over a decision that its interface rules out. The samples file ends with
-    /// neither last line.
+    /// The client handed over a decision that its interface rules out, or its clock leaves no
+    /// room for a phase: the phase's last intended send, or the end of the saturation's span, is
+    /// a time the sample clock cannot read. The samples file ends with neither last line.
     Client(&'static str),
     /// The samples file took no further byte.
     Write(io::Error),
@@ -51,10 +55,12 @@ impl fmt::Display for Stop {
         match self {
             Stop::Failed { phase, key, cause } => {
                 let phase = phase.word();
+                let (why, offset) = cause.words();
                 write!(
                     f,
-                    "the run stopped in {phase} at the GET of key {key}: {cause:?}"
-                )
+                    "the run stopped in {phase} at the GET of key {key}: {why}"
+                )?;
+                offset.map_or(Ok(()), |offset| write!(f, " at offset {offset}"))
             }
             Stop::Client(what) => write!(f, "the client broke its interface: {what}"),
             Stop::Write(error) => write!(f, "the samples file is not written whole: {error}"),
@@ -103,8 +109,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.client.now_us().saturating_sub(self.zero_us)
     }
 
-    /// Holds the content of `request` in the buffer, the metadata's bytes ahead of the body's.
-    fn hold(&mut self, request: &Request) {
+    /// Holds the content of `request` in the buffer, the metadata's bytes ahead of the body's. A
+    /// loop holds a fill's content ahead of the stamps of its call.
+    pub(super) fn hold(&mut self, request: &Request) {
         let named = (request.key, request.metadata + request.body);
         if self.held != Some(named) {
             content::fill(&mut self.content, named.0, named.1);
@@ -132,7 +139,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 
     /// Runs one client turn of `phase`, reads the sample clock behind it as the end of every
     /// request the turn decided, and takes each decision in the turn's order. Returns the rows
-    /// whose GETs missed.
+    /// whose GETs missed in the steady phase, the one phase that answers a miss.
     ///
     /// # Errors
     ///
@@ -150,7 +157,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let (mut missed, mut stopped) = (Vec::new(), Ok(()));
         for one in decided.drain(..) {
             match self.settle(phase, flights, one, end_us, rows) {
-                Ok((at, Outcome::Miss)) => missed.push(at),
+                Ok((at, Outcome::Miss)) if phase == Phase::Steady => missed.push(at),
                 Ok(_) => {}
                 Err(stop) => stopped = stopped.and(Err(stop)),
             }
@@ -162,7 +169,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// Takes one decision: removes its flight, judges how the request ended, and sets the
     /// request's row in `rows`, where a row ahead of it that has not ended stays `None`. A hit is
     /// compared with its key's content, lengths included, and its row holds the count of bytes
-    /// compared. Returns the row's place and its outcome.
+    /// compared. A read-back writes no row, so it sets none. Returns the row's place and its
+    /// outcome.
     ///
     /// # Errors
     ///
@@ -204,8 +212,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             Outcome::Refused => Some(Cause::Refused),
             Outcome::Error => Some(Cause::Error),
         };
-        if let Some(cause) = unread.filter(|_| phase == Phase::ReadBack) {
-            return Err(failed(cause));
+        if phase == Phase::ReadBack {
+            return unread.map_or(Ok((flight.at, outcome)), |cause| Err(failed(cause)));
         }
         if rows.len() <= flight.at {
             rows.resize(flight.at + 1, None);
@@ -225,20 +233,22 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         Ok((flight.at, outcome))
     }
 
-    /// Opens `phase`, runs `body` with the phase's begin, and writes the rows `body` set, in
-    /// their order: every row of a phase that closes, and the rows that ended where `body` stops.
-    /// The phase's end is read where `body` returns, so the span of a phase holds its turns and
-    /// none of the time its rows take to write.
+    /// Runs `body` with the phase's begin and then writes the phase: its opening line, the rows
+    /// `body` set, in their order, and its closing line. Every row of a phase that closes is
+    /// written, and where `body` stops the opening line and the rows that ended. The phase's
+    /// begin is read ahead of `body` and its end where `body` returns, and every line of the phase
+    /// is written behind that, so the span of a phase holds its turns and none of the time its
+    /// lines take to write.
     fn phase<T>(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
         let begin_us = self.now();
-        self.samples.begin(phase, begin_us)?;
         let mut rows = Vec::new();
         let ended = body(self, begin_us, &mut rows);
         let end_us = self.now();
+        self.samples.begin(phase, begin_us)?;
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
@@ -247,23 +257,43 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         Ok(ended)
     }
 
+    /// Refuses a phase whose last deadline, `ahead_us` behind its `begin_us`, is a time the
+    /// sample clock cannot read. The sample clock ends where the client's clock does, the zero's
+    /// reading below the top of its range, so a deadline past that end never comes.
+    ///
+    /// # Errors
+    ///
+    /// `Stop::Client`, ahead of the phase's first request.
+    fn room(&self, begin_us: u64, ahead_us: u64) -> Result<(), Stop> {
+        let last_us = begin_us.checked_add(ahead_us);
+        match last_us.is_some_and(|last_us| last_us <= u64::MAX - self.zero_us) {
+            true => Ok(()),
+            false => Err(Stop::Client("its clock leaves no room for the phase")),
+        }
+    }
+
     /// Runs the phases in their order and returns the count of read-backs.
     fn phases(&mut self, tape: &Tape) -> Result<u64, Stop> {
-        let slots = tape.plan.concurrency;
+        let slots = tape.plan().concurrency();
         self.phase(Phase::Load, |run, _, rows| {
-            run.closed(Phase::Load, slots, |at, _| tape.load.get(at), rows)
+            run.closed(Phase::Load, slots, |at, _| tape.load().get(at), rows)
         })?;
         let acked = self.phase(Phase::Steady, |run, begin_us, rows| {
-            run.steady(&tape.steady, begin_us, rows)
+            // The offsets of a tape never fall, so the last request's is the phase's latest.
+            let last = tape.steady().last();
+            run.room(begin_us, last.map_or(0, |last| last.offset_us))?;
+            run.steady(tape.steady(), begin_us, rows)
         })?;
-        // A read-back writes no row, so the rows of its loop are dropped.
+        // A read-back writes no row, so its loop sets none.
         let read_back = |at: usize, _| acked.get(at).copied();
         self.closed(Phase::ReadBack, slots, read_back, &mut Vec::new())?;
-        let span_us = tape.plan.saturation_s * 1_000_000;
+        let span_us = tape.plan().saturation_s() * 1_000_000;
         self.phase(Phase::Saturation, |run, begin_us, rows| {
+            run.room(begin_us, span_us)?;
+            let saturation = tape.saturation();
             let cycle = |at: usize, now_us: u64| {
                 let open = now_us.saturating_sub(begin_us) < span_us;
-                open.then(|| &tape.saturation[at % tape.saturation.len()])
+                open.then(|| &saturation[at % saturation.len()])
             };
             run.closed(Phase::Saturation, slots, cycle, rows)
         })?;
@@ -274,6 +304,12 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// Drives `client` through the load, the steady phase with its read-back and the saturation of
 /// `tape` under the plan it was read with, and writes the samples file of the run to `out`. The
 /// header's members and wall clock are read once, at the instant the sample clock reads 0.
+///
+/// The run takes a client of its own, one that holds no admitted request and no decision to hand
+/// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would
+/// name a request of this one. A run that closes leaves the client with no request. A run that
+/// stops leaves it with the requests admitted and not yet decided at the stop, so the caller ends
+/// that client and gives a later run another.
 ///
 /// # Errors
 ///
@@ -291,10 +327,10 @@ pub fn drive<C: Client, W: Write>(client: &mut C, tape: &Tape, out: W) -> Result
         held: None,
     };
     run.samples.header(
-        &tape.kind,
-        tape.seed,
-        &tape.workload_sha256,
-        &tape.plan.run,
+        tape.kind(),
+        tape.seed(),
+        tape.workload_sha256(),
+        tape.plan().run(),
         &members,
         zero_unix_us,
     )?;

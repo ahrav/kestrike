@@ -6,8 +6,37 @@ use std::ffi::OsStr;
 use std::fs;
 
 use super::command::{dry, plan};
+use super::readers_tests::{PLAN, edited};
 use super::support_tests::{WORKLOAD, tape_text, written};
 use crate::paths::tests::Scratch;
+
+/// A tape that gives a key two classes, or a new key out of its order, is an input fault: the
+/// dry run exits 2 ahead of the samples file, where a run on it would blame the cache for the
+/// tape's bytes.
+#[test]
+fn a_dry_run_refuses_a_tape_whose_key_names_two_classes_or_whose_new_key_is_out_of_order() {
+    let scratch = Scratch::new("measure-drive-keys");
+    let plan = written(&scratch.0, "plan.txt", PLAN);
+    let tape = tape_text();
+    let other_class = |key: u64, class: u64| (key < 12).then_some((key, (class + 1) % 4));
+    let skipped = |key: u64, class: u64| (key >= 12).then_some((key + 1, class));
+    let repeated = |key: u64, class: u64| (key == 13).then_some((12, class));
+    for (name, text) in [
+        ("steady", edited(&tape, "open", other_class)),
+        ("saturation", edited(&tape, "saturation", other_class)),
+        ("skipped", edited(&tape, "open", skipped)),
+        ("repeated", edited(&tape, "open", repeated)),
+    ] {
+        let tape = written(&scratch.0, &format!("{name}.jsonl"), &text);
+        let samples = scratch.0.join(format!("{name}.samples"));
+        let (status, reason) = dry(&plan, &tape, &samples).expect_err(name);
+        assert_eq!(status, 2, "{name}: {reason}");
+        assert!(!samples.exists(), "{name}");
+    }
+    let whole = written(&scratch.0, "whole.jsonl", &tape);
+    let samples = scratch.0.join("whole.samples");
+    assert_eq!(dry(&plan, &whole, &samples), Ok(()));
+}
 
 #[test]
 fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the_same_bytes() {
