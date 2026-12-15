@@ -17,7 +17,7 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         serial: "AWS1F2E3D4C5B6A7980".into(),
         ..recorded
     });
-    mappings.write(&setup.state.join("mappings")).unwrap();
+    mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -68,7 +68,7 @@ fn single_reach<'a>(
         serial: "AWS1F2E3D4C5B6A7980".into(),
         ..recorded
     });
-    mappings.write(&setup.state.join("mappings")).unwrap();
+    mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
     let mut rig = Sim::new(arena, shape().bytes);
     zero(&mut rig, dir, &shape()).unwrap();
     let pair = crate::storage::gate_fixture::own();
@@ -667,7 +667,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             serial: "AWS1F2E3D4C5B6A7980".into(),
             ..recorded
         });
-        mappings.write(&dir.join("mappings")).unwrap();
+        mappings.write(&setup.lock.directory().anchored().join("mappings")).unwrap();
         let arena = shape().arena(TestPlatform::heap(4096));
         let pair = crate::storage::gate_fixture::own();
         let lock = std::cell::RefCell::new(&mut setup.lock);

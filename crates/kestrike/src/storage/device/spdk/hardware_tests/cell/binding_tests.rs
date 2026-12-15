@@ -9626,7 +9626,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     ]
     .map(|line| format!("{line}\n"))
     .concat();
-    let path = mappings_path(state);
+    let path = mappings_path(&scratch.anchored());
     std::fs::write(&path, &format_3).unwrap();
     assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
     let module = format!(
@@ -9730,7 +9730,7 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
     use super::commands::Owner;
     let scratch = Scratch::new();
     let state = scratch.path();
-    let path = mappings_path(state);
+    let path = mappings_path(&scratch.anchored());
     let binder = Binder::new(Host::system(), state.to_owned());
     let base = super::exercise_tests::base(state);
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");

@@ -49,8 +49,8 @@ impl Scratch {
         self.0.held_at(path)
     }
 
-    pub(crate) fn renewed(&self, name: &std::path::Path, made: bool) -> Vec<String> {
-        self.0.renewed(name, made)
+    pub(crate) fn renewed(&self, path: &std::path::Path, made: bool) -> Vec<String> {
+        self.0.renewed(path, made)
     }
 
     pub(crate) fn with_state<T>(

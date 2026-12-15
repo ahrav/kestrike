@@ -1236,7 +1236,7 @@ fn an_attach_whose_lock_holds_another_directory_ends_with_the_refusal_lock_and_o
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
     let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
-    started(state, 1);
+    started(&bound.held(), 1);
     taken(state, 1, boot, true).unwrap();
     let base = base(state);
     let other = Scratch::new();

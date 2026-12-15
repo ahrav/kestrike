@@ -3881,7 +3881,7 @@ fn a_record_replaced_in_its_manifest_alone_behind_the_caller_s_read_is_refused_a
     let _quiet = spawn_quiet();
     let handed = Handed::new();
     let state = &handed.cell.state;
-    restated(&mappings_path(state), "wc.patch", "wc-2");
+    restated(&mappings_path(&handed.cell.held()), "wc.patch", "wc-2");
     let before = (handed.device(), listing(state));
     let whole = Some(&handed.recorded);
     let released = freed(|| handed.local.release(LOCAL_SERIAL, whole, NO_WAIT));
