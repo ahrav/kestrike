@@ -417,6 +417,10 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
+                    if call.undetermined {
+                        self.error(file, site, &format!("{name} may name a block import"));
+                        continue;
+                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(

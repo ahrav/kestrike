@@ -1780,7 +1780,11 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
     ] {
         let report = ast_scan(source);
         assert!(report.rules.is_empty(), "{source}: {report:?}");
-        assert!(report.failures.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("send may name a block import"),
+            "{source}: {report:?}"
+        );
     }
 }
 
@@ -1818,6 +1822,80 @@ fn an_inline_module_of_a_block_keeps_its_own_constants() {
     ] {
         assert_ast_rules(ast_scan(&source), &["actual"]);
     }
+}
+
+/// The scan resolves calls to the block function when a same-named import
+/// appears in the same block, regardless of declaration order. A
+/// same-named import in a nested block makes each call and value use of
+/// the shared name fail the scan.
+#[test]
+fn a_block_import_beside_a_callable_keeps_or_reports_its_uses() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for source in [
+        format!("fn run() {{ {helper} use crate::names::send; send(\"uncataloged\"); }}"),
+        format!("fn run() {{ use crate::names::send; {helper} send(\"uncataloged\"); }}"),
+        format!(
+            "fn run() {{ {helper} use crate::names::{{send as send}}; send(\"uncataloged\"); }}"
+        ),
+    ] {
+        assert_ast_rules(ast_scan(&source), &["uncataloged"]);
+    }
+    for (block, ending) in [
+        (
+            "use crate::provider::send; send(\"new rule\");",
+            "send may name a block import",
+        ),
+        (
+            "use crate::provider::send; let callback = send; callback(\"new rule\");",
+            "send used other than as a call",
+        ),
+        (
+            "use crate::provider::send; fn relay() { send(\"new rule\"); }",
+            "send may name a block import",
+        ),
+    ] {
+        let source = format!(
+            "mod provider {{ pub type send = u32; }}\nfn run() {{ {helper} {{ {block} }} }}"
+        );
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+}
+
+/// A nested block's same-named import under an undecided `cfg` predicate
+/// makes each call and value use of the shared name within that block fail
+/// the scan.
+#[test]
+fn a_cfg_gated_block_import_beside_a_callable_reports_its_uses() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for (block, ending) in [
+        (
+            "#[cfg(windows)] use crate::other::send; send(\"linux rule\");",
+            "send may name a block import",
+        ),
+        (
+            "#[cfg(windows)] use crate::other::send; let relay = send; relay(\"linux rule\");",
+            "send used other than as a call",
+        ),
+        (
+            "#[cfg_attr(windows, cfg(false))] use crate::other::send; send(\"linux rule\");",
+            "send may name a block import",
+        ),
+    ] {
+        let source = format!("fn run() {{ {helper} {{ {block} }} }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+    assert_ast_rules(
+        ast_scan(&format!(
+            "fn run() {{ {helper} {{ #[cfg(false)] use crate::other::send; send(\"linux rule\"); }} }}"
+        )),
+        &["linux rule"],
+    );
 }
 
 #[test]

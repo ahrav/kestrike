@@ -63,6 +63,8 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
+    /// The index identifies the candidate local callable.
+    Undetermined(usize),
 }
 
 impl Binding {
@@ -283,6 +285,7 @@ impl Index {
             .flatten()
             .filter_map(|(name, binding)| match binding {
                 Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
+                Binding::Undetermined(id) => Some((name.clone(), Binding::Undetermined(*id))),
                 Binding::Rule(bound, true) => {
                     Some((name.clone(), Binding::Rule(Arc::clone(bound), true)))
                 }
@@ -612,7 +615,9 @@ impl<'ast> Visit<'ast> for Index {
         }
         if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
             self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _)) = self.lookup(&parts[0]) {
+        } else if let Some(Binding::Callable(id, _) | Binding::Undetermined(id)) =
+            self.lookup(&parts[0])
+        {
             self.push(expr.span(), Event::Reference(parts, Some(*id)));
         }
         visit::visit_expr_path(self, expr);
@@ -640,10 +645,10 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     None
                 };
-                let local = if let Some(Binding::Callable(id, _)) = binding {
-                    Some(*id)
-                } else {
-                    None
+                let (local, undetermined) = match binding {
+                    Some(Binding::Callable(id, _)) => (Some(*id), false),
+                    Some(Binding::Undetermined(id)) => (Some(*id), true),
+                    _ => (None, false),
                 };
                 let generic = callee.qself.is_some()
                     || callee
@@ -665,6 +670,7 @@ impl<'ast> Visit<'ast> for Index {
                         method: false,
                         local,
                         shadowed,
+                        undetermined,
                     }),
                 );
             }
@@ -693,6 +699,7 @@ impl<'ast> Visit<'ast> for Index {
                 method: true,
                 local: None,
                 shadowed: false,
+                undetermined: false,
             }),
         );
         visit::visit_expr_method_call(self, call);
@@ -978,14 +985,36 @@ impl Index {
                     && (name(&alias.ident) != name(&alias.rename)
                         || self.hides_binding(&alias.rename)) =>
             {
-                self.unavailable(&alias.rename)
+                self.block_import(&alias.rename)
             }
             UseTree::Name(leaf)
                 if !module_keyword(&leaf.ident) && self.hides_binding(&leaf.ident) =>
             {
-                self.unavailable(&leaf.ident)
+                self.block_import(&leaf.ident)
             }
             _ => {}
+        }
+    }
+
+    /// A block function keeps its name beside an import of that name in the
+    /// same block, since a value import there fails to compile (E0255). A
+    /// callable of an enclosing scope stays the name's candidate, since an
+    /// import confined to other namespaces preserves the callable's value
+    /// binding.
+    fn block_import(&mut self, ident: &Ident) {
+        let key = name(ident);
+        if matches!(
+            self.scopes.last().and_then(|scope| scope.get(&key)),
+            Some(Binding::Callable(..))
+        ) {
+            return;
+        }
+        match self.lookup(&key) {
+            Some(Binding::Callable(id, _) | Binding::Undetermined(id)) => {
+                let id = *id;
+                self.bind(ident, Binding::Undetermined(id));
+            }
+            _ => self.unavailable(ident),
         }
     }
 
@@ -1079,7 +1108,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true)) | None => {}
+                Some(Binding::Callable(_, true) | Binding::Undetermined(_)) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {

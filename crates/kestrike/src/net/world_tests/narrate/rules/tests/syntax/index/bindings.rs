@@ -193,7 +193,9 @@ impl Index {
                 {
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
-                        Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
+                        Binding::Callable(..) | Binding::Undetermined(_) => {
+                            Value::Unknown("a callable is not a rule")
+                        }
                     };
                 }
                 if rule_name(name) {
