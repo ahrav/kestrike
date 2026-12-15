@@ -1059,10 +1059,7 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
             asked = true;
             freed
         };
-        assert_eq!(
-            stopped(&base, &mut units, (&mut clock, false), release),
-            Ok(exit)
-        );
+        assert_eq!(stopped(&base, &mut units, &mut clock, release), Ok(exit));
         assert!(asked);
     }
 }
@@ -1770,7 +1767,7 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
             base,
             &mut units,
             &mut counting(),
-            release,
+            || Ok(release),
             (Some(BOOT), false),
         );
         assert_eq!(exit, 1, "{what}: stop");
@@ -3237,7 +3234,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
                 true
             };
             let row = format!("{fault}, live {live}, lingering {lingering}, {custody:?}");
-            let got = stop_run(&base, &mut units, &mut stepping(step), release, custody);
+            let got = stop_run(
+                &base,
+                &mut units,
+                &mut stepping(step),
+                || Ok(release),
+                custody,
+            );
             assert_eq!(got, exit, "{row}");
             assert_eq!(units.stopped.len(), usize::from(live), "{row}");
             assert!(live || units.lingering < 3, "{row}: stop lists the units");
@@ -3252,7 +3255,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         &base,
         &mut gone,
         &mut counting(),
-        |_, _| true,
+        || Ok(|_: &str, _: u64| true),
         (Some(BOOT), false),
     );
     assert_eq!((exit, gone.0), (2, 2), "a unit gone at its stop request");
@@ -3266,7 +3269,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         &base,
         &mut units,
         &mut counting(),
-        |_, _| true,
+        || Ok(|_: &str, _: u64| true),
         (Some(BOOT), false),
     );
     assert_eq!(exit, 1, "a custody mark holds the exit at 1");
@@ -3274,9 +3277,9 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     let dir = scratch.path();
     let base = super::exercise_tests::base(dir);
     let mut units = Starting {
-        held: Some(lifecycle(dir).unwrap()),
+        held: std::rc::Rc::new(std::cell::RefCell::new(Some(lifecycle(dir).unwrap()))),
+        live: true,
         census: 0,
-        appears: 1,
         stopped: Vec::new(),
     };
     let mut released = false;
@@ -3287,18 +3290,18 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     let exit = stop_run(
         &base,
         &mut units,
-        &mut counting(),
-        release,
+        &mut stepping(10_000_000),
+        || Ok(release),
         (Some(BOOT), false),
     );
-    let ended = (exit, units.stopped.len(), released);
-    assert_eq!(ended, (1, 1, false), "a unit ended ahead of the lock");
+    let ended = (exit, units.census, units.stopped.len(), released);
+    assert_eq!(ended, (1, 0, 0, false), "a lock that stays held");
 }
 
-/// While a start keeps the lifecycle lock, `stop_run` ends the cycle's unit, and at the end of one window it exits 1
-/// with no release.
+/// If a start holds the lifecycle lock through the wait window, `stop_run` returns 1 and leaves the units and
+/// custody unchanged.
 #[test]
-fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing() {
+fn stop_beside_a_start_that_keeps_its_lock_ends_no_unit_and_releases_nothing() {
     for live in [false, true] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -3318,21 +3321,20 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing()
             &base,
             &mut units,
             &mut stepping(10_000_000),
-            release,
+            || Ok(release),
             (Some(BOOT), false),
         );
         assert_eq!(exit, 1, "live {live}");
-        assert_eq!(units.stopped.len(), usize::from(live), "live {live}");
+        assert_eq!(units.stopped.len(), 0, "live {live}");
         assert!(!released, "live {live}");
     }
 }
 
-/// `Starting` models a start that holds the lifecycle lock until its unit ends. The unit is live from census
-/// `appears` until its stop request.
+/// `held` represents the start's ownership of the lifecycle lock.
 struct Starting {
-    held: Option<std::fs::File>,
+    held: std::rc::Rc<std::cell::RefCell<Option<std::fs::File>>>,
+    live: bool,
     census: u32,
-    appears: u32,
     stopped: Vec<String>,
 }
 
@@ -3344,30 +3346,22 @@ impl Units for Starting {
             state: Some("active".to_owned()),
             named: true,
         };
-        let shown = self.census >= self.appears && self.stopped.is_empty();
+        let shown = self.live && self.stopped.is_empty();
         Ok(Vec::from_iter(shown.then_some(live)))
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        assert!(self.held.borrow().is_none(), "the start holds its lock");
         self.stopped.push(unit.to_owned());
-        self.held = None;
         Ok(Stopped::Ended)
     }
 }
 
-/// `stop_run` ends a unit that is live or appears while a start holds the lifecycle lock, takes the lock once the
-/// start frees it, and holds it across its release. A unit ended ahead of the lock counts as ended now: the exit is 0
-/// only behind a clean end record. With the lock free, `stop_run` holds it across its release as well.
 #[test]
 fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
     let _quiet = super::binding::spawn_quiet();
-    let rows = [
-        (true, 1, false, 1),
-        (true, 2, false, 1),
-        (true, 1, true, 0),
-        (false, u32::MAX, false, 0),
-    ];
-    for (starting, appears, clean, exit) in rows {
+    let rows = [(true, false, 1), (true, true, 0), (false, false, 0)];
+    for (starting, clean, exit) in rows {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         identified(dir);
@@ -3379,9 +3373,11 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
         }
         let mut units = Starting {
-            held: starting.then(|| lifecycle(dir).unwrap()),
+            held: std::rc::Rc::new(std::cell::RefCell::new(
+                starting.then(|| lifecycle(dir).unwrap()),
+            )),
+            live: starting,
             census: 0,
-            appears,
             stopped: Vec::new(),
         };
         let mut released = Vec::new();
@@ -3390,12 +3386,21 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             released.push((serial.to_owned(), second));
             true
         };
-        let row = format!("starting {starting}, appears {appears}, clean {clean}");
+        let row = format!("starting {starting}, clean {clean}");
+        let held = units.held.clone();
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            if readings == 4 {
+                held.borrow_mut().take();
+            }
+            Some(readings)
+        };
         let got = stop_run(
             &base,
             &mut units,
-            &mut counting(),
-            release,
+            &mut clock,
+            || Ok(release),
             (Some(BOOT), false),
         );
         assert_eq!(got, exit, "{row}");
@@ -3527,7 +3532,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
         releases += 1;
         true
     };
-    let refused = stopped(&base, &mut units, (&mut clock, false), release);
+    let refused = stopped(&base, &mut units, &mut clock, release);
     let quota = Err("the state directory: QuotaExceeded".to_owned());
     assert_eq!(
         (refused, releases),
@@ -3544,7 +3549,13 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
         released.push(serial.to_owned());
         true
     };
-    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut clock,
+        || Ok(release),
+        (Some(BOOT), false),
+    );
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
     let root = dir.to_owned();
     drop(scratch);
@@ -3581,7 +3592,13 @@ fn a_stop_at_the_scan_budget_ends_as_one_under_it_and_its_lock_files_refuse_no_l
                 Some(now)
             };
             let release = |_: &str, _| OwnerLock::acquire(dir).is_ok();
-            stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false))
+            stop_run(
+                &base,
+                &mut units,
+                &mut clock,
+                || Ok(release),
+                (Some(BOOT), false),
+            )
         };
         let first = stop();
         let made = [LIFECYCLE, OWNER_LOCK].map(|lock| dir.join(lock).is_file());
@@ -3696,7 +3713,13 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
         released = true;
         true
     };
-    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut clock,
+        || Ok(release),
+        (Some(BOOT), false),
+    );
     assert!(lifecycle(dir).is_ok(), "the start freed its lock");
     assert_eq!((exit, released), (1, false));
 
@@ -3710,7 +3733,13 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
         released = true;
         true
     };
-    let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+    let exit = stop_run(
+        &base,
+        &mut units,
+        &mut clock,
+        || Ok(release),
+        (Some(BOOT), false),
+    );
     assert_eq!(
         (exit, released, calls),
         (1, false, 3),
@@ -4911,7 +4940,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         asked = Some(limit);
         true
     };
-    let stopped = stopped(&base, &mut units, (&mut clock, false), release);
+    let stopped = stopped(&base, &mut units, &mut clock, release);
     assert!(stopped.is_err_and(|why| why.contains("past the limit")));
     assert_eq!(asked, Some(180_000_000));
 }
@@ -4952,9 +4981,11 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
             &base,
             &mut units,
             &mut counting(),
-            |serial, _| {
-                released = Some(serial.to_owned());
-                true
+            || {
+                Ok(|serial: &str, _: u64| {
+                    released = Some(serial.to_owned());
+                    true
+                })
             },
             (Some(BOOT), false),
         );
@@ -5052,7 +5083,7 @@ fn stopped_behind(
             &mut out,
         )
     };
-    let exit = stopped(&base, &mut units, (&mut clock, false), release);
+    let exit = stopped(&base, &mut units, &mut clock, release);
     (settle, exit, String::from_utf8(out).unwrap())
 }
 
@@ -5602,7 +5633,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         &base,
         &mut units,
         &mut counting(),
-        release,
+        || Ok(release),
         (Some(BOOT), false),
     );
     assert_eq!(exit, 1);
@@ -7420,7 +7451,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
             base,
             &mut units,
             &mut counting(),
-            release,
+            || Ok(release),
             (Some(BOOT), false),
         );
         assert_eq!(exit, 1, "{what}: stop");
@@ -10362,7 +10393,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
             &base,
             &mut units,
             &mut counting(),
-            release,
+            || Ok(release),
             (Some(BOOT), false),
         );
         assert_eq!((got, refused), (exit, true), "{text:?}");
@@ -10386,7 +10417,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
         &base,
         &mut units,
         &mut counting(),
-        release,
+        || Ok(release),
         (Some(BOOT), false),
     );
     assert_eq!((got, released), (1, 1), "a clean end beside a refused open");
@@ -11300,7 +11331,7 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
                 &base,
                 &mut units,
                 &mut counting(),
-                release,
+                || Ok(release),
                 (Some(BOOT), false),
             );
             (exit, released)
@@ -11639,7 +11670,10 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         &mut stepping(100_000),
     );
     assert_eq!((exit, made.get(), units.0), (2, 1, 0));
-    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+    let left: Vec<_> = (std::fs::read_dir(&state).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [LIFECYCLE]);
     assert_eq!(
         *words.borrow(),
         [None],
@@ -14477,7 +14511,12 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         match refused {
             true => {
                 assert_eq!((exit, units.stopped.len()), (2, 0), "{what}");
-                assert_eq!(stood.after(), stood.before, "{what}");
+                let mut locked = stood.before.clone();
+                locked.push((state.join(LIFECYCLE), 0o100600, None, Vec::new()));
+                locked.sort();
+                let mut after = stood.after();
+                after.sort();
+                assert_eq!(after, locked, "{what}");
             }
             false => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "{what}"),
         }
@@ -15510,7 +15549,13 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
             released_by(settled, &mut Vec::new())
         };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
-        let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
+        let exit = stop_run(
+            &base,
+            &mut units,
+            &mut clock,
+            || Ok(release),
+            (Some(BOOT), false),
+        );
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
     }

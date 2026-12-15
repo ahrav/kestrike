@@ -267,10 +267,12 @@ end failed, and 2 where it ended none and no custody mark holds it at 1.
 Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
 records an ENI, another original driver than nvme or a device of another kind than ebs,
 or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
-standing custody mark included.
-While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
-retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
-releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+standing custody mark included; that refusal may leave the lifecycle lock file.
+While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the
+lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing. Under
+that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
+kind's standing record ahead of its first unit's stop.
+stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where

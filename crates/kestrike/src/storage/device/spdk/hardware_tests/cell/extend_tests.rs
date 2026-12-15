@@ -427,7 +427,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
         By::Stop => {
             let release =
                 |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-            let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+            let exit = stop_run(&base, &mut manager, &mut clock_us, || Ok(release), custody);
             Err(format!("stop exits {exit}"))
         }
     };
@@ -467,7 +467,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
     drop(locked(state));
     let mut clock = hasty();
     let release = |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
-    let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+    let exit = stop_run(&base, &mut manager, &mut clock_us, || Ok(release), custody);
     assert_eq!(exit, 1, "{by:?}: stop behind the mark");
     assert!(
         bound.record() == record,

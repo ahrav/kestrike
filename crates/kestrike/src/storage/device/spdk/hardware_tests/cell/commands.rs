@@ -2340,39 +2340,47 @@ pub(crate) fn stop_by(
     {
         return usage(&reason);
     }
-    let binder = match kind(binder(base), None) {
-        Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
-    };
     let boot = boot_id();
     let custody = (boot.as_deref(), no_iommu_allowed());
     let clock = std::cell::RefCell::new(clock);
     let mut read = || (*clock.borrow_mut())();
     let mut waited = || (*clock.borrow_mut())();
-    let release = |serial: &str, limit| released(&*binder, serial, None, (&mut read, limit));
-    stop_run(base, units, &mut waited, release, custody)
+    let own = || {
+        let binder = kind(binder(base), None)?;
+        Ok(move |serial: &str, limit: u64| released(&*binder, serial, None, (&mut read, limit)))
+    };
+    stop_run(base, units, &mut waited, own, custody)
 }
 
-pub(crate) fn stop_run(
+/// `stop_run` takes the lifecycle lock of `base.state` through [`alone`] and calls `own` under it, ahead of its first
+/// listing of the units. `own` reads the standing record of the command's kind and returns that kind's release. A
+/// start that holds the lifecycle lock completes its record write and unit submission before `stop_run` can call
+/// `own`.
+///
+/// `stop_run` returns 1 where [`alone`] fails. Where `own` returns `Err`, it returns 2 ahead of its first listing of
+/// the units.
+pub(crate) fn stop_run<R: FnOnce(&str, u64) -> bool>(
     base: &Base,
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
+    own: impl FnOnce() -> Result<R, String>,
     (boot, no_iommu): (Option<&str>, bool),
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let (_cycle, before) = match alone(base, units, clock) {
-        Ok(alone) => alone,
+    let _cycle = match alone(base, clock) {
+        Ok(cycle) => cycle,
         Err(error) => return failed(&error),
+    };
+    let release = match own() {
+        Ok(release) => release,
+        Err(reason) => return usage(&reason),
     };
     let exit = match identity_serial(&base.state, base) {
         Ok(serial) => {
-            let stopped = stopped(base, units, (clock, before), |limit| {
-                release(&serial, limit)
-            });
+            let stopped = stopped(base, units, clock, |limit| release(&serial, limit));
             stopped.unwrap_or_else(|error| failed(&error))
         }
-        Err(reason) => unidentified(base, units, (clock, before), &reason),
+        Err(reason) => unidentified(base, units, clock, &reason),
     };
     custody_exit(exit, &base.state, boot, no_iommu)
 }
@@ -2380,63 +2388,59 @@ pub(crate) fn stop_run(
 fn unidentified(
     base: &Base,
     units: &mut dyn Units,
-    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
+    clock: &mut dyn FnMut() -> Option<u64>,
     reason: &str,
 ) -> i32 {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
         .and_then(|limit| ended(base, units, (&mut *clock, limit)));
     match ended {
-        Ok(ended_now) if !(before || ended_now) => usage(reason),
-        Ok(_) => failed(&format!("{reason}: stop ended a unit and released nothing")),
+        Ok(false) => usage(reason),
+        Ok(true) => failed(&format!("{reason}: stop ended a unit and released nothing")),
         Err(error) => failed(&format!("{reason}; {error}")),
     }
 }
 
-/// `alone` returns the lifecycle lock of `base.state` and whether it ended a unit. While another holder has the
-/// lock, `alone` ends the cycle's units, so a start that waits for its owner's open record sees its unit inactive
-/// and returns.
+/// `alone` returns the lifecycle lock of `base.state`. While another holder has the lock, `alone` tries again after
+/// each sleep of `POLL`.
 ///
 /// # Errors
 ///
-/// `alone` returns an error where the lock stays held or a unit stays active through one window of
-/// `base.limit_s`, and where a unit's stop or the lock file is refused.
+/// `alone` returns an error where the lock stays held through one window of `base.limit_s`, where the clock gives
+/// no reading, or where `lifecycle` returns an error other than `WouldBlock`.
 pub(crate) fn alone(
     base: &Base,
-    units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
-) -> Result<(std::fs::File, bool), String> {
+) -> Result<std::fs::File, String> {
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    let mut ended_now = false;
     loop {
         if !clock().is_some_and(|now| now < limit) {
             return Err(format!("another command held {LIFECYCLE} past the limit"));
         }
         match lifecycle(&base.state) {
-            Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok((cycle, ended_now)),
+            Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok(cycle),
             Ok(_) => return Err(format!("another command held {LIFECYCLE} past the limit")),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
         }
-        ended_now |= ended(base, units, (&mut *clock, limit))?;
         std::thread::sleep(POLL);
     }
 }
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
 /// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`. A unit counts as ended now where `before` is true or `ended` ends one.
+/// `Some(limit)`.
 pub(crate) fn stopped(
     base: &Base,
     units: &mut dyn Units,
-    (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
+    clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(u64) -> bool,
 ) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
         .and_then(|limit| ended(base, units, (&mut *clock, limit)));
     let freed = window(clock, base.limit_s).is_some_and(release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, before || ended_now))?;
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
     Ok(if freed { exit } else { 1 })
 }
 

@@ -957,11 +957,25 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         commands,
         "\npub(crate) fn stop_by(",
         &[
-            "match kind(binder(base), None) {",
-            "Err(reason) => return usage(&reason),",
-            "stop_run(",
+            "let own = || {",
+            "let binder = kind(binder(base), None)?;",
+            "stop_run(base, units, &mut waited, own, custody)",
         ],
     );
+    ordered(
+        commands,
+        "\npub(crate) fn stop_run<",
+        &[
+            "let _cycle = match alone(base, clock) {",
+            "let release = match own() {",
+            "Err(reason) => return usage(&reason),",
+            "stopped(base, units, clock,",
+            "unidentified(base, units, clock, &reason)",
+        ],
+    );
+    let waits = &commands[commands.find("\npub(crate) fn alone(").unwrap()..];
+    let waits = &waits[..waits.find("\n}\n").unwrap()];
+    assert!(!waits.contains("units"), "{waits}");
 
     let record = Record::sample();
     let cell = Planted::new(&record, VOLUME_SERIAL, EBS);
@@ -1626,7 +1640,10 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         match refusal {
             Some(_) => {
                 assert_eq!((exit, units.stopped.len()), (2, 0), "row {at}");
-                assert_eq!(cycle.stood(), before, "row {at}");
+                let (mut names, record) = before;
+                names.push(super::super::super::commands::LIFECYCLE.into());
+                names.sort();
+                assert_eq!(cycle.stood(), (names, record), "row {at}");
             }
             None => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "row {at}"),
         }
