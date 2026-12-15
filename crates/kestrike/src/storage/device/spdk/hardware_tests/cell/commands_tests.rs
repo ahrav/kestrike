@@ -5511,7 +5511,7 @@ pub(super) fn stalled_with<L>(
     printed: std::process::Stdio,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
-    stalled_by(case, env, printed, false, take)
+    stalled_by(case, env, printed, false, None, take)
 }
 
 fn stalled_by<L>(
@@ -5519,6 +5519,7 @@ fn stalled_by<L>(
     (name, root): (&str, &Path),
     printed: std::process::Stdio,
     signalled: bool,
+    also: Option<(&str, &Path)>,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
     use std::io::{Read, Write};
@@ -5567,6 +5568,9 @@ fn stalled_by<L>(
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     command.env(name, root).stdin(marker).stderr(out);
+    if let Some((also, value)) = also {
+        command.env(also, value);
+    }
     command.env_remove(super::extend::NOTIFY_SOCKET);
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdout(printed).spawn();
@@ -9069,6 +9073,20 @@ const NATIVE_PARSES: usize = 400;
 const NATIVE_PORTS: usize = 2000;
 const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
 
+/// OpenSSL rejects the `openssl` row's configuration because the section header lacks a closing `]`.
+const MALFORMED_OPENSSL_CONF: &[u8] = b"[ section\n";
+
+/// The `openssl` row records `logged=true` exactly when `Environment::initialize` returns `Err(EnvError::Init(-libc::EINVAL))`.
+fn init_refused_with_einval() -> bool {
+    use crate::native::{EnvConfig, EnvError, Environment};
+    let config = EnvConfig {
+        core: 0,
+        hugepage_dir: Path::new("/dev/hugepages"),
+        allowed: &[],
+    };
+    Environment::initialize(&config).err() == Some(EnvError::Init(-libc::EINVAL))
+}
+
 fn stalled_native_child(root: &Path) {
     use super::binding::HeldLog;
     use super::measure::Stopped;
@@ -9118,11 +9136,15 @@ fn stalled_native_child(root: &Path) {
                 "dpdk" => std::iter::repeat_with(port)
                     .take(NATIVE_PORTS)
                     .all(|refused| refused),
+                "openssl" => init_refused_with_einval(),
                 _ => {
                     (std::iter::repeat_with(&mut parse).take(NATIVE_PARSES)).all(|refused| refused)
                 }
             };
             put("logged", &logged.to_string());
+            if row == "openssl" {
+                return false;
+            }
             let (stopped, until) = match row.as_str() {
                 "unwind" => panic!("the row's tenure unwinds"),
                 "dpdk" => (
@@ -9253,11 +9275,25 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             "1",
         ),
         ("unwind", ["true", ""], Ok(None), false, "", "unwound"),
+        (
+            "openssl",
+            ["true", ""],
+            Ok(Some((1, false))),
+            false,
+            "",
+            "1",
+        ),
     ];
     for (row, marks, end, mark, told, exit) in rows {
         let scratch = Scratch::new();
         let root = &scratch.path().join(row);
         super::owner_tests::private(root);
+        let conf = scratch.path().join("openssl.cnf");
+        let also = (row == "openssl").then(|| {
+            let mut file = std::fs::File::create_new(&conf).unwrap();
+            std::io::Write::write_all(&mut file, MALFORMED_OPENSSL_CONF).unwrap();
+            ("OPENSSL_CONF", conf.as_path())
+        });
         let take = || {
             let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
             let (state, boot) = (std::path::PathBuf::from(read("state")?), read("boot")?);
@@ -9270,12 +9306,19 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             );
             if (seen.0.each_ref().map(String::as_str), &seen.1, seen.2) != (marks, &end, true) {
                 return Err(std::io::Error::other(format!(
-                    "the tenure's marks, the end record and the stop mark's match read {seen:?}"
+                    "{row}: the tenure's marks, the end record and the stop mark's match read {seen:?}"
                 )));
             }
             Ok(())
         };
-        let (text, ended) = stalled_by(case, (STALLED_NATIVE, root), Stdio::null(), true, take);
+        let (text, ended) = stalled_by(
+            case,
+            (STALLED_NATIVE, root),
+            Stdio::null(),
+            true,
+            also,
+            take,
+        );
         assert!(ended.success(), "{row}: {ended}");
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
@@ -9284,6 +9327,22 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let native = text.strip_prefix(&*queued);
         let native = native.unwrap_or_else(|| panic!("{row}: the queue's lines: {text:?}"));
         let lines: Vec<&str> = native.split_inclusive('\n').collect();
+        if row == "openssl" {
+            let (held, live) = lines.split_at(lines.len().saturating_sub(2));
+            let spdk = |line: &str, told: &str| line.starts_with('[') && line.contains(told);
+            let failed = ":spdk_env_init: *ERROR*: Failed to initialize OpenSSL\n";
+            let (first, queue) = held.split_first().unwrap_or((&"", &[]));
+            assert!(spdk(first, failed), "{row}: {held:?}");
+            let queued = |line: &&str| spdk(line, ":openssl_error_logged: *ERROR*: ");
+            assert!(
+                !queue.is_empty() && queue.iter().all(queued),
+                "{row}: {held:?}"
+            );
+            let malformed = |line: &&str| line.contains("missing close square bracket");
+            assert!(queue.iter().any(malformed), "{row}: {held:?}");
+            assert!(parsed(live) && live.len() == 2, "{row}: {live:?}");
+            continue;
+        }
         let count = lines.iter().position(|line| line.starts_with("cell: "));
         let (held, behind) = lines.split_at(count.unwrap_or(lines.len()));
         let (counted, live) = behind.split_first().unwrap_or((&"", &[]));

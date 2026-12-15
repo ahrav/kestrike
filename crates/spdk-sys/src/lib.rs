@@ -26,6 +26,7 @@
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
 //! apply `crates/spdk-sys/native/patches/0001-nvme-skip-pci-uevent-listener.patch`
+//! and `crates/spdk-sys/native/patches/0002-env-dpdk-log-openssl-init-failures.patch`
 //! to the SPDK tree before running:
 //!
 //! ```text
