@@ -30,18 +30,33 @@ pub(super) fn frozen_blob(path: &str) -> &'static str {
     &BLOBS[path]
 }
 
-/// `source_blob` hashes the bytes of `path` under `top` from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular. It rejects FIFOs, directories, sockets and devices before reading. For an absent `.py` path, it returns the blob id from `BLOBS` if present; otherwise it returns `Err("{path}: absent")`.
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
-    let file = match open_regular(&top.join(path)) {
+    read_blob(top, path, |path| {
+        path.ends_with(".py")
+            .then(|| BLOBS.get(path).cloned())
+            .flatten()
+    })
+}
+
+/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. When `open_regular` returns `Opened::Absent` and `fs::metadata` reports `NotFound`, `read_blob` returns the value supplied by `missing(path)` or, for `None`, the metadata error prefixed with `{path}: `.
+pub(super) fn read_blob(
+    top: &Path,
+    path: &str,
+    missing: impl FnOnce(&str) -> Option<String>,
+) -> Result<String, String> {
+    let full = top.join(path);
+    let file = match open_regular(&full) {
         Ok(Opened::File(file)) => file,
-        Ok(Opened::Absent) if path.ends_with(".py") => {
-            return BLOBS
-                .get(path)
-                .cloned()
-                .ok_or_else(|| format!("{path}: absent"));
-        }
-        Ok(Opened::Absent) => return Err(format!("{path}: absent")),
         Ok(Opened::Other) => return Err(format!("{path}: not a regular file")),
+        Ok(Opened::Absent) => {
+            return match fs::metadata(&full) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing(path).ok_or_else(|| format!("{path}: {error}"))
+                }
+                Err(error) => Err(format!("{path}: {error}")),
+                Ok(_) => Err(format!("{path}: absent")),
+            };
+        }
         Err(error) => return Err(format!("{path}: {}", error.error())),
     };
     let mut bytes = Vec::new();
@@ -59,11 +74,21 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         source_blob(&scratch.0, "model.qnt"),
         Ok(blob_id::<sha1::Sha1>(b"module m {}\n"))
     );
+    let recorded = |_: &str| Some("recorded".to_owned());
+    assert_eq!(
+        read_blob(&scratch.0, "missing.qnt", recorded),
+        Ok("recorded".into())
+    );
     let fifo = CString::new(scratch.0.join("fifo.qnt").as_os_str().as_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
     assert_eq!(
         source_blob(&scratch.0, "fifo.qnt"),
+        Err("fifo.qnt: not a regular file".into())
+    );
+    assert_eq!(
+        read_blob(&scratch.0, "fifo.qnt", recorded),
         Err("fifo.qnt: not a regular file".into())
     );
 }

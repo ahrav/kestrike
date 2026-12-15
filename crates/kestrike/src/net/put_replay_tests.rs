@@ -315,13 +315,12 @@ impl Replay {
         scene.turns(3);
     }
 
-    /// Runs the production input of the model step that led to `model` and
-    /// returns the PUT frames the owner sent peers 1 and 0.
+    /// `step` replays the production input for the transition to `model` and returns the owner's projected replies in peer order `[1, 0]`. `submits` is true exactly when both ranges move from `none` to `submitted`.
     fn step(
         &mut self,
         scene: &mut Scene<'_, '_>,
         model: &Value,
-        before: &Value,
+        submits: bool,
     ) -> Result<[Vec<String>; 2], String> {
         let ev = &model["ev"];
         let (arg, ok) = (n(ev, "arg"), ev["ok"].as_bool().ok_or("event flag")?);
@@ -362,7 +361,6 @@ impl Replay {
                 }
                 Self::deliver(scene, 1, &header, &body);
                 let new = self.accepted(scene);
-                let submits = ranges(before)? == ["none"; 2] && ranges(model)? == ["submitted"; 2];
                 match new[..] {
                     [] if !submits => {}
                     // The model's order is range 1, then range 0: the header's
@@ -450,7 +448,7 @@ impl Replay {
     }
 }
 
-/// The PUT frames the model's step sends peers 1 and 0.
+/// The model event `ev` names the expected replies in peer order `[1, 0]`.
 fn replies(ev: &Value) -> [Vec<String>; 2] {
     let reply = match (ev["act"].as_str().unwrap(), ev["reply"].as_str().unwrap()) {
         (_, "") => return [vec![], vec![]],
@@ -490,6 +488,8 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// # Panics
 ///
 /// `replay` panics if an event's `arg` does not yield a `u64`, its `reply` is not a string, or its `reply` is `ACK` and its `base` does not yield a `u64`.
+///
+/// `replay` propagates panics from scene helpers and production calls, including `Scene::fetch` when a read back fails to complete.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -527,6 +527,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         let idle = scene.control.outstanding();
         let mut reached = vec![("init".to_owned(), String::new())];
         let mut published = 0;
+        let mut previous = ["none"; 2];
         let run = (|| {
             for (i, state) in states.iter().enumerate().skip(1) {
                 let model = &state[STATE];
@@ -538,13 +539,16 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if !recipe.is_empty() && recipe[i - 1] != recorded(act, ev).as_str() {
                     return Err(format!("action {i}: recipe"));
                 }
+                let at = |error: String| format!("{error} at {i}");
+                let ws = ranges(model).map_err(at)?;
+                let submits = previous == ["none"; 2] && ws == ["submitted"; 2];
+                previous = ws;
                 let frames = replay
-                    .step(&mut scene, model, &states[i - 1][STATE])
+                    .step(&mut scene, model, submits)
                     .map_err(|error| format!("{act} at {i}: {error}"))?;
                 if frames != replies(ev) {
                     return Err(format!("{act} at {i}: frames {frames:?}"));
                 }
-                let at = |error: String| format!("{error} at {i}");
                 let stage = one_of(model, "stage", &STAGES).map_err(at)?;
                 let writing = one_of(model, "succ", &SUCCESSORS).map_err(at)? == "writing";
                 let live = u32::from(matches!(stage, "authority" | "ready" | "draining"))
@@ -552,7 +556,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if scene.live() != live {
                     return Err(format!("live at {i}: {}", scene.live()));
                 }
-                let ws = ranges(model).map_err(at)?;
                 let outstanding =
                     ws.iter().filter(|state| **state == "submitted").count() + usize::from(writing);
                 if scene.control.outstanding() != idle + outstanding {
@@ -804,8 +807,25 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
         Err("ws key 1 missing at 9".into())
     );
     assert_eq!(
-        edited(&|state| state["ws"]["#map"][1][0] = number(0)),
+        edited(&|state| {
+            state["ws"]["#map"].as_array_mut().unwrap().remove(0);
+        }),
+        Err("ws key 0 missing at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| {
+            let row = serde_json::json!([number(0), "written"]);
+            state["ws"]["#map"].as_array_mut().unwrap().push(row);
+        }),
         Err("ws key 0 repeated at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"]["#map"][0] = serde_json::json!([number(0)])),
+        Err("ws row [0] at 9".into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"] = serde_json::json!({ "#set": [] })),
+        Err(r##"ws {"#set":[]} at 9"##.into())
     );
     assert_eq!(
         edited(&|state| state["ws"]["#map"][0][1] = "done".into()),

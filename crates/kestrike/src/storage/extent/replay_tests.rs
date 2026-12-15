@@ -143,6 +143,8 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 /// # Panics
 ///
 /// `replay` panics if a field read by `n` is missing or has a non-integer value, if `as_u64` returns `None` for a model free unit, or if the allocator's `check` finds one of its module's invariants broken.
+///
+/// `replay` also propagates the panics of the allocator's debug assertions, among them the visit bounds of `reserve` and `release`.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -193,15 +195,17 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         let (start, len) = (n(ev, "start"), n(ev, "len"));
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
-        if drawn.is_some() && matches!(act, "reserve" | "release") && !(1..=3).contains(&len) {
-            return Err(format!(
-                "{act} at {i}: the model's step draws no length {len}"
-            ));
-        }
-        if drawn.is_some() && act == "release" && start > UNITS {
-            return Err(format!(
-                "release at {i}: the model's step draws no start {start}"
-            ));
+        if drawn.is_some() {
+            if matches!(act, "reserve" | "release") && !(1..=3).contains(&len) {
+                return Err(format!(
+                    "{act} at {i}: the model's step draws no length {len}"
+                ));
+            }
+            if act == "release" && !(0..=UNITS).contains(&start) {
+                return Err(format!(
+                    "release at {i}: the model's step draws no start {start}"
+                ));
+            }
         }
         let outcome: String = match act {
             "init" if i == 0 => String::new(),
@@ -238,12 +242,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 })?;
                 let locator = ExtentLocator::new(start, length)
                     .map_err(|error| format!("release at {i}: {error:?}"))?;
-                if res != "NotHeld" && !reserved.remove(&(start, length)) {
+                let accepted = res != "NotHeld";
+                if accepted && !reserved.remove(&(start, length)) {
                     return Err(format!(
                         "release at {i}: the replay reserved no extent at {start} of length {len}"
                     ));
                 }
-                if driver == Driver::ReturnDropped && res != "NotHeld" {
+                if driver == Driver::ReturnDropped && accepted {
                     res.into()
                 } else {
                     let free = allocator.free_set();
@@ -560,6 +565,10 @@ fn negative_control_a_seeded_return_outside_the_models_draw_fails_at_its_state()
     assert_eq!(
         release("len", 4),
         Err("release at 1: the model's step draws no length 4".into())
+    );
+    assert_eq!(
+        release("len", 0),
+        Err("release at 1: the model's step draws no length 0".into())
     );
     assert_eq!(
         release("start", 9),
