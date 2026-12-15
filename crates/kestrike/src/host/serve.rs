@@ -368,10 +368,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
-    let enrolled = records
-        .as_deref()
-        .and_then(Renewal::enrolled)
-        .is_some_and(|read| read.names_tenure(owner.tenure()));
+    let enrolled = enrollment(records.as_deref(), owner).is_some();
     let labeled = owner.volume_label() != Labeled::Shared;
     if labeled && records.is_none() {
         return Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()));
@@ -491,7 +488,8 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     let target = owner.tenure().target();
     let held = Formatted::Held(Exit::Held { recovery: target });
-    let Some(records) = records.filter(|records| records.enrolled().is_some()) else {
+    let Some(records) = records.filter(|records| enrollment(Some(&**records), owner).is_some())
+    else {
         return held;
     };
     let id = match nonce_from(os_entropy) {
@@ -530,7 +528,9 @@ fn commit_label<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let Some(records) = records else {
         return Err(held);
     };
-    let Some(Label { state, id }) = records.enrolled().and_then(|read| read.value().label) else {
+    let Some(Label { state, id }) =
+        enrollment(Some(&*records), owner).and_then(|read| read.value().label)
+    else {
         return Err(held);
     };
     if owner.volume_format_id() != Some(id) {
@@ -549,6 +549,17 @@ enum Formatted {
     Accepted,
     Refused,
     Held(Exit),
+}
+
+/// `enrollment` requires the enrolled record to match `owner.tenure()` on shard, `(g, owner, E)`, and active
+/// volume, regardless of `sent_at`.
+fn enrollment<'r, 'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    records: Option<&'r Renewal<'_>>,
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+) -> Option<&'r Read<ShardRecord>> {
+    records
+        .and_then(Renewal::enrolled)
+        .filter(|read| read.names_tenure(owner.tenure()))
 }
 
 #[cfg(test)]
