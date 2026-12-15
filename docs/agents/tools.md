@@ -2864,3 +2864,42 @@ host without the pinned toolchain, and the first of them starts the launcher onc
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.
+
+## The tool measure-raw-pair
+
+```sh
+bash scripts/tool.sh measure-raw-pair plan --workload FILE
+```
+
+The tool serves a device kind's ceiling run: three ignored cases of the cache crate's test build time the
+workload's objects on the host pair with no cache code between.
+`storage::device::spdk::hardware_tests::raw_volume::the_raw_volume_is_timed` reads and writes the objects
+on the bound volume through the SPDK driver;
+`net::host_pair_tests::raw_wire::the_owner_answers_prepared_datagrams` and
+`net::host_pair_tests::raw_wire::the_client_times_prepared_datagrams` send each object's datagrams between
+the pair's dataplane ports from prepared buffers. Each module's text states its inputs and its rules. The
+measurement cell starts the cases by their exact names from a release test build.
+
+`plan` prints the figures of the workload file that the cases run by, which a case reads from the file
+`KESTRIKE_RAW_PLAN` names: one line each for `object_bytes`, `metadata_bytes`, `population_objects`,
+`volume_gib`, `concurrency`, `steady_s`, `saturation_s` and `raw_flush`, the name and its values separated
+by single spaces. The word exits 0 once the plan is written whole, 1 for a workload file that is unread
+or refused, with standard output empty, 2 for a usage fault, and 3 where the write returns an error.
+
+The tool's directory also holds the reader of the two raw samples files the cases write, in `raw.rs`,
+with the tape it reads them against, in `schedule.rs`: it builds the tape of a file's seed again from the
+workload file, with the tape writer `measure-tape tape` prints by, and refuses a file unless:
+
+- its header names the workload's kind, its digest, one of its seeds and a commit of 40 hexadecimal
+  digits, and its `facts` follow the derivation: the device's block is a power of two from 512 to 4,096
+  bytes, the longest command is a multiple of 4,096 bytes of at most 256 KiB, and the commands of the
+  longest object or the DATA datagrams of each class are what the sizes give;
+- its `open` part holds the open section's first `rate * steady_s` rows with their offsets, operations
+  and classes, a key of the population as a read or a hit and a key above it as a write or a fill;
+- its rate parts hold the depths 1 and `concurrency`, span `saturation_s` or longer, and hold their
+  section's classes in order, the saturation section's for reads and hits and the load section's for
+  writes and fills.
+
+A refusal names the line. The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::`
+make both files from the tape of a small workload and refuse a file that differs from the tape in one
+offset, one operation, one class or one count, or that lacks a part.

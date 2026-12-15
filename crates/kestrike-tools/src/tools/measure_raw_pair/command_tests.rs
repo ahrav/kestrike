@@ -1,0 +1,64 @@
+//! The command's cases: the word's arguments, what a run writes for the fixture workload, and each exit status
+//! with its sentence.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+
+use super::{Word, arguments, decided};
+use crate::paths::tests::Scratch;
+use crate::tools::measure_raw_pair::raw::tests::WORKLOAD;
+
+fn words(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+/// The word takes its flag once, and a missing word or flag, another word and another flag are usage faults, as
+/// is another target, ahead of the arguments.
+#[test]
+fn the_word_takes_its_flag_and_another_form_is_a_usage_fault() {
+    let plan = arguments(&words(&["plan", "--workload", "w.json"]));
+    assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
+    let faults: [(&[&str], &str); 4] = [
+        (&[], "the word is missing"),
+        (&["tape", "--workload", "w"], "unknown word \"tape\""),
+        (&["plan"], "--workload is missing"),
+        (&["plan", "--workload", "w", "--seed", "3"], ""),
+    ];
+    for (args, reason) in faults {
+        let fault = arguments(&words(args)).expect_err("a usage fault");
+        assert!(fault.contains(reason), "{args:?}: {fault}");
+        let status = decided("linux", "aarch64", &words(args)).unwrap_err().0;
+        assert_eq!(status, 2, "{args:?}");
+    }
+    let other = decided("macos", "aarch64", &words(&["plan", "--workload", "w"]));
+    let alone = "the tool runs on 64-bit Linux for x86-64 and aarch64 alone";
+    assert_eq!(other.unwrap_err(), (2, alone.to_owned()));
+}
+
+/// `plan` writes the workload's plan, and a workload file that is missing or reads as no workload ends the run
+/// at status 1 with a sentence that names its path.
+#[test]
+fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
+    let scratch = Scratch::new("raw-pair-plan");
+    let plan = |name: &str, text: Option<&str>| {
+        let path = scratch.0.join(name);
+        if let Some(text) = text {
+            fs::write(&path, text).unwrap();
+        }
+        let mut args = words(&["plan", "--workload"]);
+        args.push(path.clone().into());
+        (path, decided("linux", "x86_64", &args))
+    };
+    let (_, written) = plan("workload.json", Some(WORKLOAD));
+    let text = written.unwrap();
+    assert!(text.starts_with("object_bytes 8192 15743 241011 8076\n"));
+    assert!(text.ends_with("saturation_s 1\nraw_flush false\n"));
+    assert_eq!(text.lines().count(), 8);
+    for (name, text) in [("absent.json", None), ("empty.json", Some("{}"))] {
+        let (path, refused) = plan(name, text);
+        let (status, reason) = refused.unwrap_err();
+        assert_eq!(status, 1, "{reason}");
+        assert!(reason.starts_with(&format!("{path:?}: ")), "{reason}");
+    }
+}
