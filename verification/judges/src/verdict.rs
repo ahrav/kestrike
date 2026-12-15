@@ -205,12 +205,12 @@ fn names(command: &str, path: &str) -> bool {
     prefix && !before.contains(' ') && (after.is_empty() || after.starts_with(' '))
 }
 
-const REQUIRED: &str = "not run where KESTRIKE_REQUIRE_BODY requires the case's body";
+const REQUIRED: &str = "not run where KESTRIKE_REQUIRE_BODY requires the case's body:";
 
 fn marker(line: &str) -> Option<&str> {
     let line = line.trim();
     let skip =
-        line.starts_with("not run:") || line.starts_with("skipped:") || line.starts_with(REQUIRED);
+        line.starts_with("not run:") || line.starts_with("skipped:") || line.contains(REQUIRED);
     skip.then_some(line)
 }
 

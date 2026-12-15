@@ -45,6 +45,14 @@ fn entry(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
     Ok((stat.st_dev, stat.st_ino))
 }
 
+fn private(dir: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: `geteuid` takes no operands and cannot fail.
+    let own = unsafe { libc::geteuid() };
+    dir.metadata()
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == own && meta.mode() & 0o777 == 0o700)
+}
+
 fn identity(file: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
@@ -279,16 +287,28 @@ fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> Stri
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `hold` is a NUL-terminated name that outlives the `openat` call.
     let fd = unsafe { libc::openat(dir, hold.as_ptr(), flags) };
-    let removed = |kept: String| {
-        // SAFETY: `hold` is a NUL-terminated name that outlives the `unlinkat` call.
-        unsafe { libc::unlinkat(dir, hold.as_ptr(), libc::AT_REMOVEDIR) };
-        kept
-    };
+    let kept = format!(
+        "it stands, beside the judge's directory {}",
+        hold.to_string_lossy()
+    );
     if fd < 0 {
-        return removed("it stands".to_owned());
+        return kept;
     }
     // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
     let held = unsafe { File::from_raw_fd(fd) };
+    let Ok(held_id) = identity(&held) else {
+        return kept;
+    };
+    if !private(&held) || entry(&target.dir, &hold).ok() != Some(held_id) {
+        return kept;
+    }
+    let removed = |kept: String| {
+        if entry(&target.dir, &hold).ok() == Some(held_id) {
+            // SAFETY: `hold` is a NUL-terminated name that outlives the `unlinkat` call.
+            unsafe { libc::unlinkat(dir, hold.as_ptr(), libc::AT_REMOVEDIR) };
+        }
+        kept
+    };
     let moved = c"receipt";
     // SAFETY: both names are NUL-terminated and outlive the `renameat2` call.
     let taken = unsafe {
@@ -312,7 +332,13 @@ fn rolled_back(target: &Target, ours: Option<(u64, u64)>, syncs: &Syncs) -> Stri
         .is_some_and(|standing| Some(standing) == ours)
     {
         // SAFETY: `moved` is a NUL-terminated name that outlives the `unlinkat` call.
-        unsafe { libc::unlinkat(held.as_raw_fd(), moved.as_ptr(), 0) };
+        if unsafe { libc::unlinkat(held.as_raw_fd(), moved.as_ptr(), 0) } != 0 {
+            let error = io::Error::last_os_error();
+            return format!(
+                "the judge holds it in {}, where its removal failed: {error}",
+                hold.to_string_lossy()
+            );
+        }
         let kept = match (syncs.dir)(&target.dir) {
             Ok(()) => "the judge removed it again",
             Err(_) => "the judge removed it again, and that removal did not sync",
