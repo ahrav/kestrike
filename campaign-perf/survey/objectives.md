@@ -1,9 +1,12 @@
 # The objectives table of `ebs-hit-path`
 
-The values this survey proposes for the unit's row and the contract's keys, each from
-the figures of `noise.md` and `profile.md`, for the head lead's ruling. The working
-values of `policy.md` and `project.toml` stand as they are until that ruling replaces
-them. The column "Working" gives the value those two files hold now.
+The values the first survey proposed for the unit's row and the contract's keys, each
+from the figures of `noise.md` and `profile.md`, for the head lead's ruling. The ruling
+re-aimed the row: its metric is `cpu_ns_per_hit`, where lower is better, and
+`hit_throughput` stands as a fourth guardrail beside the three below, as `policy.md`
+states. This table stays as the record of the proposal. The column "Working" gives the
+value `policy.md` and `project.toml` held when the table was made, and the values
+`policy.md` marks working now wait for the second survey.
 
 Session times in the table are by the survey's times, two cold builds of 1,267 seconds,
 one correctness run and `4 · blocks + 2` runs of 74.3 seconds, without the waits for a

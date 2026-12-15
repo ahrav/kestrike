@@ -3,11 +3,17 @@
 The owner's answers. The harness task of a unit reads the objectives under the heading
 that carries the unit's id and writes them into the unit's rows.
 
-Values marked **working** stand until two things come in: the survey on c-ebs-6 (its
-profile and share, the twenty runs' noise with the block count at `min_effect`, the
-wrong-result check, the two-build comparison and one run's wall time), and the head
-lead's ruling of the objectives table in the owner's place. The ruling replaces each
-working value here in the head lead's words, and the row's numbers equal it.
+The head lead ruled the row's metric in the owner's place: the unit aims at the
+processor time a verified hit costs, since the campaign saves every nanosecond it can
+while correctness holds. The notes under `campaign-perf/survey/` record the first survey
+on c-ebs-6, taken while the row's metric was `hit_throughput`, which is now a guardrail.
+
+Values marked **working** stand until two things come in: the second survey on c-ebs-6
+(twenty runs' noise of `cpu_ns_per_hit` with the block count at `min_effect`, and
+whether the harness's own comparison is held constant or excluded from the measured
+time), and the head lead's ruling of the objectives table from it in the owner's place.
+The ruling replaces each working value here in the head lead's words, and the row's
+numbers equal it.
 
 ## ebs-hit-path
 
@@ -43,25 +49,62 @@ contract in its session, smoke and doctor copies. The driver's own files are
 `campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
 `campaign-perf/bench/src/` and its run files.
 
-The metric is `hit_throughput`, and higher is better: the body bytes a second of the
-saturation phase's get rows that read `hit`, as the measure's judge computes its line
-`ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
-`begin_us` to its `end_us`, in `CLOCK_MONOTONIC` microseconds). The driver reads it from
-the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
+The metric is `cpu_ns_per_hit`, and lower is better: the processor time the measured
+process spends over the saturation interval, in nanoseconds, divided by the verified
+hits counted in that interval. The driver prints it as
+`METRIC cpu_ns_per_hit=<number>`, and it prints the measured process's processor time
+over the saturation interval with it.
 
-- Smallest effect worth keeping (`min_effect`): 0.02 (**working**).
-- Design effect the judge must detect (`design_effect`): 0.04 (**working**). It stands
-  at or below f/(1+f) for the slow factor f, and at or below twice `min_effect`.
-- Guardrail `hit_p99_us`, lower is better: the 99th percentile of `end_us - start_us`
-  over the saturation phase's get rows that read `hit` (closed loop: a row's intended
-  time equals its start). It may grow by at most 1 percent (**working**).
+- The interval runs from the saturation phase's `begin_us` to its `end_us`, in
+  `CLOCK_MONOTONIC` microseconds, as the run's samples file states them.
+- The processor time is the process's whole, in user and in system mode, of every
+  thread: fields `utime` and `stime` of `/proc/<pid>/stat`, in clock ticks of which
+  `sysconf(_SC_CLK_TCK)` make a second. The samples file states the interval's bounds
+  behind the run alone, so the driver reads the two fields through the run, each
+  reading with a `CLOCK_MONOTONIC` time of its own, and takes the processor time at
+  each bound by linear interpolation between the readings on its two sides. It reads
+  every 10 milliseconds (**working**).
+- The hits are the saturation phase's get rows that read `hit`, the count the guardrail
+  `verified_hits` holds.
+- The metric covers the execution of the surface. The surface runs in the measure
+  process, the executable `target/campaign-perf/measure` that `check verify` and the
+  driver start, so that process is the measured one. Where the surface runs in another
+  process, that process counts in its place.
+- The measure's harness compares each hit's bytes with its key's pattern in the
+  measured process (`Local::settle` of `cell/ops.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/`), and that function holds
+  87.9 percent of the first survey's saturation samples (`survey/profile.md`). The
+  comparison is either held constant between the two builds of a session or excluded
+  from the measured time, so that the metric moves with the surface, and the second
+  survey shows which (**working**). The reading of the whole process above holds the
+  comparison's time.
+
+Throughput is bounded at this workload and shape. The first survey's runs read 15,669
+hits a second, 97.9 percent of the 16,000 operations a second the volume serves, so
+`hit_throughput` can rise by at most 2.1 percent (`survey/noise.md`).
+
+- Smallest effect worth keeping (`min_effect`): 0.02 (**working**, until the second
+  survey's noise stands).
+- Design effect the judge must detect (`design_effect`): 0.04 (**working**, until the
+  second survey's noise stands). It stands at or below f/(1+f) for the slow factor f,
+  and at or below twice `min_effect`.
+- Guardrail `hit_throughput`, higher is better: the body bytes a second of the
+  saturation phase's get rows that read `hit`, as the measure's judge computes its line
+  `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
+  `begin_us` to its `end_us`, in `CLOCK_MONOTONIC` microseconds). The driver reads it
+  from the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`. It
+  may fall by at most 1 percent.
 - Guardrail `fill_throughput`, higher is better: the body bytes a second of the load
   phase's acknowledged fills over that phase's span, as the judge computes
-  `ebs.fill-throughput`. It may fall by at most 1 percent (**working**).
+  `ebs.fill-throughput`. It may fall by at most 1 percent.
 - Guardrail `verified_hits`, higher is better: the count of the saturation phase's get
-  rows that read `hit`. It may fall by at most 1 percent (**working**).
+  rows that read `hit`. It may fall by at most 1 percent.
+- Guardrail `hit_p99_us`, lower is better: the 99th percentile of `end_us - start_us`
+  over the saturation phase's get rows that read `hit` (closed loop: a row's intended
+  time equals its start). It may grow by at most 1 percent.
 - Worst block (`max_block_regression`): no block of a session may be more than
-  5 percent worse than its baseline (**working**).
+  5 percent worse than its baseline (**working**, until the second survey's noise
+  stands).
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
@@ -107,9 +150,11 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
   under `crates/kestrike/src/storage/`; `storage/device/spdk/hardware_tests/` stays
   outside.
-- Share of attributed cost (`share.value`): the share of the saturation phase's
-  samples on c-ebs-6 that pass through the surface's files, with the profile's
-  command and sum, from the survey (**pending**).
+- Share of attributed cost (`share.value`): the share of the measured processor time's
+  samples on c-ebs-6 that pass through the surface's files, with the profile's command
+  and sum. The first survey's saturation profile reads 0.043 with the comparison's time
+  counted, 779 of the slice's 18,002 samples (`survey/profile.md`). The value stays
+  **pending** until the second survey shows whether the comparison's time counts.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.
@@ -127,6 +172,9 @@ run once its confirmation holds.
 - Every hit a run counts is a hit the measure compared byte for byte with its key's
   pattern. No code under `crates/` changes outside the surface, and the oracle mutant
   stands in the campaign's session copies alone.
+- A saving is processor time that a hit no longer costs. Work that a change moves
+  outside the measurement, which is the measured process over the saturation interval,
+  is no saving, though `cpu_ns_per_hit` falls by it.
 - The read path verifies the checksum of each chunk before it hands the chunk to its
   caller; a change that serves unverified bytes is a wrong result even where the bytes
   match on a healthy device.
