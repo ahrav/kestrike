@@ -28,13 +28,13 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{
-    self, Kind, Seen, Var, last_open, outside_state, own_euid, stated_as, told,
+    self, Seen, Var, last_open, outside_state, own_euid, stated_as, told,
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, USAGE, clean, end_status, in_host_time, last_start, record_name, reserved,
+    Exercise, clean, end_status, in_host_time, last_start, record_name, reserved,
 };
-use super::super::cell::inputs::{Base, Placed, Reader};
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger, Line};
 use super::super::cell::measure::{clock_us, marked, tagged};
 use super::super::cell::ops::{Op, Request};
