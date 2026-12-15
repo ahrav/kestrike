@@ -91,7 +91,10 @@ struct Index {
     function: Option<usize>,
     scopes: Vec<BTreeMap<String, Binding>>,
     block_functions: BTreeMap<usize, usize>,
-    inline: Vec<modules::Part>,
+    /// The inline modules that enclose the visited node, outermost first.
+    /// Each entry pairs the module's declaration part with the identity
+    /// that `inline_name` joins.
+    inline: Vec<(modules::Part, String)>,
     history_ending: bool,
     is_failure_impl: bool,
     /// Whether the visited items stand in the item list of a trait or of a
@@ -211,7 +214,7 @@ impl Index {
     fn inline_name(&self) -> String {
         self.inline
             .iter()
-            .map(|part| format!("{}/", part.name))
+            .map(|(_, identity)| format!("{identity}/"))
             .collect()
     }
 
@@ -460,7 +463,14 @@ impl<'ast> Visit<'ast> for Index {
             path,
         };
         if let Some((_, items)) = &item.content {
-            self.inline.push(part);
+            // The identifier's starting byte offset distinguishes the
+            // same-named modules of a file's blocks.
+            let identity = if self.scopes.is_empty() {
+                part.name.clone()
+            } else {
+                format!("{}@{}", part.name, item.ident.span().byte_range().start)
+            };
+            self.inline.push((part, identity));
             let scopes = std::mem::take(&mut self.scopes);
             let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
             for item in items {
@@ -471,7 +481,7 @@ impl<'ast> Visit<'ast> for Index {
             self.inline.pop();
         } else {
             self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
+                inline: self.inline.iter().map(|(part, _)| part.clone()).collect(),
                 external: part,
                 place: item.ident.span().into(),
             });

@@ -1784,6 +1784,42 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
     }
 }
 
+/// Same-named inline modules of two blocks hold separate constants.
+#[test]
+fn an_inline_module_of_a_block_keeps_its_own_constants() {
+    let decoy = "fn second() { mod inner { const RULE_TEXT: &str = \"decoy\"; } }";
+    let raise = "fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    for (first, ending) in [
+        (
+            format!(
+                "pass! {{ fn first() {{ mod inner {{ static RULE_TEXT: &str = \"actual\"; {raise} }} }} }}"
+            ),
+            "opaque pass can declare rule constant RULE_TEXT",
+        ),
+        (
+            format!(
+                "fn first() {{ mod inner {{ static RULE_TEXT: &str = \"actual\"; {raise} }} }}"
+            ),
+            "unsupported initializer for RULE_TEXT",
+        ),
+    ] {
+        let source = format!("{first}\n{decoy}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+    for source in [
+        format!(
+            "fn first() {{ mod inner {{ const RULE_TEXT: &str = \"actual\"; {raise} }} }}\n{decoy}"
+        ),
+        "fn first() { mod inner { pub const RULE_TEXT: &str = \"actual\"; } Failure::Violation(0, inner::RULE_TEXT); }"
+            .to_owned(),
+    ] {
+        assert_ast_rules(ast_scan(&source), &["actual"]);
+    }
+}
+
 #[test]
 fn a_borrow_of_an_aggregate_value_leaves_its_operands_unchanged() {
     for write in [

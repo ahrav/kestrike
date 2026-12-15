@@ -485,7 +485,18 @@ fn path_group_matches(group: &str, path: &[String], target: &str) -> bool {
             }
         }
         _ => {
+            // Relative paths match group segments by module name, the part
+            // ahead of a block module's `@` offset.
             let name = prefix.collect::<Vec<_>>().join("/");
+            let target: String = target
+                .split_terminator('/')
+                .map(|segment| {
+                    let module = segment
+                        .split_once('@')
+                        .map_or(segment, |(module, _)| module);
+                    format!("{module}/")
+                })
+                .collect();
             return target == format!("{name}/") || target.ends_with(&format!("/{name}/"));
         }
     }
