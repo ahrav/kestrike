@@ -1209,7 +1209,7 @@ fn a_torn_row_record_whose_tests_hold_more_than_the_case_is_a_problem() {
             .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
             .expect("the record");
         match at_mut(record, &["tests"]) {
-            Value::Array(tests) => tests.push(Value::Null),
+            Value::Array(tests) => tests.push(Value::String("cycles::another_case".into())),
             other => panic!("{other:?} is no list"),
         }
     });
@@ -3678,4 +3678,40 @@ fn a_record_that_repeats_a_member_is_the_rule_s_fault() {
             format!("unexpected {}: repeated member {member}", path.display())
         );
     }
+}
+
+fn without_catalog_jobs(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("catalog");
+            let names: Vec<String> = object
+                .iter()
+                .filter_map(|(name, _)| name.to_str().map(str::to_owned))
+                .collect();
+            for name in names {
+                without_catalog_jobs(object.get_mut(&name).expect("the member stands"));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_catalog_jobs),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_catalog_record_of_the_wrong_shape_is_refused_where_no_target_names_a_catalog_job() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", without_catalog_jobs);
+    assert!(load(&scratch.scratch.0).is_ok());
+    scratch.edit("verification/obligations.json", |catalog| {
+        let Some(Value::Array(records)) = (match catalog {
+            Value::Object(catalog) => catalog.get_mut("records"),
+            _ => None,
+        }) else {
+            panic!("the catalog holds a list of records");
+        };
+        let record = r#"{"id": "lacking", "job": "workspace", "tests": ["net::a_test"]}"#;
+        records.insert(0, json::parse(record).expect("the record is JSON"));
+    });
+    let refused = "malformed catalog record 0 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    assert_eq!(shown(&problems(&scratch.scratch.0)), [refused]);
 }
