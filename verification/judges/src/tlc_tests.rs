@@ -430,7 +430,7 @@ Exception in thread \"TLCStatePoolReader\" java.lang.OutOfMemoryError: GC overhe
 \tat tlc2.value.impl.RecordValue.createFrom(RecordValue.java:766)
 ";
 
-const EMPTY: &str = "\
+pub const EMPTY: &str = "\
 Finished computing initial states: 0 distinct states generated at 2026-12-15 05:57:11.
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
@@ -463,6 +463,10 @@ The depth of the complete state graph search is 2.
 Finished in 00s at (2026-12-15 05:57:11)
 Trace exploration spec path: ./Dead_TTrace_1797314231.tla
 ";
+
+pub fn empty() -> String {
+    format!("{BANNER}{EMPTY}")
+}
 
 pub fn checked() -> String {
     format!("{BANNER}{CHECKED}")

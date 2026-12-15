@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -23,15 +24,23 @@ pub struct Probe {
     pub argv: Vec<String>,
     pub stream: Stream,
     pub version: fn(&str) -> Option<(&str, &str)>,
-    pub file: Option<String>,
-    pub declared: Option<String>,
+    pub artifact: Option<Artifact>,
+}
+
+pub struct Artifact {
+    pub path: String,
+    pub sha256: String,
 }
 
 impl Probe {
-    pub fn start(&self) -> &str {
-        self.file.as_deref().unwrap_or(&self.argv[0])
+    pub fn digested(&self) -> &str {
+        self.artifact
+            .as_ref()
+            .map_or(&self.argv[0], |artifact| &artifact.path)
     }
 }
+
+pub type Environ<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
 
 pub enum Check {
     Libtest { stem: String, path: String },
@@ -69,6 +78,7 @@ impl Check {
 
 pub struct Plan {
     pub env: Vec<(String, String)>,
+    pub read: Vec<(String, String)>,
     pub probes: Vec<Probe>,
     pub build: Option<Vec<String>>,
     pub run: Vec<String>,
@@ -114,10 +124,10 @@ pub struct Lane {
     pub name: &'static str,
     pub selectors: &'static [&'static str],
     pub bounds: Bounds,
-    pub plan: fn(&BTreeMap<String, String>, &Path) -> Judged<Plan>,
+    pub plan: fn(&BTreeMap<String, String>, &Path, &Environ) -> Judged<Plan>,
 }
 
-pub fn words(text: &[&str]) -> Vec<String> {
+fn words(text: &[&str]) -> Vec<String> {
     text.iter().map(|word| word.to_string()).collect()
 }
 
@@ -146,8 +156,7 @@ fn versions() -> Vec<Probe> {
             argv: words(&["cargo", TOOLCHAIN, "--version"]),
             stream: Stream::Out,
             version: second_word,
-            file: None,
-            declared: None,
+            artifact: None,
         },
         Probe {
             name: "rustc-version",
@@ -155,8 +164,7 @@ fn versions() -> Vec<Probe> {
             argv: words(&["rustc", TOOLCHAIN, "--version"]),
             stream: Stream::Out,
             version: second_word,
-            file: None,
-            declared: None,
+            artifact: None,
         },
     ]
 }
@@ -179,7 +187,7 @@ fn path(chosen: &BTreeMap<String, String>) -> Judged<&str> {
         .ok_or_else(|| refuse(format!("{path} is no test path")))
 }
 
-pub fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -196,7 +204,7 @@ fn cargo_inputs() -> Vec<String> {
     words(&["crates/", ".cargo/", "Cargo.toml", "Cargo.lock"])
 }
 
-fn workspace(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
+fn workspace(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let target = selected(chosen, "--target");
@@ -221,6 +229,7 @@ fn workspace(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
             ("CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG", "line-tables-only"),
             ("KESTRIKE_REQUIRE_BODY", "1"),
         ]),
+        read: Vec::new(),
         probes: versions(),
         build: Some(build),
         run,
@@ -233,7 +242,7 @@ fn workspace(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
     })
 }
 
-fn loom(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
+fn loom(chosen: &BTreeMap<String, String>, _: &Path, _: &Environ) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let module = selected(chosen, "--module");
@@ -253,8 +262,7 @@ fn loom(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
         argv: words(&[&tree[..], &["--target", "all", "--depth", "0"]].concat()),
         stream: Stream::Out,
         version: loom_version,
-        file: None,
-        declared: None,
+        artifact: None,
     });
     let base = [
         "cargo",
@@ -273,6 +281,7 @@ fn loom(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
             ("RUSTFLAGS", "--cfg loom"),
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
         ]),
+        read: Vec::new(),
         probes,
         build: Some(build),
         run,

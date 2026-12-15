@@ -56,24 +56,41 @@ struct Prepared {
     starts: BTreeMap<String, String>,
 }
 
-fn starts(plan: &Plan) -> Judged<BTreeMap<String, String>> {
+fn starts(plan: &Plan, inherited: Option<OsString>) -> Judged<BTreeMap<String, String>> {
     let path = match plan.env.iter().find(|(key, _)| key == "PATH") {
         Some((_, path)) => Some(OsString::from(path)),
-        None => std::env::var_os("PATH"),
+        None => inherited,
     };
+    let tools = plan
+        .probes
+        .iter()
+        .map(|probe| (probe.argv[0].as_str(), true));
+    let artifacts = plan
+        .probes
+        .iter()
+        .filter_map(|probe| probe.artifact.as_ref())
+        .map(|artifact| (artifact.path.as_str(), false));
     let mut starts = BTreeMap::new();
-    for probe in &plan.probes {
-        for (start, executable) in [
-            (&probe.argv[0], true),
-            (&probe.start().to_owned(), probe.file.is_none()),
-        ] {
-            if !starts.contains_key(start) {
-                let found = tools::located(start, path.as_deref(), executable)?;
-                starts.insert(start.clone(), tools::digest(&found)?);
-            }
+    for (start, executable) in tools.chain(artifacts) {
+        if !starts.contains_key(start) {
+            let found = tools::located(start, path.as_deref(), executable)?;
+            starts.insert(start.to_owned(), tools::digest(&found)?);
         }
     }
     Ok(starts)
+}
+
+fn bound(plan: &Plan, inputs: &Value) -> Judged<()> {
+    for (path, read) in &plan.read {
+        let held = inputs.get(path).and_then(Value::as_str);
+        if held != Some(read.as_str()) {
+            let held = held.unwrap_or("no such input");
+            return Err(refuse(format!(
+                "the plan read {path} at sha256 {read}; the copy's inputs hold {held}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
@@ -95,7 +112,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
             "the words `{own}` differ from row {id}'s judge words"
         )));
     }
-    let plan = (lane.plan)(&words.selected, root)?;
+    let plan = (lane.plan)(&words.selected, root, &|key| std::env::var_os(key))?;
     let tools: Vec<&str> = plan.probes.iter().map(|probe| probe.tool).collect();
     let pins = ledger::pins(&root.join(PROJECT), &tools)?;
     let target = receipt::target(root, &words.receipt)?;
@@ -104,7 +121,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
         if words.mode == Mode::Mutant && row.mutant.is_none() {
             return Err(refuse(format!("row {} has no mutant", words.row)));
         }
-        started = starts(&plan)?;
+        started = starts(&plan, std::env::var_os("PATH"))?;
         receipt::reserve(&target)?;
     }
     Ok(Prepared {
@@ -158,7 +175,8 @@ fn decide(
     lane: &Lane,
     prepared: &Prepared,
     dir: &Path,
-    ran: &mut Ran,
+    starts: &Value,
+    lines: &mut BTreeMap<String, String>,
     live: &mut Live,
 ) -> Judged<Verdict> {
     let plan = &prepared.plan;
@@ -180,7 +198,7 @@ fn decide(
         let found = (probe.version)(&text);
         let (line, version) =
             found.ok_or_else(|| refuse(format!("unparsed {} probe output", probe.name)))?;
-        ran.lines.insert(probe.tool.to_owned(), line.to_owned());
+        lines.insert(probe.tool.to_owned(), line.to_owned());
         let pin = &prepared.pins[probe.tool];
         if version != pin {
             let (tool, name) = (probe.tool, probe.name);
@@ -188,10 +206,11 @@ fn decide(
                 "drift: {tool} is pinned at {pin}; {name} printed `{line}`"
             )));
         }
-        if let Some(declared) = &probe.declared {
-            let found = ran.starts.get(probe.start()).and_then(Value::as_str);
+        if let Some(artifact) = &probe.artifact {
+            let (declared, tool) = (&artifact.sha256, probe.tool);
+            let found = starts.get(&artifact.path).and_then(Value::as_str);
             if found != Some(declared.as_str()) {
-                let (tool, found) = (probe.tool, found.unwrap_or("unrecorded"));
+                let found = found.unwrap_or("unrecorded");
                 return Err(refuse(format!(
                     "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
                 )));
@@ -234,6 +253,7 @@ fn live(
     };
     let copied = copier.copy(root, &|path| prepared.plan.covers(path))?;
     ran.inputs = json!(copied.inputs);
+    bound(&prepared.plan, &ran.inputs)?;
     let record = json!({
         "row": prepared.words.row,
         "mode": prepared.words.mode.name(),
@@ -256,7 +276,7 @@ fn live(
         stop,
     };
     let dir = prepared.target.evidence();
-    let mut clock = Clock::default();
+    let clock = &mut ran.clock;
     let mut run = |name: &str, argv: &[String], at: At, seconds: u64| -> Judged<()> {
         let cwd = match at {
             At::Copy(below) => copied.tree.join(below),
@@ -276,11 +296,9 @@ fn live(
             env: &env,
             seconds,
         };
-        phase::run(&step, &context, &mut clock).map(|_| ())
+        phase::run(&step, &context, clock).map(|_| ())
     };
-    let decided = decide(lane, prepared, dir, ran, &mut run);
-    ran.clock = clock;
-    decided
+    decide(lane, prepared, dir, &ran.starts, &mut ran.lines, &mut run)
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
@@ -308,9 +326,11 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
             "the evidence record lacks its mode, inputs or starts",
         ));
     };
+    bound(&prepared.plan, inputs)?;
     ran.inputs = inputs.clone();
     ran.starts = starts.clone();
-    decide(lane, prepared, dir, ran, &mut |_, _, _, _| Ok(()))
+    let (starts, lines) = (&ran.starts, &mut ran.lines);
+    decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))
 }
 
 fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
@@ -319,7 +339,7 @@ fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
         let tool = json!({
             "pin": prepared.pins[probe.tool],
             "line": ran.lines.get(probe.tool),
-            "sha256": ran.starts.get(probe.start()),
+            "sha256": ran.starts.get(probe.digested()),
         });
         tools.insert(probe.tool.to_owned(), tool);
     }

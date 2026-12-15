@@ -1,12 +1,15 @@
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::lanes::{QUINT, TLC};
+use crate::lanes::{Environ, QUINT, TLC};
 use crate::phase::tests::{Scratch, fresh};
 use crate::{quint, tlc};
 
 const DEVICE_ROW: &str = "sample-device";
 const KEYOPS_ROW: &str = "sample-keyops";
+const CASE_TEXT: &str = "module keyopsSafety {}\n";
 
 fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
@@ -16,6 +19,10 @@ fn device(invariant: &str) -> String {
     format!("--model tla/DeviceMC.tla --config tla/Device.cfg --invariant {invariant}")
 }
 
+fn outside() -> String {
+    quint::tests::KEYOPS.replace(quint::tests::CASE, "quint/keyops.qnt")
+}
+
 fn row(lane: &str, id: &str, selectors: &str) -> Value {
     json!({
         "id": id,
@@ -23,6 +30,21 @@ fn row(lane: &str, id: &str, selectors: &str) -> Value {
         "mutant": {"path": "tla/Device.tla", "old": "a", "new": "b"},
         "status": "open",
     })
+}
+
+fn declaration() -> String {
+    json!({
+        "jar": {"sha256": tree::sha256(b"jar")},
+        "models": {
+            "Device.tla": ["ServedWhereWritten", "ReplacementIsNewGeneration", "SupersededNeverServed"],
+            "Identity.tla": ["ExactBinding"],
+        },
+    })
+    .to_string()
+}
+
+fn unset(_: &str) -> Option<OsString> {
+    None
 }
 
 struct Fixture {
@@ -43,26 +65,15 @@ impl Fixture {
             row("tlc", "typeok", &device("TypeOK")),
             row("tlc", "identity-operator", &device("ExactBinding")),
             row("quint", KEYOPS_ROW, quint::tests::KEYOPS),
-            row(
-                "quint",
-                "outside",
-                &quint::tests::KEYOPS.replace(quint::tests::CASE, "quint/keyops.qnt")
-            ),
+            row("quint", "outside", &outside()),
         ]);
         let ledger = json!({"schema": 1, "system": "kestrike", "rows": rows, "excluded": []});
         fs::write(root.join(LEDGER), ledger.to_string()).expect("the ledger");
         let project = "system: kestrike\ntools:\n  - java 21.0.12.1\n  - tla2tools 2.0 2026-10-06\n  \
                        - node 24.22.3\n  - quint 0.33.0\n";
         fs::write(root.join(PROJECT), project).expect("the project");
-        let declaration = json!({
-            "jar": {"sha256": tree::sha256(b"jar")},
-            "models": {
-                "Device.tla": ["ServedWhereWritten", "ReplacementIsNewGeneration", "SupersededNeverServed"],
-                "Identity.tla": ["ExactBinding"],
-            },
-        });
-        fs::write(root.join(tlc::DECLARATION), declaration.to_string()).expect("the declaration");
-        fs::write(root.join(quint::tests::CASE), "module keyopsSafety {}\n").expect("the case");
+        fs::write(root.join(tlc::DECLARATION), declaration()).expect("the declaration");
+        fs::write(root.join(quint::tests::CASE), CASE_TEXT).expect("the case");
         Fixture { scratch, root }
     }
 
@@ -79,29 +90,51 @@ impl Fixture {
         words.into_iter().map(OsString::from).collect()
     }
 
-    fn plan(&self, lane: &Lane, id: &str, selectors: &str) -> Plan {
+    fn plan(&self, lane: &Lane, id: &str, selectors: &str, env: &Environ) -> Judged<Plan> {
         let parsed = words::parse(
             lane.selectors,
             self.words(id, selectors, &["--receipt", "r"]),
         );
-        (lane.plan)(&parsed.expect("the words parse").selected, &self.root).expect("a plan")
+        (lane.plan)(&parsed.expect("the words parse").selected, &self.root, env)
     }
 
-    fn evidence(&self, plan: &Plan, id: &str, phases: &[Phased], jar: &[u8]) -> PathBuf {
+    fn inputs(lane: &Lane) -> Value {
+        if lane.name == "tlc" {
+            json!({
+                "tla/Device.tla": tree::sha256(b"model"),
+                tlc::DECLARATION: tree::sha256(declaration().as_bytes()),
+            })
+        } else {
+            json!({
+                quint::tests::CASE: tree::sha256(CASE_TEXT.as_bytes()),
+                "quint/keyops.qnt": tree::sha256(b"model"),
+                quint::LOCK: tree::sha256(b"lock"),
+            })
+        }
+    }
+
+    fn evidence(
+        &self,
+        lane: &Lane,
+        plan: &Plan,
+        id: &str,
+        phases: &[Phased],
+        jar: &[u8],
+    ) -> PathBuf {
         let dir = self.scratch.path().join("evidence");
         fs::create_dir(&dir).expect("the evidence directory");
         let mut starts = serde_json::Map::new();
         for probe in &plan.probes {
             starts.insert(probe.argv[0].clone(), json!(tree::sha256(b"tool")));
-        }
-        for probe in plan.probes.iter().filter(|probe| probe.file.is_some()) {
-            starts.insert(probe.start().to_owned(), json!(tree::sha256(jar)));
+            if let Some(artifact) = &probe.artifact {
+                starts.insert(artifact.path.clone(), json!(tree::sha256(jar)));
+            }
         }
         let record = json!({
             "row": id,
             "mode": "live",
             "command": plan.command(),
-            "inputs": {"tla/Device.tla": tree::sha256(b"model")},
+            "inputs": Fixture::inputs(lane),
             "starts": starts,
         });
         fs::write(dir.join("record.json"), record.to_string()).expect("the record");
@@ -127,8 +160,8 @@ impl Fixture {
         phases: &[Phased],
         jar: &[u8],
     ) -> (i32, Value) {
-        let plan = self.plan(lane, id, selectors);
-        let dir = self.evidence(&plan, id, phases, jar);
+        let plan = self.plan(lane, id, selectors, &unset).expect("a plan");
+        let dir = self.evidence(lane, &plan, id, phases, jar);
         let receipt = self.scratch.path().join("receipt.json");
         let tail = [
             "--evidence",
@@ -151,6 +184,7 @@ impl Fixture {
         }
         assert_eq!(key["row"], id);
         assert_eq!(key["mode"], "replay");
+        assert_eq!(key["inputs"], Fixture::inputs(lane));
         (code, key)
     }
 }
@@ -186,6 +220,14 @@ fn tlc_case(sany: (&str, &str), run: (&str, &str, &str)) -> Vec<Phased> {
     phases
 }
 
+fn quint_case(run: (&str, &str, &str)) -> Vec<Phased> {
+    vec![
+        phased("node-version", "v24.22.3\n", "", "exit 0\n"),
+        phased("quint-version", "0.33.0\n", "", "exit 0\n"),
+        phased("run", run.0, run.1, run.2),
+    ]
+}
+
 fn detail(key: &Value) -> &str {
     key["detail"].as_str().unwrap_or_default()
 }
@@ -194,9 +236,12 @@ fn detail(key: &Value) -> &str {
 fn the_tlc_lane_decides_each_recorded_case() {
     let selectors = device("ServedWhereWritten");
     let passed = (tlc::tests::SANY_PASSED, "exit 0\n");
-    let (checked, violated) = (tlc::tests::checked(), tlc::tests::violated());
+    let (checked, violated, empty) = (
+        tlc::tests::checked(),
+        tlc::tests::violated(),
+        tlc::tests::empty(),
+    );
     let (starved, starved_err) = tlc::tests::starved();
-    let empty = checked.replace("2410133 states generated, 514544", "0 states generated, 0");
     let cases = [
         (
             "credited",
@@ -243,13 +288,18 @@ fn the_tlc_lane_decides_each_recorded_case() {
             2,
             "SANY refused DeviceMC: *** Errors: 1",
         ),
+        (
+            "SANY out of memory",
+            tlc_case((&starved, "exit 1\n"), (&checked, "", "exit 0\n")),
+            3,
+            "SANY ran out of Java heap memory",
+        ),
     ];
     for (case, phases, code, shown) in cases {
         let fixture = Fixture::new();
         let (got, key) = fixture.replayed(&TLC, DEVICE_ROW, &selectors, &phases, b"jar");
         assert_eq!(got, code, "{case}: {}", detail(&key));
         assert!(detail(&key).contains(shown), "{case}: {}", detail(&key));
-        assert_eq!(key["inputs"]["tla/Device.tla"], tree::sha256(b"model"));
         if code == 0 {
             let tool = &key["tool"]["tla2tools"];
             assert_eq!(tool["pin"], "2.0 2026-10-06");
@@ -265,9 +315,10 @@ fn each_drift_of_a_tlc_tool_is_a_tool_failure() {
     let selectors = device("ServedWhereWritten");
     let older = tlc::tests::JAVA.replace("\"21.0.12.1\"", "\"21.0.11\"");
     let later = tlc::tests::MANIFEST_TEXT.replace("2.0 2026-10-06", "2.0 2026-12-15");
+    let manifest = tlc::tests::MANIFEST_TEXT;
     let cases = [
         (
-            tlc_probes(&older, tlc::tests::MANIFEST_TEXT),
+            tlc_probes(&older, manifest),
             b"jar".as_slice(),
             "drift: java is pinned at 21.0.12.1",
         ),
@@ -277,7 +328,7 @@ fn each_drift_of_a_tlc_tool_is_a_tool_failure() {
             "drift: tla2tools is pinned at 2.0 2026-10-06",
         ),
         (
-            tlc_probes(tlc::tests::JAVA, tlc::tests::MANIFEST_TEXT),
+            tlc_probes(tlc::tests::JAVA, manifest),
             b"another jar".as_slice(),
             "drift: tla2tools is declared at sha256",
         ),
@@ -290,18 +341,14 @@ fn each_drift_of_a_tlc_tool_is_a_tool_failure() {
     }
 }
 
-fn quint_case(run: (&str, &str, &str)) -> Vec<Phased> {
-    vec![
-        phased("node-version", "v24.22.3\n", "", "exit 0\n"),
-        phased("quint-version", "0.33.0\n", "", "exit 0\n"),
-        phased("run", run.0, run.1, run.2),
-    ]
-}
-
 #[test]
 fn the_quint_lane_decides_each_recorded_case() {
     let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
-    let short = passed.replace("out of 20 explored", "out of 19 explored");
+    let short = passed.replace(
+        "in 20 trace(s) out of 20 explored",
+        "in 19 trace(s) out of 19 explored",
+    );
+    let unwitnessed = passed.replace("in 20 trace(s)", "in 7 trace(s)");
     let violated = "error: Invariant violated\n";
     let cases = [
         (
@@ -321,6 +368,12 @@ fn the_quint_lane_decides_each_recorded_case() {
             quint_case((&short, "", "exit 0\n")),
             1,
             "explored 19 traces of 20",
+        ),
+        (
+            "unwitnessed",
+            quint_case((&unwitnessed, "", "exit 0\n")),
+            1,
+            "witnessed in 7 traces of 20",
         ),
         (
             "type error",
@@ -373,12 +426,12 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
             &TLC,
             "identity-operator",
             device("ExactBinding"),
-            "ExactBinding is no Safety conjunct",
+            "ExactBinding is no Safety conjunct of Device.tla",
         ),
         (
             &QUINT,
             "outside",
-            quint::tests::KEYOPS.replace(quint::tests::CASE, "quint/keyops.qnt"),
+            outside(),
             "--case quint/keyops.qnt is not a file verification/statements/<name>.qnt",
         ),
     ];
@@ -386,6 +439,12 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
         let fixture = Fixture::new();
         let receipt = fixture.scratch.path().join("receipt.json");
         let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
+        let refused = prepare(lane, &fixture.root, fixture.words(id, &selectors, &tail));
+        let found = refused
+            .err()
+            .map(|verdict| verdict.detail)
+            .unwrap_or_default();
+        assert!(found.starts_with(reason), "{id}: {found}");
         let code = judge(
             lane,
             &fixture.root,
@@ -394,12 +453,221 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
         );
         assert_eq!(code, 2, "{id}");
         assert!(!receipt.exists(), "{id} wrote a receipt");
-        let parsed = words::parse(lane.selectors, fixture.words(id, &selectors, &tail));
-        let refused = (lane.plan)(&parsed.expect("the words parse").selected, &fixture.root);
-        let found = refused
+        assert!(
+            !fixture
+                .scratch
+                .path()
+                .join("receipt.json.evidence")
+                .exists(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn evidence_whose_inputs_differ_from_the_files_the_plan_read_is_refused() {
+    let fixture = Fixture::new();
+    let changed = declaration().replace("Identity.tla", "Other.tla");
+    fs::write(fixture.root.join(tlc::DECLARATION), &changed).expect("a changed declaration");
+    let plan = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
+        .expect("a plan");
+    assert_eq!(
+        plan.read,
+        [(
+            tlc::DECLARATION.to_owned(),
+            tree::sha256(changed.as_bytes())
+        )]
+    );
+    let held = Fixture::inputs(&TLC);
+    let detail = bound(&plan, &held).expect_err("another declaration").detail;
+    assert!(
+        detail.starts_with("the plan read verification/tlc/expected.json at sha256"),
+        "{detail}"
+    );
+    let detail = bound(&plan, &json!({})).expect_err("no declaration").detail;
+    assert!(
+        detail.ends_with("the copy's inputs hold no such input"),
+        "{detail}"
+    );
+    let quint = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &unset)
+        .expect("a plan");
+    bound(&quint, &Fixture::inputs(&QUINT)).expect("the case module's digest");
+    let detail = bound(&quint, &Fixture::inputs(&TLC))
+        .expect_err("an untracked case")
+        .detail;
+    assert!(
+        detail.starts_with("the plan read verification/statements/keyops-safety.qnt"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn each_model_plan_covers_exactly_its_lanes_inputs() {
+    let fixture = Fixture::new();
+    let tlc = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
+        .expect("a plan");
+    let quint = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &unset)
+        .expect("a plan");
+    let paths = [
+        ("tla/Device.tla", true, false),
+        ("tla/README.md", true, false),
+        ("verification/tlc/expected.json", true, false),
+        ("verification/tlc/other.json", false, false),
+        ("tlax/Device.tla", false, false),
+        (quint::tests::CASE, false, true),
+        ("verification/statements/other.qnt", false, false),
+        ("quint/keyops.qnt", false, true),
+        ("quint/README.md", false, false),
+        ("verification/quint/package-lock.json", false, true),
+        ("verification/quint/package.json", false, false),
+        ("crates/kestrike/src/lib.rs", false, false),
+    ];
+    for (path, in_tlc, in_quint) in paths {
+        assert_eq!(tlc.covers(path), in_tlc, "tlc {path}");
+        assert_eq!(quint.covers(path), in_quint, "quint {path}");
+    }
+}
+
+#[test]
+fn each_model_lane_runs_the_tickets_commands() {
+    let fixture = Fixture::new();
+    let tools = |key: &str| match key {
+        "JUDGE_JAVA" => Some(OsString::from("/jdk/bin/java")),
+        "JUDGE_TLA_TOOLS_JAR" => Some(OsString::from("/tools/tla2tools.jar")),
+        "JUDGE_NODE" => Some(OsString::from("/node/bin/node")),
+        "JUDGE_QUINT" => Some(OsString::from("/npm/bin/quint")),
+        "PATH" => Some(OsString::from("/usr/bin:/bin")),
+        _ => None,
+    };
+    let tlc = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &tools)
+        .expect("a plan");
+    let (java, jar) = ("/jdk/bin/java", "/tools/tla2tools.jar");
+    let expected = json!({
+        "env": {},
+        "dir": "tla",
+        "phases": {
+            "java-version": [java, "-version"],
+            "jar-manifest": [java, "-m", "jdk.jartool/sun.tools.jar.Main", "--extract", "--file", jar, "META-INF/MANIFEST.MF"],
+            "build": [java, "-cp", jar, "tla2sany.SANY", "DeviceMC.tla"],
+            "run": [java, "-Xmx4g", "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "1", "-config", "Device.judge.cfg", "DeviceMC.tla"],
+        },
+    });
+    assert_eq!(tlc.command(), expected);
+    assert_eq!(tlc.probes[1].digested(), jar);
+    let quint = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &tools)
+        .expect("a plan");
+    let expected = json!({
+        "env": {"PATH": "/node/bin:/usr/bin:/bin"},
+        "phases": {
+            "node-version": ["/node/bin/node", "--version"],
+            "quint-version": ["/npm/bin/quint", "--version"],
+            "run": ["/npm/bin/quint", "run", quint::tests::CASE, "--main", "keyopsSafety", "--backend", "typescript", "--seed", "1", "--max-samples", "20", "--max-steps", "10", "--invariant", "safety", "--witnesses", "safety"],
+        },
+    });
+    assert_eq!(quint.command(), expected);
+    let bare = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &unset)
+        .expect("a plan");
+    assert_eq!(bare.command()["env"], json!({}));
+    assert_eq!(
+        bare.command()["phases"]["node-version"],
+        json!(["node", "--version"])
+    );
+}
+
+#[test]
+fn a_tool_variable_that_names_no_absolute_path_or_another_node_is_refused() {
+    let fixture = Fixture::new();
+    let with = |key: &'static str, value: &'static str| {
+        move |asked: &str| (asked == key).then(|| OsString::from(value))
+    };
+    let tlc = |env: &Environ| fixture.plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), env);
+    let quint = |env: &Environ| fixture.plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, env);
+    let cases = [
+        (
+            tlc(&with("JUDGE_JAVA", "jdk/bin/java")),
+            "JUDGE_JAVA holds no absolute UTF-8 path",
+        ),
+        (
+            tlc(&with("JUDGE_TLA_TOOLS_JAR", "tla2tools.jar")),
+            "JUDGE_TLA_TOOLS_JAR holds no absolute UTF-8 path",
+        ),
+        (
+            quint(&with("JUDGE_QUINT", "quint")),
+            "JUDGE_QUINT holds no absolute UTF-8 path",
+        ),
+        (
+            quint(&with("JUDGE_NODE", "/usr/bin/nodejs")),
+            "/usr/bin/nodejs is not named node, the name quint's #! line starts",
+        ),
+    ];
+    for (planned, reason) in cases {
+        let detail = planned
             .err()
             .map(|verdict| verdict.detail)
             .unwrap_or_default();
-        assert!(found.contains(reason), "{found}");
+        assert_eq!(detail, reason);
     }
+    let unreadable = |asked: &str| match asked {
+        "JUDGE_NODE" => Some(OsString::from("/node/bin/node")),
+        "PATH" => Some(OsString::from_vec(vec![b'/', 0xff])),
+        _ => None,
+    };
+    let detail = quint(&unreadable)
+        .err()
+        .map(|verdict| verdict.detail)
+        .unwrap_or_default();
+    assert_eq!(detail, "PATH is not UTF-8");
+}
+
+#[test]
+fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
+    let fixture = Fixture::new();
+    let bin = fixture.scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a tool directory");
+    let write = |name: &str, text: &str, mode: u32| {
+        fs::write(bin.join(name), text).expect("a stand-in");
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(mode)).expect("its mode");
+    };
+    write("java", "java", 0o755);
+    write("tla2tools.jar", "jar", 0o644);
+    let path = bin.clone().into_os_string();
+    let env = |asked: &str| (asked == "PATH").then(|| path.clone());
+    let plan = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &env)
+        .expect("a plan");
+    let jar = bin
+        .join("tla2tools.jar")
+        .to_str()
+        .expect("a UTF-8 path")
+        .to_owned();
+    assert_eq!(plan.probes[1].digested(), jar);
+    let found = starts(&plan, Some(path.clone())).expect("the starts");
+    let expected = BTreeMap::from([
+        ("java".to_owned(), tree::sha256(b"java")),
+        (jar, tree::sha256(b"jar")),
+    ]);
+    assert_eq!(found, expected);
+    write("java", "java", 0o644);
+    let detail = starts(&plan, Some(path.clone()))
+        .expect_err("no executable java")
+        .detail;
+    assert_eq!(detail, "no java on PATH");
+    let node = |asked: &str| match asked {
+        "JUDGE_NODE" => Some(bin.join("node").into_os_string()),
+        _ => None,
+    };
+    write("node", "node", 0o755);
+    write("quint", "quint", 0o755);
+    let plan = fixture
+        .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &node)
+        .expect("a plan");
+    let found = starts(&plan, None).expect("the starts on the plan's own PATH");
+    assert_eq!(found["quint"], tree::sha256(b"quint"));
 }

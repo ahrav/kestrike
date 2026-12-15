@@ -1,12 +1,13 @@
 #![doc = include_str!("tlc.md")]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::lanes::{self, Check, Plan, Probe, Stream};
-use crate::{Judged, Outcome, Verdict, ledger, phase, refuse, tools};
+use crate::lanes::{self, Artifact, Check, Environ, Plan, Probe, Stream};
+use crate::{Judged, Outcome, Verdict, ledger, phase, refuse, tools, tree};
 
 pub const DECLARATION: &str = "verification/tlc/expected.json";
 
@@ -126,19 +127,30 @@ impl Selectors {
     }
 }
 
-fn jar(path: Option<&std::ffi::OsStr>) -> Judged<String> {
-    let named = tools::named("JUDGE_TLA_TOOLS_JAR", "tla2tools.jar")?;
+fn jar(env: &Environ) -> Judged<String> {
+    let named = tools::named(env, "JUDGE_TLA_TOOLS_JAR", "tla2tools.jar")?;
     if named.contains('/') {
         return Ok(named);
     }
-    let found = tools::located(&named, path, false).ok();
-    Ok(found
-        .and_then(|found| found.to_str().map(str::to_owned))
-        .unwrap_or(named))
+    let path = tools::search_path(env)?;
+    let Ok(found) = tools::located(&named, Some(OsStr::new(&path)), false) else {
+        return Ok(named);
+    };
+    found
+        .to_str()
+        .filter(|_| found.is_absolute())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            refuse(format!(
+                "{} on PATH is no absolute UTF-8 path",
+                found.display()
+            ))
+        })
 }
 
-pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
-    let declaration = ledger::json(&root.join(DECLARATION))?;
+pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
+    let bytes = ledger::read(&root.join(DECLARATION))?;
+    let declaration = ledger::parse(&bytes, Path::new(DECLARATION))?;
     let selectors = Selectors::parse(selected, &declaration)?;
     let declared = declaration
         .get("jar")
@@ -146,8 +158,8 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
         .and_then(Value::as_str)
         .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| refuse(format!("{DECLARATION} declares no jar.sha256")))?;
-    let java = tools::named("JUDGE_JAVA", "java")?;
-    let jar = jar(std::env::var_os("PATH").as_deref())?;
+    let java = tools::named(env, "JUDGE_JAVA", "java")?;
+    let jar = jar(env)?;
     let probes = vec![
         Probe {
             name: "java-version",
@@ -155,8 +167,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
             argv: vec![java.clone(), "-version".to_owned()],
             stream: Stream::Err,
             version: java_version,
-            file: None,
-            declared: None,
+            artifact: None,
         },
         Probe {
             name: "jar-manifest",
@@ -164,12 +175,15 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
             argv: extract(&java, &jar),
             stream: Stream::File(MANIFEST),
             version: manifest_version,
-            file: Some(jar.clone()),
-            declared: Some(declared.to_owned()),
+            artifact: Some(Artifact {
+                path: jar.clone(),
+                sha256: declared.to_owned(),
+            }),
         },
     ];
     Ok(Plan {
         env: Vec::new(),
+        read: vec![(DECLARATION.to_owned(), tree::sha256(&bytes))],
         probes,
         build: Some(selectors.sany(&java, &jar)),
         run: selectors.tlc(&java, &jar),

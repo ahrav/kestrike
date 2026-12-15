@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::lanes::{self, Check, Plan, Probe, Stream};
-use crate::{Judged, Outcome, Verdict, refuse, tools};
+use crate::lanes::{self, Check, Environ, Plan, Probe, Stream};
+use crate::{Judged, Outcome, Verdict, ledger, refuse, tools, tree};
 
 pub const STATEMENTS: &str = "verification/statements/";
 
@@ -178,13 +178,13 @@ pub fn quint_version(out: &str) -> Option<(&str, &str)> {
     one_line(out).map(|line| (line, line))
 }
 
-pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
+pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
     let selectors = Selectors::parse(selected, root)?;
-    let node = tools::named("JUDGE_NODE", "node")?;
-    let quint = tools::named("JUDGE_QUINT", "quint")?;
-    let env = if node.contains('/') {
-        let path = std::env::var("PATH").unwrap_or_default();
-        vec![("PATH".to_owned(), search(&node, &path)?)]
+    let case = tree::sha256(&ledger::read(&root.join(&selectors.case))?);
+    let node = tools::named(env, "JUDGE_NODE", "node")?;
+    let quint = tools::named(env, "JUDGE_QUINT", "quint")?;
+    let path = if node.contains('/') {
+        vec![("PATH".to_owned(), search(&node, &tools::search_path(env)?)?)]
     } else {
         Vec::new()
     };
@@ -194,11 +194,11 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
         argv: vec![argv.to_owned(), "--version".to_owned()],
         stream: Stream::Out,
         version,
-        file: None,
-        declared: None,
+        artifact: None,
     };
     Ok(Plan {
-        env,
+        env: path,
+        read: vec![(selectors.case.clone(), case)],
         probes: vec![
             probe("node-version", "node", &node, node_version),
             probe("quint-version", "quint", &quint, quint_version),

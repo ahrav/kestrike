@@ -1,25 +1,32 @@
 //! Tool lookup and file hashing for the judge flow and the model lanes.
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Judged, refuse};
+use crate::lanes::Environ;
+use crate::{Judged, ledger, refuse};
 
 /// `named` returns `name` for `PATH` lookup when `variable` is unset. A set `variable` must
 /// contain an absolute UTF-8 path.
-pub fn named(variable: &str, name: &str) -> Judged<String> {
-    match std::env::var_os(variable) {
+pub fn named(env: &Environ, variable: &str, name: &str) -> Judged<String> {
+    match env(variable) {
         None => Ok(name.to_owned()),
         Some(value) => value
             .to_str()
             .filter(|path| Path::new(path).is_absolute())
             .map(str::to_owned)
             .ok_or_else(|| refuse(format!("{variable} holds no absolute UTF-8 path"))),
+    }
+}
+
+pub fn search_path(env: &Environ) -> Judged<String> {
+    match env("PATH") {
+        None => Ok(String::new()),
+        Some(path) => path.into_string().map_err(|_| refuse("PATH is not UTF-8")),
     }
 }
 
@@ -54,14 +61,7 @@ fn kind(executable: bool) -> &'static str {
 pub fn digest(path: &Path) -> Judged<String> {
     let shown = path.display();
     let fail = |error: io::Error| refuse(format!("{shown}: {error}"));
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(fail)?;
-    if !file.metadata().map_err(fail)?.is_file() {
-        return Err(refuse(format!("{shown} is no regular file")));
-    }
+    let mut file = ledger::regular(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
