@@ -5536,6 +5536,7 @@ fn a_fill_whose_body_cannot_be_reserved_keeps_the_owner_file_of_a_warm_tenure() 
 
 #[test]
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::cell::owner_tests::a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
         std::time::Duration::from_secs(60),

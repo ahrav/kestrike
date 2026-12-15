@@ -154,6 +154,10 @@ fn a_bound_with_fewer_than_two_cpus_below_it_refuses_the_run_and_its_closure_sta
 
     let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
     let lowest = low_cpus(&permitted, bound);
+    assert!(
+        !lowest.is_empty(),
+        "the row needs one permitted CPU below the driver's lcore bound {bound}: {permitted:?}"
+    );
     let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
     let ran = std::sync::atomic::AtomicBool::new(false);
     let one = || {
@@ -3172,12 +3176,8 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
 fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_no_judge() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let ran = whole(&scratch);
+    let mut ran = whole(&scratch);
     assert!(ran.cut.is_none() && ran.samples.whole());
-    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
-    assert!(sealing.is_some() && stored.is_some());
-    let mut ran = shed(ran);
-    assert!(ran.samples.text().is_empty());
     let none = super::ops::Drained::default();
     let two = super::ops::Drained { hit: 2, other: 1 };
     let five = super::ops::Drained { hit: 5, other: 0 };
@@ -3188,11 +3188,15 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
         ("restart", none),
         ("refill", none),
     ];
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some() && stored.is_some());
+    let mut ran = shed(ran);
+    assert!(ran.samples.text().is_empty());
     let names: Vec<&str> = ran.drained.iter().map(|&(phase, _)| phase).collect();
     assert_eq!(
         names,
         super::phases::PHASES,
-        "the counts stand in the order the phases ran"
+        "the shed run's counts stand in the order the phases ran"
     );
     let started = std::cell::Cell::new(false);
     let judge = || {
