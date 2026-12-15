@@ -1021,7 +1021,11 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     fs::create_dir(&outside).unwrap();
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
-    for name in [REFUSAL.to_owned(), format!("{REFUSAL}.tmp")] {
+    for name in [
+        REFUSAL.to_owned(),
+        format!("{REFUSAL}.tmp"),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+    ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
             fs::write(&record, RECORD).unwrap();
@@ -1248,6 +1252,9 @@ fn reserved_names() -> Vec<String> {
         "mappings.t\u{ad}mp".to_owned(),
         "authority.tmp\u{200b}".to_owned(),
         "assignment.TMP.".to_owned(),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        format!("\u{200b}{}", other_case(REFUSAL, "AUTHORITY-Refused-")),
+        "Authority-Unconf\u{ad}irmed-0f".to_owned(),
         other_case(REFUSAL, "AUTHORITY-Refused-"),
         format!("{}.tmp", other_case(REFUSAL, "AUTHORITY-Refused-")),
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.

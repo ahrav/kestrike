@@ -437,8 +437,12 @@ const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
 
 fn digested(name: &[u8]) -> bool {
     DIGESTED.iter().any(|prefix| {
-        name.get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        let mut ascii = name.iter().filter(|byte| byte.is_ascii());
+        prefix.bytes().all(|expected| {
+            ascii
+                .next()
+                .is_some_and(|byte| byte.eq_ignore_ascii_case(&expected))
+        })
     })
 }
 
