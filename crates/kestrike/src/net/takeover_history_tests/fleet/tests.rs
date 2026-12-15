@@ -951,6 +951,18 @@ fn a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a
         (failed.clone(), failed),
         "a recovery past the bound that its shard's settle row holds"
     );
+    let cut: Edit<'_> = &|report| {
+        slow(report);
+        report.evidence.settle.remove(3);
+    };
+    let at = "settle rows of shards [1, 2, 3, 5, 6] in a shape of 6".to_string();
+    let unrostered = Verdict::Fail(oracles::SETTLE_ROWS, at);
+    let report = judged(&restarts, cut);
+    assert_eq!(
+        (report.verdicts.settles.clone(), report.credit()),
+        (unrostered.clone(), unrostered),
+        "another shard's settle row removed beside a recovery past the bound that its row leaves out"
+    );
     let booted = judged(&restarts, &|report| {
         report.shards[2].recoveries[0].rounds = late
     });

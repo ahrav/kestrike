@@ -366,6 +366,31 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
     }
     assert!(credited.is_empty(), "{credited:#?}");
+    let restarts = run_shared(&Config::six(1)).expect("a run that ends");
+    assert_eq!(restarts.credit(), Verdict::Pass);
+    let [boot, again] = restarts.shards[2].recoveries[..] else {
+        panic!("two recoveries: {:?}", restarts.shards[2].recoveries);
+    };
+    let restarted = restarts.shards[2].placement.shard;
+    let entries = &restarts.evidence.activations;
+    assert!(entries.contains(&(restarted, boot.tenure, boot.host)));
+    let unlogged = Tenure {
+        a: again.tenure.a + 2,
+        ..again.tenure
+    };
+    assert!(
+        !entries
+            .iter()
+            .any(|(shard, tenure, _)| *shard == restarted && *tenure == unlogged)
+    );
+    let mut second = restarts.clone();
+    second.shards[2].recoveries[1].tenure = unlogged;
+    second.verdicts = second.judged();
+    assert_eq!(
+        (second.verdicts.retained.clone(), second.credit()),
+        (unswept.clone(), unswept.clone()),
+        "a restart's second recovery under a tenure its shard did not activate, beside its activated boot recovery"
+    );
     let violated = altered(&|report| {
         report.evidence.retention.remove(other);
         report.evidence.retention[FAULTED].judged = Judged::Violated(NEVER_SERVED);
