@@ -67,7 +67,7 @@ fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
 /// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. `request_table` builds the whole table in one call, so no order of `initialize` allocates less than a whole table ahead of the refusal.
 const REFUSED_PANIC_ALLOWANCE: usize = 1 << 20;
 
-/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, a budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
+/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, and returns the validated shape: a table of its slots, peers and peer share, and a view that keeps its reserve, not its batch, from data use. A budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
 #[test]
 fn initialization_charges_the_computed_total_once_or_nothing() {
     let arena_config = packet_config(6, 16384);
@@ -103,7 +103,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert_eq!(exact.used(), valid.charge());
     assert_eq!(memory.config, config());
     assert_eq!(memory.receive.report().free, 6);
-    assert_eq!(memory.requests.slots(), 8);
+    let table = &memory.requests;
+    assert_eq!((table.slots(), table.peers(), table.peer_cap()), (8, 3, 2));
     // Over the live view of `memory`, on budgets that 1,000 earlier bytes have partly spent: one a byte short
     // of the table is refused ahead of the view with its exact error and no allocation, and one that fits
     // panics on the pool's refusal with no table built; each reads as before its call. Each refusal is taken
@@ -150,6 +151,15 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     let bound = alone + REFUSED_PANIC_ALLOWANCE;
     assert!(built < bound, "no table precedes the refusal");
     assert_eq!(fits, spent(1000 + wide.charge()), "a refused view");
+    drop(memory);
+    // A batch below the reserve tells the two apart in the view a build returns.
+    let mut lean = config();
+    lean.batch = 1;
+    let lean = lean.validate::<u64>(&arena_config).expect("valid");
+    let mut exact = EngineBudget::new(lean.charge());
+    let memory = lean.initialize(&arena, &mut exact).expect("fits");
+    let view = &memory.receive;
+    assert_eq!((view.control_reserve(), view.data_cap()), (2, 4));
     drop(memory);
 
     let refused = |change: fn(&mut EndpointConfig)| {
