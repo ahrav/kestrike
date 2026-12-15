@@ -1645,7 +1645,7 @@ fn a_row_lists_its_capacity_in_units_and_the_layout_its_tag_states() {
     let text = "18446744073709551615/4294967295/2/0";
     let stated = tag(LAYOUT_TAG, text);
     let indented =
-        format!("\n  <item>\n    <key>{LAYOUT_TAG}</key>\n    <value>{text}</value>\n  </item>\n");
+        format!("\n  <item>\r\n\t<key>{LAYOUT_TAG}</key>\r\n\t<value>{text}</value>\n  </item>\n");
     let others = tag("kestrike:create-token", "t-1") + &tag("Name", "64/3/2/1");
     let twice = "<item><key>Name</key><value>x</value><value>y</value></item>";
     for tags in [
@@ -1725,6 +1725,7 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     ];
     let other = tag("kestrike:create-token", "64/3/2/1");
     let cased = tag("Kestrike:layout", "64/3/2/1");
+    let padded = [" kestrike:layout", "kestrike:layout "].map(|key| tag(key, "64/3/2/1"));
     let (first, second) = (tag(key, "64/3/2/1"), tag(key, "65/3/2/1"));
     let repeated =
         format!("<item><key>{key}</key><value>64/3/2/1</value><value>64/3/2/2</value></item>");
@@ -1736,6 +1737,8 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
         "<tagSet/>".to_owned(),
         format!("<tagSet>{other}</tagSet>"),
         format!("<tagSet>{cased}</tagSet>"),
+        format!("<tagSet>{}</tagSet>", padded[0]),
+        format!("<tagSet>{}</tagSet>", padded[1]),
         format!("<tagSet>{first}{first}</tagSet>"),
         format!("<tagSet>{first}{second}</tagSet>"),
         format!("<tagSet>{valueless}</tagSet>"),
@@ -1753,7 +1756,8 @@ fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
     assert!(view[0].layout.is_some(), "the control row states a layout");
     let pages = zone_bodies();
     let unkeyed = "<item><key><k>Name</k></key><value>x</value></item>";
-    for none in [&repeated, &equal, &valueless] {
+    let paired = [format!("{repeated}{first}"), format!("{first}{valueless}")];
+    for none in [&repeated, &equal, &valueless, &paired[0], &paired[1]] {
         let beside = format!("{none}{unkeyed}");
         for row in [none, &beside] {
             for (copies, requests) in [([&first, row, &first], 2), ([&first, &first, row], 3)] {
@@ -1849,12 +1853,7 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
             .map(|row| (row.volume.as_str().to_owned(), row.layout));
         layouts.collect::<Vec<_>>()
     };
-    let layout = Layout {
-        units: 64,
-        slots: 3,
-        slot_units: 2,
-        entries: 1,
-    };
+    let layout = STATED;
     let same = layouts(paged(&stated).unwrap());
     let all = [twice, other, twice].map(|id| (id.to_owned(), Some(layout)));
     assert_eq!(same, all, "the control rows");
@@ -1868,42 +1867,36 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
 /// The ID of the three volume rows that `copied` builds.
 const COPIED: &str = "vol-00000000000000d01";
 
+/// The layout that the tag text `64/3/2/1` states.
+const STATED: Layout = Layout {
+    units: 64,
+    slots: 3,
+    slot_units: 2,
+    entries: 1,
+};
+
 /// Tag texts of layouts that each differ from `64/3/2/1` in one field.
 const APART: [(&str, Layout); 4] = [
     (
         "64/3/2/2",
         Layout {
-            units: 64,
-            slots: 3,
-            slot_units: 2,
             entries: 2,
+            ..STATED
         },
     ),
     (
         "65/3/2/1",
         Layout {
             units: 65,
-            slots: 3,
-            slot_units: 2,
-            entries: 1,
+            ..STATED
         },
     ),
-    (
-        "64/4/2/1",
-        Layout {
-            units: 64,
-            slots: 4,
-            slot_units: 2,
-            entries: 1,
-        },
-    ),
+    ("64/4/2/1", Layout { slots: 4, ..STATED }),
     (
         "64/3/3/1",
         Layout {
-            units: 64,
-            slots: 3,
             slot_units: 3,
-            entries: 1,
+            ..STATED
         },
     ),
 ];
