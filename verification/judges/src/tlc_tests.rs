@@ -203,15 +203,12 @@ fn the_configuration_checks_typeok_and_the_conjunct_alone() {
         let found = configuration(text, "Safe").expect("a configuration");
         assert_eq!(found, rewritten, "{text:?}");
     }
-    for keyword in ["_RL_REWARD"] {
-        let text =
-            format!("INVARIANTS TypeOK Safety\n{keyword} Other\nPROPERTY Live\n{keyword} B\n");
-        let found = configuration(&text, "Safe").expect("a configuration");
-        assert_eq!(
-            found,
-            format!("INVARIANTS TypeOK Safe\n{keyword} Other\n{keyword} B\n")
-        );
-    }
+    let text = "INVARIANTS TypeOK Safety\n_RL_REWARD Other\nPROPERTY Live\n_RL_REWARD B\n";
+    let found = configuration(text, "Safe").expect("a configuration");
+    assert_eq!(
+        found,
+        "INVARIANTS TypeOK Safe\n_RL_REWARD Other\n_RL_REWARD B\n"
+    );
 }
 
 #[test]
