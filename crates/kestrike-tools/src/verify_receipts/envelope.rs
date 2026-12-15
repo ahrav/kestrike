@@ -422,11 +422,14 @@ pub(super) fn lineage_gaps_with(
     }
     let installs = root.join(INSTALLS);
     let record = resolved(&root.join(&below))?;
-    let committed = resolved(&installs)? == installs
-        && record.parent() == Some(installs.as_path())
-        && std::fs::metadata(&record).is_ok_and(|entry| entry.is_file());
-    if !committed {
+    if resolved(&installs)? != installs || record.parent() != Some(installs.as_path()) {
         return Ok(gap());
+    }
+    match std::fs::metadata(&record) {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Ok(gap()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(gap()),
+        Err(error) => return Err(Fault::system(&record, &error)),
     }
     step();
     let bytes = read_once(&root, &below, READ_LIMIT)?;

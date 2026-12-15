@@ -517,6 +517,36 @@ fn an_install_name_off_the_shape_of_a_record_is_a_gap_ahead_of_every_lookup() {
 }
 
 #[test]
+fn a_record_whose_status_read_fails_is_a_fault_and_an_absent_record_is_a_gap() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let top = top("lineage-status");
+    let installs = top.0.join(INSTALLS);
+    let native = Path::new(INSTALLS).join("native");
+    let absent = Path::new(INSTALLS).join("absent");
+    fs::set_permissions(&installs, Permissions::from_mode(0o600)).unwrap();
+    let unsearched = [&native, &absent].map(|name| lineage_of(&top.0, name, "unrecorded"));
+    fs::set_permissions(&installs, Permissions::from_mode(0o700)).unwrap();
+    let denied = |name: &Path| -> Judged {
+        Err(format!(
+            "PermissionError: [Errno 13] Permission denied: '{}'",
+            top.0.join(name).display()
+        ))
+    };
+    assert_eq!(unsearched, [denied(&native), denied(&absent)]);
+    assert_eq!(lineage_of(&top.0, &native, "unrecorded"), Ok(Vec::new()));
+    assert_eq!(
+        lineage_of(&top.0, &absent, "unrecorded"),
+        no_record(&absent)
+    );
+}
+
+#[test]
 fn a_guest_record_off_its_rules_leaves_the_qemu_receipt_unqualified() {
     let top = top("envelope-qemu");
     let gaps =
