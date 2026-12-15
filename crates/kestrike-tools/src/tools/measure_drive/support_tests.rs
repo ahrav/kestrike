@@ -1,10 +1,11 @@
 //! What the driver's cases share: a small workload of kind `io2` with its tape and its plan, a rig
-//! around the stand-in that plants one fault and records what the driver asked of the client, and a
+//! around the stand-in that plants faults and records what the driver asked of the client, and a
 //! reader of the samples file the driver wrote.
 //!
-//! A case reads the tape's rows and the samples file through the repository's JSON reader and
-//! computes a key's content with a second copy of the rule, so its expected values come from code
-//! apart from the driver's own files.
+//! A case takes a request's key, its sizes and its tape time from the tape's rows, read through the
+//! repository's JSON reader, and a key's content from a second copy of the rule, so those expected
+//! values come from code apart from the driver's own files. The rows a stopped run leaves and some
+//! stamps of the schedule cases are compared with a run of the driver on a rig with no fault.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -43,12 +44,16 @@ pub(super) const WORKLOAD: &str = r#"{
 }
 "#;
 
-/// The tape of [`WORKLOAD`] for [`SEED`], as the repository's tape writer gives it.
-pub(super) fn tape_text() -> String {
-    let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
+/// The tape of `workload` for [`SEED`], as the repository's tape writer gives it.
+fn tape_of(workload: &Workload) -> String {
     let mut written = Vec::new();
-    tape::write(&workload, SEED, &mut written).expect("the tape is written");
+    tape::write(workload, SEED, &mut written).expect("the tape is written");
     String::from_utf8(written).expect("the tape is UTF-8")
+}
+
+/// The tape of [`WORKLOAD`] for [`SEED`].
+pub(super) fn tape_text() -> String {
+    tape_of(&Workload::read(WORKLOAD.as_bytes()).expect("the workload reads"))
 }
 
 /// Writes `text` as the file `name` of `directory` and returns its path.
@@ -70,6 +75,8 @@ pub(super) struct Asked {
 
 pub(super) struct Case {
     pub(super) tape: Tape,
+    /// The span in which the saturation phase sends, as the workload's `saturation_s` gives it.
+    pub(super) saturation_us: u64,
     pub(super) load: Vec<Asked>,
     pub(super) steady: Vec<Asked>,
     pub(super) saturation: Vec<Asked>,
@@ -102,9 +109,15 @@ fn member<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
 }
 
 impl Case {
+    /// The case of [`WORKLOAD`].
     pub(super) fn new() -> Case {
-        let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
-        let tape_text = tape_text();
+        Case::of(WORKLOAD)
+    }
+
+    /// The case of the workload `text`, with its plan and its tape for [`SEED`].
+    pub(super) fn of(text: &str) -> Case {
+        let workload = Workload::read(text.as_bytes()).expect("the workload reads");
+        let tape_text = tape_of(&workload);
         let plan = Plan::new(
             "case",
             workload.object_bytes(),
@@ -139,33 +152,50 @@ impl Case {
         steady.truncate(taken);
         Case {
             tape,
+            saturation_us: workload.saturation_s() * 1_000_000,
             load,
             steady,
             saturation,
         }
     }
 
-    /// Runs `drive` on `rig` and returns the file it wrote with how it ended.
+    /// Runs `drive` on `rig` and returns the file it wrote with how it ended. A rig's clock, its
+    /// store and its records are one run's, so a rig runs one driver.
     pub(super) fn run<E>(
         &self,
         rig: &mut Rig,
         drive: impl FnOnce(&mut Rig, &Tape, &mut Vec<u8>) -> Result<(), E>,
     ) -> (File, Result<(), E>) {
+        assert_eq!(rig.calls, 0, "a rig runs one driver");
         let mut out = Vec::new();
         let ended = drive(rig, &self.tape, &mut out);
         let text = String::from_utf8(out).expect("the samples file is UTF-8");
         (File::read(&text), ended)
     }
 
-    /// The count of GETs of `key` among the first `rows` steady requests.
-    pub(super) fn steady_gets(&self, key: u64, rows: usize) -> usize {
-        let of_key = |asked: &&Asked| asked.key == key;
-        self.steady[..rows].iter().filter(of_key).count()
+    /// Runs the driver on `rig` and returns the file of a run that closed.
+    pub(super) fn closes(&self, rig: &mut Rig) -> File {
+        let (file, ended) = self.run(rig, drive);
+        assert!(ended.is_ok(), "the run closes: {ended:?}");
+        let last = file.last();
+        assert!(last.starts_with("{\"closed\":"), "the run closes: {last}");
+        file
     }
 
-    /// The key of saturation request `at` and its place among the GETs of that key in a run with
-    /// no fault: behind the steady phase's and the saturation requests ahead of it. A loaded key
-    /// has no read-back.
+    /// The count of GETs of `key` among the first `requests` steady requests.
+    fn steady_gets_of(&self, key: u64, requests: usize) -> usize {
+        let of_key = |asked: &&Asked| asked.key == key;
+        self.steady[..requests].iter().filter(of_key).count()
+    }
+
+    /// The place of steady request `at` among the GETs of its key: the count of them ahead of it.
+    pub(super) fn steady_place(&self, at: usize) -> usize {
+        self.steady_gets_of(self.steady[at].key, at)
+    }
+
+    /// The key of saturation request `at` of the tape's first cycle and its place among the GETs
+    /// of that key in a run with no fault: behind the steady phase's and the saturation requests
+    /// ahead of it. A loaded key has no read-back.
     pub(super) fn saturation_get(&self, at: usize) -> (u64, usize) {
         let key = self.saturation[at].key;
         let ahead = self.saturation[..at]
@@ -173,7 +203,7 @@ impl Case {
             .filter(|asked| asked.key == key);
         (
             key,
-            self.steady_gets(key, self.steady.len()) + ahead.count(),
+            self.steady_gets_of(key, self.steady.len()) + ahead.count(),
         )
     }
 }
@@ -217,36 +247,68 @@ pub(super) enum Change {
     Short,
     /// Adds one byte behind a hit's body.
     Long,
+    /// Drops the last byte of a hit's metadata and leaves the body whole.
+    ShortMetadata,
     /// Adds one byte behind a hit's metadata, the body's first, and leaves the body whole.
     LongMetadata,
+    /// Hands this decision over in the stand-in's place. The stand-in's store stays as the
+    /// request left it: a PUT handed over as refused or failed is published there, and a later
+    /// GET of its key hits.
     To(Decision),
     /// Hands the decision over this many turns late.
     Hold(u64),
 }
 
-/// The stand-in with planted faults. A request is named by its operation, its key and its
-/// place among the admitted requests of that operation and key, counted from 0. The rig's records
-/// and its busy span are on the stand-in's clock, which is the sample clock of a driver that takes
-/// its zero from the client.
+/// The operation of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Call {
+    Get,
+    Put,
+}
+
+/// A request as a case names it: its operation, its key and its place among the admitted
+/// requests of that operation and key, counted from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Named {
+    call: Call,
+    key: u64,
+    place: usize,
+}
+
+/// The offers and turns a rig takes from one driver, some ten times those of the longest case. A
+/// driver that never ends its run fails its case at this count in place of hanging it.
+const CALLS: usize = 100_000;
+
+/// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
+/// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
+/// writes to a writer that moves no clock.
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
     /// Every call is answered `busy` while the stand-in's clock reads inside this span.
     pub(super) busy_us: Range<u64>,
-    /// Each request whose decision changes, as `(put, key, place)`, with its change.
-    changes: Vec<((bool, u64, usize), Change)>,
+    /// A client turn that takes the stand-in's clock into this span lasts until the span's end.
+    pub(super) long_us: Range<u64>,
+    /// The rig hands the stand-in's decisions of a turn over in the reverse of their admission.
+    pub(super) reversed: bool,
+    /// Each request whose decision changes, with its change.
+    changes: Vec<(Named, Change)>,
     /// The count of decisions the rig changed.
     pub(super) changed: usize,
+    /// Each call answered `busy`: the clock at the call, its operation and its key.
+    pub(super) busy: Vec<(u64, Call, u64)>,
     /// Each admitted GET: the clock at its call and its key.
     pub(super) gets: Vec<(u64, u64)>,
     /// Each admitted PUT: its key, its metadata and its body.
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
     /// The clock at each turn's start and the count of requests in flight there.
     pub(super) turns: Vec<(u64, usize)>,
-    named: HashMap<u64, (bool, u64, usize)>,
-    places: HashMap<(bool, u64), usize>,
+    /// The requests the stand-in has yet to decide, by their tokens.
+    named: HashMap<u64, Named>,
+    places: HashMap<(Call, u64), usize>,
+    /// The decisions the rig holds back, each with the clock that hands it over.
     held: Vec<(u64, Decided)>,
-    flying: usize,
+    calls: usize,
 }
 
 impl Rig {
@@ -256,34 +318,65 @@ impl Rig {
     }
 
     /// The rig with a change of the decision of the GET of `key` at `place` beside its others.
-    pub(super) fn and_get(mut self, key: u64, place: usize, change: Change) -> Rig {
-        self.changes.push(((false, key, place), change));
-        self
+    pub(super) fn and_get(self, key: u64, place: usize, change: Change) -> Rig {
+        self.and(Call::Get, key, place, change)
     }
 
     /// A rig that changes the decision of the PUT of `key` at `place`.
     pub(super) fn put(key: u64, place: usize, change: Change) -> Rig {
-        Rig {
-            changes: vec![((true, key, place), change)],
-            ..Rig::default()
-        }
+        Rig::default().and_put(key, place, change)
     }
 
-    fn admitted(&mut self, token: u64, put: bool, key: u64) -> Admission {
-        if self.busy_us.contains(&self.inner.now_us()) {
+    /// The rig with a change of the decision of the PUT of `key` at `place` beside its others.
+    pub(super) fn and_put(self, key: u64, place: usize, change: Change) -> Rig {
+        self.and(Call::Put, key, place, change)
+    }
+
+    fn and(mut self, call: Call, key: u64, place: usize, change: Change) -> Rig {
+        self.changes.push((Named { call, key, place }, change));
+        self
+    }
+
+    /// The count of requests in flight at the start of each turn that starts inside `span_us`.
+    pub(super) fn flying_in(&self, span_us: &Range<u64>) -> Vec<usize> {
+        let turns = self.turns.iter();
+        let turns = turns.filter(|(at_us, _)| span_us.contains(at_us));
+        turns.map(|(_, flying)| *flying).collect()
+    }
+
+    /// Counts one offer or one turn of the driver against [`CALLS`].
+    fn spend(&mut self) {
+        self.calls += 1;
+        let (now_us, flying) = (self.inner.now_us(), self.named.len() + self.held.len());
+        assert!(
+            self.calls <= CALLS,
+            "the driver has not ended its run in {CALLS} offers and turns: the clock reads {now_us} us with {flying} requests in flight"
+        );
+    }
+
+    fn admitted(&mut self, token: u64, call: Call, key: u64) -> Admission {
+        self.spend();
+        let now_us = self.inner.now_us();
+        if self.busy_us.contains(&now_us) {
+            self.busy.push((now_us, call, key));
             return Admission::Busy;
         }
-        let place = self.places.entry((put, key)).or_default();
-        self.named.insert(token, (put, key, *place));
+        let place = self.places.entry((call, key)).or_default();
+        let named = Named {
+            call,
+            key,
+            place: *place,
+        };
         *place += 1;
-        self.flying += 1;
+        let shared = self.named.insert(token, named);
+        assert_eq!(shared, None, "two requests in flight share token {token}");
         Admission::Admitted
     }
 }
 
 impl Client for Rig {
     fn get(&mut self, token: u64, key: u64) -> Admission {
-        let admission = self.admitted(token, false, key);
+        let admission = self.admitted(token, Call::Get, key);
         if admission == Admission::Admitted {
             self.gets.push((self.inner.now_us(), key));
             self.inner.get(token, key);
@@ -292,7 +385,7 @@ impl Client for Rig {
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
-        let admission = self.admitted(token, true, key);
+        let admission = self.admitted(token, Call::Put, key);
         if admission == Admission::Admitted {
             self.puts.push((key, metadata.to_vec(), body.to_vec()));
             self.inner.put(token, key, metadata, body);
@@ -301,15 +394,22 @@ impl Client for Rig {
     }
 
     fn poll(&mut self, decided: &mut Vec<Decided>) {
-        self.turns.push((self.inner.now_us(), self.flying));
+        self.spend();
+        let flying = self.named.len() + self.held.len();
+        self.turns.push((self.inner.now_us(), flying));
         let mut fresh = Vec::new();
         self.inner.poll(&mut fresh);
+        while self.long_us.contains(&self.inner.now_us()) {
+            self.inner.poll(&mut fresh);
+        }
+        if self.reversed {
+            fresh.reverse();
+        }
         let now_us = self.inner.now_us();
-        let before = decided.len();
         for mut one in fresh {
-            let request = self.named[&one.token];
-            let (_, key, _) = request;
-            one.owner = owner(key);
+            let request = self.named.remove(&one.token);
+            let request = request.expect("the stand-in decides a request in flight");
+            one.owner = owner(request.key);
             let change = self.changes.iter().find(|(named, _)| *named == request);
             self.changed += usize::from(change.is_some());
             match (change.map(|(_, change)| change), &mut one.decision) {
@@ -328,6 +428,9 @@ impl Client for Rig {
                 }
                 (Some(Change::Short), Decision::Hit { body, .. }) => drop(body.pop()),
                 (Some(Change::Long), Decision::Hit { body, .. }) => body.push(0),
+                (Some(Change::ShortMetadata), Decision::Hit { metadata, .. }) => {
+                    assert!(metadata.pop().is_some(), "the hit holds metadata");
+                }
                 (Some(Change::LongMetadata), Decision::Hit { metadata, body }) => {
                     metadata.push(body[0]);
                 }
@@ -340,7 +443,6 @@ impl Client for Rig {
             .partition(|(at_us, _)| *at_us <= now_us);
         self.held = held;
         decided.extend(due.into_iter().map(|(_, one): (u64, Decided)| one));
-        self.flying -= decided.len() - before;
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
@@ -357,7 +459,7 @@ impl Client for Rig {
 }
 
 /// One row of a samples file, with its line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Sample {
     pub(super) intended_us: u64,
     pub(super) start_us: u64,
@@ -373,7 +475,6 @@ pub(super) struct Sample {
 }
 
 /// One phase of a samples file; `end_us` is `None` where the file holds no closing line for it.
-#[derive(Clone, Debug)]
 pub(super) struct Span {
     pub(super) name: String,
     pub(super) begin_us: u64,
@@ -381,7 +482,8 @@ pub(super) struct Span {
     pub(super) rows: Vec<Sample>,
 }
 
-#[derive(Clone, Debug)]
+/// A samples file: its lines and its phases. The first line is the header, a `closed` or a
+/// `failed` line stands last alone, and every other line is a row or opens or closes a phase.
 pub(super) struct File {
     pub(super) lines: Vec<String>,
     pub(super) spans: Vec<Span>,
@@ -392,9 +494,11 @@ impl File {
         assert!(text.ends_with('\n'), "the file ends with a line feed");
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let mut spans: Vec<Span> = Vec::new();
-        for line in &lines {
+        for (at, line) in lines.iter().enumerate() {
             let value = parse(line.as_bytes()).expect("a samples line is JSON");
-            if let Value::Array(row) = &value {
+            if at == 0 {
+                assert!(member(&value, "form").is_some(), "{line} is no header");
+            } else if let Value::Array(row) = &value {
                 assert_eq!(row.len(), 10, "{line}");
                 let span = spans.last_mut().expect("a row stands in a phase");
                 assert_eq!(span.end_us, None, "a row stands in an open phase");
@@ -426,6 +530,10 @@ impl File {
                     }
                     _ => panic!("{line} is no phase line"),
                 }
+            } else {
+                let closes = member(&value, "closed").or(member(&value, "failed"));
+                let last = closes.is_some() && at + 1 == lines.len();
+                assert!(last, "line {at} is no line of a samples file there: {line}");
             }
         }
         File { lines, spans }
@@ -483,15 +591,19 @@ pub(super) fn stops_at(file: &File, phase: &str, key: u64, offset: usize) {
 }
 
 /// The ways a returned object differs from the content of `asked`, each with the first offset at
-/// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a short body,
-/// a long body, and a metadata one byte long over a whole body.
-pub(super) fn differences(asked: &Asked) -> [(Change, usize); 5] {
+/// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a wrong last
+/// byte of the body, a short body, a long body, and a metadata one byte short and one byte long
+/// over a whole body.
+pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
+    assert!(asked.metadata > 0, "the object's class holds metadata");
     let (body_at, whole) = (asked.metadata + 9, asked.metadata + asked.body);
     [
         (Change::Flip(1), 1),
         (Change::Flip(body_at), body_at),
+        (Change::Flip(whole - 1), whole - 1),
         (Change::Short, whole - 1),
         (Change::Long, whole),
+        (Change::ShortMetadata, asked.metadata - 1),
         (Change::LongMetadata, asked.metadata),
     ]
 }

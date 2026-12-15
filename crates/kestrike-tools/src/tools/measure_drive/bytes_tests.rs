@@ -23,9 +23,9 @@ fn steady_hit(case: &Case) -> (usize, usize, Asked) {
 #[test]
 fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_saturation() {
     let case = Case::new();
-    let (clean, _) = case.run(&mut Rig::default(), drive);
+    let clean = case.closes(&mut Rig::default());
     let (at, row, in_steady) = steady_hit(&case);
-    let steady = (in_steady.key, case.steady_gets(in_steady.key, at));
+    let steady = (in_steady.key, case.steady_place(at));
     let steady_rows = clean.lines[..clean.line_of("steady", row)].to_vec();
     // A client busy from ahead of the fourth steady request's time until behind the seventh's
     // admits the four in one turn and decides them in the next: the fifth differs, and the rows
@@ -34,11 +34,11 @@ fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_satura
     let busy_us = begin_us + 90_000..begin_us + 215_000;
     let mut waiting = Rig::default();
     waiting.busy_us = busy_us.clone();
-    let (waited, _) = case.run(&mut waiting, drive);
+    let waited = case.closes(&mut waiting);
     // The first seven steady requests read loaded keys, so each has one row and no fill.
     assert!(case.steady[..7].iter().all(|asked| asked.key < POPULATION));
     let in_turn = case.steady[4];
-    let turn = (in_turn.key, case.steady_gets(in_turn.key, 4));
+    let turn = (in_turn.key, case.steady_place(4));
     let turn_at = waited.line_of("steady", 4);
     let mut turn_rows = waited.lines[..turn_at].to_vec();
     turn_rows.extend_from_slice(&waited.lines[turn_at + 1..turn_at + 3]);
@@ -49,31 +49,36 @@ fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_satura
     let saturation_at = clean.line_of("saturation", 4);
     let mut saturation_rows = clean.lines[..saturation_at].to_vec();
     saturation_rows.push(clean.lines[saturation_at + 1].clone());
-    for (phase, busy_us, (key, place), asked, rows) in [
-        ("steady", 0..0, steady, in_steady, &steady_rows),
-        ("steady", busy_us, turn, in_turn, &turn_rows),
-        (
-            "saturation",
-            0..0,
-            saturation,
-            in_saturation,
-            &saturation_rows,
-        ),
+    let alone = ("steady", 0..0, steady, in_steady, &steady_rows);
+    let among_four = ("steady", busy_us, turn, in_turn, &turn_rows);
+    let among_three = (
+        "saturation",
+        0..0,
+        saturation,
+        in_saturation,
+        &saturation_rows,
+    );
+    for (scenario, (phase, busy_us, (key, place), asked, rows)) in [
+        ("a steady hit alone in its turn", alone),
+        ("a steady hit in a turn of four", among_four),
+        ("a saturation hit in a turn of three", among_three),
     ] {
         for (change, offset) in differences(&asked) {
             let mut rig = Rig::get(key, place, change.clone());
             rig.busy_us = busy_us.clone();
             let (file, ended) = case.run(&mut rig, drive);
+            assert_eq!(rig.changed, 1, "{scenario}, {change:?}");
             let differs = Cause::Differs(offset as u64);
-            assert!(
-                matches!(ended, Err(Stop::Failed { key, cause, .. }) if key == asked.key && cause == differs),
-                "{phase}, {change:?}: {ended:?}"
+            let stopped = matches!(
+                ended,
+                Err(Stop::Failed { key: found, cause, .. }) if found == asked.key && cause == differs
             );
+            assert!(stopped, "{scenario}, {change:?}: {ended:?}");
             stops_at(&file, phase, asked.key, offset);
             // The rows ahead of the failed line are the rows of a run with no fault that ended by
             // the turn of the stop, less the row of the hit that differs.
             let ended = &file.lines[..file.lines.len() - 1];
-            assert_eq!(ended, &rows[..], "{phase}, {change:?}");
+            assert_eq!(ended, &rows[..], "{scenario}, {change:?}");
         }
     }
 }
@@ -81,25 +86,55 @@ fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_satura
 #[test]
 fn the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line() {
     let case = Case::new();
-    let (clean, _) = case.run(&mut Rig::default(), drive);
+    let clean = case.closes(&mut Rig::default());
     // The second saturation turn decides the fourth, the fifth and the sixth request: the fourth
     // and the sixth differ, and the fifth's row stands in the file between them.
-    let ((first, first_place), (second, second_place)) =
-        (case.saturation_get(3), case.saturation_get(5));
-    assert_ne!(first, second, "the two hits read two keys");
-    let mut rig = Rig::get(first, first_place, Change::Flip(2)).and_get(
-        second,
-        second_place,
-        Change::Flip(1),
-    );
-    let (file, ended) = case.run(&mut rig, drive);
-    assert!(ended.is_err(), "{ended:?}");
-    assert_eq!(rig.changed, 2, "both wrong bytes reached the driver");
-    stops_at(&file, "saturation", first, 2);
+    let (fourth, sixth) = (case.saturation_get(3), case.saturation_get(5));
+    assert_ne!(fourth.0, sixth.0, "the two hits read two keys");
     let at = clean.line_of("saturation", 3);
     let mut rows = clean.lines[..at].to_vec();
     rows.push(clean.lines[at + 1].clone());
+    // The run's failed line is that of the first decision the client hands over: the fourth
+    // request's in the order of admission, and the sixth's where the client hands the turn's
+    // decisions over in the reverse of it.
+    for (reversed, key, offset) in [(false, fourth.0, 2), (true, sixth.0, 1)] {
+        let wrong = Rig::get(fourth.0, fourth.1, Change::Flip(2));
+        let mut rig = wrong.and_get(sixth.0, sixth.1, Change::Flip(1));
+        rig.reversed = reversed;
+        let (file, ended) = case.run(&mut rig, drive);
+        assert!(ended.is_err(), "{ended:?}");
+        assert_eq!(rig.changed, 2, "both wrong bytes reached the driver");
+        stops_at(&file, "saturation", key, offset);
+        assert_eq!(file.lines[..file.lines.len() - 1], rows[..]);
+    }
+}
+
+#[test]
+fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_takes_no_further_turn() {
+    let case = Case::new();
+    let clean = case.closes(&mut Rig::default());
+    // The second saturation turn decides the fifth and the sixth request, and the client holds
+    // the fourth's decision back: the fifth differs, and the fourth is in flight at the stop.
+    let (held, wrong) = (case.saturation_get(3), case.saturation_get(4));
+    assert_ne!(held.0, wrong.0, "the two requests read two keys");
+    let holds = Rig::get(held.0, held.1, Change::Hold(5));
+    let mut rig = holds.and_get(wrong.0, wrong.1, Change::Flip(1));
+    let (file, ended) = case.run(&mut rig, drive);
+    assert!(ended.is_err(), "{ended:?}");
+    assert_eq!(
+        rig.changed, 2,
+        "the hold and the wrong byte reached the driver"
+    );
+    stops_at(&file, "saturation", wrong.0, 1);
+    // The sixth request's row stands behind the rows of the first three, and the fourth has none.
+    let at = clean.line_of("saturation", 3);
+    let mut rows = clean.lines[..at].to_vec();
+    rows.push(clean.lines[at + 2].clone());
     assert_eq!(file.lines[..file.lines.len() - 1], rows[..]);
+    // The turn of the stop is the run's last: the driver waits for no request in flight.
+    let begin_us = file.span("saturation").begin_us;
+    let turns = rig.turns.iter().filter(|(at_us, _)| *at_us >= begin_us);
+    assert_eq!(turns.count(), 2);
 }
 
 /// Plants the comparison replaced by a constant false: the driver takes the wrong byte as a hit
@@ -109,7 +144,7 @@ fn the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line() {
 fn control_a_comparison_that_is_a_constant_false_fails_the_stop_check() {
     let case = Case::new();
     let (at, _, asked) = steady_hit(&case);
-    let mut rig = Rig::get(asked.key, case.steady_gets(asked.key, at), Change::Flip(1));
+    let mut rig = Rig::get(asked.key, case.steady_place(at), Change::Flip(1));
     let (planted, _) = case.run(&mut rig, planted_compare_tests::drive);
     assert_eq!(rig.changed, 1, "the wrong byte reached the driver");
     stops_at(&planted, "steady", asked.key, 1);
