@@ -2734,7 +2734,7 @@ pub(crate) fn filled<C: Call>(
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
@@ -3035,7 +3035,7 @@ pub(crate) fn checked<C: Call>(
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;

@@ -2278,7 +2278,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let digest =
             super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
-        let carried = super::commands::carried(&exercise, &digest);
+        let carried = super::commands::carried(&exercise, &digest, None);
         match exit {
             7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
             _ => {
@@ -2286,12 +2286,80 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
             }
         }
-        let changed = super::commands::carried(&exercise, &"00".repeat(32)).unwrap_err();
+        let changed = super::commands::carried(&exercise, &"00".repeat(32), None).unwrap_err();
         assert_eq!(
             changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
             "{row}: a workload of another digest than the command's first read"
         );
     }
+}
+
+/// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`.
+#[test]
+fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    if crate::exact_child::is_child(CASE) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` remains valid for the duration of `setrlimit`.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+        let cycle = custody::Cycle::new();
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let workload = std::fs::read(&exercise.workload).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&workload);
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf: 0,
+            k,
+        };
+        let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
+        // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
+        let filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_KILL_PROCESS),
+        ];
+        let planned = std::thread::spawn(move || {
+            crate::seccomp::install(&filter, 0);
+            let pattern = super::commands::carried(&exercise, &digest, cpus).unwrap();
+            let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
+            let layout = sizing::sized(&shape, pattern, &BOUNDS).unwrap().layout;
+            let built = sizing::storage(&shape, pattern, &layout).map(drop);
+            let held = shape.fixture(1 << 20, 64, 4).recovery.cpus;
+            (shape.cpus, held, built)
+        });
+        let planned = planned.join().unwrap();
+        assert_eq!(planned, (Some(pair), pair.recovery(), Ok(())));
+        return;
+    }
+    let ended = |env: &[(&str, &str)]| {
+        let child = crate::exact_child::ExactChild::spawn(CASE, env).unwrap();
+        match child.finish(std::time::Instant::now() + Duration::from_secs(60)) {
+            crate::exact_child::Outcome::Completed { .. } => Ok(None),
+            crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+            crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+                Err(format!("{status:?}: {stderr:?}"))
+            }
+            _ => Err("the child stayed past its limit".to_owned()),
+        }
+    };
+    assert_eq!(ended(&[]), Ok(None), "the sizing and storage on a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    assert_eq!(unpaired, Ok(Some(libc::SIGSYS)), "the fixture's read");
+    let served = "let pattern = match carried(exercise, loaded.1, shape.cpus) {";
+    assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
 }
 
 #[test]

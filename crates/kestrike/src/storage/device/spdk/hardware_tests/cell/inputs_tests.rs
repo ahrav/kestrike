@@ -58,7 +58,7 @@ fn probed(
     let changed = given(whole, changes);
     let (sent, received) = std::sync::mpsc::channel();
     let probe = std::thread::spawn(move || {
-        let _ = sent.send(checked(&|name| changed.get(name).cloned().map(Into::into)).err());
+        let _ = sent.send(refusal(&changed, &[]));
     });
     match received.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(refused) => {

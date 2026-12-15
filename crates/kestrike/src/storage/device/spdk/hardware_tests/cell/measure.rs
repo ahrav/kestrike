@@ -1736,7 +1736,7 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-/// `checked` reads the thread's affinity mask once, before the first variable lookup, so the plan uses the CPU pair from that snapshot. An affinity-read error takes precedence over input errors.
+/// `checked` reads the thread's affinity mask once and uses that snapshot for planning. Errors from `cpus` or `startable` take precedence over input errors.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;

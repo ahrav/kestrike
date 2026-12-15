@@ -2725,7 +2725,7 @@ fn a_parent_change_on_low_cpus() {
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
-    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes(), None).unwrap();
     assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
     let substituted = || {
         let (inputs, other, aside) = (at("inputs"), at("other"), at("aside"));
@@ -2802,7 +2802,7 @@ fn a_parent_swap_on_low_cpus() {
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
-    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes(), None).unwrap();
     assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
     let turned = |aside: &str, back: &str| -> Step {
         let (inputs, aside, back) = (at("inputs"), at(aside), at(back));
@@ -2872,6 +2872,12 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     ];
     assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
     assert_eq!(body.matches("shape.cpus").count(), 0);
+    let entry = "let held = entered_state(&exercise.base.state, owner, launch)?;";
+    let entry = body.find(entry).unwrap();
+    assert!(
+        read_at < entry,
+        "the pair is read ahead of the owner's entry"
+    );
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -2924,56 +2930,110 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     assert!(!pair.recovery().is_empty(), "{pair:?}");
 }
 
-/// When the owner command cannot read the thread's CPU affinity, its input check reports `recovery-cpus` and the command exits with status 2.
+/// The owner reports `recovery-cpus` before checking `KESTRIKE_CELL_STATE_ID` if the affinity read fails or the mask permits only one CPU. With two permitted CPUs, the owner serves valid inputs and reports `KESTRIKE_CELL_STATE_ID` if it identifies another directory.
 #[test]
 fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
+    const ROW: &str = "KESTRIKE_CELL_CASE_UNREAD_OWNER";
     let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
     if let Err(premise) = super::tools_tests::filter_premise(limit) {
         eprintln!("skipped: {premise}");
         return;
     }
-    let _quiet = super::binding::spawn_quiet();
+    let quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
-    let (scratch, mut vars) = launchable_in(private_scratch());
-    let state = scratch.path().join("state");
-    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
-    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
-    let base = super::inputs::Reader(&var).base().unwrap();
-    let identity = super::record::identity(&base, "vol-held", "nvme1n1");
-    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
-    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
-    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
-    let owner = || {
-        let mut served = 0;
-        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
-            served += 1;
-            0
+    if let Some(row) = std::env::var_os(ROW) {
+        use std::os::unix::fs::MetadataExt;
+        let row = row.into_string().unwrap();
+        let (flags, ended) = row.split_once(':').unwrap();
+        let (scratch, mut vars) = launchable_in(private_scratch());
+        let state = scratch.path().join("state");
+        launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
+        let given = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let base = super::inputs::Reader(&given).base().unwrap();
+        let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+        state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+        state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+        if flags.ends_with('1') {
+            let other = std::fs::metadata(scratch.path()).unwrap();
+            let other = format!("{}:{}", other.dev(), other.ino());
+            vars.insert("KESTRIKE_CELL_STATE_ID".to_owned(), other);
+        }
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let stood = tree(&state);
+        let owner = || {
+            let answer = match flags.as_bytes()[0] {
+                b'1' => super::measure_tests::unread_affinity(),
+                b'2' => {
+                    use crate::storage::CpuSet;
+                    let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(1).collect();
+                    let mask = CpuSet::from_cpus(&lowest).unwrap();
+                    mask.apply_current().unwrap();
+                    None
+                }
+                _ => None,
+            };
+            let mut served = 0;
+            let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+                served += 1;
+                0
+            });
+            format!("{answer:?} {exit} {served}")
+        };
+        let ran = on_two_low_cpus(owner).unwrap_or_else(|premise| format!("skipped: {premise}"));
+        let kept = tree(&state) == stood;
+        let text = format!("{ran} {kept}");
+        super::owner_tests::put(&Path::new(ended).join("ended"), text.as_bytes()).unwrap();
+        return;
+    }
+    drop(quiet);
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2",
+    );
+    let unread = "cell: recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+    let lowest = crate::storage::CpuSet::current().unwrap().cpus().next();
+    let lowest = lowest.unwrap();
+    let alone = format!("cell: recovery-cpus: the thread may use the owner's CPU {lowest} alone");
+    let other = "cell: KESTRIKE_CELL_STATE_ID: the state directory is not the one start holds";
+    let einval = format!("{:?} 2 0 true", Some(libc::EINVAL));
+    let rows = [
+        ("00", None, "None 0 1 "),
+        ("10", Some(unread), einval.as_str()),
+        ("20", Some(alone.as_str()), "None 2 0 true"),
+        ("01", Some(other), "None 2 0 true"),
+        ("11", Some(unread), einval.as_str()),
+        ("21", Some(alone.as_str()), "None 2 0 true"),
+    ];
+    for (flags, first, ended) in rows {
+        let dir = scratch.path().join(flags);
+        std::fs::create_dir(&dir).unwrap();
+        let said = dir.join("stderr");
+        let status = child_of(case, |child| {
+            let stream = std::fs::File::create_new(&said).unwrap();
+            let row = format!("{flags}:{}", dir.display());
+            child.env(ROW, row).stderr(stream);
         });
-        (exit, served)
-    };
-    let stood = tree(&state);
-    let unread = || {
-        let answer = super::measure_tests::unread_affinity();
-        (answer, super::owner::cpus(), owner())
-    };
-    let (answer, read, refused) = match on_two_low_cpus(unread) {
-        Ok(ran) => ran,
-        Err(premise) => {
-            eprintln!("skipped: {premise}");
+        let said = std::fs::read_to_string(&said).unwrap();
+        let read = std::fs::read_to_string(dir.join("ended")).unwrap_or_default();
+        if read.starts_with("skipped: ") {
+            eprintln!("{read}");
             return;
         }
-    };
-    assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
-    let named = "recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
-    assert_eq!(read, Err(named.to_owned()));
-    assert_eq!(refused, (2, 0), "the refused owner serves nothing");
-    assert_eq!(tree(&state), stood, "the refused owner leaves its state");
-    let served = on_two_low_cpus(owner).unwrap();
-    assert_eq!(served, (0, 1), "the same inputs on the low CPUs");
+        assert!(status.success(), "{flags}: {status}\n{said}");
+        assert!(read.starts_with(ended), "{flags}: {read:?}\n{said}");
+        let told = match first {
+            Some(_) => said.lines().next(),
+            None => said.lines().find(|line| line.starts_with("cell: ")),
+        };
+        assert_eq!(told, first, "{flags}: the owner's own line\n{said}");
+    }
 }
 
 /// `chosen` admits the digest `start` passed where it equals the digest of the bytes the owner admitted. An unset
@@ -3465,10 +3525,10 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
 fn the_pattern_and_its_records_digest_come_from_one_snapshot_of_the_workload() {
     let cell = Cell::new(Opened::Warm);
     let first = cell.exercise.snapshot().unwrap();
-    let (pattern, _) = cell.exercise.shaped(&first).unwrap();
+    let (pattern, _) = cell.exercise.shaped(&first, None).unwrap();
     let other = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
     std::fs::write(&cell.exercise.workload, &other).unwrap();
-    assert_eq!(cell.exercise.shaped(&first).unwrap().0, pattern);
+    assert_eq!(cell.exercise.shaped(&first, None).unwrap().0, pattern);
     assert_ne!(cell.exercise.loaded().unwrap().0, pattern);
     let (record, standing) = patterned(&cell.exercise, &first).unwrap();
     assert!(!standing);
@@ -14405,7 +14465,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
         cell.pattern_published();
         let dir = cell.dir();
         let workload = cell.exercise.snapshot().unwrap();
-        let (pattern, _) = cell.exercise.shaped(&workload).unwrap();
+        let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
         let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
         hooked(dir);
         let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
@@ -15166,22 +15226,25 @@ fn the_measure_command_holds_native_lines_until_its_queue_is_written() {
         return;
     }
     if let Some(root) = stalled_child_root(ROOT) {
-        let asked = std::cell::Cell::new(false);
-        let var = |_: &str| {
-            if !asked.replace(true) {
-                super::owner_tests::put(&root.join("held"), b"").unwrap();
-                let mut id = spdk_sys::spdk_nvme_transport_id::default();
-                let text = c"traddr".as_ptr();
-                // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
-                let parse =
-                    || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
-                let mut logged = std::iter::repeat_with(parse).take(NATIVE_PARSES);
-                let logged = logged.all(|refused| refused).to_string();
-                super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
-            }
-            None
-        };
-        let exit = super::measure::command(&var, &|_| Err("the row names no kind".to_owned()));
+        let exit = super::measure_tests::on_low_cpus(|| {
+            let asked = std::cell::Cell::new(false);
+            let var = |_: &str| {
+                if !asked.replace(true) {
+                    super::owner_tests::put(&root.join("held"), b"").unwrap();
+                    let mut id = spdk_sys::spdk_nvme_transport_id::default();
+                    let text = c"traddr".as_ptr();
+                    // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+                    let parse = || unsafe {
+                        spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text)
+                    } != 0;
+                    let mut logged = std::iter::repeat_with(parse).take(NATIVE_PARSES);
+                    let logged = logged.all(|refused| refused).to_string();
+                    super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
+                }
+                None
+            };
+            super::measure::command(&var, &|_| Err("the row names no kind".to_owned()))
+        });
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
     }

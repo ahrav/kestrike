@@ -1263,19 +1263,76 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
         (1 << 30, 2 * KEYS, 1, &self::shape().classes)
     );
-    assert_eq!(exercise.shaped(text.as_bytes()), Ok((pattern, shape)));
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+    let paired = exercise.kinded(text.as_bytes(), Some(pair)).unwrap();
+    let placed = Shape {
+        cpus: Some(pair),
+        ..shape.clone()
+    };
+    assert_eq!((&paired.0, &paired.1), (&word, &pattern));
+    assert_eq!(paired.2, placed, "the shape holds the pair it is given");
+    let both = exercise.shaped(text.as_bytes(), Some(pair));
+    assert_eq!(both, Ok((paired.1, placed)));
+    assert_eq!(exercise.shaped(text.as_bytes(), None), Ok((pattern, shape)));
     let other = text.replace("\"made-warm\"", "\"made-cold\"");
     let (word, _, _) = exercise.kinded(other.as_bytes(), None).unwrap();
     assert_eq!(word, "made-cold", "the word of the bytes given");
     let unnamed = text.replace("\"made-warm\"", "\"Made\"");
     let refused = exercise.kinded(unnamed.as_bytes(), None).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
-    assert_eq!(exercise.shaped(unnamed.as_bytes()), Err(refused));
+    assert_eq!(exercise.shaped(unnamed.as_bytes(), None), Err(refused));
     exercise.base.bytes = 1;
     let sized = exercise
         .kinded(text.as_bytes(), None)
         .map(|(word, _, _)| word);
     assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+}
+
+/// `kinded` plans the shape using the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, and the filter terminates the child with `SIGSYS`.
+#[test]
+fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::exercise_tests::",
+        "a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    if crate::exact_child::is_child(CASE) {
+        super::tools_tests::coreless();
+        let scratch = Scratch::new();
+        let mut exercise = Exercise {
+            base: base(scratch.path()),
+            workload: scratch.path().join("absent.json"),
+            seed: SEED,
+            keys: KEYS,
+            event: Event::Plain,
+            arm: super::rules::Arm::Event,
+            peer: None,
+        };
+        exercise.base.bytes = 1 << 30;
+        let text = include_str!("fixtures/workload.json");
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let kinded = || {
+            super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
+            let kinded = exercise.kinded(text.as_bytes(), cpus);
+            kinded.map(|(_, _, shape)| shape.cpus)
+        };
+        let planned = std::thread::scope(|scope| scope.spawn(kinded).join().unwrap());
+        assert_eq!(planned, Ok(Some(pair)));
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let ended = |env: &[(&str, &str)]| super::tools_tests::ended_by(CASE, env, limit);
+    assert_eq!(ended(&[]), Ok(None), "a shape that holds a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    assert_eq!(unpaired, Ok(Some(libc::SIGSYS)), "the fixture's read");
 }
 
 #[test]

@@ -379,11 +379,15 @@ impl Exercise {
     }
 
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        self.shaped(&self.snapshot()?)
+        self.shaped(&self.snapshot()?, None)
     }
 
-    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
-        (self.kinded(bytes, None)).map(|(_, pattern, shape)| (pattern, shape))
+    pub(crate) fn shaped(
+        &self,
+        bytes: &[u8],
+        cpus: Option<Cpus>,
+    ) -> Result<(Pattern, Shape), String> {
+        (self.kinded(bytes, cpus)).map(|(_, pattern, shape)| (pattern, shape))
     }
 
     /// `kinded` returns the workload's kind word with the pattern and shape, all from one parse of `bytes`.

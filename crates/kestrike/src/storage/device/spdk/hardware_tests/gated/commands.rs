@@ -188,7 +188,11 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Pattern, String> {
+pub(crate) fn carried(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    cpus: Option<Cpus>,
+) -> Result<Pattern, String> {
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
         return Err(format!(
@@ -196,7 +200,7 @@ pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Patt
             super::super::cell::inputs::Reader::name("WORKLOAD")
         ));
     }
-    let (pattern, shape) = exercise.shaped(&workload)?;
+    let (pattern, shape) = exercise.shaped(&workload, cpus)?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -249,7 +253,7 @@ pub(crate) fn served(
     binder: &dyn Owner,
     records: &Records<'_>,
 ) -> i32 {
-    let pattern = match carried(exercise, loaded.1) {
+    let pattern = match carried(exercise, loaded.1, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
@@ -649,6 +653,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         |exercise, held, manifest, units, binder, workload_sha256| match carried(
             exercise,
             workload_sha256,
+            None,
         ) {
             Ok(_) => launch(exercise, held, manifest, units, binder, workload_sha256),
             Err(why) => usage(&why),

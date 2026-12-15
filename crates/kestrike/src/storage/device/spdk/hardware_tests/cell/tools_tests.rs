@@ -2391,6 +2391,38 @@ pub(crate) fn end_at_calls(calls: &[libc::c_long]) {
     filter_calls(calls, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
+/// `coreless` sets the calling process's core file limit to zero, so a process that a filter ends with `SIGSYS` writes no core file.
+pub(crate) fn coreless() {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `none` remains valid for the duration of `setrlimit`.
+    let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+    assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+}
+
+/// `ended_by` runs only case `id` in a child under `env`. It returns `Ok(None)` if the case passes or `Ok(Some(signal))` if a signal terminates the child.
+///
+/// # Errors
+///
+/// `ended_by` returns the child's status and error stream if the case fails, and `the child stayed past its limit` if the child is unfinished at `limit`.
+pub(crate) fn ended_by(
+    id: &str,
+    env: &[(&str, &str)],
+    limit: Duration,
+) -> Result<Option<i32>, String> {
+    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    match child.finish(Instant::now() + limit) {
+        crate::exact_child::Outcome::Completed { .. } => Ok(None),
+        crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+        crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+            Err(format!("{status:?}: {stderr:?}"))
+        }
+        _ => Err("the child stayed past its limit".to_owned()),
+    }
+}
+
 /// `available_parallelism` calls `sched_getaffinity` on the filtered thread, causing the kernel to terminate the entire child with `SIGSYS`.
 #[test]
 fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
@@ -2399,13 +2431,7 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
         "a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys",
     );
     if crate::exact_child::is_child(CASE) {
-        let none = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: `none` lives through the call, which lowers this one-case child's core limit ahead of the filter.
-        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
-        assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+        coreless();
         let ending = std::thread::spawn(|| {
             end_at_calls(&[libc::SYS_sched_getaffinity]);
             std::thread::available_parallelism().map(std::num::NonZero::get)
@@ -2419,15 +2445,7 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
         eprintln!("skipped: {CASE}: {premise}");
         return;
     }
-    let child = crate::exact_child::ExactChild::spawn(CASE, &[]).unwrap();
-    let ended = match child.finish(Instant::now() + limit) {
-        crate::exact_child::Outcome::Crashed { signal, .. } => Ok(signal),
-        crate::exact_child::Outcome::Failed { status, stderr, .. } => {
-            Err(format!("{status:?}: {stderr:?}"))
-        }
-        _ => Err("the child passed or stayed past its limit".to_owned()),
-    };
-    assert_eq!(ended, Ok(libc::SIGSYS));
+    assert_eq!(ended_by(CASE, &[], limit), Ok(Some(libc::SIGSYS)));
 }
 
 #[test]

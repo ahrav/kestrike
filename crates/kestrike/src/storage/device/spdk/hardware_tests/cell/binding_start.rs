@@ -1263,9 +1263,38 @@ pub(crate) fn volume_on(
     units: u64,
     slots: usize,
 ) -> crate::storage::VolumeConfig {
-    let mut volume = crate::storage::test_volume_with(payload, units, slots);
-    volume.recovery.cpus = cpus;
-    volume
+    use crate::storage::{HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits};
+    crate::storage::VolumeConfig {
+        raw_bytes: payload + units as usize * IO_UNIT,
+        metadata_units: units,
+        slot_count: slots,
+        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),
+        read_ops: 2,
+        read_commands: 2,
+        read_ahead: 0,
+        metadata_commands: 1,
+        metadata_retries: 2,
+        clock: crate::storage::TEST_CLOCK,
+        feed: crate::storage::TEST_FEED,
+        block_roots: 0,
+        reserve_units: 1,
+        record: RecordConfig { chunk_len: 8192 },
+        nodes: NodeMask::from_nodes(&[0]).expect("node zero fits"),
+        maintenance: None,
+        recovery: RecoveryLimits {
+            cpus,
+            helpers: 2,
+            jobs: 4,
+            input_bytes: 4 * 4096,
+            output_bytes: 4 * 4096 * 24,
+            adopt: 4,
+            io: HostShare {
+                bytes: 1 << 40,
+                interval: 1,
+                owners: 1,
+            },
+        },
+    }
 }
 
 pub(crate) enum Reach {}

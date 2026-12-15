@@ -88,6 +88,28 @@ fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> Resul
     })
 }
 
+#[test]
+fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpus() {
+    let sources = [
+        ("inputs_tests.rs", include_str!("inputs_tests.rs"), 2),
+        ("shape_tests.rs", include_str!("shape_tests.rs"), 8),
+    ];
+    for (file, source, calls) in sources {
+        let calls_it = |line: &&str| line.replace("dry_checked(&", "").contains("checked(&");
+        let sites: Vec<&str> = source.lines().filter(calls_it).collect();
+        assert_eq!(sites.len(), calls, "premise: the calls of {file}");
+        let on_worker = |line: &&str| line.contains("on_low_cpus(|| checked(&");
+        let bare: Vec<&str> = sites.into_iter().filter(|line| !on_worker(line)).collect();
+        assert_eq!(bare, Vec::<&str>::new(), "{file}");
+    }
+    let source = include_str!("commands_tests.rs");
+    let call = concat!("super::measure::", "command(");
+    assert_eq!(source.matches(call).count(), 1, "premise: the one call");
+    let ahead = &source[..source.find(call).unwrap()];
+    let case = &ahead[ahead.rfind("\nfn ").unwrap()..];
+    assert_eq!(case.matches("on_low_cpus(|| {").count(), 1, "{case}");
+}
+
 pub(crate) fn of_this_thread(pair: &super::owner::Cpus) -> bool {
     let mask = CpuSet::current().unwrap();
     let owner = pair.owner();
@@ -2010,18 +2032,6 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     assert_eq!(body.matches("shape.cpus").count(), 1);
 }
 
-fn whole_inputs(scratch: &Scratch) -> (HashMap<String, String>, PathBuf) {
-    let state = scratch.path().join("state");
-    let mut whole = variables(&state);
-    let workload = scratch.path().join("workload.json");
-    std::fs::write(&workload, WORKLOAD).unwrap();
-    whole.insert(
-        "KESTRIKE_CELL_WORKLOAD".to_owned(),
-        workload.to_str().unwrap().to_owned(),
-    );
-    (whole, state)
-}
-
 /// The filter that `unread_affinity` installs stays in force on the calling thread for the rest of the thread's life, so each later `sched_getaffinity` call of that thread fails with `EINVAL`.
 pub(crate) fn unread_affinity() -> Option<i32> {
     let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).expect("an errno");
@@ -2040,7 +2050,8 @@ fn a_failed_read_of_the_thread_s_affinity_is_refused_with_recovery_cpus_and_no_s
         return;
     }
     let scratch = Scratch::new();
-    let (whole, state) = whole_inputs(&scratch);
+    let whole = super::inputs_tests::admitted(&scratch);
+    let state = scratch.path().join("state");
     let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
     let admitted = on_low_cpus(|| check().map(drop));
     assert_eq!(admitted, Ok(()), "premise: the inputs are valid");
@@ -2054,17 +2065,14 @@ fn a_failed_read_of_the_thread_s_affinity_is_refused_with_recovery_cpus_and_no_s
 /// `checked` derives its CPU pair from the affinity mask it reads before the first variable lookup. Cold and warm plan configurations use that pair's recovery CPUs even when subsequent `sched_getaffinity` calls fail with `EINVAL`.
 #[test]
 fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_that_one_read() {
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        eprintln!("skipped: the start form's fixture reads the thread's affinity mask itself");
-        return;
-    }
     let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
     if let Err(premise) = super::tools_tests::filter_premise(limit) {
         eprintln!("skipped: {premise}");
         return;
     }
     let scratch = Scratch::new();
-    let (whole, state) = whole_inputs(&scratch);
+    let whole = super::inputs_tests::admitted(&scratch);
+    let state = scratch.path().join("state");
     on_low_cpus(|| {
         let mask = CpuSet::current().unwrap();
         let answer = std::cell::Cell::new(None);
@@ -2093,6 +2101,54 @@ fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_t
         assert_eq!(unread, einval, "premise: the filter stays behind the check");
     });
     assert!(!state.exists());
+}
+
+/// At `checked`'s first variable lookup, the child arms a filter that terminates it with `SIGSYS` on `sched_getaffinity`. The `PROBE` run calls `CpuSet::current()` after both plans to verify that the filter remains active.
+#[test]
+fn the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable_lookup() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_tests::",
+        "the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable_lookup",
+    );
+    const PROBE: &str = "KESTRIKE_CELL_CASE_AFFINITY_PROBE";
+    if crate::exact_child::is_child(CASE) {
+        super::tools_tests::coreless();
+        let scratch = Scratch::new();
+        let whole = super::inputs_tests::admitted(&scratch);
+        on_low_cpus(|| {
+            let armed = std::cell::Cell::new(false);
+            let read = checked(&|name| {
+                if !armed.replace(true) {
+                    super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
+                }
+                whole.get(name).cloned().map(Into::into)
+            });
+            assert!(armed.get(), "premise: the check looked a variable up");
+            let read = read.unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(read.plan.shape.cpus, Some(read.cpus));
+            for warm in [false, true] {
+                let (_, config, _) = read.plan.shape.plan(warm).unwrap();
+                let held = config.volume().recovery.cpus;
+                assert_eq!(held, read.cpus.recovery(), "warm: {warm}");
+            }
+            if std::env::var_os(PROBE).is_some() {
+                let read = CpuSet::current();
+                panic!("the affinity read returned to its process: {read:?}");
+            }
+        });
+        assert!(!scratch.path().join("state").exists());
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let ended = |env: &[(&str, &str)]| super::tools_tests::ended_by(CASE, env, limit);
+    assert_eq!(ended(&[]), Ok(None), "the check and its plans");
+    let probed = ended(&[(PROBE, "1")]);
+    assert_eq!(probed, Ok(Some(libc::SIGSYS)), "a read behind the plans");
 }
 
 #[test]
