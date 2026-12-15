@@ -104,7 +104,12 @@ volume record names. A shard of single reach takes no spare.
 A spare that the shard record names, short of retired, whose record names no shard has no retire act and no
 abandon in this build. The loop's rejection of it and its abandon of it, once it lists lost, each raise
 `Step(ForeignVolume)` with no store write. Its receipt stays `Created`, so no next attempt opens for the shard,
-and the loop flips to no spare while that spare lists lost. A restarted loop holds no rejection of it, so it can
+and the loop flips to no spare while that spare lists lost. While that receipt reads pending and unheld it keeps
+one unit of `replacements_inflight_max`, so at a limit of 1 no other shard of the zone starts work that needs a
+free unit, and the shard's `Replace` step still counts as a designation for the deploy gate, which holds the
+handoffs a designation holds. A named spare that already reads retired is cleared by one settling write; where
+that write's reply is lost, the retry refuses `ForeignVolume` and an abandon that waited on it does not move
+the receipt. A restarted loop holds no rejection of it, so it can
 flip to such a spare once the spare's listings read clean. Collect the shard record, the volume record and the
 receipt with their versions, leave the volume as it is, and escalate to `{escalation_owner}`. This build has no
 command that clears the slot and moves the receipt.

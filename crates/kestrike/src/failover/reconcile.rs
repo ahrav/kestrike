@@ -2376,6 +2376,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// (ACTIVE-NOT-RETIRED), so the step returns [`ReconcileError::ForeignVolume`] for it in cases 2 and 3,
     /// and in case 1 for a volume outside the spare slot. Case 1 clears a named spare from the slot once its
     /// volume record is at or past retired, regardless of its shard field.
+    /// After that settling write commits, the volume is outside the spare slot, so a retry returns
+    /// [`ReconcileError::ForeignVolume`] unless the volume record names `shard`.
     ///
     /// # Errors
     ///

@@ -8,9 +8,10 @@ use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::replace::Replaced;
 
 use super::actuate::{Cell, plant_record};
+use super::deploy::surveyed_as;
 use super::observe::error;
 use super::rejection::{lost_on_this_tick, spent_writes, step_of};
-use super::replace::{lost_zone, named, receipt, record_of};
+use super::replace::{lost_zone, named, queue_handoff, receipt, record_of};
 use super::spend::foreign_instance;
 use super::turns::replace_of;
 
@@ -58,8 +59,21 @@ fn records_stand(cell: &Cell, spare: VolumeId, slot: Option<(VolumeId, Host)>) {
 fn a_rejected_named_spare_whose_record_names_no_shard_alarms_and_spends_no_write() {
     let (mut cell, spare, slot) = unnamed_spare();
     cell.fixture.world.attach(spare, foreign_instance());
+    assert_eq!(step_of(&mut cell, 1), REFUSED, "the foreign row's tick");
+    cell.fixture.world.detach(spare, foreign_instance());
     refuses_with_no_write(&mut cell, None);
     assert!(cell.zone.rejected.contains_key(&spare));
+    records_stand(&cell, spare, slot);
+}
+
+#[test]
+fn a_refused_named_spare_s_step_counts_as_a_designation() {
+    let (mut cell, spare, slot) = unnamed_spare();
+    cell.fixture.world.attach(spare, foreign_instance());
+    assert_eq!(step_of(&mut cell, 1), REFUSED);
+    queue_handoff(&mut cell);
+    let survey = surveyed_as(&mut cell, |_| {});
+    assert!(cell.zone.designates(&survey));
     records_stand(&cell, spare, slot);
 }
 

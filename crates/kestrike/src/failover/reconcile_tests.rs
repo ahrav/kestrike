@@ -8562,6 +8562,40 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
     }
 }
 
+/// Shard 7's spare slot names a `Retired` volume whose record has `shard` set to `None`. The settling shard write
+/// of [`Reconciler::retire_spare`] commits and its reply times out, so the call returns
+/// `Err(ReconcileError::Store(StoreError::Unknown))`. The retry reads an empty slot and returns
+/// `Err(ReconcileError::ForeignVolume)` with zero writes.
+#[test]
+fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply() {
+    let store = world();
+    let spare = vol("vol-0b");
+    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    edit_volume(&store, spare, |held| VolumeRecord {
+        state: VolumeState::Retired,
+        ..held.clone()
+    });
+    name_spare(&store, sid(), spare, SPARE);
+    let held = stored_volume(&store, spare);
+    park(&store, RETIRED_SETTLE, Arm::Timeout { commit: true });
+    let (first, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
+    assert_eq!(
+        first,
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "the call whose settling write lost its reply"
+    );
+    assert_eq!(
+        requests,
+        (2, 1),
+        "the call whose settling write lost its reply"
+    );
+    assert_eq!(stored(&store).1.spare, None, "the settling write committed");
+    let (retry, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
+    assert_eq!(retry, Err(ReconcileError::ForeignVolume), "the retry");
+    assert_eq!(requests, (2, 0), "the retry");
+    assert_eq!(stored_volume(&store, spare), held, "the volume record");
+}
+
 /// [`Reconciler::judge_spare`] issues exactly three requests, all reads, when the shard record names the spare
 /// and the spare's volume record names the shard. [`Reconciler::retire_judged`] then issues only writes: three
 /// for a spare that the shard's receipt leaves unrecorded, and four for a spare that the receipt records as
