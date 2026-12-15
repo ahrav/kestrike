@@ -845,9 +845,11 @@ when the step's test selection or the nightly pin changes.
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
-  argument omitted and once under it, each with `--export-json`, records
-  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
-  runs. The
+  argument omitted and, where that run exits with a code outside 125, 129,
+  130, 137 and 143, once under it, each with `--export-json`, records the
+  command and exit code of each run it starts and has
+  `bash scripts/tool.sh judge-kani compare` compare the two runs; the judge
+  refuses a comparison whose first run exited nonzero by that run's code. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
