@@ -2431,12 +2431,14 @@ the start's return to its reap. The tool keeps SIGHUP, SIGINT and SIGTERM blocke
 and each wait is a `ppoll` that admits them and watches the stop end at once. A stop is the close of
 the stop end, a byte on it, or a SIGHUP, SIGINT or SIGTERM to the tool. A stop that the tool reads
 ahead of the start starts no command. A stop during the start sends SIGKILL, through a process
-descriptor, to the child that reported its process ID from its last hook ahead of `execve`, and the
-tool writes 128 plus the stop signal's number once the start has returned that child and the tool
-has reaped it, or 125 where the start does not return within 10 seconds. At the first stop behind
+descriptor, to the child that reported its process ID from its last hook ahead of `execve`, and with
+`--group` to its group, and the tool reaps that child once the start returns it. It writes 128 plus
+the stop signal's number where that SIGKILL ended the child, the child's own status where the child
+ended by itself, and 125 where the start does not return within 10 seconds. At the first stop behind
 the start the tool sends the child one stop signal and SIGCONT, so a child that job control stopped
-takes the stop signal, and sends it SIGKILL through its descriptor where it runs 60 seconds behind
-them; a child that stays unreaped 10 seconds behind that SIGKILL gets 125 and no reap. The stop
+takes the stop signal, and sends it SIGKILL through its descriptor, and with `--group` to its group,
+where it runs 60 seconds behind them; a child that stays unreaped 10 seconds behind that SIGKILL
+gets 125 and no reap. The stop
 signal is the first of SIGTERM, SIGHUP and SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
 command leads a process group of its own, which takes the stop signal and SIGCONT, and the group
 takes both again at the command's end, ahead of the reap; `timeout --foreground` leaves each batch worker
