@@ -749,7 +749,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 10] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 11] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -795,6 +795,11 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 10] = [
         "pub(crate) use head_form;\n",
         "pub(crate) use head_form;\n#[macro_use]\nmod inner {\n    macro_rules! head_form {\n        ($($tokens:tt)*) => {};\n    }\n}\n",
         Err("2 definitions or renames of head_form at any depth"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#!/usr/bin/env rust-script\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
     ),
 ];
 

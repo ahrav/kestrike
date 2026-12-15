@@ -2,9 +2,9 @@
 //! directory test passes when each recognized start has its credit, from a live spawn guard in the
 //! same body or from the cache crate's spawner, and the credited starts equal `CREDITED`. The scan
 //! assigns credit from syntax alone. The spawner takes the spawn guard in its own body, so the scan
-//! reports a call of the spawner under a live guard of its caller. The scan reads a source whose
-//! sole item is a macro call whose path ends in `head_form` as the items of the call's tokens. The
-//! two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
+//! reports a call of the spawner under a live guard of its caller. If a source's sole item is a
+//! macro call with zero outer attributes and a path ending in `head_form`, the scan reads the
+//! call's tokens as items. The two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
 //! expands to its call's tokens, that the start form's in `binding_start.rs` expands to nothing,
 //! and that those two files alone define or rename a macro of that name.
 
@@ -31,13 +31,17 @@ fn cell() -> PathBuf {
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell")
 }
 
-/// `source` reads the file at `path` through one descriptor. `O_NOFOLLOW` rejects a final symbolic
-/// link during the open, and `O_NONBLOCK` lets the open of a FIFO return without a writer, so
-/// `source` rejects the FIFO by the descriptor's type. It refuses an entry that is no regular file,
-/// a file longer than [`LIMIT`] bytes, and text that is not UTF-8. Each error names `path`.
+/// `source` requires `lstat` to identify `path` as a regular file, then reads the file through one
+/// descriptor. `O_NOFOLLOW` rejects a final symbolic link during the open, and `O_NONBLOCK` lets the
+/// open of a FIFO return without a writer, so `source` can reject a replacement FIFO by checking the
+/// descriptor's type. `source` requires valid UTF-8 input of at most [`LIMIT`] bytes. Each error
+/// names `path`.
 fn source(path: &Path) -> Result<String, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let refused = |why: &str| format!("{}: {why}", path.display());
+    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+        return Err(refused("the entry is no regular file"));
+    }
     let mut options = fs::OpenOptions::new();
     options
         .read(true)
@@ -161,8 +165,8 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 /// every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
     let tokens: TokenStream = text.parse().map_err(|error| format!("{error}"))?;
-    let all = defines(tokens.clone());
-    let file: syn::File = syn::parse2(tokens).map_err(|error| error.to_string())?;
+    let all = defines(tokens);
+    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
     let defined = file.items.iter().filter_map(|item| match item {
         syn::Item::Macro(item)
             if item
@@ -727,6 +731,22 @@ fn reader_tree(case: &Path) -> Vec<String> {
                 "the reader of {named}: read {read:?}, expected {expected:?}"
             ));
         }
+    }
+    let sealed = case.join("pipe");
+    let expected = format!("{}: the entry is no regular file", sealed.display());
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    let probe = fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000))
+        .and_then(|()| options.open(&sealed).map(drop));
+    match probe {
+        Ok(()) => eprintln!("the sealed pipe row did not run: this process opens its fixture"),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            let read = source(&sealed);
+            if read.as_ref() != Err(&expected) {
+                failed.push(format!("the reader of a sealed pipe: read {read:?}"));
+            }
+        }
+        Err(error) => failed.push(format!("the sealed pipe's probe: {error}")),
     }
     failed
 }
