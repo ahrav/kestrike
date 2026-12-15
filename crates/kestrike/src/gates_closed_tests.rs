@@ -771,7 +771,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 38] = [
+    let plants: [(&str, &str, &str, &str); 41] = [
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -789,6 +789,24 @@ fn each_planted_opening_fails_its_own_clause() {
             "    #[cfg(test)]\n    pub fn diagnosed",
             "    pub fn diagnosed",
             "clause 1: crates/kestrike/src/failover/reconcile.rs: OperatorRelease::diagnosed stands under no cfg attribute, where the rule lists cfg(test)",
+        ),
+        (
+            GATE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn qualified",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::qualified stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn qualified",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: StandbyGate::qualified stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn diagnosed",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn diagnosed",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: OperatorRelease::diagnosed stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
         ),
         (
             GATE,
