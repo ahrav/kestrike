@@ -34,6 +34,9 @@
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
+//! - A caller lease that remains registered after the caller's stop holds
+//!   the release at [`ReleaseStage::CallerStop`], before the port's stop,
+//!   every pool's release and the undo.
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
 //!   start in a process whose latch is set, by an earlier start's
@@ -142,6 +145,8 @@ pub enum ReleaseStage {
     /// and the undo wait on each proof.
     PortBack,
     /// The caller's stage gives its stop proof, which the registration takes.
+    /// The stage completes when the registration counts no leased device
+    /// beside the port's.
     CallerStop,
     /// The port stops with its proof. A port that arrives stopped, by its
     /// body or by the burst's settle, gives the proof it holds and is not
@@ -230,6 +235,10 @@ impl<E> StartError<E> {
 pub enum Cause<E> {
     /// The caller's stage refused its stop proof or its detach.
     Caller(E),
+    /// The count gives the number of caller leases still registered after
+    /// the caller's stop. Any remaining caller lease blocks the port's stop,
+    /// every pool's release and the undo.
+    CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
@@ -330,10 +339,6 @@ pub trait CallerStage<P: Platform> {
 
     /// Down, ahead of the port's stop: stops the device and returns its stop
     /// proof for the registration, or `None` for a stage that leased nothing.
-    /// A stage that returns `None` while it holds a lease leaves its device
-    /// counted on the registration: the port stops, its pools release
-    /// behind its own proof, and the registration refuses the undo, where
-    /// the release holds.
     ///
     /// # Errors
     ///
@@ -1070,6 +1075,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 registration
                     .device_stopped(proof)
                     .map_err(|error| (stage, Cause::Registration(error)))?;
+            }
+            // An attached port accounts for one registered lease. Any remaining caller lease blocks stage completion.
+            let port = u32::from(port.is_some());
+            let unstopped = registration.devices().saturating_sub(port);
+            if unstopped > 0 {
+                return Err((stage, Cause::CallerUnstopped(unstopped)));
             }
             self.ran.push(stage);
         }

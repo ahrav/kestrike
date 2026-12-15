@@ -131,6 +131,8 @@ enum Plant {
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
+    /// The caller's stop returns `None` and retains any held lease.
+    NoProof,
 }
 
 /// The calling thread's core under the script.
@@ -653,6 +655,9 @@ impl CallerStage<TestPlatform> for Caller {
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Refused> {
         if self.script.down(ReleaseStage::CallerStop) {
             return Err(Refused);
+        }
+        if self.script.plants(Plant::NoProof) {
+            return Ok(None);
         }
         Ok(self.lease.take().map(DeviceLease::stopped))
     }
@@ -1537,6 +1542,58 @@ fn a_body_that_takes_the_port_s_proof_holds_the_release_at_the_port_s_stop() {
     assert_eq!(downs(&log), called);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A caller's stage that keeps its lease holds the release at `CallerStop`
+/// whether `PortAttach` succeeds or fails: the cause counts the one lease,
+/// the caller's stop is the last stage called, the teardown watchdog stays
+/// unarmed and the arena stays mapped. The client's `()` stage completes
+/// its release behind a failed `PortAttach`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop() {
+    let stop = ReleaseStage::CallerStop;
+    let back = [ReleaseStage::PortBack];
+    for (fail, ran) in [(None, &back[..]), (Some(Stage::PortAttach), &[])] {
+        let mut process = Process::new();
+        let (ended, log) = process.served(fail, Some(Plant::NoProof));
+        assert_eq!(ended.body.err(), fail.map(planted), "{fail:?}");
+        let held = Held {
+            stage: stop,
+            cause: Cause::CallerUnstopped(1),
+            ran: ran.to_vec(),
+        };
+        assert_eq!(ended.release, Err(held), "{fail:?}");
+        let called: Vec<_> = ran.iter().copied().chain([stop]).collect();
+        assert_eq!(
+            downs(&log),
+            called,
+            "{fail:?}: no stage behind the caller's stop is called"
+        );
+        assert_eq!(process.stages.armed, 0, "{fail:?}: no teardown watchdog");
+        assert_eq!(process.unmaps(), 0, "{fail:?}");
+        assert_eq!(process.supervisor.requests(), 0, "{fail:?}");
+    }
+
+    let mut process = Process::new();
+    process.script.fail.set(Some(Stage::PortAttach));
+    let ended = run(
+        &mut process.stages,
+        &config(),
+        &mappings(false),
+        process.supervisor.clone(),
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+        &mut (),
+        |dataplane, ()| (Returned::Transport(dataplane.transport), ()),
+    );
+    let unattached = StartError::PortAttach(DataplaneError::NoEni);
+    assert_eq!(ended.body, Err(unattached));
+    let report = ended.release.expect("a client's release ran to its end");
+    assert_eq!(report.stages, release_of(&UP[..4]));
 }
 
 /// A client passes no caller's stage, and a start may name no peer: the
