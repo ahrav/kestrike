@@ -958,7 +958,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `Unlocated::Stated` before polling so the error identifies the controller mismatch. For `Unlocated::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
+/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `Unlocated::Stated` before polling so the error identifies the controller mismatch. For `Unlocated::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
