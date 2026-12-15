@@ -635,6 +635,15 @@ impl Member<'_> {
         (selects_published(row, key) || ended) && row.label == self.entry.label
     }
 
+    fn removes(&self, row: &Row, tenure: Tenure) -> bool {
+        matches!(
+            row.kind,
+            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+        ) && row.records_event()
+            && self.names(row)
+            && self.log.tag(row) == tenure
+    }
+
     /// Whether an acknowledged invalidation of the member's key covers
     /// `publication` at the hit in every legal order in which the
     /// publication lands in `landing` before the hit. A cover that names
@@ -645,7 +654,10 @@ impl Member<'_> {
     /// hit's tenure, the hit follows a restore of the member in the hit's
     /// tenure, so a cover in the hit's tenure also counts where
     /// [`precedes`] orders the cover before each restore of the member that
-    /// the hit can follow. An unversioned invalidation
+    /// the hit can follow. A recorded removal of the member in the hit's
+    /// tenure rules out the restore when [`precedes`] orders the restore
+    /// before the removal and the removal before the hit. A cover in the
+    /// hit's tenure counts when every restore is ruled out. An unversioned invalidation
     /// covers the labels its key holds when it takes effect, so it counts
     /// when it takes effect before the hit in one of the first two ways and
     /// after the publication: above `landing`, or in `landing` where
@@ -653,6 +665,13 @@ impl Member<'_> {
     fn covered(&self, publication: &Row, landing: Tenure) -> bool {
         let ordered = |first: &Row, last: &Row, segment: Tenure| {
             precedes(self.live, first, last, segment, self.log)
+        };
+        let removed = |restore: &Row| {
+            self.live.iter().any(|removal| {
+                self.removes(removal, self.serving)
+                    && ordered(restore, removal, self.serving)
+                    && ordered(removal, self.hit, self.serving)
+            })
         };
         let ahead_of_each_restore = |invalidation: &Row| {
             let mut restores = self.rows.iter().filter(|restore| {
@@ -662,6 +681,7 @@ impl Member<'_> {
                     && self.log.tag(restore) == self.serving
                     && restore.interval().1 < self.hit.interval().1
                     && !ordered(self.hit, restore, self.serving)
+                    && !removed(restore)
             });
             restores.all(|restore| ordered(invalidation, restore, self.serving))
         };

@@ -2282,6 +2282,124 @@ fn a_cover_between_the_carrying_capture_and_the_hit_leaves_the_hit_unexplained()
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Twice {
+    Covered,
+    CoveredBehindTheSecondRestore,
+    AnotherVersion,
+    RemovedInsideTheHit,
+}
+
+fn restored_twice_under_a_cover(evicted: bool, twice: Twice) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let remove = |s: &mut Script| {
+        if evicted {
+            s.evict(K, A);
+        } else {
+            s.expire(K, A, 1);
+        }
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let inside = twice == Twice::RemovedInsideTheHit;
+    if !inside {
+        remove(&mut s);
+    }
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    if inside {
+        remove(&mut s);
+    }
+    match twice {
+        Twice::Covered | Twice::RemovedInsideTheHit => invalidate(&mut s, 2),
+        Twice::AnotherVersion => invalidate(&mut s, 3),
+        Twice::CoveredBehindTheSecondRestore => {}
+    }
+    s.restore(K, A, OTHER_CUT);
+    if twice == Twice::CoveredBehindTheSecondRestore {
+        invalidate(&mut s, 2);
+    }
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_the_only_restore_the_hit_can_follow_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for evicted in [false, true] {
+        let (served, hit) = restored_twice_under_a_cover(evicted, Twice::Covered);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [first, second] = restores[..] else {
+            panic!("two restores in the hit's tenure: {restores:?}");
+        };
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert!(!removal.evidence.is_recovery() && removal.records_event());
+        assert!(first.responded < removal.responded && removal.responded < lookup.invoked);
+        assert!(lookup.invoked < invalidation.invoked);
+        assert!(invalidation.responded < second.responded && second.responded < lookup.responded);
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{evicted}: {:?}", check(&served)));
+        }
+        for twice in [
+            Twice::CoveredBehindTheSecondRestore,
+            Twice::AnotherVersion,
+            Twice::RemovedInsideTheHit,
+        ] {
+            let (served, hit) = restored_twice_under_a_cover(evicted, twice);
+            let rows = served.rows();
+            let removal = (rows.iter())
+                .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+                .expect("the removal");
+            let lookup = (rows.iter())
+                .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+                .expect("the hit");
+            assert_eq!(
+                lookup.invoked < removal.responded,
+                twice == Twice::RemovedInsideTheHit,
+                "{twice:?}"
+            );
+            let explained = check(&served);
+            if !matches!(explained, Verdict::Pass(_)) {
+                unexpected.push(format!("{evicted} {twice:?}: {explained:?}"));
+            }
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// The expiry overlaps the capture behind the drop in real time. With `sampled`, a miss that samples a later
 /// second than the expiry responds before the capture, so the tenure's clock orders the expiry before the capture.
 fn captured_across_an_expiry(sampled: bool) -> (History, OpId) {
