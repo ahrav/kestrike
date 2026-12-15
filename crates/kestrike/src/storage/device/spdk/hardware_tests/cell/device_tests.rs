@@ -3667,10 +3667,8 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
         let removal = || remove_store_with(dir, &mounted);
         let (removed, reached) = scripted(Vec::new(), observe, removal);
         let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
-        assert!(
-            !unrun && reports.get() == 1,
-            "premise: the reader reported one mount: {case}"
-        );
+        assert!(!unrun, "premise: the seam ran: {case}");
+        assert_eq!(reports.get(), 1, "the mounts the reader reported: {case}");
         let steps = steps_of(reached);
         assert_eq!(steps, RETIREMENT[..=through], "{case}");
         let refused = format!("{name} is a mount point");
