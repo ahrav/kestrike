@@ -3,13 +3,14 @@
 //! Each model step executes a production reservation or return. Replay checks the outcome and allocated start against the recorded event, reservation length against requested units, and maximal free runs, indexed runs, and drop count against model state. The allocator's `check` runs after every step.
 //! A reservation's outcome is `Indexed` when a run the index held before the call holds the reservation and `Fallback` otherwise, and a return's is `Joined` when a free unit bordered the extent before the call and `Alone` otherwise; both read the allocator's tables before the call.
 //!
-//! For each return with a recorded outcome other than `NotHeld`, the replay must remove the matching `(start, length)` from `reserved` or fail. During trace generation, the model's `safety` check examines its `misplaced` history.
+//! `replay` tracks each placed `(start, length)` in `reserved`. For each return with a recorded outcome other than `NotHeld`, `replay` removes the matching pair or fails at the return's state. The model maintains `held` and `misplaced`; `safety` checks `misplaced` during trace generation.
 //! Visits, budgets, the ledger's terms and the placeable count are outside the model; the replay funds each reservation with the allocator's own bound, leaves visits to the allocator's debug bounds and the ledger and placeable count to `check`.
 //!
 //! `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
 //!
 //! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 
 use std::collections::BTreeSet;
 
@@ -131,12 +132,13 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 /// A trace that fails to parse or whose model digest or length is wrong; otherwise the first step whose action name, outcome, placed start, returned length, free runs, indexed runs or drop count differ from the model's state, named with its index.
 ///
 /// A trace number that `plain` cannot take as a `u64` fails the trace as `fixture number` before any state replays.
+/// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 ///
 /// `replay` requires state 0 to record `init`, each recorded length to fit a `u32`, and each return's start and length to sum within `u64` and to pass `ExtentLocator::new`; on failure the error names the state.
 ///
 /// `someReserve` and `someRelease` draw lengths from `1..=3`, and `someRelease` draws starts from `0..=8`; for a step of the model's own `step` with a value outside its draw, `replay` reports the state index and the value.
 ///
-/// A return whose recorded outcome is other than `NotHeld` fails at its state when its start and length match no extent of `reserved`.
+/// For a return with a recorded outcome other than `NotHeld`, `replay` fails at the return's state when `reserved` lacks the recorded `(start, length)`.
 ///
 /// A state whose free units hold `u64::MAX` fails as `model free units overflow`, the error of `free_runs`.
 ///
@@ -144,7 +146,7 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// `replay` panics if a field read by `n` is missing or has a non-integer value, if `as_u64` returns `None` for a model free unit, or if the allocator's `check` finds one of its module's invariants broken.
 ///
-/// `replay` also propagates the panics of the allocator's debug assertions, among them the visit bounds of `reserve` and `release`.
+/// `replay` propagates allocator panics, including assertion failures in `indexed_runs` and debug assertion failures on visit bounds in `reserve` and `release`. `replay` calls `indexed_runs` before each reservation and after each step.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)

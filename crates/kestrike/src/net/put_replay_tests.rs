@@ -23,7 +23,8 @@
 //! record's header, the command at the lower device offset, and range 1 the
 //! other; the replay requires the submission order the model records.
 //!
-//! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; once the trace parses and names the model's digest, every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 //!
 //! The model's revoked upload ends `Contended` at a new fragment only when
 //! the fragment extends the cumulative base, which is when the owner hands
@@ -483,7 +484,7 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// differ from the model's state, each named with its index; or `read back` when the bytes the key holds at the trace's end are
 /// another upload's than the one the model published.
 ///
-/// `replay` requires each number of the trace to be a `#bigint` object of one member whose text parses as a `u64`, or a JSON integer in `u64`; `plain` returns `fixture number` for every other number, before any state replays.
+/// Once the trace parses and names the model's digest, `replay` requires each number of the trace to be a `#bigint` object of one member whose text parses as a `u64`, or a JSON integer in `u64`; `plain` returns `fixture number` for every other number, before any state replays.
 ///
 /// From state 1 on, `replay` requires each event's `ok` to be a boolean, the fragment number of a DATA or a differing DATA and the range number of a terminal to be 0 or 1, and each terminal, of the upload or of its successor, to end a write command the device has yet to deliver; on failure the error names the state.
 ///

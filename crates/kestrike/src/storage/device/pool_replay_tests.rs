@@ -9,6 +9,7 @@
 //! The model's `lent` and `raw` counts are the replay's own holds and outstanding raw references, and its `issued` history stays inside the model, where `safety` checks it as each trace is generated.
 //!
 //! `plain` takes each number of a trace as an `i64`, from a single-member `#bigint` object whose text parses as an `i64` or from a JSON integer an `i64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
+//! If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 //!
 //! `bash scripts/tool.sh pool_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: six directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! The replay is evidence for exactly the schedules these traces record.
@@ -124,6 +125,7 @@ struct Kept<'a> {
 /// A `ret` whose buffer number does not fit a `u32` pool index fails before its call.
 ///
 /// A trace number that `plain` cannot take as an `i64` fails the trace as `fixture number` before any state replays.
+/// If `serde_json::from_str` rejects a number token, `replay` returns the parser's error before checking the model digest or calling `plain`.
 ///
 /// `replay` requires state 0 to record `init`, and the sum of the base and each incarnation that a state's event or buffer records to fit a `u64`; on failure the error names the state.
 ///
