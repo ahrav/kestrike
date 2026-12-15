@@ -35,8 +35,8 @@
 //!   their read, which D's takeover moved, and the Publish is refused. This rests on the store's exact-version
 //!   condition alone, which the store double decides here. The refusal of a Publish on a stale version as one step
 //!   belongs to the record `store-named-checkpoint-slots`; this history claims the composition around it.
-//! - The units of the slot the store names keep their bytes while that pass writes its rows. This rests on the
-//!   possibly named set and on no fence premise.
+//! - The units of the slot the store names keep their bytes while that pass writes its rows, read as two images of
+//!   the slot: at step 2 and after D's load. This rests on the possibly named set and on no fence premise.
 //! - D's load from the named slot is the model's recovered set, the named cut less the invalidated object, and the
 //!   held write lands nothing. The end of the held write and the order of C's commands ahead of the fence rest on
 //!   the fence premise below, which the harness supplies and no test establishes.
@@ -48,7 +48,8 @@
 //! takeover's preempt removed the tenure's registration. The parent module documents the script for a command
 //! issued after the preempt, and this history is the one exception to its sentence that a stepped tenure holds no
 //! waiting command at a preempt. The simulated device draws no line between a write submitted ahead of the preempt
-//! and not yet executed and a write issued behind it: C takes no turn between the submit and the fence, so its next
+//! and not yet executed and a write issued behind it: the device counts the write accepted at its submit, and C takes
+//! no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
 //! fence. The script's terminal is the Reservation Conflict status, so the history reads C's withdrawal on a conflict
 //! and not on the status of a command that a Preempt-and-Abort aborted. The control clears the script for that write.
@@ -57,10 +58,11 @@
 //! The model's run takes the fill ahead of the capture. The history takes the held write last: the ownership rule
 //! passes a write the monitor saw accepted before the fence, and the control needs one it did not. The order changes
 //! what the capture and the recovery meet. In the model the fill's payload is on the media and the capture stages a
-//! row of it, so the recovery leaves out a second payload of the invalidated key beside the invalidated one, and the
-//! run probes the fill's landing after the recovery. Here the fill's write never executes, C's stage holds no row
-//! of the invalidated key, the write ends before D loads, and D's miss shows the exclusion of the invalidated entry
-//! alone.
+//! row of it in its unnamed slot; the recovery reads the named cut and excludes the invalidated payload, and the
+//! run then probes the landing of the fill's write. Here the fill's write is still waiting at D's fence and C's next
+//! device round completes it with no byte moved, C's stage holds no row of the invalidated key, and the write has
+//! its terminal before D loads. The pass's start seals the INVALIDATE's removal record into C's suffix, which lands
+//! ahead of the fence and which D replays, so D's miss does not tell that replay from the fenced coverage.
 //!
 //! The sibling runs the procedure with an empty window, under one root, since no draw changes a run whose window
 //! holds no command: D serves all four objects, and C sent no refused write of the shard record. The control runs
@@ -89,7 +91,7 @@ use crate::storage::store::{Key, Write};
 use crate::storage::warm_sim::layout;
 use crate::storage::{AuthorityRefusal, LineagePreempt, WritableFill};
 
-/// The roots the history is pinned under. Each draws another object, and root 16 draws the earliest time ceiling
+/// The roots the history is pinned under. Each draws another object, and the last draws the earliest time ceiling
 /// beside the longest wait ahead of the INVALIDATE, the draw that leaves the pass the least room behind it; the
 /// history's test asserts both.
 const ROOTS: [u64; 3] = [4, 6, 16];
@@ -192,13 +194,8 @@ impl Device for Windowed<'_> {
 }
 
 /// `host`'s takeover of the record as it stands, as [`World::takeover`] runs it, with `window` run between the
-/// takeover's compare-and-swap and its preempt. A takeover that returns `Restarted` emits its tenure's `Fenced`
-/// step.
-fn takeover_around(
-    world: &mut World,
-    host: Host,
-    mut window: impl FnMut(&mut World),
-) -> Result<Restarted, Refused> {
+/// takeover's compare-and-swap and its preempt. The takeover must succeed; its tenure's `Fenced` step is emitted.
+fn takeover_around(world: &mut World, host: Host, mut window: impl FnMut(&mut World)) -> Restarted {
     let (card, local) = world.host(host);
     let path = takeover_of(&world.records, host);
     let mut client = store_client(&world.records);
@@ -210,9 +207,8 @@ fn takeover_around(
         };
         path.run(&mut client, &local, &mut device)
     };
-    if let Ok(taken) = &taken {
-        world.fence(taken);
-    }
+    let taken = taken.expect("the takeover around the window");
+    world.fence(&taken);
     taken
 }
 
@@ -225,10 +221,18 @@ fn slot_bytes(world: &World, slot: u32) -> Vec<u8> {
         .collect()
 }
 
-/// The shard-record writes among `sent`, in order: the version each expects and the checkpoint its record names.
-fn shard_writes(sent: &[Request]) -> Vec<(u64, Option<NamedCheckpoint>)> {
+/// The writes of `shard`'s record among `sent`, in order: the version each expects and the checkpoint its record
+/// names. Every write of a shard record among them targets `shard` and is an exact-version write.
+fn shard_writes(
+    sent: &[Request],
+    shard: crate::net::ownership::Shard,
+) -> Vec<(u64, Option<NamedCheckpoint>)> {
     let written = |request: &Request| match request {
-        Request::Write(Key::Shard(_), Write::Exact { expect, value }) => {
+        Request::Write(Key::Shard(of), write) => {
+            let Write::Exact { expect, value } = write else {
+                panic!("C creates no shard record: {request:?}");
+            };
+            assert_eq!(*of, shard, "C writes the record of its own shard alone");
             let record = ShardRecord::decode(value).expect("a shard record that decodes");
             Some((expect.get(), record.checkpoint))
         }
@@ -243,8 +247,8 @@ struct Noted {
     version: u64,
     /// The bytes of the named slot's units on the media.
     slot: Vec<u8>,
-    /// The medium commands C's device had accepted.
-    accepted: u64,
+    /// The medium reads C's device had accepted.
+    reads: usize,
 }
 
 /// Tenure C under its production serving duties and their capture policy, whose store client records every request
@@ -307,7 +311,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         let views = (sent.iter()).filter(|request| matches!(request, Request::Read(Key::Shard(_))));
         assert_eq!(views.count(), 1, "one view followed the designation");
         let version = world.record_version();
-        let expected: Vec<u64> = (shard_writes(&sent).iter())
+        let expected: Vec<u64> = (shard_writes(&sent, world.shard).iter())
             .map(|(expect, _)| *expect)
             .collect();
         assert_eq!(
@@ -319,7 +323,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         Noted {
             version,
             slot: slot_bytes(world, world.a.named.slot),
-            accepted: accepted_by(&self.c.control),
+            reads: self.c.control.accepted(Operation::Read),
         }
     }
 
@@ -382,13 +386,13 @@ impl<'a, 'w> Capturing<'a, 'w> {
         fill
     }
 
-    /// Step 4: C's rounds behind D's fence, without its duties. The device completes a held write with Reservation
-    /// Conflict unless `window` clears that script, C issues no further command, and the media changes only where
-    /// the script is cleared. Under the script C's authority withdraws on the conflict.
-    fn fenced(&mut self, world: &World, window: Window) {
+    /// Step 4: C's rounds behind D's fence, without its duties, from the count `submitted` of commands its device
+    /// had accepted at the fence. The device completes a held write with Reservation Conflict unless `window`
+    /// clears that script, C issues no further command, and the media changes only where the script is cleared.
+    /// Under the script C's authority withdraws on the conflict.
+    fn fenced(&mut self, world: &World, window: Window, submitted: u64) {
         self.c.scripts_conflict = window != Window::Unfenced;
         let media = world.a.media.borrow().clone();
-        let submitted = accepted_by(&self.c.control);
         for _ in 0..BEHIND {
             self.c.step();
         }
@@ -429,7 +433,7 @@ fn published(
         .iter()
         .any(|request| matches!(request, Request::Read(_)));
     assert!(!viewed, "C's last view precedes the window");
-    let writes = shard_writes(sent);
+    let writes = shard_writes(sent, world.shard);
     let [(expected, Some(staged))] = writes[..] else {
         panic!("C's one shard-record write in the window names a checkpoint: {writes:?}");
     };
@@ -467,15 +471,15 @@ fn published(
 }
 
 /// Step 6's reading of the recorded steps of tenures `c` and `d`. The last count C's device reported ahead of D's
-/// fence is one below `submitted`, its count with the held write, and at or above `written`, the count of step 2
-/// with a write and a read-back of each staged unit: the pass's unit commands precede the fence, and the held
-/// write is first reported behind it. Each turn of C behind the fence reports `submitted`, and C's INVALIDATE of
-/// `object` stands in the history ahead of the fence.
+/// fence is one below `submitted`, its count with the held write, so the held write is the one command first
+/// reported behind the fence. Each turn of C behind the fence reports `submitted`. C's INVALIDATE of `object`
+/// stands in the history below `fenced_at`, the count of the history's events at D's fence; the harness records
+/// it inside the window, so that order is the script's.
 fn ahead_of_the_fence(
     world: &World,
     (c, d): (Tenure, Tenure),
     object: u8,
-    written: u64,
+    fenced_at: usize,
     submitted: u64,
 ) {
     let steps = world.steps.borrow();
@@ -490,9 +494,10 @@ fn ahead_of_the_fence(
     let floor = (steps.list[..fence].iter().rev())
         .find_map(reported)
         .expect("a turn of C ahead of D's fence");
-    assert!(
-        written <= floor && floor + 1 == submitted,
-        "C reports its pass's unit commands ahead of D's fence and the held write behind it: {written}, {floor}, {submitted}"
+    assert_eq!(
+        floor + 1,
+        submitted,
+        "C reports its pass's commands ahead of D's fence and the held write behind it"
     );
     let behind: Vec<u64> = steps.list[fence..].iter().filter_map(reported).collect();
     assert_eq!(
@@ -504,10 +509,7 @@ fn ahead_of_the_fence(
         _ => false,
     };
     let at = (world.events.iter().position(invalidated)).expect("C's INVALIDATE");
-    assert!(
-        at < steps.events_at_fence,
-        "C's INVALIDATE precedes D's fence"
-    );
+    assert!(at < fenced_at, "C's INVALIDATE precedes D's fence");
 }
 
 /// What a run leaves for its test to judge.
@@ -544,21 +546,26 @@ fn run(drawn: Drawn, window: Window) -> Ran {
                 held = Some(capturing.commands(world, drawn));
             }
         });
-        let taken = taken.expect("D's takeover");
         assert!(
             capturing.c.deposed(),
             "D's preempt removed C's registration"
         );
+        let fenced_at = world.events.len();
         let sent = capturing.sent.take();
         let submitted = accepted_by(&capturing.c.control);
-        capturing.fenced(world, window);
+        let read_back = capturing.c.control.accepted(Operation::Read) - noted.reads;
+        capturing.fenced(world, window, submitted);
         // The history keeps the fill across the fence, so it ends no fill whose write the device still holds.
         // The fill ends here, behind that write's terminal and ahead of D's tenure.
         drop(held);
         let d = tenure_of(taken.session().get());
         let served = serve(world, taken, Source::Named, |world, d, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "D's warm load opens");
-            assert_eq!(d.restores, Some(seeded), "D loads from the named slot");
+            assert_eq!(
+                d.restores,
+                Some(seeded),
+                "D's warm source names the seeded checkpoint"
+            );
             d.read_all(world)
         });
         if window == Window::Empty {
@@ -573,9 +580,13 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         } else {
             assert!(world.missed(drawn.object), "the invalidated object misses");
             let staged = published(world, &capturing, &noted, (&sent, drawn.object));
-            let written = noted.accepted + 2 * u64::from(staged.units);
+            // In the window only the stage's read-backs read C's device: the journal and the fill write.
+            assert!(
+                read_back >= staged.units as usize,
+                "the pass read back each staged unit ahead of D's fence: {read_back}"
+            );
             let tenures = (capturing.c.tenure, d);
-            ahead_of_the_fence(world, tenures, drawn.object, written, submitted);
+            ahead_of_the_fence(world, tenures, drawn.object, fenced_at, submitted);
         }
         let record = (world.record_version(), world.checkpoint_named());
         assert_eq!(
@@ -608,18 +619,18 @@ fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
 
 /// The witness of `run-deposedWrites`. Under each pinned root C invalidates one object, runs its own capture pass
 /// and submits a fill between D's takeover write and D's preempt. [`run`] asserts that the pass's Publish was sent
-/// at the version D's takeover moved and committed nothing, that the named slot's units kept their bytes while
-/// the pass wrote its own, and that the held write ended at the fence with no byte moved. D then recovers the
-/// named cut less the invalidated object and serves it whole, and the history passes with C's four members and
-/// D's three served.
+/// at the version D's takeover moved and committed nothing, that the named slot's units hold after D's load the
+/// bytes they held at step 2, and that the held write had its terminal behind the fence with no byte moved. D
+/// then recovers the named cut less the invalidated object and serves it whole, and the history passes with C's
+/// four members and D's three served.
 #[test]
 fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads() {
     let draws = ROOTS.map(Drawn::under);
     let objects: BTreeSet<u8> = draws.iter().map(|drawn| drawn.object).collect();
     let tightest = |drawn: &Drawn| (drawn.ahead, drawn.ceiling) == (WAIT - 1, CEILING);
     assert!(
-        objects.len() == ROOTS.len() && draws.iter().any(tightest),
-        "each pinned root draws its own object, and one the earliest ceiling behind the longest wait: {draws:?}"
+        objects.len() == ROOTS.len() && draws.last().is_some_and(tightest),
+        "each pinned root draws its own object, and the last the earliest ceiling behind the longest wait: {draws:?}"
     );
     for (root, drawn) in ROOTS.into_iter().zip(draws) {
         let _rooted = Rooted(root);

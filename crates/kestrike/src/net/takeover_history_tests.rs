@@ -1435,8 +1435,9 @@ fn capturing_duties<'w, S: Store>(
 /// reservation with the tenure's pair.
 struct Serving<'w> {
     owner: Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>,
-    /// The tenure's serving duties, which a fleet tenure runs once `Live`; `None` in the single-shard histories,
-    /// whose owners run no record view.
+    /// The tenure's serving duties, which a fleet tenure runs once `Live`; `None` in the single-shard histories.
+    /// A single-shard history that runs duties builds them beside this value ([`capturing_duties`]) and turns them
+    /// from its test.
     duties: Option<Box<FleetDuties<'w>>>,
     /// The exit the duties named. The duties then take no further turn, and their last observations stay for the
     /// owner's status.

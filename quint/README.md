@@ -2701,7 +2701,7 @@ table entry states.
 | `run-tombCompleted` | A certified removal record excludes its object. |
 | `run-tombLanded` | A removal record on the media whose suffix the store never certified excludes its object. |
 | `run-tombLost`, suffix `run-tombLost` | A removal record that never reached the media leaves its object in the cut, and it is served. |
-| `run-deposedWrites` | Between the successor's takeover write and its preempt the deposed tenure invalidates an object, runs a capture pass whose Publish is refused on the record's version, and submits a fill's write; the successor recovers the named cut less the invalidated object, and the held write ends at the fence the harness scripts, with no byte moved. |
+| `run-deposedWrites` | A witness with the limits its entry below states. Between the successor's takeover write and its preempt the deposed tenure invalidates an object, runs a capture pass whose Publish is refused on the record's version, and submits a fill's write; the successor recovers the named cut less the invalidated object, and the held write has its terminal behind the fence the harness scripts, with no byte moved. |
 | suffix `run-wrapRefused` | The store refuses a suffix reservation whose end would take a unit at or above the floor, and with that bound planted away the `SuffixLog` the test drives refuses the append. |
 | `mutant-all-or-nothing-load-row` | Planted in the slot reader: a refusal of the whole slot on one damaged row unit loses objects outside the damage set. |
 | suffix `mutant-wrap-before-floor` | Planted in both places the capacity rule holds, the store's reservation bound and the log's capacity: a block lands over the replacement record the replay needs, and the replaced label is lost. A plant in either place alone is refused by the other. |
@@ -2735,7 +2735,9 @@ this history is the one exception to the rule that a stepped tenure holds no
 waiting command at a preempt. The simulated device draws no line between a
 write submitted ahead of the preempt and not yet executed and a write issued
 behind it, so the ownership monitor records the held write as accepted after
-the fence. The script's terminal is the Reservation Conflict status, so the
+the fence: the device counts the write accepted at its submit, and the
+deposed tenure takes no turn between the submit and the fence. The script's
+terminal is the Reservation Conflict status, so the
 history reads the deposed tenure's withdrawal on a conflict and not on the
 status of a command that a Preempt-and-Abort aborted. The deposed tenure
 issues no command behind the fence. Test builds alone build the host's
@@ -2747,12 +2749,16 @@ Its order: the model's run takes the fill ahead of the capture, and the
 history takes the held write last. The ownership monitor's O1 passes a write
 it saw accepted before the fence, and the control needs one it did not. The
 order changes what the capture and the recovery meet. In the model the fill's
-payload is on the media and the capture stages a row of it, so the recovery
-leaves out a second payload of the invalidated key beside the invalidated
-one, and the run probes the fill's landing after the recovery. In the history
-the fill's write never executes, the deposed tenure's stage holds no row of
-the invalidated key, the write ends before the successor loads, and the
-successor's miss shows the exclusion of the invalidated entry alone. The
+payload is on the media and the capture stages a row of it in its unnamed
+slot; the recovery reads the named cut and excludes the invalidated payload,
+and the run then probes the landing of the fill's write. In the history the
+fill's write is still waiting at the successor's fence and the deposed
+tenure's next device round completes it with no byte moved, its stage holds
+no row of the invalidated key, and the write has its terminal before the
+successor loads. The pass's start seals the INVALIDATE's removal record into
+the deposed tenure's suffix, which lands ahead of the fence and which the
+successor replays, so the successor's miss does not tell that replay from the
+fenced coverage. The
 control clears the script for the held write, which lands behind the fence
 and fails O1, and a sibling with no deposed command in the window passes. The
 history runs under three pinned roots, which draw the invalidated object and

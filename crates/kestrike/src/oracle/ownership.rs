@@ -13,7 +13,8 @@
 //! `deposed_commands`: its deposed tenure holds one write that it submitted
 //! ahead of the fence and the device has not executed, so its last reported
 //! count is one below its device's count then, and the monitor reads that write
-//! as accepted after the fence. The monitor reports each violation under
+//! as accepted after the fence though the device accepted it at its submit. The
+//! monitor reports each violation under
 //! [`Obligation::Restart`]:
 //!
 //! - [`O1`], "a deposed tenure's medium command, accepted after its
@@ -110,13 +111,13 @@
 //! - Tests assert post-fence device acceptance of a deposed tenure's command
 //!   only in the deposed-fill history, the O1 control, the `Frozen` case of
 //!   the stale-owner history `so4`, whose read ends in Reservation Conflict,
-//!   the `deposed_commands` history with its control, whose one write the
-//!   deposed tenure submitted ahead of the fence and its device reports
-//!   accepted behind it, and the fleet world's isolated-old-owner cell with its
-//!   `StaleDeviceEffect`
+//!   and the fleet world's isolated-old-owner cell with its `StaleDeviceEffect`
 //!   control. The device accepts that cell's deposed FILLs after the
 //!   successor's fence. The scripted FILLs complete with Reservation Conflict;
-//!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. In the
+//!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. The
+//!   `deposed_commands` history and its control are another case: the device
+//!   accepted their one write at its submit, ahead of the fence, and the
+//!   monitor first reads it in a `Commands` step behind the fence. In the
 //!   seeded cycles, the superseded tenure acts only
 //!   before its successor's fence. O1 evidence requires a command from that
 //!   tenure after the fence.
