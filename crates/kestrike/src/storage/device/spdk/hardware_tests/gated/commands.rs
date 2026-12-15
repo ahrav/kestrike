@@ -11,7 +11,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
-use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
+use super::super::cell::exercise::{Exercise, USAGE, composing, entered, in_host_time};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
@@ -296,30 +296,34 @@ pub(crate) fn owner_under(
     commands::owner_by(var, caller, kind, |exercise, given, binder| {
         let base = &exercise.base;
         let armed = armed(var, &base.state, (&base.run, base.cycle));
-        match armed.and_then(|armed| earlier(armed, given.0)) {
+        match armed.and_then(|armed| earlier(armed, base, given.0)) {
             Ok(armed) => served(exercise, given, binder, records, armed),
             Err(why) => usage(&why),
         }
     })
 }
 
-/// `earlier` refuses, for the owner of the start `ordinal`, a writes record that states that start or a later
-/// one. The cell's owner enters a start at most once and a cycle's starts are numbered in their order, so the
-/// record a later tenure finds was written by an earlier start. A start draws its own ordinal behind its
-/// words' reading, so only its owner holds the record to this.
+/// `earlier` refuses, for the owner of the start `ordinal`, a writes record whose header states no earlier start
+/// of the cycle that entered its tenure. The cell's owner enters a start at most once, with the tenure's record
+/// published ahead of its first device step, and a cycle's starts are numbered in their order. So the record a
+/// later tenure finds states an earlier start whose tenure record stands. A start draws its own ordinal behind
+/// its words' reading, so only its owner holds the record to this.
 ///
 /// # Errors
 ///
-/// [`instant::refused`] with the start the record states.
-pub(super) fn earlier(armed: Armed, ordinal: u64) -> Result<Armed, String> {
-    match armed {
-        Armed::Later(_, writer) if writer >= ordinal => {
-            let rule =
-                format!("{WRITES} states the start {writer}, no earlier start of this cycle");
-            Err(instant::refused(&rule))
-        }
-        armed => Ok(armed),
+/// [`instant::refused`] with the start the record states, or with the reason that start's tenure record does not
+/// read as this run's and cycle's.
+pub(super) fn earlier(armed: Armed, base: &Base, ordinal: u64) -> Result<Armed, String> {
+    let Armed::Later(_, writer) = armed else {
+        return Ok(armed);
+    };
+    let tenured = entered(&base.state, writer, base).map_err(|why| instant::refused(&why))?;
+    if writer < ordinal && tenured {
+        return Ok(armed);
     }
+    let rule =
+        format!("{WRITES} states the start {writer}, no earlier start that entered its tenure");
+    Err(instant::refused(&rule))
 }
 
 pub(crate) fn served(

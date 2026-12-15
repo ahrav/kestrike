@@ -6,7 +6,9 @@ use std::ffi::OsString;
 
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
+use super::super::cell::exercise::{record_name, tenure_record};
 use super::super::cell::inputs::Reader;
+use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::commands::{Cased, armed, earlier, owner_under, recorded, start_under, worded};
 use super::commands_tests::Lingering;
@@ -117,8 +119,9 @@ fn header(run: &str, cycle: u64, instant: Instant) -> Header {
 /// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The header is
 /// the one line its writer writes: the ordinal 0, a member stated twice, a run outside a run's name and another
 /// form, composition or piece length read as no header. An entry that is no regular file is refused, a FIFO
-/// without a wait for its writer. The owner of a start refuses a record that states its own start or a later one.
-/// The control arm and a command with no instant arm nothing beside any record.
+/// without a wait for its writer. The owner of a start refuses a record that states no earlier start, or one
+/// whose tenure record does not stand. The control arm and a command with no instant arm nothing beside any
+/// record.
 #[test]
 fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s() {
     let cycle = Cycle::new();
@@ -137,9 +140,14 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     let later = Armed::Later(held, 1);
     assert_eq!(armed(&event, dir, own), Ok(later));
-    assert_eq!(earlier(later, 2), Ok(later), "the owner of a later start");
-    for own_start in [1, 0] {
-        let refused = earlier(later, own_start).unwrap_err();
+    // The owner's bound: the record states an earlier start, and that start's tenure record stands.
+    let base = cycle.base();
+    let unentered = earlier(later, &base, 2).unwrap_err();
+    let entry = tenure_record(&base, 1);
+    state::publish(dir, &record_name("tenure", 1), entry.as_bytes()).unwrap();
+    assert_eq!(earlier(later, &base, 2), Ok(later), "a later start's owner");
+    let same_start = earlier(later, &base, 1).unwrap_err();
+    for refused in [unentered, same_start] {
         assert!(
             refused.contains("no earlier start") && refused.ends_with(WORDS),
             "{refused}"

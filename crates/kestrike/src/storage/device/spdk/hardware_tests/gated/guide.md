@@ -75,8 +75,9 @@ runs with the recording wrapper inside the cap of its driver. The record is one 
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal. A later tenure of the cycle finds the record, says so in one line and runs unrecorded. Under an
 instant, a `cell-writes` of another run, cycle or instant, or one that opens with no header, is a refused input:
-`start` and the owner exit 2. So does the owner beside a `cell-writes` that states its own start or a later
-one. A creation that fails leaves the open refused with the code `writes`.
+`start` and the owner exit 2. So does the owner beside a `cell-writes` that states no earlier start of the
+cycle, or one whose tenure record does not stand. A creation that fails leaves the open refused with the code
+`writes`.
 
 Each line is one JSON object, appended and synced at the point its row states:
 
