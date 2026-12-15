@@ -7,12 +7,12 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-/// Opening a FIFO read-only with `O_NONBLOCK` lets `open_regular` check the file type before a
-/// writer connects.
-const O_NONBLOCK: i32 = 0o4000;
+/// Opening a FIFO read-only with `O_NONBLOCK` lets the caller check the file type before a writer
+/// connects.
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 
 /// Opening a terminal device with `O_NOCTTY` preserves the process's controlling-terminal state.
-const O_NOCTTY: i32 = 0o400;
+pub(crate) const O_NOCTTY: i32 = 0o400;
 
 /// `flags` reads `args` as pairs `--name value` and returns one entry per name in `names` order,
 /// with `None` for an omitted flag. `flags` returns `Err` for a repeated flag, an unknown flag, or
@@ -108,7 +108,7 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 }
 
 /// `filled` reads up to one extra byte to detect a source that yields more than `length` bytes.
-fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
     let read = source
         .take(length.saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -120,7 +120,7 @@ fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<
     }
 }
 
-fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {
+pub(crate) fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {
     let room = usize::try_from(length)?.saturating_add(1);
     let mut bytes = Vec::new();
     Ok(bytes

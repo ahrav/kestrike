@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::measure::fio::{self, Devices};
-use crate::measure::input;
+use crate::measure::input::{self, O_NOCTTY, O_NONBLOCK};
 use crate::measure::judge::{self, Verdict};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::Samples;
@@ -29,11 +29,6 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 const OUTPUT_MAX_BYTES: u64 = 1 << 24;
 const FORM: u64 = 1;
-
-/// Opening a FIFO read-only with `O_NONBLOCK` lets the caller check its type before a writer
-/// connects, and `O_NOCTTY` keeps a terminal from becoming the controlling terminal.
-const O_NONBLOCK: i32 = 0o4000;
-const O_NOCTTY: i32 = 0o400;
 
 /// Opening an existing block device with `O_EXCL` alone requests exclusive access: the open fails
 /// with `EBUSY` if a file system is mounted on the device or another descriptor holds exclusive
@@ -67,6 +62,24 @@ const SIGCHLD_MASK: u64 = 1 << 16;
 pub type Link = fn(&Path, &Path) -> io::Result<()>;
 pub type DirectorySync = fn(&Path) -> io::Result<()>;
 pub type Unlink = fn(&Path) -> io::Result<()>;
+pub type StagedSync = fn(&File) -> io::Result<()>;
+
+#[derive(Clone, Copy)]
+pub struct Publication {
+    pub link: Link,
+    pub directory_sync: DirectorySync,
+    pub unlink: Unlink,
+    pub staged_sync: StagedSync,
+}
+
+impl Publication {
+    pub const SYSTEM: Publication = Publication {
+        link: |from, to| fs::hard_link(from, to),
+        directory_sync: synced,
+        unlink: |name| fs::remove_file(name),
+        staged_sync: File::sync_all,
+    };
+}
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
@@ -290,9 +303,8 @@ does behind an unlink that reports no error; where --receipt names another file,
 standard error says that instead and fio-run unlinks nothing; and where the sync of the directory
 behind the unlink fails, standard error says that the removal is not synced. That removal first
 compares --receipt with the staged file, held open until then, and
-leaves an entry that names another file. That comparison and its unlink are two steps: fio-run
-unlinks --receipt where the comparison finds the staged file there, and that unlink can remove
-an entry put at --receipt between the two steps. Where the link reports an error and --receipt holds the
+leaves an entry that names another file; the comparison and its unlink are the two steps stated
+above for the .part name, with --receipt in its place. Where the link reports an error and --receipt holds the
 staged file, as where another process of the operator linked the staged file at the receipt's name
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
 name found absent is reported as absent. fio opens DEVICE by name
@@ -447,7 +459,6 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 }
 
 fn judged(paths: &Paths) -> Result<Verdict, String> {
-    let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let bytes = read(&paths.workload, FILE_MAX_BYTES)?;
     let workload =
@@ -822,9 +833,27 @@ pub fn collected<L: Read, K: Read, T: Read>(
     run: &FioRun,
     mounts: impl FnMut() -> io::Result<(L, u64)>,
     release: impl FnOnce() -> io::Result<(K, u64)>,
-    mut lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
-    mut descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
+    lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
+    descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
 ) -> Result<Option<String>, String> {
+    let fitted = fitted(run)?;
+    guarded(run, mounts, release, lookup, descriptor)?;
+    let made = created(run, &fitted)?;
+    let device = (made.before, made.first);
+    let ran = measured(run, &fitted, made.word, device, made.reserved);
+    receipted(run, &made.part, made.staged, ran)
+}
+
+struct Fitted<'r> {
+    program: &'r str,
+    job: &'r str,
+    output: &'r str,
+    path: &'r str,
+    workload: Workload,
+    text: String,
+}
+
+fn fitted(run: &FioRun) -> Result<Fitted<'_>, String> {
     let program = utf8(&run.fio, "--fio")?;
     let (job, output) = (utf8(&run.job, "--job")?, utf8(&run.output, "--output")?);
     let path = utf8(&run.device, "--device")?;
@@ -835,13 +864,29 @@ pub fn collected<L: Read, K: Read, T: Read>(
                 .to_owned(),
         );
     }
-    let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let bytes = input::file(&run.workload, FILE_MAX_BYTES)
         .map_err(|reason| named(&run.workload, reason))?;
     let workload =
         Workload::read(&bytes).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
     let text =
         fio::job_file(&workload).map_err(|refusal| named(&run.workload, refusal.to_string()))?;
+    Ok(Fitted {
+        program,
+        job,
+        output,
+        path,
+        workload,
+        text,
+    })
+}
+
+fn guarded<L: Read, K: Read, T: Read>(
+    run: &FioRun,
+    mounts: impl FnMut() -> io::Result<(L, u64)>,
+    release: impl FnOnce() -> io::Result<(K, u64)>,
+    mut lookup: impl FnMut() -> io::Result<(File, PathBuf, File)>,
+    mut descriptor: impl FnMut(&Path, &File, u64) -> Result<T, String>,
+) -> Result<(), String> {
     let (mounts, proc) = mounted_procfs(mounts).map_err(|reason| {
         format!("the procfs mounts are unknown, so no path is checked against them: {reason}")
     })?;
@@ -858,9 +903,23 @@ pub fn collected<L: Read, K: Read, T: Read>(
             ));
         }
     }
+    Ok(())
+}
+
+struct Made {
+    before: DeviceIdentity,
+    first: File,
+    word: String,
+    part: PathBuf,
+    reserved: File,
+    staged: File,
+}
+
+fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<Made, String> {
     let (before, length, first) = identity(&run.device, true)?;
     let block = before.kind == DeviceFileType::Block;
-    spanned(block, length, span(&workload)).map_err(|reason| named(&run.device, reason))?;
+    spanned(block, length, span(&fitted.workload)).map_err(|reason| named(&run.device, reason))?;
+    let path = fitted.path;
     let word = fio::device_word(path).ok_or(format!(
         "--device {path:?} gives fio no word that names one device"
     ))?;
@@ -894,66 +953,93 @@ pub fn collected<L: Read, K: Read, T: Read>(
             .map_err(|error| named(path, error.to_string()))
     };
     create(&run.job, false)?
-        .write_all(text.as_bytes())
+        .write_all(fitted.text.as_bytes())
         .map_err(|error| named(&run.job, error.to_string()))?;
     let reserved = create(&run.output, true)?;
     let staged = create(&part, false)?;
-    // The first descriptor stays open until the second identity read: it keeps a regular file's
-    // inode from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive
-    // opener while fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
-    let ran = || -> Result<RunReceipt, String> {
-        // Exclusive creates detect collisions between names that reach the same directory entry
-        // through different paths. Publication creates the receipt entry, so this check covers it
-        // before fio starts.
-        absent(&run.receipt)?;
-        let arguments = invocation(program, &word, span(&workload), output, job);
-        let mut child = Command::new(program)
-            .args(&arguments[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(io::stderr()))
-            .spawn()
-            .map_err(|error| format!("fio {program:?} does not start: {error}"))?;
-        let status = child.wait().map_err(|error| {
-            format!("fio's exit is not read, and fio may have written the device: {error}")
-        })?;
-        if status.code() != Some(0) {
-            return Err(format!("fio ended with {status}"));
-        }
-        let (after, length, _) = identity(&run.device, false)?;
-        drop(first);
-        if after != before {
-            return Err(format!(
-                "{:?} names another file behind fio's exit: {before:?} ahead of it, {after:?} \
-                 behind it",
-                run.device
-            ));
-        }
-        let bytes = settled(&run.output, reserved).map_err(|reason| named(&run.output, reason))?;
-        Ok(RunReceipt {
-            workload: workload.sha256().to_owned(),
-            job: sha256::hex(text.as_bytes()),
-            arguments,
-            path: path.to_owned(),
-            word,
-            identity: before,
-            length,
-            output: sha256::hex(&bytes),
-        })
-    };
-    match ran() {
-        Ok(receipt) => published(
-            &run.receipt,
-            &part,
-            staged,
-            receipt.text().as_bytes(),
-            |from, to| fs::hard_link(from, to),
-            synced,
-            |name| fs::remove_file(name),
-        ),
-        Err(reason) => Err(unstaged(&part, &staged, reason, |name| {
-            fs::remove_file(name)
-        })),
+    Ok(Made {
+        before,
+        first,
+        word,
+        part,
+        reserved,
+        staged,
+    })
+}
+
+/// The first descriptor of `device` stays open until the second identity read: it keeps a regular
+/// file's inode from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive
+/// opener while fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
+fn measured(
+    run: &FioRun,
+    fitted: &Fitted<'_>,
+    word: String,
+    device: (DeviceIdentity, File),
+    reserved: File,
+) -> Result<RunReceipt, String> {
+    let (before, first) = device;
+    let Fitted {
+        program,
+        job,
+        output,
+        path,
+        workload,
+        text,
+    } = fitted;
+    // Exclusive creates detect collisions between names that reach the same directory entry
+    // through different paths. Publication creates the receipt entry, so this check covers it
+    // before fio starts.
+    absent(&run.receipt)?;
+    let arguments = invocation(program, &word, span(workload), output, job);
+    let mut child = Command::new(program)
+        .args(&arguments[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .spawn()
+        .map_err(|error| format!("fio {program:?} does not start: {error}"))?;
+    let status = child.wait().map_err(|error| {
+        format!("fio's exit is not read, and fio may have written the device: {error}")
+    })?;
+    if status.code() != Some(0) {
+        return Err(format!("fio ended with {status}"));
     }
+    let (after, length, _) = identity(&run.device, false)?;
+    drop(first);
+    if after != before {
+        return Err(format!(
+            "{:?} names another file behind fio's exit: {before:?} ahead of it, {after:?} \
+             behind it",
+            run.device
+        ));
+    }
+    let bytes = settled(&run.output, reserved).map_err(|reason| named(&run.output, reason))?;
+    Ok(RunReceipt {
+        workload: workload.sha256().to_owned(),
+        job: sha256::hex(text.as_bytes()),
+        arguments,
+        path: (*path).to_owned(),
+        word,
+        identity: before,
+        length,
+        output: sha256::hex(&bytes),
+    })
+}
+
+fn receipted(
+    run: &FioRun,
+    part: &Path,
+    staged: File,
+    ran: Result<RunReceipt, String>,
+) -> Result<Option<String>, String> {
+    let calls = Publication::SYSTEM;
+    match ran {
+        Ok(receipt) => published(&run.receipt, part, staged, receipt.text().as_bytes(), calls),
+        Err(reason) => Err(unstaged(part, &staged, reason, calls.unlink)),
+    }
+}
+
+fn named(path: &Path, reason: String) -> String {
+    format!("{path:?}: {reason}")
 }
 
 fn utf8<'p>(path: &'p Path, flag: &str) -> Result<&'p str, String> {
@@ -1016,16 +1102,10 @@ pub fn sigchld_delivered(
             "{shown} is read from a file off the procfs at /proc"
         )));
     }
-    let mut bytes = Vec::new();
-    status
-        .take(FILE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| unread(format!("{shown} is unread: {error}")))?;
-    if bytes.len() as u64 > FILE_MAX_BYTES {
-        return Err(unread(format!(
-            "{shown} is longer than {FILE_MAX_BYTES} bytes"
-        )));
-    }
+    let bytes = bounded(status, FILE_MAX_BYTES).map_err(|outcome| match outcome {
+        Unbounded::Unread(error) => unread(format!("{shown} is unread: {error}")),
+        Unbounded::Longer => unread(format!("{shown} is longer than {FILE_MAX_BYTES} bytes")),
+    })?;
     let Some(text) = bytes.strip_suffix(b"\n") else {
         return Err(unread(format!("{shown} ends with no newline")));
     };
@@ -1091,16 +1171,12 @@ pub fn released<R: Read>(
             "{RELEASE} is read from a file off the procfs at /proc"
         )));
     }
-    let mut bytes = Vec::new();
-    release
-        .take(RELEASE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| unknown(format!("{RELEASE} is unread: {error}")))?;
-    if bytes.len() as u64 > RELEASE_MAX_BYTES {
-        return Err(unknown(format!(
+    let bytes = bounded(release, RELEASE_MAX_BYTES).map_err(|outcome| match outcome {
+        Unbounded::Unread(error) => unknown(format!("{RELEASE} is unread: {error}")),
+        Unbounded::Longer => unknown(format!(
             "{RELEASE} is longer than {RELEASE_MAX_BYTES} bytes"
-        )));
-    }
+        )),
+    })?;
     let number = |text: &[u8]| -> Option<(u32, usize)> {
         let length = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
         let digits = &text[..length];
@@ -1163,15 +1239,29 @@ pub fn mounted_procfs<R: Read>(
     mount_devices(&bytes[..], from, proc.dev()).map(|devices| (devices, proc.dev()))
 }
 
-fn listed(list: impl Read) -> Result<Vec<u8>, String> {
+enum Unbounded {
+    Unread(io::Error),
+    Longer,
+}
+
+/// `bounded` reads up to one byte past `limit` to tell a source of `limit` bytes from a longer one.
+fn bounded(source: impl Read, limit: u64) -> Result<Vec<u8>, Unbounded> {
     let mut bytes = Vec::new();
-    list.take(MOUNTS_MAX_BYTES + 1)
+    let read = source
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("{MOUNTS} is unread: {error}"))?;
-    match bytes.len() as u64 > MOUNTS_MAX_BYTES {
-        true => Err(format!("{MOUNTS} is longer than {MOUNTS_MAX_BYTES} bytes")),
+        .map_err(Unbounded::Unread)?;
+    match read as u64 > limit {
+        true => Err(Unbounded::Longer),
         false => Ok(bytes),
     }
+}
+
+fn listed(list: impl Read) -> Result<Vec<u8>, String> {
+    bounded(list, MOUNTS_MAX_BYTES).map_err(|outcome| match outcome {
+        Unbounded::Unread(error) => format!("{MOUNTS} is unread: {error}"),
+        Unbounded::Longer => format!("{MOUNTS} is longer than {MOUNTS_MAX_BYTES} bytes"),
+    })
 }
 
 /// `read_twice` returns the bytes of the mount list if `first` and `second` yield the same bytes
@@ -1218,54 +1308,19 @@ pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevic
         procfs: Vec::new(),
         named: BTreeSet::new(),
     };
+    // `mount_row` admits one decimal spelling of each mount id, so equal numeric keys in `ids` imply
+    // identical spellings of the id.
     let mut ids = BTreeSet::new();
     for (at, line) in lines.split(|byte| *byte == b'\n').enumerate() {
-        let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
-        let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
-        let id = |field: Option<&&[u8]>| -> Option<i32> {
-            let field = field?;
-            let canonical = *field == b"0" || field.first().is_some_and(|byte| *byte != b'0');
-            match canonical && field.iter().all(u8::is_ascii_digit) {
-                true => std::str::from_utf8(field).ok()?.parse().ok(),
-                false => None,
-            }
-        };
-        let (Some(mount), Some(_)) = (id(fields.first()), id(fields.get(1))) else {
-            return Err(malformed());
-        };
+        let (mount, device, proc_mount) = mount_row(line, at)?;
         if !ids.insert(mount) {
             return Err(format!(
                 "{MOUNTS}: line {} repeats the mount id of an earlier line",
                 at + 1
             ));
         }
-        let separator = fields.iter().skip(6).position(|field| *field == b"-");
-        let tail = separator.map(|separator| &fields[separator + 7..]);
-        let (Some([kind, _, options, ..]), Some(number)) = (tail, fields.get(2)) else {
-            return Err(malformed());
-        };
-        if kind.is_empty()
-            || options.is_empty()
-            || fields[3..6].iter().any(|field| field.is_empty())
-        {
-            return Err(malformed());
-        }
-        let number = std::str::from_utf8(number).map_err(|_| malformed())?;
-        let part = |text: &str| match text.bytes().all(|byte| byte.is_ascii_digit()) {
-            true => text.parse::<u32>().ok().map(u64::from),
-            false => None,
-        };
-        let pair = number.split_once(':');
-        let Some((major, minor)) = pair.and_then(|(major, minor)| part(major).zip(part(minor)))
-        else {
-            return Err(malformed());
-        };
-        let device = ((major & 0xffff_f000) << 32)
-            | ((major & 0xfff) << 8)
-            | ((minor & 0xffff_ff00) << 12)
-            | (minor & 0xff);
         devices.named.insert(device);
-        if *kind == b"proc" {
+        if proc_mount {
             devices.procfs.push(device);
         }
     }
@@ -1273,6 +1328,46 @@ pub fn mount_devices(list: impl Read, from: u64, proc: u64) -> Result<MountDevic
         true => Ok(devices),
         false => Err(format!("/proc is no procfs mount of {MOUNTS}")),
     }
+}
+
+/// `mount_row` returns the mount id, the device number in `MetadataExt::dev` encoding, and whether
+/// the file system type is `proc`. It refuses a malformed row as line `at + 1` of `MOUNTS`.
+fn mount_row(line: &[u8], at: usize) -> Result<(i32, u64, bool), String> {
+    let malformed = || format!("{MOUNTS}: line {} is no mount", at + 1);
+    let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+    let id = |field: Option<&&[u8]>| -> Option<i32> {
+        let field = field?;
+        let canonical = *field == b"0" || field.first().is_some_and(|byte| *byte != b'0');
+        match canonical && field.iter().all(u8::is_ascii_digit) {
+            true => std::str::from_utf8(field).ok()?.parse().ok(),
+            false => None,
+        }
+    };
+    let (Some(mount), Some(_)) = (id(fields.first()), id(fields.get(1))) else {
+        return Err(malformed());
+    };
+    let separator = fields.iter().skip(6).position(|field| *field == b"-");
+    let tail = separator.map(|separator| &fields[separator + 7..]);
+    let (Some([kind, _, options, ..]), Some(number)) = (tail, fields.get(2)) else {
+        return Err(malformed());
+    };
+    if kind.is_empty() || options.is_empty() || fields[3..6].iter().any(|field| field.is_empty()) {
+        return Err(malformed());
+    }
+    let number = std::str::from_utf8(number).map_err(|_| malformed())?;
+    let part = |text: &str| match text.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => text.parse::<u32>().ok().map(u64::from),
+        false => None,
+    };
+    let pair = number.split_once(':');
+    let Some((major, minor)) = pair.and_then(|(major, minor)| part(major).zip(part(minor))) else {
+        return Err(malformed());
+    };
+    let device = ((major & 0xffff_f000) << 32)
+        | ((major & 0xfff) << 8)
+        | ((minor & 0xffff_ff00) << 12)
+        | (minor & 0xff);
+    Ok((mount, device, *kind == b"proc"))
 }
 
 pub fn directory_flag(architecture: &str) -> io::Result<i32> {
@@ -1342,15 +1437,13 @@ pub fn through_texts<R: Read>(
 }
 
 fn mount_id(info: impl Read) -> Result<u64, String> {
-    let mut bytes = Vec::new();
-    info.take(FILE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("the mount of a directory is unread: {error}"))?;
-    if bytes.len() as u64 > FILE_MAX_BYTES {
-        return Err(format!(
-            "the mount of a directory is unread: its text is longer than {FILE_MAX_BYTES} bytes"
-        ));
-    }
+    let unread = "the mount of a directory is unread";
+    let bytes = bounded(info, FILE_MAX_BYTES).map_err(|outcome| match outcome {
+        Unbounded::Unread(error) => format!("{unread}: {error}"),
+        Unbounded::Longer => {
+            format!("{unread}: its text is longer than {FILE_MAX_BYTES} bytes")
+        }
+    })?;
     let mut lines = bytes
         .split(|byte| *byte == b'\n')
         .filter_map(|line| line.strip_prefix(b"mnt_id:\t"));
@@ -1415,6 +1508,9 @@ pub fn walked(
                 ));
             }
             Some("..") => {
+                // The kernel looks `..` up in the directory the step leaves, which takes the right to
+                // search that directory, at the root as well.
+                fs::symlink_metadata(at.join(".")).map_err(named)?;
                 at.pop();
             }
             _ => at.push(&part),
@@ -1449,7 +1545,7 @@ pub fn walked(
 
 /// `settled` reads from `made`, the descriptor returned by the exclusive creation of `path`, after
 /// checking that `path` still names that file.
-fn settled(path: &Path, mut made: File) -> Result<Vec<u8>, String> {
+fn settled(path: &Path, made: File) -> Result<Vec<u8>, String> {
     let meta = made.metadata().map_err(|error| error.to_string())?;
     let at = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if (at.dev(), at.ino()) != (meta.dev(), meta.ino()) {
@@ -1464,18 +1560,10 @@ fn settled(path: &Path, mut made: File) -> Result<Vec<u8>, String> {
     }
     made.sync_all().map_err(|error| error.to_string())?;
     synced(directory(path)).map_err(|error| format!("its directory is not synced: {error}"))?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(length as usize + 1)
-        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory).to_string())?;
-    let read = (&mut made)
-        .take(length + 1)
-        .read_to_end(&mut bytes)
+    let bytes = input::reserved(length)
+        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::OutOfMemory)))
         .map_err(|error| error.to_string())?;
-    match read as u64 > length {
-        true => Err("the file yields more bytes than the length it reported".to_owned()),
-        false => Ok(bytes),
-    }
+    input::filled(made, bytes, length).map_err(|error| error.to_string())
 }
 
 /// `synced` uses a nonblocking open because `directory` may name a FIFO, and it syncs only a
@@ -1541,25 +1629,30 @@ fn absent(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `published` checks that `part` names `staged` before calling `link` and that `path` names it
-/// after `link` succeeds. If either check finds a different file, `published` leaves that entry in
-/// place and returns `Err` naming its path. After verifying the link and attempting to remove
-/// `part`, `published` calls `sync` on the parent directory of `path`.
+/// `published` writes `bytes` to `staged`, syncs `staged` via `calls.staged_sync`, and checks that
+/// `part` names `staged` before calling `link` and that `path` names it after `link` succeeds. If
+/// either check finds a different file, `published` leaves that entry in place and returns `Err`
+/// naming its path. After verifying the link and attempting to remove `part`, `published` calls
+/// `directory_sync` on the parent directory of `path`.
 pub fn published(
     path: &Path,
     part: &Path,
     mut staged: File,
     bytes: &[u8],
-    link: Link,
-    sync: DirectorySync,
-    unlink: Unlink,
+    calls: Publication,
 ) -> Result<Option<String>, String> {
+    let Publication {
+        link,
+        directory_sync: sync,
+        unlink,
+        staged_sync,
+    } = calls;
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
     let written = staged
         .write_all(bytes)
         .map_err(|error| (error, "which is not written whole"))
         .and_then(|()| {
-            let synced = staged.sync_all();
+            let synced = staged_sync(&staged);
             synced.map_err(|error| (error, "which is written and not synced"))
         });
     let unlinked = |cause: String, short: Option<&str>| match (seen(&staged, path), short) {
@@ -1600,7 +1693,7 @@ pub fn published(
                     "{path:?}: the link reports an error, and the receipt's name holds the \
                      staged file: {error}"
                 );
-                withdrawn(path, &staged, linked, sync, unlink)
+                withdrawn(path, &staged, linked, calls)
             }
             Seen::Unread(lookup) => format!(
                 "{path:?}: the link reports an error, and whether the receipt stands is unknown: \
@@ -1635,7 +1728,7 @@ pub fn published(
         (Ok(()), note) => Ok(note),
         (Err(error), note) => {
             let reason = format!("{parent:?} is not synced: {error}");
-            let withdrawn = withdrawn(path, &staged, reason, sync, unlink);
+            let withdrawn = withdrawn(path, &staged, reason, calls);
             Err(note.map_or(withdrawn.clone(), |note| format!("{withdrawn}; {note}")))
         }
     }
@@ -1713,13 +1806,12 @@ fn unstaged(part: &Path, staged: &File, reason: String, unlink: Unlink) -> Strin
     }
 }
 
-fn withdrawn(
-    path: &Path,
-    staged: &File,
-    reason: String,
-    sync: DirectorySync,
-    unlink: Unlink,
-) -> String {
+fn withdrawn(path: &Path, staged: &File, reason: String, calls: Publication) -> String {
+    let Publication {
+        directory_sync: sync,
+        unlink,
+        ..
+    } = calls;
     match removed(path, staged, unlink) {
         Ok(()) => match sync(directory(path)) {
             Ok(()) => format!("{reason}; the receipt is removed"),
