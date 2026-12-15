@@ -478,6 +478,15 @@ impl Script {
         self.instant(row);
     }
 
+    /// The visibility end's interval spans the rows recorded between this call and the close of the returned
+    /// `Open`.
+    pub(crate) fn begin_ended(&mut self, key: KeyId, label: Label, cause: VisibilityCause) -> Open {
+        let op = self.fresh();
+        let mut open = self.open(op, ActionKind::VisibilityEnded, key, Some(label));
+        open.0.cause = Some(cause);
+        open
+    }
+
     pub(crate) fn expire(&mut self, key: KeyId, label: Label, seconds: u64) {
         let op = self.fresh();
         let mut row = Self::row(op, ActionKind::Expire, key, Some(label));

@@ -1774,6 +1774,8 @@ enum Ended {
     BehindAnEviction,
     BehindAnInvalidation,
     InsideAPublication(Place),
+    Overlapping(Option<u64>),
+    InSequence,
 }
 
 fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
@@ -1795,12 +1797,16 @@ fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
     let hit = s.end_lookup(open, HIT, Some(A));
     s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
     match ended {
-        Ended::BehindAMiss(second) => miss(&mut s, second),
+        Ended::BehindAMiss(second) | Ended::Overlapping(Some(second)) => miss(&mut s, second),
         Ended::BehindAnEviction => s.evict(K, A),
         Ended::BehindAnInvalidation => {
             s.invalidate(K, Outcome::Acknowledged);
         }
-        Ended::Alone | Ended::AheadOfAMiss(_) | Ended::InsideAPublication(_) => {}
+        Ended::Alone
+        | Ended::AheadOfAMiss(_)
+        | Ended::InsideAPublication(_)
+        | Ended::Overlapping(None)
+        | Ended::InSequence => {}
     }
     let spanning = match ended {
         Ended::InsideAPublication(target) => {
@@ -1811,7 +1817,19 @@ fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
         }
         _ => None,
     };
-    s.ended(K, A, VisibilityCause::Expiry);
+    match ended {
+        Ended::Overlapping(_) => {
+            let first = s.begin_ended(K, A, VisibilityCause::Expiry);
+            let second = s.begin_ended(K, A, VisibilityCause::Expiry);
+            s.close(first, None);
+            s.close(second, None);
+        }
+        Ended::InSequence => {
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.ended(K, A, VisibilityCause::Expiry);
+        }
+        _ => s.ended(K, A, VisibilityCause::Expiry),
+    }
     if let Some(other) = spanning {
         s.close_custody(other, timed_out);
     }
@@ -1854,6 +1872,50 @@ fn a_sample_at_the_deadline_that_may_land_in_the_ends_tenure_excuses_the_expiry_
     let (elsewhere, hit, domain) = sampled(Place::In(Tenure::INITIAL));
     assert_eq!(domain, (Some(Tenure::INITIAL), T1_SECOND));
     assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
+}
+
+#[test]
+fn of_two_visibility_ends_by_expiry_ahead_of_the_deadline_neither_excuses_the_other() {
+    let ends = |ended: Ended| {
+        let (served, hit) = retried_ahead_of_an_expiry_end(ended);
+        let ends: Vec<_> = (served.rows().iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded)
+            .cloned()
+            .collect();
+        let [first, second] = <[_; 2]>::try_from(ends).expect("two visibility ends");
+        for end in [&first, &second] {
+            assert_eq!(end.cause, Some(VisibilityCause::Expiry), "{ended:?}");
+            assert_eq!((end.key(), end.label), (Some(K), Some(A)), "{ended:?}");
+            assert!(end.records_event() && !end.evidence.is_recovery());
+            assert_eq!(end.sample(), None, "{ended:?}");
+        }
+        (served, hit, first, second)
+    };
+    let mut unexpected = Vec::new();
+    for ended in [Ended::Overlapping(None), Ended::Overlapping(Some(2))] {
+        let (served, hit, first, second) = ends(ended);
+        assert!(first.invoked < second.invoked && second.invoked < first.responded);
+        assert!(first.responded < second.responded);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{ended:?}: {:?}", check(&served)));
+        }
+    }
+    let (sequential, hit, first, second) = ends(Ended::InSequence);
+    assert!(first.interval().1 < second.interval().0);
+    if !revived_at(&sequential, hit) {
+        unexpected.push(format!("in sequence: {:?}", check(&sequential)));
+    }
+    let (sampled, _, first, second) = ends(Ended::Overlapping(Some(3)));
+    let miss = (sampled.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert_eq!(miss.sample(), Some(3));
+    assert!(miss.responded < first.invoked && miss.responded < second.invoked);
+    let reached = check(&sampled);
+    if !matches!(reached, Verdict::Pass(_)) {
+        unexpected.push(format!("behind a sample at the deadline: {reached:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 #[test]
