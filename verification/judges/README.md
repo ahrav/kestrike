@@ -38,58 +38,72 @@ unmet witness.
 
 `phase::run` starts one phase's program in a process group of its own, with
 `stdin` read from `/dev/null` and `stdout` and `stderr` copied into
-`<name>.out` and `<name>.err`. It writes the group id into `<name>.pgid` and
-the phase's end into `<name>.status`, one line of `exit N`, `signal N` (a
-signal the judge did not send), `sent 124`, `sent 130`, `sent 143` or
-`unstarted`. The program gets `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`,
-`CARGO_HOME` and `SPDK_PKG_CONFIG_PATH` from the judge and the phase's own
-variables; every other variable is cleared. Its child has a parent-death
-SIGKILL. A phase's name is one path component and its program the first
-word of a nonempty `argv`.
+`<name>.out` and `<name>.err`. A thread writes the group id into
+`<name>.pgid` while the phase runs, and the phase writes its end into
+`<name>.status`, one line of `exit N`, `signal N` (a signal the judge did not
+send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
+`PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
+`SPDK_PKG_CONFIG_PATH` from the judge and the phase's own variables; every
+other variable is cleared. Its child has a parent-death SIGKILL. A phase's
+name is one path component and its program the first word of a nonempty
+`argv`.
 
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
 clock of Rust's `Instant` on Linux, which stops while the host is suspended.
-It runs from the spawn to the program's exit and the end of both its output
-streams, and a count that `Instant` cannot hold is refused before the
-spawn. The phase sends SIGTERM to the group at the deadline, once the
-judge's stop flag holds SIGINT or SIGTERM, or once a stream copy fails; it
-sends SIGKILL to the group a grace of whole seconds after that send, or at
-once when the program and both streams have ended. It records 124, 130 or
-143; an end it first observes at or after the deadline, or with the stop
-flag set, is recorded as that stop. A stop flag of another signal, a failed
-stream copy and a program that outlives its SIGKILL by a grace are refused.
-Each stream file keeps at most 64 MiB and one byte more; a stream over the
-limit is a failed copy, and its reader drains the rest. A phase that ended
-by itself writes its status once both stream files have synced, within a
-grace of its end; a phase with a failed copy or sync writes no status.
+It runs from the spawn, after the phase's files are created, to the
+program's exit and the end of both its output streams. The grace is one
+second or more, and a deadline and two graces that `Instant` cannot hold are
+refused before any file is created. A stop flag that holds SIGINT or SIGTERM
+before the spawn records `sent 130` or `sent 143` and starts nothing.
 
-The program's exit is observed with `WNOWAIT` and reaped only after the
-last signal to its group. The group id stays the program's while the phase
-signals it as long as the calling process is its child's sole waiter: the
-caller reaps its children by their own ids alone, and SIGCHLD leaves an
-exited child waitable. `phase::run` refuses a SIGCHLD that is ignored or
-carries `SA_NOCLDWAIT`. Each return after the spawn, an unwind included,
-sends SIGKILL to the group and reaps the program; a refusal from `waitid`
-with `ECHILD` sends nothing, since another waiter took the program.
+The phase sends SIGTERM to the group at the deadline, once the judge's stop
+flag holds SIGINT or SIGTERM, or once a stream copy, a stream's sync or the
+group id's record fails; it sends SIGKILL to the group a grace of whole
+seconds after that send, or at once when the program and both streams have
+ended. It records 124, 130 or 143; an end it first observes at or after the
+deadline, or with the stop flag set, is recorded as that stop, and so is a
+program that outlives its SIGKILL by a grace, which a thread of the judge
+reaps once it ends. A stop flag of another signal, a failed stream copy,
+sync or record, and an unsynced spawn diagnostic are refused. Each stream
+file keeps at most 64 MiB and one byte more; a stream over the limit is a
+failed copy, and its reader drains the rest. A phase that ended by itself
+writes its status once both stream files and the group id have synced,
+within a grace of its end; a phase with a failed copy or sync writes no
+status, and a status whose own sync fails is removed.
+
+The phase signals its group and waits for its program through a process
+descriptor (`pidfd_open`, and `pidfd_send_signal` with
+`PIDFD_SIGNAL_PROCESS_GROUP`, which takes Linux 6.9), so each signal reaches
+the group the program leads and no group that later takes its number. The
+program's exit is observed with `WNOWAIT` and reaped only after the last
+signal to its group. The calling process is its child's sole waiter: it
+reaps its children by their own ids alone, and SIGCHLD leaves an exited child
+waitable. `phase::run` refuses a SIGCHLD that is ignored or carries
+`SA_NOCLDWAIT`, and a wait that another waiter answers ends the phase with
+SIGKILL to the group and a refusal. Each return after the spawn, an unwind
+included, sends SIGKILL to the group and reaps the program.
 
 `phase::Clock` holds the instant and the wall-clock time of the first
 phase's spawn and the instant the latest phase returned.
 
 ## The ledger, the project file and the receipt
 
-`ledger::row` reads the ledger of schema 1 and the one row whose `id` is the
-row id: another schema, no row, several rows, a row with no string `id`, and
-a row with no string `judge` are refused. A JSON key that occurs twice in an
-object and trailing text are refused. `ledger::pins` reads the one `tools:`
-block list of `verification/project.yaml`, each item `- <name> <version>` at
-the first item's indentation of spaces, and refuses a `tools` key in another
-form, a repeated tool, another item form and a wanted tool with no pin. A `#`
-opens a comment at a line's start or after a space or a tab. Both files are
-opened with no symbolic link in any component of the path they are given.
-A read refuses what is no regular file, a FIFO included, and a file of more
-than 64 MiB.
+`ledger::Root` holds a checkout's root open, and `ledger::row` and
+`ledger::pins` open their file beneath it: a path that an absolute name, a
+`..` or a symbolic link would take out of the root is refused, and a link
+that stays beneath it is followed. `ledger::row` reads the ledger of
+schema 1 and the one row whose `id` is the row id: another schema, no row,
+several rows, a row with no string `id`, and a row with no string `judge`
+are refused. A JSON key that occurs twice in an object and trailing text are
+refused. `ledger::pins` reads the one `tools:` block list of the project
+file, each item `- <name> <version>` at the first item's indentation, and
+refuses a top-level line that is no `<key>:` entry with a plain key of ASCII
+letters, digits, `_`, `-` and `.`, an indentation of another character than
+a space, a `tools` key with a value, a second `tools:` list, a repeated
+tool, another item form and a wanted tool with no pin. A `#` opens a comment
+at a line's start or after a space or a tab. A read refuses what is no
+regular file, a FIFO included, and a file of more than 64 MiB.
 
-`receipt::target` takes a receipt path `FILE` whose last component names a
 file, at which no entry stands, and whose directory resolves outside the
 resolved root; `receipt::reserve` makes `FILE.evidence/` at mode 0700, which
 fails where any entry stands at that name. `receipt::publish` opens the

@@ -3,10 +3,10 @@ use std::ffi::CString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -48,18 +48,43 @@ pub fn read(path: &Path) -> Judged<Vec<u8>> {
     )
 }
 
-/// Opens `path` for reading. Path resolution fails if any component is a symbolic link.
-fn unlinked(path: &Path) -> io::Result<File> {
-    let name = CString::new(path.as_os_str().as_bytes())?;
+/// A checkout's root directory, held open so that each contract file resolves beneath it.
+pub struct Root {
+    dir: File,
+    path: PathBuf,
+}
+
+impl Root {
+    pub fn open(path: &Path) -> Judged<Root> {
+        let mut options = File::options();
+        let dir = options
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| refuse(format!("the root {}: {error}", path.display())))?;
+        let path = path.to_path_buf();
+        Ok(Root { dir, path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Opens `relative` beneath `root`. Resolution fails with `EXDEV` where an absolute path, a
+/// `..` or a symbolic link would leave the root. Resolution follows ordinary relative symbolic
+/// links within `root` and rejects magic links with `ELOOP`.
+fn beneath(root: &Root, relative: &Path) -> io::Result<File> {
+    let name = CString::new(relative.as_os_str().as_bytes())?;
     // SAFETY: `open_how` admits an all-zero bit pattern.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) as u64;
-    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
     // SAFETY: `name` is a NUL-terminated path, and `how` is a live `open_how` of the size passed.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
-            libc::AT_FDCWD,
+            root.dir.as_raw_fd(),
             name.as_ptr(),
             &how,
             std::mem::size_of::<libc::open_how>(),
@@ -72,10 +97,21 @@ fn unlinked(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
 
-/// Reads a contract file as [`read`] does, and rejects a path with a symbolic link in any
-/// component.
-fn contract(path: &Path) -> Judged<Vec<u8>> {
-    bounded(path, unlinked(path))
+/// Reads the contract file `relative` beneath `root` as [`read`] does.
+fn contract(root: &Root, relative: &str) -> Judged<(PathBuf, Vec<u8>)> {
+    let path = root.path.join(relative);
+    let opened = beneath(root, Path::new(relative));
+    let bytes = match opened {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            return Err(refuse(format!(
+                "{} resolves outside the root {}",
+                path.display(),
+                root.path.display()
+            )));
+        }
+        opened => bounded(&path, opened)?,
+    };
+    Ok((path, bytes))
 }
 
 fn utf8(path: &Path, bytes: Vec<u8>) -> Judged<String> {
@@ -170,8 +206,14 @@ pub struct Mutant {
 
 #[derive(Debug)]
 pub struct Row {
-    pub judge: Vec<String>,
+    judge: String,
     pub mutant: Option<Mutant>,
+}
+
+impl Row {
+    pub fn judge(&self) -> std::str::SplitAsciiWhitespace<'_> {
+        self.judge.split_ascii_whitespace()
+    }
 }
 
 fn string<'a>(object: &'a Map<String, Value>, key: &str, what: &str) -> Judged<&'a str> {
@@ -181,9 +223,12 @@ fn string<'a>(object: &'a Map<String, Value>, key: &str, what: &str) -> Judged<&
         .ok_or_else(|| refuse(format!("{what} has no string {key}")))
 }
 
-/// `row` requires schema 1 and exactly one row matching `id`.
-pub fn row(ledger: &Path, id: &str) -> Judged<Row> {
-    let value = strict(ledger, &contract(ledger)?)?;
+/// `row` reads the ledger `relative` beneath `root` and requires schema 1 and exactly one row
+/// matching `id`.
+pub fn row(root: &Root, relative: &str, id: &str) -> Judged<Row> {
+    let (ledger, bytes) = contract(root, relative)?;
+    let value = strict(&ledger, &bytes)?;
+    drop(bytes);
     let shown = ledger.display();
     if value.get("schema").and_then(Value::as_u64) != Some(1) {
         return Err(refuse(format!("{shown} is no ledger of schema 1")));
@@ -207,10 +252,7 @@ pub fn row(ledger: &Path, id: &str) -> Judged<Row> {
         many => return Err(refuse(format!("the ledger holds {} rows {id}", many.len()))),
     };
     let what = format!("row {id}");
-    let judge = string(object, "judge", &what)?
-        .split_ascii_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let judge = string(object, "judge", &what)?.to_owned();
     let mutant = match object.get("mutant") {
         None => None,
         Some(Value::Object(mutant)) => {
@@ -234,11 +276,20 @@ fn uncommented(line: &str) -> &str {
     line[..opens.unwrap_or(line.len())].trim_end()
 }
 
-/// Reads the one `tools:` block list of the project file and returns the pin of each wanted
-/// tool. Each `- <name> <version>` item must match the first item's indentation in bytes. A
-/// tab in the indentation invalidates the item.
-pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>> {
-    let text = utf8(project, contract(project)?)?;
+fn plain(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+/// Reads the one `tools:` block list of the project file `relative` beneath `root` and returns
+/// the pin of each wanted tool. Each top-level entry starts with a plain key followed by a
+/// colon, and each indentation is of spaces. Each `- <name> <version>` item must match the
+/// first item's indentation.
+pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<String, String>> {
+    let (project, bytes) = contract(root, relative)?;
+    let text = utf8(&project, bytes)?;
     let shown = project.display();
     let mut found = BTreeMap::new();
     let (mut lists, mut inside, mut indent) = (0, false, None);
@@ -248,11 +299,23 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         if content.trim().is_empty() {
             continue;
         }
-        if !line.starts_with(char::is_whitespace) {
-            let key = content.split_once(':').map_or(content, |(key, _)| key);
-            let tools = key.trim_end().trim_matches(['"', '\'']) == "tools";
-            if tools && content != "tools:" {
+        let lead = line.len() - line.trim_start_matches(' ').len();
+        if line[lead..].starts_with(char::is_whitespace) {
+            return Err(at("an indentation of another character than a space"));
+        }
+        if lead == 0 {
+            let Some((key, value)) = content.split_once(':') else {
+                return Err(at("a top-level line that is no `<key>:` entry"));
+            };
+            if !plain(key) {
+                return Err(at("a top-level key that is no plain key"));
+            }
+            let tools = key == "tools";
+            if tools && !value.is_empty() {
                 return Err(at("a tools key that is not the block form `tools:`"));
+            }
+            if tools && lists > 0 {
+                return Err(at("a second tools list"));
             }
             inside = tools;
             lists += usize::from(tools);
@@ -261,12 +324,11 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         if !inside {
             continue;
         }
-        let lead = &line[..line.len() - line.trim_start().len()];
-        if lead.contains('\t') || indent.is_some_and(|width| width != lead.len()) {
+        if indent.is_some_and(|width| width != lead) {
             return Err(at("a tools item at another indentation"));
         }
-        indent = Some(lead.len());
-        let mut words = content.split_whitespace();
+        indent = Some(lead);
+        let mut words = content.split_ascii_whitespace();
         let item = (words.next(), words.next(), words.next(), words.next());
         let (Some("-"), Some(name), Some(version), None) = item else {
             return Err(at("a tools item is not `- <name> <version>`"));
@@ -276,7 +338,7 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
         }
     }
     if lists != 1 {
-        return Err(refuse(format!("{shown} holds {lists} tools lists")));
+        return Err(refuse(format!("{shown} holds no tools list")));
     }
     let mut pins = BTreeMap::new();
     for name in wanted {

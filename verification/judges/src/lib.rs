@@ -56,4 +56,4 @@ pub type Judged<T> = Result<T, Verdict>;
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]
-mod tests;
+pub(crate) mod tests;
