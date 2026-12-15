@@ -794,6 +794,15 @@ fn shaped<'a>(catalog: Catalog<'a>) -> Result<&'a [Value], Error> {
     Ok(records)
 }
 
+pub(super) fn check_catalog(inventory: &Value, catalog: &Value) -> Result<(), Error> {
+    let fuzz = qualified_lanes(inventory).fuzz;
+    let catalog = Catalog {
+        document: catalog,
+        fuzz: &fuzz,
+    };
+    shaped(catalog).map(|_| ())
+}
+
 /// Iterating a map yields its keys; iterating a string yields its characters. Both iterations yield
 /// strings. Because records are maps, `records_of` returns an empty slice for either kind, and
 /// [`shaped`] refuses the first key or character.

@@ -5146,12 +5146,18 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   or renames a fuzz lane leaves its base readable. A merge base that holds
   the catalog and no inventory names no fuzz lane, and one whose inventory
   cannot be read as strict JSON ends the command as the crash
-  `unreadable scripts/test-inventory.json at <commit>: <reason>`. The
+  `unreadable scripts/test-inventory.json at <commit>: <reason>`. A merge
+  base that holds no catalog has no record to compare, and its inventory
+  is not read. The
   base's read takes each of the two files from a regular file of the merge
-  base's tree: a symbolic link or another entry at either path, and a file
+  base's tree, as the one blob its path names: a symbolic link or another
+  entry at either path, a path the tree lists twice or under another object
+  than `git rev-parse <commit>:<path>` names, a listed object that is no
+  blob, and a file
   the tree lists with more than 1,073,741,824 bytes, end the command as
   `unreadable <file> at <commit>: <reason>` with no read of the file.
-  `admit` reads the tree's own inventory through the same strict reader,
+  `admit` reads the tree's own inventory through the selector's bounded
+  reader and the same strict parse,
   so an inventory that repeats a member ends `admit` as the crash
   `unreadable <path>: repeats the member <name>`. The
   pre-push tool names the base, the pushed

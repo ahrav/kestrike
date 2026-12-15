@@ -457,7 +457,7 @@ fn a_completed_lane_is_judged_again_from_its_raw_files_in_the_checkout() {
 
 #[test]
 fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_entry() {
-    let inventory = r#"{"qualified": {"zeta": {"target": "unit"}, "alpha": {}, "mid": {"target": null}, "beta": {"rows": []}}}"#;
+    let inventory = r#"{"qualified": {"zeta": {"target": "unit"}, "omega": {}, "mid": {"target": null}, "alpha": {"rows": []}}}"#;
     let inventory = json::parse(inventory).unwrap();
     let names = |targeted: bool| -> Vec<String> {
         let lanes = declared_lanes(&inventory, targeted).unwrap();
@@ -466,7 +466,7 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
     let listed = |lanes: &[Text]| -> Vec<String> { lanes.iter().map(Text::to_string).collect() };
     let lanes = crate::selector::qualified_lanes(&inventory);
     assert_eq!(names(true), ["zeta", "mid"]);
-    assert_eq!(names(false), ["alpha", "beta"]);
+    assert_eq!(names(false), ["omega", "alpha"]);
     assert_eq!(names(true), listed(&lanes.tests));
     assert_eq!(names(false), listed(&lanes.fuzz));
     for (inventory, fault) in [

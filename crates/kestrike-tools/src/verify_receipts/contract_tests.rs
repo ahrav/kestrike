@@ -84,16 +84,17 @@ fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
     }
 }
 
-/// Commands using the returned `Environ` resolve `git` to the stand-in first. It logs each
-/// start's third, fourth, and fifth arguments as one line of `log`, runs `answers`, the arms of a
-/// shell `case` over that line, and passes an unanswered start to the Git of [`environ`].
+/// Commands using the returned `Environ` resolve `git` to the stand-in first. The stand-in appends
+/// the space-joined arguments after `-C <top>` to `log` and executes the first `case` arm in
+/// `answers` that matches that text. If execution reaches `esac`, the stand-in restores `PATH`
+/// from [`environ`] and delegates to `git`.
 fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
     let mut environ = environ();
     let path = get(&environ, "PATH").cloned().unwrap_or_default();
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\nline=\"$3 $4 $5\"\nprintf '%s\\n' \"$line\" >> {}\ncase \"$line\" in\n{answers}\nesac\nPATH={}\nexport PATH\nexec git \"$@\"\n",
+            "#!/bin/sh\ntop=\"$2\"\nshift 2\nline=\"$*\"\nprintf '%s\\n' \"$line\" >> {}\ncase \"$line\" in\n{answers}\nesac\nPATH={}\nexport PATH\nexec git -C \"$top\" \"$@\"\n",
             shell_word(log),
             shell_word(&path),
         ),
@@ -741,13 +742,23 @@ fn a_base_file_that_is_a_link_is_an_unreadable_base() {
         &[(CATALOG, old.as_bytes()), (INVENTORY, declared.as_bytes())],
     );
     let top = &scratch.0;
-    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    let bin = Scratch::new("contract-link-bin");
+    let log = bin.0.join("git.log");
+    let logged = stand_in(&bin.0, &log, "");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &logged);
+    let unread = |commit: &str, name: &str| {
+        let link = blob_id(top, commit, name);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        started.iter().all(|start| !start.contains(&link))
+    };
     let mode = |commit: &str, name: &str| {
         let listed = git(top, &["ls-tree", commit, "--", name]).stdout;
         String::from_utf8(listed).unwrap()[..6].to_owned()
     };
     let regular = commit(top, "regular");
     assert_eq!(read(&regular).unwrap().invariants.len(), 2);
+    assert!(!unread(&regular, INVENTORY));
     let run = fs::Permissions::from_mode(0o755);
     fs::set_permissions(top.join(INVENTORY), run).unwrap();
     let executable = commit(top, "executable");
@@ -758,10 +769,12 @@ fn a_base_file_that_is_a_link_is_an_unreadable_base() {
     symlink(&declared, top.join(INVENTORY)).unwrap();
     let linked = commit(top, "linked inventory");
     assert_eq!(mode(&linked, INVENTORY), "120000");
+    fs::remove_file(&log).unwrap();
     assert_eq!(
         crash(read(&linked)),
         format!("Crash: unreadable {INVENTORY} at {linked}: it is no regular file")
     );
+    assert!(unread(&linked, INVENTORY));
 
     fs::remove_file(top.join(INVENTORY)).unwrap();
     write(top, INVENTORY, &declared);
@@ -773,6 +786,7 @@ fn a_base_file_that_is_a_link_is_an_unreadable_base() {
         crash(read(&hollow)),
         format!("Crash: unreadable {CATALOG} at {hollow}: it is no regular file")
     );
+    assert!(unread(&hollow, CATALOG));
 }
 
 /// `base_contract` runs `git cat-file` for a file only when the tree lists it at [`READ_LIMIT`]
@@ -794,7 +808,7 @@ fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
     let bin = Scratch::new("contract-size-bin");
     let (log, listed) = (bin.0.join("git.log"), bin.0.join("listing"));
     let answer = format!(
-        "'ls-tree -z -l') exec /usr/bin/cat {};;",
+        "'ls-tree -z -l '*) exec /usr/bin/cat {};;",
         shell_word(&listed)
     );
     let environ = stand_in(&bin.0, &log, &answer);
@@ -814,12 +828,20 @@ fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
     };
     let reads = |names: &[&str]| {
         let mut expected = vec![
-            "rev-parse --verify --quiet".to_owned(),
+            format!("rev-parse --verify --quiet --end-of-options {base}^{{commit}}"),
             format!("merge-base {base} HEAD"),
-            "ls-tree -z -l".to_owned(),
+            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY}"),
+            format!("ls-tree -z --full-tree --name-only {base} -- verification/intake/"),
         ];
-        let blobs = names.iter().map(|name| blob_id(top, &base, name));
-        expected.extend(blobs.map(|id| format!("cat-file blob {id}")));
+        for name in names {
+            let id = blob_id(top, &base, name);
+            let path = format!("{base}:{name}");
+            expected.push(format!(
+                "rev-parse --verify --quiet --end-of-options {path}"
+            ));
+            expected.push(format!("cat-file -t {id}"));
+            expected.push(format!("cat-file blob {id}"));
+        }
         expected
     };
     let unreadable =
@@ -844,6 +866,71 @@ fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
     let sizeless = "its entry in the tree lists no size";
     assert_eq!(crash(refused), unreadable(INVENTORY, sizeless));
     assert_eq!(started, reads(&[CATALOG]));
+}
+
+#[test]
+fn a_base_file_is_read_only_as_the_one_blob_its_path_names() {
+    let scratch = repository(
+        "contract-bound",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let (held, declared) = (blob_id(top, &base, CATALOG), blob_id(top, &base, INVENTORY));
+    let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tagging = ["tag", "-a", "-m", "note", "tagged", declared.as_str()];
+    git(top, &[&author[..], &tagging[..]].concat());
+    let tag = String::from_utf8(git(top, &["rev-parse", "tagged"]).stdout).unwrap();
+    let tag = tag.trim();
+    let bin = Scratch::new("contract-bound-bin");
+    let (log, listed, named) = (
+        bin.0.join("git.log"),
+        bin.0.join("listing"),
+        bin.0.join("named"),
+    );
+    let path = format!("rev-parse --verify --quiet --end-of-options {base}:{INVENTORY}");
+    let answers = format!(
+        "'ls-tree -z -l '*) exec /usr/bin/cat {};;\n{}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;",
+        shell_word(&listed),
+        shell_word(&path),
+        named = shell_word(&named),
+    );
+    let environ = stand_in(&bin.0, &log, &answers);
+    let record = |id: &str, name: &str| format!("100644 blob {id} 9\t{name}\0");
+    let read = |inventory: &[&str], answer: &str| {
+        let entries = inventory.iter().map(|id| record(id, INVENTORY));
+        let listing: String = [record(&held, CATALOG)]
+            .into_iter()
+            .chain(entries)
+            .collect();
+        fs::write(&listed, listing).unwrap();
+        fs::write(&named, answer).unwrap();
+        let read = base_contract(top, OsStr::new(&base), &environ);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        (read, started)
+    };
+    let unreadable = |reason: &str| format!("Crash: unreadable {INVENTORY} at {base}: {reason}");
+
+    let (sound, started) = read(&[&declared], "");
+    assert_eq!(sound.unwrap().invariants.len(), 1);
+    assert_eq!(started.last(), Some(&format!("cat-file blob {declared}")));
+
+    let (twice, started) = read(&[&declared, &declared], "");
+    assert_eq!(crash(twice), unreadable("the tree lists it twice"));
+    assert!(!started.contains(&path), "{started:?}");
+
+    let (other, started) = read(&[&held], "");
+    let reason = "its path names another object than its listed entry";
+    assert_eq!(crash(other), unreadable(reason));
+    assert_eq!(started.last(), Some(&path));
+
+    let (tagged, started) = read(&[tag], tag);
+    assert_eq!(crash(tagged), unreadable("its listed object is no blob"));
+    assert_eq!(started.last(), Some(&format!("cat-file -t {tag}")));
 }
 
 #[test]

@@ -257,15 +257,6 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
     Ok(invariants)
 }
 
-/// `base_contract` asks the repository of `top` for the commit `<base>^{commit}`, for the merge
-/// base of that commit and `HEAD`, for the names of the catalog, of the inventory and of the
-/// register's entries in the merge base's tree and, where the tree holds the catalog, for the
-/// bytes of the catalog and of the inventory there. It reads each through [`held_json`] and holds
-/// each record to the catalog's shape rule under the merge base's own fuzz lanes, the
-/// [`qualified_lanes`] of its inventory: a record's job is a fuzz lane where the commit that
-/// holds the record declares it as one. A merge base with the catalog and without the inventory
-/// declares none. A later record of one id replaces the earlier one's invariant.
-///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
@@ -297,32 +288,52 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
     let fork = git_read(top, environ, &["merge-base", named, "HEAD"].map(OsStr::new))?
         .ok_or_else(|| Crash::new(text!("--base ", shown(), " shares no history with HEAD")))?;
     let commit = commit_of(&fork)?;
+    let unlisted = || Crash::new(text!("unreadable tree of ", commit));
+    let files = ["ls-tree", "-z", "-l", "--full-tree", commit, "--"];
+    let files: Vec<&OsStr> = files
+        .into_iter()
+        .chain([CATALOG, INVENTORY])
+        .map(OsStr::new)
+        .collect();
+    let entries = tree_entries(&git_read(top, environ, &files)?.ok_or_else(unlisted)?);
     let register = format!("{REGISTER}/");
-    let listed = git_read(
-        top,
-        environ,
-        &[
-            "ls-tree",
-            "-z",
-            "-l",
-            "--full-tree",
-            commit,
-            "--",
-            CATALOG,
-            INVENTORY,
-            &register,
-        ]
-        .map(OsStr::new),
-    )?
-    .ok_or_else(|| Crash::new(text!("unreadable tree of ", commit)))?;
-    let entries = tree_entries(&listed);
+    let rows = ["ls-tree", "-z", "--full-tree", "--name-only", commit, "--"];
+    let rows: Vec<&OsStr> = rows
+        .into_iter()
+        .chain([register.as_str()])
+        .map(OsStr::new)
+        .collect();
+    let listed = git_read(top, environ, &rows)?.ok_or_else(unlisted)?;
     let unreadable = |name: &str| text!("unreadable ", name, " at ", commit);
     let held = |name: &str| -> Result<Option<Value>, Crash> {
-        let Some(entry) = entries.iter().find(|entry| entry.path == name.as_bytes()) else {
+        let mut found = entries.iter().filter(|entry| entry.path == name.as_bytes());
+        let Some(entry) = found.next() else {
             return Ok(None);
         };
-        let refused = |reason| Crash::new(text!(unreadable(name), ": ", reason));
+        let refused = |reason: String| Crash::new(text!(unreadable(name), ": ", reason));
+        if found.next().is_some() {
+            return Err(refused("the tree lists it twice".to_owned()));
+        }
         let id = OsStr::from_bytes(listed_blob(entry).map_err(refused)?);
+        let answers = |words: &[&OsStr], answer: &[u8]| -> Result<bool, Crash> {
+            let said = git_read(top, environ, words)?;
+            Ok(said.as_deref().map(<[u8]>::trim_ascii) == Some(answer))
+        };
+        let path = format!("{commit}:{name}");
+        let named = [
+            OsStr::new("rev-parse"),
+            verify,
+            quiet,
+            end,
+            OsStr::new(&path),
+        ];
+        if !answers(&named, id.as_bytes())? {
+            let reason = "its path names another object than its listed entry";
+            return Err(refused(reason.to_owned()));
+        }
+        if !answers(&[OsStr::new("cat-file"), OsStr::new("-t"), id], b"blob")? {
+            return Err(refused("its listed object is no blob".to_owned()));
+        }
         let bytes = git_read(
             top,
             environ,
@@ -337,12 +348,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         invariants = base_invariants(&catalog, &fuzz)
             .map_err(|reason| Crash::new(text!(unreadable(CATALOG), ": ", reason)))?;
     }
-    let rows = entries
-        .iter()
-        .filter_map(|entry| {
-            entry
-                .path
-                .strip_prefix(register.as_bytes())?
+    let rows = listed
+        .split(|&byte| byte == 0)
+        .filter_map(|name| {
+            name.strip_prefix(register.as_bytes())?
                 .strip_suffix(b".json")
         })
         .map(|stem| Text::from_os(OsStr::from_bytes(stem)))

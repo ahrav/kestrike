@@ -2059,7 +2059,8 @@ controls from `verification/obligations.json`.
   `crates/kestrike-tools/src/verify_receipts/shapes.rs`, before it takes a required target's tests from
   the catalog's records. The check runs where a required target of a crate or of the `asan` entry
   names a catalog job; an inventory whose targets name none declares without a read of the catalog's
-  records. It refuses the catalog at the first record the rule fails, as a tool failure
+  records. `select-tests check` runs the rule on the loaded catalog whatever its targets name, ahead
+  of its own rules, which read the catalog's records themselves. It refuses the catalog at the first record the rule fails, as a tool failure
   with the reason `malformed catalog record <index>`, ` with id <id>` for a map that holds one, `: ` and
   the rule's sentence; `<index>` counts the records from 0. A `records` map or text holds no record:
   each of its keys or code points is an item the rule fails, so the command refuses a map with a key

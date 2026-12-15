@@ -32,7 +32,7 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{Committed, Lanes, declare, qualified_lanes, read_committed};
+use crate::selector::{Committed, Lanes, declare, qualified_lanes, read, read_committed};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -78,13 +78,26 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 ///
 /// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
 /// strict JSON parsing error of the file `relative` under `top`.
-fn read_strict(top: &Path, relative: &str) -> Result<Value, Fault> {
+fn read_strict(
+    top: &Path,
+    relative: &str,
+    reader: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<Value, Fault> {
     let file = top.join(relative);
     let unreadable =
         |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
-    let text =
-        read_text(&spelled(&file)).map_err(|fault| unreadable(fault.reason().to_string()))?;
+    let text = reader(&spelled(&file)).map_err(unreadable)?;
     strict_json(&text).map_err(unreadable)
+}
+
+fn unbounded(file: &Path) -> Result<String, String> {
+    read_text(file).map_err(|fault| fault.reason().to_string())
+}
+
+fn bounded(file: &Path) -> Result<String, String> {
+    let text = read(file).map_err(|error| error.to_string())?;
+    let decoded = text.to_str().map(str::to_owned);
+    decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
 }
 
 /// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
@@ -117,9 +130,9 @@ impl<'a> Checkout<'a> {
     ///
     /// # Errors
     ///
-    /// `read` returns the first of these: the crash of the inventory's first read; the fault of
-    /// that read's `qualified` member, or of a lane of it, of another type than an object; the
-    /// crash of the catalog's strict read; the selector's error for the three files; the
+    /// `read` returns the first error in this order: [`read_json`] on the inventory; a `qualified`
+    /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
+    /// [`read_strict`] on the catalog; the selector's error for the three files; the
     /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
     /// `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
@@ -137,8 +150,8 @@ impl<'a> Checkout<'a> {
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        read_strict(top, INVENTORY)?;
-        let catalog = read_strict(top, CATALOG)?;
+        read_strict(top, INVENTORY, bounded)?;
+        let catalog = read_strict(top, CATALOG, unbounded)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
             crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
