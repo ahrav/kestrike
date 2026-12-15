@@ -684,6 +684,13 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     for (code, out, err, reason) in cases {
         assert_eq!(judged(code, out, err), refuse(reason), "{out}\n{err}");
     }
+}
+
+#[test]
+fn a_passing_run_beside_one_error_line_on_either_stream_is_a_tool_failure() {
+    let passed = format!("{EXAMPLE}{PASSED_RUN}");
+    let outside =
+        |line: &str| format!("Quint exited 0 with output outside its decision lines: {line}");
     for line in [
         "error: [QNT404] Name 'safety' not found",
         "error: Argument error",
@@ -691,12 +698,8 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
         let printed = format!("{passed}{line}\n");
         let reported = format!("{line}\n");
         let on_out = judged(0, &printed, "");
-        assert_eq!(
-            on_out,
-            refuse(outside(0, "no error line")),
-            "{line} on stdout"
-        );
+        assert_eq!(on_out, refuse(outside("no error line")), "{line} on stdout");
         let on_err = judged(0, &passed, &reported);
-        assert_eq!(on_err, refuse(outside(0, line)), "{line} on stderr");
+        assert_eq!(on_err, refuse(outside(line)), "{line} on stderr");
     }
 }
