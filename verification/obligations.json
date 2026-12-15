@@ -3848,6 +3848,133 @@
         }
       ],
       "reference": "the fixture kernel's own count (bind/fake_disk.rs): the open files a case stands outside the binder as entries of the tree, the binder's descriptors while they stay open, the soft block size it sets at an open that finds none and at no other, and its note at each unbind write of the nvme driver of the open files that stood outside the binder; the device calls in order (Disks::calls) and the log a killed child leaves; first_open_size against a table of geometries on 4,096-, 16,384- and 65,536-byte pages; each control names a case and the text of its body whose assertion fails with one clause taken out of recount, of first_open_size, of the call in Binder::move_recorded or of the refusal's Display arm, seventeen clauses, each by a run of that one weakened tree outside the repository; the fixture states the kernel's rule and is no kernel, so the rule on a device (a first open alone sets the size, a set needs CAP_SYS_ADMIN) rests on the run on one loop device that RB-bind-volume states under What has been run, whose sets went through the count's own claim, and a set through a descriptor without the claim, which answers EBUSY while another holder claims the device, rests on a reading of the kernel's blkdev_bszset; no such run is part of this record, and neither is an NVMe namespace, a device of 4,096-byte logical blocks or a multipath head"
+    },
+    {
+      "id": "a-supervisor-backs-off-and-never-gives-up",
+      "property": "p9-a-backoff-above-zero-precedes-each-start-and-no-count-ends-the-retries; BACKOFF-FIRST; EVERY-END-RESTARTS; STOP-IS-FINAL",
+      "transition": "host::supervise::Core::step over every pair of its six states and five events, from stated cores under the working policy (first backoff 1 s, cap 8 s, three publish tries, bounds that sum to the 60 s restart grace); a run of a thousand ends in a row from one idle core, every hundredth incarnation publishing Serving; one end under each of the eight exit labels and by a signal; a stop request asked while nothing ran, while an incarnation runs, during a hand-over and in a backoff, each followed by ticks, an end, a refused answer and a second stop request; Policy::backoff_us at streaks 0 to 130, u32::MAX - 1 and u32::MAX for four first values under two caps",
+      "invariant": "every start but the first answers a tick at or past the child's end plus the backoff, and a tick one microsecond short of it answers with the wake again; the backoff is the policy's first value behind an incarnation that published Serving and behind the first end without it, doubles with each further consecutive end without Serving, stands at the cap from there on at any streak up to u32::MAX and never overflows; every end of a child, under each exit label and by a signal, leaves the core in a backoff with its wake, and the restart carries that label; no end and no count of ends exits or stops the restarts; a stop request exits at once where no child runs and at the child's end where one does, and no tick, end or answer behind it starts an incarnation; each pair of state and event steps to the core and the output its row states, each row's arm is the one the transition table lists for the pair, and no pair lacks a row; LIMITS: a backoff whose end passes u64::MAX microseconds never ends and Incarnation::next assigns nothing after u64::MAX, which two rows state; the cases step the core alone, with no process, clock or cell: carrying the outputs out is the supervisor process's work and the restart on hardware the exercise's",
+      "job": "workspace",
+      "tests": [
+        "host::supervise::table_tests::every_pair_of_state_and_event_steps_as_the_table_states",
+        "host::supervise::table_tests::every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_retries",
+        "host::supervise::table_tests::every_end_of_a_child_starts_a_backoff_and_only_a_stop_request_ends_the_core",
+        "host::supervise::table_tests::no_start_follows_a_stop_request",
+        "host::supervise::grace_tests::the_backoff_doubles_from_its_first_value_and_stands_at_the_cap"
+      ],
+      "controls": [
+        {
+          "test": "host::supervise::table_tests::control_a_core_that_starts_at_once_on_a_child_s_end_fails_the_backoff_rule",
+          "violation": "a backoff above zero precedes each start"
+        },
+        {
+          "test": "host::supervise::table_tests::control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_stop_request",
+          "violation": "no start after a stop request"
+        },
+        {
+          "test": "host::supervise::table_tests::control_a_core_that_exits_on_a_stopped_child_s_end_fails_only_a_stop_request_ends_the_core",
+          "violation": "only a stop request ends the core"
+        },
+        {
+          "test": "host::supervise::table_tests::control_a_core_that_idles_behind_a_death_by_signal_fails_every_end_starts_a_backoff",
+          "violation": "every end of a child starts a backoff"
+        }
+      ],
+      "reference": "the table's rows state each expected core and output as literals (host/supervise_table_tests.rs) and the scripted cases state each wake and each incarnation as figures; the judge of host/supervise_rules.rs reads a run's events and outputs alone, nothing of a core's state, and names the rule a pair breaks; each control plants one defect in the core through the cases' Subject, and the table or the judge names the rule: NoBackoff starts in its answer to the child's end, which fails the table's first row of an end and the judge's check that a start answers a tick; DeafInBackoff drops a stop request that arrives in a backoff, and the tick at the backoff's end then starts behind the request; QuitsOnStoppedEnd exits on an end under the label of a stop; IdleAfterSignal answers a death by signal with nothing and idles; each control also passes its script through the sound core; the backoff case computes each expected value by a shift in 128 bits and states the working policy's first seven backoffs as 1, 1, 2, 4, 8, 8 and 8 s"
+    },
+    {
+      "id": "a-one-incarnation-of-a-volume-at-a-time",
+      "property": "p10-one-incarnation-of-a-volume-at-a-time-each-start-numbered-next-of-the-last; STARTING-ORDER; ONE-AT-A-TIME; NEXT-INCARNATION",
+      "transition": "host::supervise::Core::step over 4,096 seeded runs of at most 64 events each, drawn in and out of place: ticks at, one microsecond short of and one past a backoff's end, backward and standing readings, statuses, ends and answers that name the running or pending incarnation three times in four and another otherwise, ends under every exit label with and without an unpublished final status, and stop requests; odd seeds build the core behind a last incarnation and even seeds with none; scripted runs of ticks while an incarnation runs and while its hand-over is pending, and of four starts from a core with no last incarnation and from one built behind incarnation 50,000,000",
+      "invariant": "the core starts an incarnation only from Idle and from a backoff that has ended, so no tick starts one while an incarnation runs or while a publish try is unanswered; each start carries Incarnation::next of the last incarnation the core assigned and the tick's time, the clock's reading where that is ahead and the number after the last incarnation where it is not, from a core built with a last incarnation and from one built with none, so the incarnations of a run strictly increase; after every step of every run the core's output and its state, last incarnation, streak and last exit label equal the reference model's, and the judge passes the step; the runs meet every pair of state and event and at least 200 each of a restart behind a backoff, a hand-over published, a hand-over abandoned at its last try and an exit; LIMITS: 4,096 seeds of the SplitMix64 generator under one policy, the working values; the model is the cases' own and shares the policy's bounds and Incarnation::new with the core",
+      "job": "workspace",
+      "tests": [
+        "host::supervise::sequence_tests::generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step",
+        "host::supervise::sequence_tests::no_tick_starts_an_incarnation_while_one_runs_or_its_hand_over_is_pending",
+        "host::supervise::sequence_tests::each_start_carries_the_next_incarnation_of_the_last_one_and_the_tick"
+      ],
+      "controls": [
+        {
+          "test": "host::supervise::sequence_tests::control_a_core_that_returns_the_last_incarnation_fails_incarnations_increase",
+          "violation": "incarnations increase"
+        },
+        {
+          "test": "host::supervise::sequence_tests::control_a_core_that_starts_beside_a_running_incarnation_fails_one_at_a_time",
+          "violation": "one incarnation of a volume at a time"
+        }
+      ],
+      "reference": "the reference model of host/supervise_sequence_tests.rs keeps the supervision as separate facts and takes the events by their kind, where the core takes them through its table of states; it counts the tries a hand-over made where the core counts those left, doubles the backoff in a loop where the core shifts, and restates the next incarnation as the greater of the clock's reading and the number after the last one, without Incarnation::next; the judge of host/supervise_rules.rs compares each start with Incarnation::next of the last start's incarnation and the tick; SameIncarnation gives a restart the last incarnation again and SecondChild starts on a tick while an incarnation runs, and the judge names each rule over the generated runs and over a scripted run, which the sound core passes"
+    },
+    {
+      "id": "a-hand-over-precedes-the-next-starting",
+      "property": "p11-a-hand-over-is-finished-or-abandoned-before-the-next-starting; STARTING-ORDER; HAND-OVER-FIRST; STALE-DROPPED",
+      "transition": "host::supervise::Core::step over the 4,096 seeded runs of a-one-incarnation-of-a-volume-at-a-time, and over a scripted hand-over that the cell accepts at its first, its second or its third try or refuses three times, with a tick before each answer and a late answer behind the close; host::supervise::Unpublished over an end that returns a final status, a second end that returns another, and an end that returns none; Event::status over a published status",
+      "invariant": "the core asks for a publish try only behind the end of the running incarnation that names an unpublished final status of that incarnation, one try at a time and at most the policy's tries; the try the cell accepts closes the hand-over and so does the last refused one, each into the backoff counted from the child's end; until the close no tick starts the next incarnation, at the backoff's end and at the clock's last reading alike; an end that names a final status of another incarnation opens no hand-over; an answer that names another incarnation than the pending one, and an answer behind the close, changes nothing; a stop request abandons a pending hand-over and exits; which status a publish try carries is the keeper's: Unpublished names in the end's event the incarnation of the status it took, hands that status out for a publish output of the same incarnation and none for any other incarnation, hands none for the earlier incarnation once a new end replaced its status, and holds none behind an end that returned none; LIMITS: the core decides over incarnations and holds no status; that a caller passes each end through the keeper and publishes what the keeper hands out into the volume's cell is the supervisor process's and the fleet simulation's to show, and what the cell and the agent do with the status is outside these cases",
+      "job": "workspace",
+      "tests": [
+        "host::supervise::sequence_tests::generated_runs_keep_the_six_rules_and_agree_with_the_reference_model_at_every_step",
+        "host::supervise::sequence_tests::a_hand_over_makes_at_most_the_policy_s_tries_and_ends_before_the_next_start",
+        "host::supervise::keeper_tests::a_publish_for_the_kept_incarnation_gets_the_status_and_one_for_another_gets_none",
+        "host::supervise::keeper_tests::a_new_end_replaces_the_kept_status",
+        "host::supervise::keeper_tests::an_end_with_no_status_leaves_none",
+        "host::supervise::table_tests::the_event_built_from_a_status_carries_its_incarnation_and_its_phase"
+      ],
+      "controls": [
+        {
+          "test": "host::supervise::sequence_tests::control_a_core_that_starts_with_a_hand_over_pending_fails_hand_over_precedes_starting",
+          "violation": "hand-over precedes Starting"
+        },
+        {
+          "test": "host::supervise::sequence_tests::control_a_core_that_never_abandons_a_hand_over_fails_publish_tries_are_bounded",
+          "violation": "publish tries are bounded"
+        }
+      ],
+      "reference": "the judge of host/supervise_rules.rs counts the publish tries since the last end against the policy's tries and refuses a start while a try is unanswered, from the events and outputs alone; the reference model of host/supervise_sequence_tests.rs counts the tries made; OverHandOver starts on a tick during a hand-over and Unbounded asks for a fourth try behind the third refusal, and the judge names each rule over the generated runs and over a scripted run, which the sound core passes; the keeper's cases compare the status handed out with a status built again from the same fields; the keeper has no planted control: its two refusals are each a case's assertion, a hand-out of None for another incarnation and for a replaced status"
+    },
+    {
+      "id": "a-restart-inside-the-grace",
+      "property": "p12-the-policy-s-sum-stays-inside-the-restart-grace-or-the-policy-names-the-wait; HOST-HEALTH; GRACE-SUM",
+      "transition": "host::supervise::Policy::new over a table of bounds and waits: sums of the run-behind bound, the cap and the start bound of 10 s, of the 60 s restart grace and of one microsecond above it, the microsecond carried by each of the three bounds in turn; a sum past u64::MAX; each of them beside a named wait; a first backoff of zero, a cap one microsecond below the first backoff and at it, publish tries of zero and of one, and a wait with an empty name or an empty effect",
+      "invariant": "the constructor admits a sum at the restart grace and refuses PastGrace a sum one microsecond above it, whichever bound carries the microsecond, and a sum that passes u64::MAX; it admits a sum above the grace only beside a wait that names the wait and its effect; it refuses ZeroBackoff a first backoff of zero, CapBelowBackoff a cap below the first backoff, NoTry a hand-over of no try and Unnamed a wait with an empty text, each by that error and in that order; an admitted policy holds the bounds and the wait it was given; the rows on either side of the grace state the figure, 60,000,000 microseconds, themselves, and the case holds RESTART_GRACE_US to it; LIMITS: the policy states the three bounds and enforces none of them: that an incarnation runs no longer behind its last status than the run-behind bound, and a successor reaches its first status inside the start bound, is measured on hardware by the exercise, and no value here is adopted beyond the working first backoff, cap and tries",
+      "job": "workspace",
+      "tests": [
+        "host::supervise::grace_tests::the_constructor_holds_the_sum_to_the_grace_unless_the_policy_names_the_wait"
+      ],
+      "controls": [
+        {
+          "test": "host::supervise::grace_tests::control_a_constructor_that_sums_the_cap_and_the_start_bound_alone_admits_a_sum_above_the_grace",
+          "violation": "a sum one microsecond above the grace is refused"
+        }
+      ],
+      "reference": "the table of host/supervise_grace_tests.rs states each row's error or none as a literal; the planted constructor leaves the run-behind bound out of the sum, admits the row whose sum stands one microsecond above the grace, and the table fails at that row under the rule's name; step 1 of RB-activation states the sum and the 60 s (HOST-HEALTH in host/agent.rs)"
+    },
+    {
+      "id": "a-hand-over-precedes-the-next-starting-bounded",
+      "property": "p9-p10-p11-the-core-s-rules-of-the-start-over-six-events; STARTING-ORDER; ONE-AT-A-TIME; NEXT-INCARNATION; BACKOFF-FIRST; HAND-OVER-FIRST; STOP-IS-FINAL",
+      "transition": "host::supervise::Core::step over every sequence of six events from an idle core: each event a tick, a status, an end, an answer to a publish try or a stop request; every time any u64, in any order; every incarnation any value above zero, so an event names the running or pending incarnation or another; a status in any of the eight phases; an end under any of the eight exit labels or by a signal, naming the incarnation of an unpublished final status or none; any bounds Policy::new admits, with a named wait or none; a core built behind any last incarnation or none",
+      "invariant": "the judge passes every event with the output that answered it, so over every such sequence: no start while an incarnation runs or while a publish try is unanswered; each start answers a tick and carries Incarnation::next of the last start's incarnation and that tick; each start but the first lies at least the policy's first backoff past the last end, and each wake from the first backoff to the cap past it; one hand-over asks for at most the policy's tries; no start follows a stop request; and, of rule 6 as far as six events show it, an end of the running child and the close of a hand-over are answered with a publish try or a wake unless the wake's time may pass u64::MAX, and no exit comes without a stop request; covers witness three starts with the second backoff twice the first, a restart from a core built with no last incarnation, a hand-over the cell accepts with the restart behind it, a hand-over abandoned at the third of three refused tries with the restart behind it, a forwarded stop request with the exit at the child's end, a stop request that abandons a pending hand-over, and a backoff whose end passes the clock's last reading; LIMITS: six events; the harness holds the core's rules over incarnations and reads no status: which status a caller publishes for an incarnation is the keeper's, which the cases of a-hand-over-precedes-the-next-starting hold and no proof does; the backoff's doubling is stated by a-restart-inside-the-grace-bounded and by the cases, and this harness holds it to the first backoff and the cap alone",
+      "job": "kani",
+      "module": "pr",
+      "tests": [
+        "host::supervise_kani::verification::every_sequence_of_six_events_keeps_the_rules_under_the_judge"
+      ],
+      "controls": [],
+      "no_control": "the planted cores that break each rule under the judge this harness asserts stand in the cases' Subject (host/supervise_table_tests.rs), which is compiled into test builds only and which the Kani build does not compile; the workspace records a-supervisor-backs-off-and-never-gives-up, a-one-incarnation-of-a-volume-at-a-time and a-hand-over-precedes-the-next-starting carry those controls, each under the rule's name; the core has this one harness for its rules, so a planted core has no harness of its own in the profile",
+      "reference": "host/supervise_rules.rs Judge, which reads the events and the outputs alone and shares no state with the core; it compares each start with Incarnation::next, the function the core calls, so the harness holds the core's use of that function and not the function's own rule, which host::link's cases hold; kani::unwind(7) covers the harness's loop of six events, the only loop it reaches; its one unreachable check is a shift check in the message of an unwrap whose failure the harness's assumptions exclude; both arms of the comparison for the lane's CBMC argument agree for the harness, which stands in compared of verification/kani/expected.json"
+    },
+    {
+      "id": "a-restart-inside-the-grace-bounded",
+      "property": "p12-the-policy-s-sum-stays-inside-the-restart-grace-or-the-policy-names-the-wait; HOST-HEALTH; GRACE-SUM",
+      "transition": "host::supervise::Policy::new over every Bounds, each of its four times any u64 and its tries any u32, with a named wait or none; Policy::backoff_us of an admitted policy at any streak and at the streak after it",
+      "invariant": "the constructor's answer equals the rule written over the sum of the run-behind bound, the cap and the start bound in 128 bits, which no three u64 bounds overflow: ZeroBackoff for a first backoff of zero, else CapBelowBackoff for a cap below it, else NoTry for no publish try, else PastGrace for a sum above RESTART_GRACE_US with no named wait, and otherwise a policy that holds the bounds and the wait; no arithmetic of the constructor overflows; the backoff of an admitted policy lies from its first value to its cap and above zero at every streak, equals the first value at a streak of zero and of one, and at the next streak is twice the backoff or the cap, whichever is less; covers witness a policy admitted at the grace with no wait, a sum one microsecond above it refused, the same sum admitted beside a named wait, a sum past u64::MAX refused and admitted beside a wait, each of the three other refusals, a backoff at the cap beyond a streak of 70 and a backoff of four times the first value below the cap; LIMITS: the harness names one wait whose texts are not empty, so the refusal of an empty text rests on the cases of a-restart-inside-the-grace; the restart grace is the constant's value, which host-agent-restart-grace-is-sixty-seconds and the cases hold to 60 s",
+      "job": "kani",
+      "module": "pr",
+      "tests": [
+        "host::supervise_kani::verification::the_constructor_admits_exactly_a_sum_inside_the_grace_or_a_named_wait"
+      ],
+      "controls": [],
+      "no_control": "the planted constructor that leaves the run-behind bound out of the sum is a closure of the cases (host/supervise_grace_tests.rs), compiled into test builds only, which the Kani build does not compile; the workspace record a-restart-inside-the-grace carries that control under the rule's name; the constructor has this one harness, so a planted constructor has no harness of its own in the profile",
+      "reference": "the harness's own rule over a 128-bit sum, which shares no arithmetic with the constructor's checked 64-bit sum, and its own doubling in 128 bits, which shares none with the policy's shift; the harness reaches no loop; both arms of the comparison for the lane's CBMC argument agree for the harness, which stands in compared of verification/kani/expected.json"
     }
   ]
 }

@@ -624,7 +624,7 @@ when the step's test selection or the nightly pin changes.
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 52 harnesses. With no memory bound the lane's run of
+  `pr` profile holds 54 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
@@ -800,6 +800,11 @@ when the step's test selection or the nightly pin changes.
   memory scope. It ran on a tree with uncommitted changes, so the judge
   credited no record of it. No `pr` run has measured the cut of 13, 8, 2,
   13 and 16 under the runner's limits.
+  With the supervisor core's two harnesses of `host::supervise_kani`, each
+  at weight 1, the profile holds 54 harnesses. Both sort into the fourth
+  batch, and the budget of 39 cuts five batches of 13, 8, 2, 15 and 16 with
+  every other harness in its batch. No figure of a `pr` run of that cut is
+  recorded here.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
