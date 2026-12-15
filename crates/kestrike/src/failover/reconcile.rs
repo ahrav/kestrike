@@ -2559,7 +2559,9 @@ pub(crate) struct Unsettled {
     /// The error of the write that ended the call.
     pub(crate) error: ReconcileError,
     /// True when the volume's record reads retired or the call's retired-state write can still commit. When
-    /// false, a retired state the record later holds is another writer's.
+    /// false, the writes of this call leave the record short of retired. A retired state the record later holds
+    /// then comes from another writer, or from an earlier call of the same caller whose retired-state write
+    /// returned an unknown outcome and commits later.
     pub(crate) retires: bool,
 }
 

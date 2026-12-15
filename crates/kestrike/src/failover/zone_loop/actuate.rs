@@ -81,8 +81,13 @@
 //!   receipt write that fails on every tick keeps its mark while the volume's row alternates. A survey that
 //!   reads another receipt, recorded state, hold or `Staged::kept` ends the mark. A witnessless owed abandon
 //!   fails `Owing::stands` when the survey reads a pre-retirement state. The stage of a retirement that
-//!   committed nothing then holds the survey's attachment and health, so its mark stands while the volume
-//!   reads lost and ends once the volume lists available.
+//!   committed nothing then holds the survey's reading of the created volume's health, so its mark stands
+//!   while the volume reads lost and ends once the volume lists available. While that health reads lost,
+//!   the stage holds the attachment as unread, since the step abandons a lost volume before any attachment
+//!   read (ABANDON-ENTRY in `zone_loop::replace`). The mark of a lost volume's retirement so stands while
+//!   the volume's row alternates between its own instance and an empty attachment list. When a survey
+//!   leaves the health unread, the stage holds the row's attachment reading. A later survey that reads the
+//!   other of attached and missing ends the mark.
 //!   The bound counts a `Replace` step again for each stage the surveys read of it, and for a
 //!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
@@ -634,7 +639,8 @@ pub(crate) type Stage = Option<Staged>;
 /// created volume ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the
 /// reading of the listing that step read. `health` holds the health the loop's listing memory gives the created
 /// volume on the survey's tick, which decides whether the step's effect is the volume's retirement; `None` is
-/// unread.
+/// unread. While `health` is `Some(Health::Lost)` the stage reads `landed` as `None`: the step's effect is the
+/// volume's abandon whatever the listing row shows.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
@@ -690,13 +696,16 @@ fn stage(
     let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
     let listed = made.filter(|_| !kept);
+    let health = listed.and_then(|made| volumes.health(made, tick));
+    // `ZoneLoop::replace` selects the abandon of a lost volume on its health alone.
+    let rowed = listed.filter(|_| health != Some(Health::Lost));
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
         hold: hold_due(held),
         kept,
-        landed: listed.and_then(|made| landed(view, held, made)),
-        health: listed.and_then(|made| volumes.health(made, tick)),
+        landed: rowed.and_then(|made| landed(view, held, made)),
+        health,
     })
 }
 
