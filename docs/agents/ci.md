@@ -1567,8 +1567,8 @@ Multi-Attach enabled with exactly one settled attachment, the declared one.
 The controller's cases with the `aws` stand-in cover that guard; they are no hardware or
 provider qualification. An owner's attach under kind `ebs` refuses a controller that reports
 bit 0 of CTRATT clear, and the repository holds no record of what a volume of that kind
-with Multi-Attach disabled reports: the attach holds the volume to the host requirement
-that the crate documentation states (`crates/kestrike/src/lib.rs`), whatever its attachment
+with Multi-Attach disabled reports: the attach makes that check, which the crate documentation
+states with the host requirement (`crates/kestrike/src/lib.rs`), whatever the volume's attachment
 mode. A campaign lists the other mode's profiles as unrun,
 so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
