@@ -72,21 +72,21 @@ Each row is set against the raw path, with three bounds kept apart. A targets ro
 2. The provisioned limit: the volume's provisioned IOPS and throughput, the owner instance's EBS limits, and both instances' network bandwidth and packet rates, as the provider's account states them at the cell's bring-up.
 3. The measured raw path: the kind's ceiling run, the first complete `characterization` run under the kind's first seal. Its result for a row is the row's `ceiling.value`.
 
-The ceiling run measures the raw parts on the cell and prints one line for each row, derived as follows. Every raw part runs on the workload's sizes and weights; a raw latency part runs on the open-loop tape at the workload's rate, and a raw rate part in a closed loop at the workload's concurrency.
+The ceiling run measures the raw parts on the cell and prints one line for each row, derived as follows. Every raw part runs on the workload's sizes and weights; a raw latency part runs on the tape's open section at the workload's rate, and a raw rate part in a closed loop at the workload's concurrency.
 
-- Raw read: one device read for each object, of the object's bytes with its metadata rounded up to the device's logical block as the driver reports it, at a uniform random offset of the span that is a multiple of 4,096 bytes, through the device layer the cache uses and with no cache code. Where the device's largest transfer is smaller than the object, the object's commands are issued together.
-- Raw write: one write for each object at the next free offset of the span, with no flush.
-- Raw transport: for a hit, one request datagram from the client's dataplane port and the object's DATA datagrams back from the owner's, from prepared buffers; for a fill, the miss's request and reply, the object's DATA datagrams from the client and one acknowledging datagram back.
+- Raw read: one device read for each object, of the object's bytes with its metadata rounded up to the device's logical block as the driver reports it, at a uniform offset of the span, drawn from the key, that is a multiple of 4,096 bytes, through the device layer the cache uses and with no cache code. An object is one command where the device's largest transfer allows it; otherwise its commands are submitted together and its span ends at the last completion.
+- Raw write: one write for each object at the next free offset of the span, with no flush. The device layer holds no flush command, and a volume that reports a volatile write cache stops the run.
+- Raw transport: for a hit, one request datagram from the client's dataplane port and the object's DATA datagrams back from the owner's; for a fill, the miss's request and reply, the object's DATA datagrams from the client and one acknowledging datagram back; all from prepared buffers. The request, the reply and the acknowledgment are 192-byte datagrams, and an object is `ceil((body + metadata) / 8192)` DATA datagrams of a 192-byte header and at most 8,192 bytes.
 
 | Row | The ceiling run's figure |
 |---|---|
 | `hit-latency-p50`, `-p90`, `-p99` | the raw read's quantile over the mix, plus the median of the raw transport of a hit over the mix |
 | `hit-latency-large-p99` | the raw read's p99 of the large object, plus the median of the raw transport of a hit of the large object |
 | `fill-latency-p99` | the raw write's p99 over the mix, plus the median of the raw transport of a fill over the mix |
-| `hit-throughput` | the smaller of the raw read's rate and the raw transport's rate of hits, in bytes a second |
-| `fill-throughput` | the smaller of the raw write's rate and the raw transport's rate of fills, in bytes a second |
+| `hit-throughput` | the smaller of the raw read's rate and the raw transport's rate of hits, in body bytes a second |
+| `fill-throughput` | the smaller of the raw write's rate and the raw transport's rate of fills, in body bytes a second |
 
-The derivation takes the transport's spread as small against the device's: under that premise the sum of a device quantile and the transport's median is the raw path's quantile to within the transport's own spread, which the ceiling run prints beside each part, so a reader sees how far the premise holds. The run's record holds every raw part, so a reader sees which part of a ceiling is the device's and which the network's.
+The derivation takes the transport's spread as small against the device's: under that premise the sum of a device quantile and the transport's median is the raw path's quantile to within the transport's own spread. The run's record holds the median, the p90 and the p99 of every raw part, so a reader sees how far the premise holds, and which part of a ceiling is the device's and which the network's.
 
 ## Inputs of a value
 
