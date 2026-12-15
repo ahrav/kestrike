@@ -626,11 +626,11 @@ impl Environment {
         if live > 0 {
             return Err(Unfinished::Registered(self, live));
         }
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Expired(self));
         }
         finalize(Finalizer::Timers);
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
@@ -771,6 +771,39 @@ mod tests {
             matches!(outcome, Err(Unfinished::Contained(_))),
             "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
         );
+    }
+
+    #[test]
+    fn a_deadline_crossed_ahead_of_a_finalizer_stops_the_finish_before_that_finalizer() {
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        deadline.cross();
+        assert!(!watchdog.expired(), "the worker published no expiry");
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            panic!("{finalizer:?} ran at the deadline")
+        });
+        assert!(
+            matches!(outcome, Err(Unfinished::Expired(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
+
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        let mut calls = Vec::new();
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            deadline.cross();
+            assert!(!watchdog.expired(), "the worker published no expiry");
+        });
+        assert_eq!(calls, [Finalizer::Timers]);
+        assert!(
+            matches!(outcome, Err(Unfinished::Contained(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
     }
 
     /// The clock reaches the deadline inside the environment finalizer while

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::Native;
-use crate::bind::{Host, Metadata, OwnerLock};
+use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Unregistered, Watchdog};
@@ -284,11 +284,20 @@ impl<'l, N: Native> Inspected<'l, N> {
         self,
         mut registration: ArenaRegistration<'_>,
         patience: Duration,
+        deadline: &Watchdog,
         arm: impl FnOnce() -> Result<Watchdog, String>,
     ) -> Result<Watchdog, String> {
         let mut disk = self.0;
         disabled(&mut disk, &mut registration, patience)?;
+        admit(
+            deadline,
+            "the stop outlived its deadline at its proven disable",
+        );
         let (watchdog, undone) = unregistered(registration, arm)?;
+        admit(
+            deadline,
+            "the stop outlived its deadline at its unregistration",
+        );
         detached(disk, &undone, watchdog)
     }
 
@@ -457,6 +466,25 @@ impl Supervisor for Park {
     }
 }
 
+pub(crate) struct Within<'a> {
+    pub(crate) deadline: &'a Watchdog,
+    pub(crate) claim: &'a mut Option<DeviceLock>,
+}
+
+pub(crate) fn admit(deadline: &Watchdog, late: &str) {
+    if deadline.due() {
+        hold(late);
+    }
+}
+
+#[cfg(test)]
+type Held = Box<dyn FnOnce(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Parks the calling thread for good, after one attempt at a notice on standard error. A notice standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
@@ -464,6 +492,10 @@ pub(crate) fn hold(why: &str) -> ! {
         std::io::stderr().lock(),
         "kestrike: {why}; custody stays held until the host is contained"
     );
+    #[cfg(test)]
+    if let Some(held) = HELD.take() {
+        held(why);
+    }
     loop {
         std::thread::park();
     }

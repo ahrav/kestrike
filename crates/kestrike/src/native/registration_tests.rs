@@ -524,6 +524,16 @@ pub(crate) fn unregister_refused_behind<'a>(
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
+pub(crate) fn unregistering_behind<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    inside: Box<dyn FnOnce()>,
+) -> ArenaRegistration<'a> {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
+    register(env, arena, &fake, IOMMU).unwrap()
+}
+
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
 fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)
@@ -1402,6 +1412,37 @@ fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
         fake.calls(),
         [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
     );
+    drop(retained);
+    assert_eq!(release(arena), Err(1));
+}
+
+#[test]
+fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let fake = Fake::iommu();
+    let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    let supervisor = Arc::new(Recorder::new());
+    let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
+    let shared = watchdog.shared();
+    let crossing = Box::new(move || {
+        deadline.cross();
+        assert!(
+            !super::watchdog::expired(&shared),
+            "the worker published no expiry"
+        );
+    });
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, crossing));
+    let retained = registration.unregister(&watchdog).unwrap_err();
+    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
+    assert_eq!(retained.report().mappings, 1, "the unmap stayed unrun");
+    assert_eq!(
+        fake.calls(),
+        [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
+    );
+    drop(watchdog);
+    assert_eq!(supervisor.requests(), 1);
     drop(retained);
     assert_eq!(release(arena), Err(1));
 }

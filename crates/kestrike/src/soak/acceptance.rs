@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
-use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
+use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::admission::AdmissionError;
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address,
@@ -21,7 +21,7 @@ use crate::native::{
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{
-    Inspected, attach_or_hold, hold, parking_watchdog, teardown_watchdog, unregistered,
+    Inspected, Within, attach_or_hold, hold, parking_watchdog, teardown_watchdog, unregistered,
 };
 use crate::storage::{
     BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance,
@@ -152,15 +152,19 @@ pub(super) fn armed(deadline: Deadline) -> Result<Watchdog, String> {
 
 /// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by
 /// the worker's decision or by this checkpoint's reading of the clock, is contained: the drop of `deadline` joins
-/// the worker behind its supervisor's containment, which never returns under [`phase_watchdog`]'s supervisor.
+/// the worker behind its supervisor's containment. `claim` is the step's share of the device lock: an expired
+/// phase leaks it, so the lock stays held for the life of the process.
 ///
 /// # Errors
 ///
 /// The phase outlived its deadline and the supervisor's containment returned.
-fn inside(deadline: Watchdog, phase: &str) -> Result<(), String> {
+fn inside(deadline: Watchdog, phase: &str, claim: &mut Option<DeviceLock>) -> Result<(), String> {
     match deadline.disarm() {
         Disarm::Ended => Ok(()),
-        Disarm::Expired => Err(format!("{phase}: the phase outlived its deadline")),
+        Disarm::Expired => {
+            std::mem::forget(claim.take());
+            Err(format!("{phase}: the phase outlived its deadline"))
+        }
     }
 }
 
@@ -276,12 +280,26 @@ pub(super) fn step<N: Native>(
         Ok(deadline) => deadline,
         Err(error) => return refused(registration, Err(error), teardown),
     };
-    let attached = attach::<N>(host, lock, &mut registration, provenance, nvme, limits);
-    inside(attaching, "attach")?;
+    let mut claim = None;
+    let within = Within {
+        deadline: &attaching,
+        claim: &mut claim,
+    };
+    let attached = attach::<N>(
+        host,
+        lock,
+        &mut registration,
+        provenance,
+        nvme,
+        limits,
+        within,
+    );
+    inside(attaching, "attach", &mut claim)?;
     let stopping = Serving::requested();
     let disk = match attached {
         Ok(disk) => disk,
         Err(error) => {
+            drop(claim);
             let printed = if stopping {
                 Err(STOPPED.to_owned())
             } else {
@@ -306,8 +324,8 @@ pub(super) fn step<N: Native>(
     // under the parked thread.
     let deadline =
         arm(Deadline::Stop).unwrap_or_else(|error| hold(&format!("the stop's deadline: {error}")));
-    let stopped = disk.stop(registration, SMOKE.patience, teardown);
-    inside(deadline, "stop").map_err(|error| joined(&printed, error))?;
+    let stopped = disk.stop(registration, SMOKE.patience, &deadline, teardown);
+    inside(deadline, "stop", &mut claim).map_err(|error| joined(&printed, error))?;
     let watchdog = stopped.map_err(|error| joined(&printed, error))?;
     Ok(Stepped {
         judged,
@@ -323,9 +341,11 @@ pub(super) fn attach<'l, N: Native>(
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
     limits: ReservationLimits,
+    within: Within<'_>,
 ) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
-        SpdkDisk::<N>::inspect(host, lock, registration, SPDK, provenance, nvme, limits)
+        let read = (provenance, nvme);
+        SpdkDisk::<N>::inspect_within(host, lock, registration, SPDK, read, limits, within)
     })
 }
 

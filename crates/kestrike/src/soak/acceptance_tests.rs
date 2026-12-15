@@ -12,13 +12,13 @@ use super::acceptance::{
     concluded, exit_status, limits, moved, printed, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::watchdog_tests::{Scripted as Clocked, scripted_for};
 use crate::native::{Environment, Watchdog, registration_tests};
 use crate::sim::fork::threads;
-use crate::storage::device::connect::{TEARDOWN, stop, teardown_watchdog};
+use crate::storage::device::connect::{HELD, Inspected, TEARDOWN, Within, stop, teardown_watchdog};
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded,
@@ -237,6 +237,23 @@ fn printing(row: usize, live: Live, bdf: &str) -> (String, Ran, Vec<Call>) {
 
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
+}
+
+fn attaching<'l>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    registration: &mut crate::native::ArenaRegistration<'_>,
+    provenance: Provenance<'_>,
+    nvme: &NvmeBinding,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Inspected<'l, Scripted>, SpdkAttachError> {
+    let deadline = armed(Deadline::Attach).unwrap();
+    let mut claim = None;
+    let within = Within {
+        deadline: &deadline,
+        claim: &mut claim,
+    };
+    let (host, lock) = (setup.host(), &setup.lock);
+    attach::<Scripted>(host, lock, registration, provenance, nvme, limits, within)
 }
 
 /// The final flush follows `AllocQpair` and precedes `Disconnect`.
@@ -869,16 +886,9 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
                 instance: &instance,
                 boot: &boot,
             };
-            let mut disk = attach::<Scripted>(
-                setup.host(),
-                &setup.lock,
-                &mut registration,
-                provenance,
-                &nvme,
-                limits,
-            )
-            .unwrap()
-            .into_disk();
+            let mut disk = attaching(&setup, &mut registration, provenance, &nvme, limits)
+                .unwrap()
+                .into_disk();
             let attached = calls();
             let mut page = [0u8; 4096];
             let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
@@ -1389,9 +1399,8 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
-                let attached = attach::<Scripted>(
-                    setup.host(),
-                    &setup.lock,
+                let attached = attaching(
+                    &setup,
                     &mut registration,
                     provenance,
                     &nvme,
@@ -1400,7 +1409,8 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 let record = match attached {
                     Ok(disk) => {
                         let record = disk.acceptance().clone();
-                        disk.stop(registration, SMOKE.patience, teardown_watchdog)
+                        let deadline = armed(Deadline::Stop).unwrap();
+                        disk.stop(registration, SMOKE.patience, &deadline, teardown_watchdog)
                             .unwrap();
                         record
                     }
@@ -1854,7 +1864,6 @@ fn arming(
 /// The real-time bound of each wait of a stalled step's test.
 const SETTLED: Duration = Duration::from_secs(60);
 
-/// An `ebs` step on a thread of its own whose scripted native call never returns.
 struct Stalled {
     deadlines: Deadlines,
     supervisor: Arc<Contained>,
@@ -1862,33 +1871,47 @@ struct Stalled {
     stepping: std::thread::JoinHandle<()>,
     /// The native call log as the stalled call read it, sent from inside that call.
     entered: std::sync::mpsc::Receiver<Vec<Call>>,
+    held: std::sync::mpsc::Receiver<(String, Vec<Call>)>,
+    locks: std::path::PathBuf,
 }
 
 /// Puts a hook on the calling thread's script, to run inside one scripted native call.
 type Install = fn(Box<dyn FnOnce()>);
 
-/// Starts the step with a hook that `install` puts on the stepping thread's script. The hook sends the call log and
-/// then parks for good, so the native call it runs in never returns.
-fn stalled(bdf: &'static str, install: Install) -> Stalled {
+struct Hooks {
+    deadlines: Deadlines,
+    entering: std::sync::mpsc::Sender<Vec<Call>>,
+    unregistering: Box<dyn FnOnce()>,
+}
+
+fn apart(bdf: &'static str, hooks: impl FnOnce(&mut Hooks) + Send + 'static) -> Stalled {
     let (deadlines, supervisor) = (Deadlines::default(), Arc::new(Contained::default()));
     let written = Arc::new(Mutex::new(Vec::new()));
     let (entering, entered) = std::sync::mpsc::channel();
+    let (holding, held) = std::sync::mpsc::channel();
+    let (locating, located) = std::sync::mpsc::channel();
     let (armed, containing, out) = (deadlines.clone(), supervisor.clone(), written.clone());
     let stepping = std::thread::spawn(move || {
         let setup = recorded_attach(0, Live::Recorded, bdf);
-        install(Box::new(move || {
-            entering.send(calls()).unwrap();
-            loop {
-                std::thread::park();
-            }
-        }));
+        let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+        locating.send(locks).unwrap();
+        let mut installed = Hooks {
+            deadlines: armed.clone(),
+            entering,
+            unregistering: Box::new(|| {}),
+        };
+        hooks(&mut installed);
+        HELD.set(Some(Box::new(move |why: &str| {
+            holding.send((why.to_owned(), calls())).unwrap();
+        })));
         let mappings = setup.lock.mappings().unwrap();
         let provenance = Provenance {
             instance: &mappings.instance,
             boot: &mappings.boot,
         };
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-        let (registration, _) = registration_tests::registered_counted(&env, &arena);
+        let registration =
+            registration_tests::unregistering_behind(&env, &arena, installed.unregistering);
         drop(step::<Scripted>(
             setup.host(),
             &setup.lock,
@@ -1900,13 +1923,32 @@ fn stalled(bdf: &'static str, install: Install) -> Stalled {
             arming(armed, containing),
         ));
     });
+    let locks = located
+        .recv_timeout(SETTLED)
+        .expect("the step's thread set up its script");
     Stalled {
         deadlines,
         supervisor,
         written,
         stepping,
         entered,
+        held,
+        locks,
     }
+}
+
+/// Starts the step with a hook that `install` puts on the stepping thread's script. The hook sends the call log and
+/// then parks for good, so the native call it runs in never returns.
+fn stalled(bdf: &'static str, install: Install) -> Stalled {
+    apart(bdf, move |hooks| {
+        let entering = hooks.entering.clone();
+        install(Box::new(move || {
+            entering.send(calls()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }));
+    })
 }
 
 impl Stalled {
@@ -1919,6 +1961,24 @@ impl Stalled {
 
     fn contained(&self) -> usize {
         self.supervisor.0.load(Ordering::SeqCst)
+    }
+
+    fn held(&self) -> (String, Vec<Call>) {
+        self.held
+            .recv_timeout(SETTLED)
+            .expect("the step's thread parked in `hold`")
+    }
+
+    fn contained_once(&self) {
+        let containing = Instant::now();
+        while self.contained() == 0 {
+            assert!(
+                containing.elapsed() < SETTLED,
+                "the expiry asked for no containment"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.contained(), 1, "the supervisor contained once");
     }
 
     /// Holds the last deadline the step armed to its bound on that deadline's clock: nothing is contained one
@@ -1959,6 +2019,20 @@ impl Stalled {
 
     fn written(&self) -> String {
         String::from_utf8(self.written.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn claimed(locks: &Path, bdf: &str) -> bool {
+    match DeviceLock::acquire(locks, bdf) {
+        Ok(_) => false,
+        Err(error) => {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock,
+                "{bdf}: {error}"
+            );
+            true
+        }
     }
 }
 
@@ -2014,30 +2088,22 @@ fn a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_second
     );
 }
 
-/// A phase whose last native call returns with the clock at the deadline is contained though no call stalled: the
-/// phase's final checkpoint reads the clock while the watchdog's worker stays in its wait. The step returns the
-/// phase's error and no judgment. Behind a late attach it prints nothing, arms no second deadline and starts no
-/// stop; behind a late stop the record stands printed and the driver detached.
 #[test]
 fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing() {
     child(
         "a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing",
         || {
-            let hooks: [(&str, Deadline, &str, Install); 2] = [
-                (
-                    "attach",
-                    Deadline::Attach,
-                    "0000:5c:1e.7",
-                    Scripted::on_connect,
-                ),
-                ("stop", Deadline::Stop, "0000:5c:1f.0", on_detach),
+            let refused = Live::Serial("vol0fedcba9876543210");
+            let rows = [
+                ("attach", Deadline::Attach, refused, "0000:5c:1e.7"),
+                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1f.0"),
             ];
-            for (phase, which, bdf, install) in hooks {
-                let setup = recorded_attach(0, Live::Recorded, bdf);
+            for (phase, which, live, bdf) in rows {
+                let setup = recorded_attach(0, live, bdf);
                 let (deadlines, supervisor) =
                     (Deadlines::default(), Arc::new(Contained::default()));
                 let crossing = deadlines.clone();
-                install(Box::new(move || clocked(&crossing, which, Clocked::cross)));
+                on_detach(Box::new(move || clocked(&crossing, which, Clocked::cross)));
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
                     instance: &mappings.instance,
@@ -2061,14 +2127,158 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     Err(format!("{phase}: the phase outlived its deadline"))
                 );
                 assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
+                assert!(!scripted_attached(bdf), "{phase}: the detach returned zero");
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                assert!(
+                    claimed(&locks, bdf),
+                    "{phase}: the device lock stays held behind the late detach"
+                );
                 let (armed, out) = (deadlines.lock().unwrap().len(), String::from_utf8(out));
                 if phase == "attach" {
                     assert_eq!((armed, out.as_deref()), (1, Ok("")));
                     assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
                 } else {
                     assert_eq!((armed, out), (3, Ok(accepted_ebs(bdf))));
-                    assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
                 }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_step_that_ends_inside_its_deadlines_releases_the_device_lock() {
+    child(
+        "a_step_that_ends_inside_its_deadlines_releases_the_device_lock",
+        || {
+            let rows = [
+                (Live::Serial("vol0fedcba9876543210"), "0000:5d:03.0"),
+                (Live::Recorded, "0000:5d:03.1"),
+            ];
+            for (live, bdf) in rows {
+                let setup = recorded_attach(0, live, bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    mappings.nvme.as_ref().unwrap(),
+                    limits().unwrap(),
+                    &mut Vec::new(),
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                assert!(stepped.is_ok(), "{bdf}: {:?}", stepped.err());
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
+                let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+                assert!(!claimed(&locks, bdf), "{bdf}: the step released the lock");
+            }
+        },
+    );
+}
+
+type Late = fn(&Clocked);
+
+const LATENESS: [(&str, Late); 2] = [
+    ("the owner's check latches the expiry", Clocked::cross),
+    ("the worker published the expiry", |clock| {
+        assert!(clock.pass(), "the worker published the expiry");
+    }),
+];
+
+fn parked(step: &Stalled, bdf: &str, why: &str) -> Vec<Call> {
+    let (reason, log) = step.held();
+    assert_eq!(reason, why, "{bdf}");
+    step.contained_once();
+    assert!(
+        claimed(&step.locks, bdf),
+        "{bdf}: the device lock stays held"
+    );
+    assert!(scripted_attached(bdf), "{bdf}: the address stays attached");
+    assert!(
+        !step.stepping.is_finished(),
+        "{bdf}: the owner stays parked"
+    );
+    log
+}
+
+#[test]
+fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration() {
+    child(
+        "a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_configuration",
+        || {
+            for (bdf, (how, late)) in ["0000:5d:02.0", "0000:5d:02.1"].into_iter().zip(LATENESS) {
+                let step = apart(bdf, move |hooks| {
+                    let deadlines = hooks.deadlines.clone();
+                    Scripted::on_connect(Box::new(move || {
+                        clocked(&deadlines, Deadline::Attach, late);
+                    }));
+                });
+                let log = parked(
+                    &step,
+                    bdf,
+                    "the attach outlived its deadline at its connect",
+                );
+                assert_eq!(log, [Call::ConnectOptions, Call::Connect], "{how}");
+                assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
+                assert_eq!(step.deadlines.lock().unwrap().len(), 1, "{how}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage() {
+    child(
+        "a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the_next_stage",
+        || {
+            let bdfs = [
+                "0000:5d:04.0",
+                "0000:5d:04.1",
+                "0000:5d:04.2",
+                "0000:5d:04.3",
+            ];
+            let stages = [false, false, true, true];
+            let lates = LATENESS.into_iter().chain(LATENESS);
+            for ((bdf, unregistering), (how, late)) in bdfs.into_iter().zip(stages).zip(lates) {
+                let step = apart(bdf, move |hooks| {
+                    let deadlines = hooks.deadlines.clone();
+                    let crossing = Box::new(move || clocked(&deadlines, Deadline::Stop, late));
+                    if unregistering {
+                        hooks.unregistering = crossing;
+                    } else {
+                        Scripted::on_admin_poll(crossing);
+                    }
+                });
+                let (why, armed) = if unregistering {
+                    (
+                        "the stop outlived its deadline at its unregistration",
+                        vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown],
+                    )
+                } else {
+                    (
+                        "the stop outlived its deadline at its proven disable",
+                        vec![Deadline::Attach, Deadline::Stop],
+                    )
+                };
+                let log = parked(&step, bdf, why);
+                assert!(
+                    log.contains(&Call::Free),
+                    "{how}: the disable was proven: {log:?}"
+                );
+                assert!(!log.contains(&Call::Detach), "{how}: {log:?}");
+                let deadlines = step.deadlines.lock().unwrap();
+                let named: Vec<_> = deadlines.iter().map(|(which, _)| *which).collect();
+                assert_eq!(named, armed, "{how}: the deadlines the step armed");
+                assert_eq!(step.written(), accepted_ebs(bdf), "{how}");
             }
         },
     );

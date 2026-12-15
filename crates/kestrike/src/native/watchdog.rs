@@ -195,10 +195,7 @@ impl Watchdog {
         let (lock, wake) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.expired && !state.done {
-            let passed = state
-                .armed
-                .is_some_and(|at| remaining(&*self.timer, at, self.deadline).is_none());
-            if passed {
+            if self.passed(&state) {
                 state.expired = true;
             } else {
                 state.done = true;
@@ -212,6 +209,26 @@ impl Watchdog {
         drop(state);
         wake.notify_all();
         decided
+    }
+
+    /// `due` checks the deadline between two native stages. Under the state
+    /// lock, `due` latches expiration when a running deadline reaches its
+    /// bound, and wakes the worker; a deadline with time left keeps
+    /// running.
+    pub(crate) fn due(&self) -> bool {
+        let (lock, wake) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.expired && !state.done && self.passed(&state) {
+            state.expired = true;
+            wake.notify_all();
+        }
+        state.expired
+    }
+
+    fn passed(&self, state: &State) -> bool {
+        state
+            .armed
+            .is_some_and(|at| remaining(&*self.timer, at, self.deadline).is_none())
     }
 
     /// The state the worker decides under, for a test's supervisor to read
