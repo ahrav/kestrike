@@ -220,7 +220,6 @@ fn invalid(probe: &Probed) -> bool {
     matches!(probe, Some(Err(Undecodable::Invalid)))
 }
 
-/// `candidate` is the decode of a slot B candidate's read block. A `None` return advances the slot B scan to the next candidate; `Some(outcome)` ends the bootstrap with `outcome`.
 pub(super) fn scan_step(
     pair: &(Probed, Probed),
     candidate: Result<(FormatId, Root), Undecodable>,
