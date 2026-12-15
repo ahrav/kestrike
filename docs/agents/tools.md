@@ -2979,4 +2979,13 @@ as published, a PUT that ends as a hit or a miss) stops the run with neither las
 The cases of `crates/kestrike-tools/src/tools/measure_drive/`: `samples_tests.rs` holds the writer
 to the form's fixture lines, `command_tests.rs` runs the two commands on a workload of kind `io2`
 (the dry run closes, and a second run writes the same bytes), and `seal_tests.rs` holds the
-driver's own files to the paths they may name.
+driver's own files to the paths they may name. The other cases run the driver on the stand-in
+behind a rig that plants faults and records what the driver asked, and read the tape and the
+samples file through the repository's JSON reader: `rows_tests.rs` holds the file's form, one row
+for each request and fill, the closed loops' bound of `concurrency` and the content rule against a
+second copy and a value computed apart from the crate, `schedule_tests.rs` the open loop,
+`bytes_tests.rs` the stop at a hit that differs and `read_back_tests.rs` the read-back. Four
+controls among them run the driver's files compiled a second time by `#[path]` beside one planted
+sibling, `planted_compare_tests.rs` for a comparison that is a constant false and
+`planted_loop_tests.rs` for a steady phase that sends in a closed loop, and show the check of
+their property fire.
