@@ -1197,6 +1197,14 @@ pub struct SubDir {
     identity: (u64, u64),
 }
 
+#[derive(Debug)]
+pub enum Found {
+    Vacant,
+    /// The entry is a directory, which the `SubDir` holds open.
+    Directory(SubDir),
+    Other,
+}
+
 impl SubDir {
     pub fn identity(&self) -> (u64, u64) {
         self.identity
@@ -1303,6 +1311,19 @@ impl HeldDir {
     /// `directory` returns `InvalidData` when `name` resolves to a
     /// non-directory entry.
     pub fn directory(&self, name: &super::Name) -> io::Result<Option<SubDir>> {
+        match self.found(name)? {
+            Found::Vacant => Ok(None),
+            Found::Directory(dir) => Ok(Some(dir)),
+            Found::Other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is no directory", name.as_str()),
+            )),
+        }
+    }
+
+    /// `found` classifies a symlink at `name` as `Found::Other`, even when
+    /// its target is a directory.
+    pub fn found(&self, name: &super::Name) -> io::Result<Found> {
         let found = step::call(Step::Check, || {
             let flags = libc::O_PATH | libc::O_NOFOLLOW;
             let held = match sys::open_beneath(&self.0, name.as_c_str(), flags, 0) {
@@ -1313,16 +1334,19 @@ impl HeldDir {
             Ok(Some((held, status)))
         })?;
         let Some((held, status)) = found else {
-            return Ok(None);
+            return Ok(Found::Vacant);
         };
-        if !status.is_dir() {
+        if status.mode() & libc::S_IFMT == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{} is no directory", name.as_str()),
+                "a status query returned success and no file type",
             ));
         }
+        if !status.is_dir() {
+            return Ok(Found::Other);
+        }
         let identity = (status.dev(), status.ino());
-        Ok(Some(SubDir { held, identity }))
+        Ok(Found::Directory(SubDir { held, identity }))
     }
 
     pub fn readable(&self, dir: &SubDir) -> io::Result<()> {
