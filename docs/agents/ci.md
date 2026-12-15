@@ -4852,7 +4852,9 @@ pull request that cites a mutation report, follow
   or `miri-env.txt` fails, the lane ends with that record's refusal; where
   the link of `failure.txt` fails, `fail` prints its `::error::` line, its
   create line on standard error and its summary entry, and writes no
-  `failure.txt`.
+  `failure.txt`. A `rust-lane.sh summary` whose command fails ends with that
+  command's line on standard error and its exit status, and leaves
+  `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds

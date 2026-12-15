@@ -13,6 +13,7 @@ use kestrike_tools::selector::load_registry;
 use regex::Regex;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
+use crate::mount_cases::lane::entry;
 use crate::plant_runner::roots::pinned_cargo;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{executable, shell_word};
@@ -796,9 +797,12 @@ fn the_guarded_lanes_their_summaries_and_the_toolchain_step_refuse_a_linked_or_p
     fs::write(&failure, "archived failure\n").expect("the archived failure is written");
     let linked = lane.path("linked");
     symlink(&archive, &linked).expect("the link is made");
+    let spaced = lane.path("a linked name");
+    symlink(&archive, &spaced).expect("the link whose name holds a space is made");
     let mut ended = Vec::new();
     let mut expected = Vec::new();
-    for path in [linked, lane.path("evidence/../archive")] {
+    for path in [linked, lane.path("evidence/../archive"), spaced] {
+        let quoted = lane.quoted(&path);
         for (guarded, words) in GUARDED {
             let inventory = if guarded.ends_with("sweep") {
                 "miri_sweep"
@@ -847,7 +851,7 @@ fn the_guarded_lanes_their_summaries_and_the_toolchain_step_refuse_a_linked_or_p
                 Some(2),
                 String::new(),
                 format!(
-                    "{guarded}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+                    "{guarded}: the evidence path is a symbolic link or holds a `..` step: {quoted}\n"
                 ),
                 vec!["failure.txt".to_owned(), "miri-env.txt".to_owned()],
                 Some("archived\n".to_owned()),
@@ -861,16 +865,16 @@ fn the_guarded_lanes_their_summaries_and_the_toolchain_step_refuse_a_linked_or_p
     }
     assert_eq!(ended, expected);
     let mut command = scoped(&lane, "miri");
-    command.env("EVIDENCE", lane.path("evidence\n/../archive"));
+    let fed = lane.path("evidence\n/../archive");
+    command.env("EVIDENCE", &fed);
     let got = lane.run(command);
-    let lead = "miri: the evidence path is a symbolic link or holds a `..` step: $'";
+    let line = format!(
+        "miri: the evidence path is a symbolic link or holds a `..` step: {}\n",
+        lane.quoted(&fed)
+    );
     assert_eq!(
-        (
-            got.code,
-            got.stderr.lines().count(),
-            got.stderr.starts_with(lead)
-        ),
-        (Some(2), 1, true),
+        (got.code, got.stderr.lines().count(), got.stderr.as_str()),
+        (Some(2), 1, line.as_str()),
         "{got:?}"
     );
     assert!(!lane.path("evidence\n").exists());
@@ -922,8 +926,15 @@ fn an_entry_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_crea
             fs::read_to_string(&outside).ok(),
             fs::symlink_metadata(&absent).is_ok(),
             fs::symlink_metadata(lane.path("evidence/miri-env.txt")).is_ok(),
-            fs::symlink_metadata(lane.path("evidence/miri-env.txt.planted")).is_ok(),
+            entry(&lane.path("evidence/miri-env.txt.planted")),
         ));
+        let planted = match row {
+            "a symbolic link to an empty outside.txt" => format!("a link to {}", outside.display()),
+            "a hard link to an empty outside.txt" => "a file of 2 links holding \"\"".to_owned(),
+            "a symbolic link to an absent name" => format!("a link to {}", absent.display()),
+            "a FIFO" => "a FIFO".to_owned(),
+            _ => "a link to /dev/null".to_owned(),
+        };
         expected.push((
             row,
             Some(1),
@@ -932,7 +943,7 @@ fn an_entry_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_crea
             Some(String::new()),
             false,
             false,
-            true,
+            planted,
         ));
     }
     assert_eq!(ended, expected);

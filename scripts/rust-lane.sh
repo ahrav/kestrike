@@ -179,6 +179,7 @@ MOUNT_CASE=(
 )
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+[ "${1:-}" != summary ] || trap - ERR
 
 CHILD=
 # The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
@@ -300,8 +301,8 @@ fail() {
           fi
         fi
       }
-      [ -n "$opened" ] && printf '%s\n' "$1" >&"$record" \
-        && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" && linked=1
+      [ -n "$opened" ] && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" && linked=1
+      [ -z "$linked" ] || printf '%s\n' "$1" >&"$record" || linked=''
       [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || command -p rm -f -- "$made" || linked=''
       [ -n "$linked" ]
     ) || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2

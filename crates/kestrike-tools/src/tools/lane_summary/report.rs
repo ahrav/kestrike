@@ -22,7 +22,7 @@ use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
 use crate::tools::json_field::document::{Stop, get, members, printing, utf8};
-use crate::verify_receipts::{READ_LIMIT, bounded_read};
+use crate::verify_receipts::bounded_read;
 
 /// How a command the summary started ended.
 pub struct Ran {
@@ -224,15 +224,33 @@ impl Summary<'_> {
     }
 }
 
-/// `failure` returns the trimmed text of `evidence/failure.txt`, or `None` if opening the path
-/// yields `ENOENT` or `ENOTDIR`. The open fails on a symbolic link at the name, returns at once
-/// for a FIFO and keeps a terminal from becoming the process's controlling terminal, and
-/// [`bounded_read`] verifies that the opened file is regular before reading any bytes.
+/// [`failure`] refuses a `failure.txt` of more than `FAILURE_LIMIT` bytes.
+const FAILURE_LIMIT: u64 = 1 << 16;
+
+/// `vacant` uses the open error and subsequent metadata lookups to distinguish a missing entry
+/// from a missing evidence directory.
+pub(super) fn vacant(evidence: &Path, path: &Path, error: &io::Error) -> bool {
+    let directory = if evidence.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        evidence
+    };
+    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
+        && fs::symlink_metadata(path)
+            .is_err_and(|lookup| lookup.raw_os_error() == Some(libc::ENOENT))
+        && fs::metadata(directory).is_ok_and(|status| status.is_dir())
+}
+
+/// `failure` returns the trimmed text of `evidence/failure.txt`. It returns `None` when the open
+/// fails and [`vacant`] returns true for the open's error. The open fails on a symbolic link at
+/// the name, returns at once for a FIFO and keeps a terminal from becoming the process's
+/// controlling terminal. [`bounded_read`] verifies that the opened file is regular before
+/// reading any bytes.
 ///
 /// # Errors
 ///
 /// `failure` reports with the path every other open error, an opened file that fails the
-/// regular-file check, a file larger than [`READ_LIMIT`] bytes, and invalid UTF-8.
+/// regular-file check, a file larger than [`FAILURE_LIMIT`] bytes, and invalid UTF-8.
 fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
     let path = evidence.join("failure.txt");
     let file = match File::options()
@@ -241,17 +259,15 @@ fn failure(evidence: &Path) -> Result<Option<Text>, Stop> {
         .open(&path)
     {
         Ok(file) => file,
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
-            return Ok(None);
-        }
+        Err(error) if vacant(evidence, &path, &error) => return Ok(None),
         Err(error) => return Err(refused(&path, &error)),
     };
-    let bytes = bounded_read(file, READ_LIMIT)
+    let bytes = bounded_read(file, FAILURE_LIMIT)
         .map_err(|unread| Stop::refused(format!("{}: {unread}", path.display())))?;
     let text = String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))?;
-    Ok(Some(Text::from(text.as_str()).strip()))
+    Ok(Some(Text::from(text).strip()))
 }
 
 /// The text of the file at `path` as UTF-8, with `\r\n` and a lone `\r` read as `\n`.

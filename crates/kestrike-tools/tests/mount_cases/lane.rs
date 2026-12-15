@@ -1085,7 +1085,7 @@ fn refusing_behind(
     ran_within(&mut command, scratch, Duration::from_secs(20))
 }
 
-fn entry(path: &Path) -> String {
+pub(crate) fn entry(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Err(error) => format!("no entry ({})", error.kind()),
         Ok(status) if status.file_type().is_fifo() => "a FIFO".to_owned(),
@@ -1392,6 +1392,55 @@ fn a_file_moved_onto_the_staging_name_of_failure_txt_behind_its_link_stays_as_it
             Some(0o600),
             "a file of 1 links holding \"another writer's file\\n\"".to_owned(),
         )
+    );
+}
+
+/// The `umask` function sets a file size limit of 0 with `SIGXFSZ` ignored in the command
+/// substitution of `fail`, so the write of the reason fails with `EFBIG`.
+#[test]
+fn a_failed_write_of_the_reason_leaves_failure_txt_in_place_and_fail_ends_with_the_create_line() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let reason = "a refusal of the lane";
+    let prelude = "umask() {\n  builtin umask \"$@\" && trap '' XFSZ && ulimit -f 0\n}\n";
+    let Ran { code, out, err } = refusing_behind(&scratch.0, &evidence, reason, prelude, None)
+        .expect("fail ended within 20 seconds");
+    let lead =
+        "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: ";
+    let published = evidence.join("failure.txt");
+    let mut names: Vec<String> = fs::read_dir(&evidence)
+        .expect("the evidence lists")
+        .map(|name| {
+            let name = name.expect("an evidence entry reads").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        (
+            code,
+            out,
+            err.starts_with(lead) && err.ends_with("printf: write error: File too large\n"),
+            err.lines().count(),
+            entry(&published),
+            fs::symlink_metadata(&published)
+                .ok()
+                .map(|status| status.mode() & 0o7777),
+            names,
+            fs::read_to_string(scratch.0.join("summary.md")).ok(),
+        ),
+        (
+            Some(1),
+            format!("::error::{reason}\n"),
+            true,
+            1,
+            "a file of 1 links holding \"\"".to_owned(),
+            Some(0o600),
+            vec!["failure.txt".to_owned()],
+            Some(format!("- red: {reason}\n")),
+        ),
+        "{err}"
     );
 }
 
