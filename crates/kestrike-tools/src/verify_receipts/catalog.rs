@@ -13,9 +13,8 @@ use regex::Regex;
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::quint_cases::Runner;
-use super::records::{records_of, unlisted};
+use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
-use super::shapes::check_shape;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
@@ -509,19 +508,10 @@ impl Catalog<'_> {
         }
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
-        if let Some(problem) = check_shape(&Value::String(Text::default()), self.fuzz) {
-            for index in 0..unlisted(catalog) {
-                let named = Value::Integer(Integer::from(index));
-                refusals.push(refusal("malformed-record", named, problem));
-            }
-        }
+        refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
-            if let Some(problem) = check_shape(record, self.fuzz) {
-                let named = match record {
-                    Value::Object(record) => record.get("id").cloned().unwrap_or(Value::Null),
-                    _ => Value::Integer(Integer::from(index)),
-                };
-                refusals.push(refusal("malformed-record", named, problem));
+            if let Some(refused) = malformed(index, record, self.fuzz) {
+                refusals.push(refused);
                 continue;
             }
             self.record(record, (needs, &job), &derived, &mut marks, &mut refusals)?;
