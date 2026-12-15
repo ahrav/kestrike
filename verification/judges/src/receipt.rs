@@ -283,12 +283,12 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
         .write_all(body.as_bytes())
         .and_then(|()| staged.sync_all())
         .map_err(fail("writing"))?;
+    let ours = identity(&staged).map_err(fail("reading the staged receipt's identity"))?;
     link(&staged, &target.dir, &target.name).map_err(fail("linking"))?;
     let Err(error) = (syncs.dir)(&target.dir) else {
         return Ok(());
     };
-    let ours = identity(&staged).ok();
-    let kept = rolled_back(target, ours, &syncs);
+    let kept = rolled_back(target, Some(ours), &syncs);
     Err(refuse(format!(
         "the receipt {}: its directory did not sync after the link ({error}), and {kept}",
         path.display()
