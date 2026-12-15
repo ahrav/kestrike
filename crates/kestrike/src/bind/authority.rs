@@ -226,6 +226,7 @@ pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
+/// Whether `path`, as written, starts with all path components of a volatile root. It looks nothing up.
 pub(crate) fn named_volatile(path: &Path) -> bool {
     over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
 }
@@ -504,7 +505,8 @@ impl OwnerLock {
     }
     /// The binding of instance, volume and attachment that the admission checks admit for the lock's own verified
     /// assignment, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It writes
-    /// nothing.
+    /// nothing. Each call reads and verifies the assignment anew, so a caller that also holds a
+    /// [`verified_assignment`](Self::verified_assignment) holds two reads of the file.
     ///
     /// # Errors
     ///

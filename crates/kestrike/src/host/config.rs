@@ -5,7 +5,9 @@
 //!
 //! - REFUSE-BEFORE-ACCESS: [`Config::load`] takes a path and holds no disk, store or port, so each refusal returns
 //!   before any device or store access.
-//! - NAMED-NOT-QUOTED: a refusal names the key or the line number it stopped at and holds no text of the file.
+//! - NAMED-NOT-QUOTED: a refusal of the loader's own rules names the key or the line number it stopped at and
+//!   holds no text of the file. A constructor's refusal is carried as the constructor returns it, with the
+//!   numbers that constructor compared.
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`]. The loader adds the file rules, the format line,
 //!   presence, repetition and each value's type.
@@ -39,7 +41,7 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// The path's last component is a symbolic link.
+    /// The open met a symbolic link it does not follow: the path's last component, or a loop of links above it.
     Link,
     /// The file cannot be opened.
     Open,
@@ -51,14 +53,15 @@ pub enum FileError {
     Mode,
     /// The file holds more than [`FILE_BYTES`] bytes.
     Size,
-    /// The read failed, or returned another length than the opened file's.
+    /// The read failed, or returned fewer bytes than the opened file held or more than [`FILE_BYTES`].
     Read,
     /// The bytes are not UTF-8.
     Text,
 }
 
 /// The text of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
-/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link.
+/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. The rules cover the file
+/// and its own name; who may write the directories above it is the operator's to hold.
 pub(super) fn read(path: &Path) -> Result<String, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -120,7 +123,9 @@ pub enum ConfigError {
     Limits(ReservationLimitsError),
     /// Of the six bounds.
     Bounds(BoundsError),
-    /// The reservation limits and the bounds disagree on one of these two keys.
+    /// The reservation limits and the bounds disagree on one of these two keys. One key of the file feeds both
+    /// sides of each, so no file reaches this refusal: it holds the loader to passing both constructors the
+    /// same two values.
     Disagree([Key; 2]),
     /// Of the four periods under the bounds.
     Periods(PeriodRefusal),
@@ -138,7 +143,8 @@ pub struct Client {
 pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run`.
     pub state: PathBuf,
-    /// The absolute path of the principal key file.
+    /// The absolute path of the principal key file. The key source holds the file to the file rules; the
+    /// directories above it are the operator's to hold.
     pub keys: PathBuf,
     /// The owner endpoint's identifier.
     pub endpoint: u32,
@@ -305,7 +311,8 @@ impl Config {
     /// In order: `File` for a file the file rules refuse; `Missing` for a text with no `format` line and `Format`
     /// for one whose first names another format; at the first offending line `Line`, `Unknown` or `Repeated`;
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
-    /// clients behind `port`; then `Limits`, `Bounds`, `Disagree` and `Periods` from the constructors.
+    /// clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors. No file returns
+    /// `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
@@ -341,7 +348,8 @@ impl Config {
             absolute(text).filter(|path| !named_volatile(path))
         })?;
         let keys = typed(keys, absolute)?;
-        let (endpoint, port) = (number(endpoint)?, number(port)?);
+        let endpoint = number(endpoint)?;
+        let port = number(port)?;
         let clients = peers(clients)?;
         let put = typed(put, principals)?;
         let hugepages = typed(hugepages, absolute)?;
@@ -350,14 +358,18 @@ impl Config {
             "1" => Some(true),
             _ => None,
         })?;
-        let (registrant_max, retry_max) = (number(registrant_max)?, number(retry_max)?);
-        let (window_us, report_deadline_us) = (number(window_us)?, number(report_deadline_us)?);
-        let (report_period_us, clock_error_us) =
-            (number(report_period_us)?, number(clock_error_us)?);
+        let registrant_max = number(registrant_max)?;
+        let retry_max = number(retry_max)?;
+        let window_us = number(window_us)?;
+        let report_deadline_us = number(report_deadline_us)?;
+        let report_period_us = number(report_period_us)?;
+        let clock_error_us = number(clock_error_us)?;
         let preempt_deadline_us = number(preempt_deadline_us)?;
-        let (view_us, listing_us) = (number(view_us)?, number(listing_us)?);
+        let view_us = number(view_us)?;
+        let listing_us = number(listing_us)?;
         let deadlines = (number(store_deadline_us)?, number(listing_deadline_us)?);
-        let (volume_bytes, keys_max) = (number(volume_bytes)?, number(keys_max)?);
+        let volume_bytes = number(volume_bytes)?;
+        let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
         let limits = ReservationLimits::new(

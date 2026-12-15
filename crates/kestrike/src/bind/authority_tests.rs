@@ -5503,8 +5503,17 @@ fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_point
     }
 }
 
+/// The binding is the admission's: instance metadata that names another instance refuses it, where the verified
+/// assignment alone would give the same binding.
 #[test]
 fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_write_nothing() {
+    struct Elsewhere;
+    impl Metadata for Elsewhere {
+        fn get(&self, path: &str) -> io::Result<String> {
+            assert_eq!(path, "instance-id");
+            Ok("i-0fffffffffffffff0".into())
+        }
+    }
     let setup = Setup::new();
     let before = (snapshot(&setup), marker_files(&setup), hold_files(&setup));
     let steps = reached(|| {
@@ -5512,6 +5521,10 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
         assert_eq!(
             setup.lock.admitted_binding(setup.host(), &Placement),
             Ok(record().binding().clone())
+        );
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Elsewhere),
+            Err(AdmissionError::Instance)
         );
     });
     assert!(steps.is_empty(), "{steps:?}");

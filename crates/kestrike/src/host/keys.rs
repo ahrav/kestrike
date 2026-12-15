@@ -1,5 +1,6 @@
 //! The clients' principal keys: the principal key file, one `<principal>=<64 hexadecimal digits>` line a principal,
-//! read into owned keys that a borrowed [`Keys`] view hands to an owner at key epoch [`EPOCH`].
+//! read into owned keys that [`PrincipalKeys::with_view`] lends an owner as a [`Keys`] view at key epoch
+//! [`EPOCH`].
 //!
 //! Invariants:
 //!
@@ -9,7 +10,8 @@
 //!   key byte.
 //! - ONE-BODY-A-RULE: the rules over the peers are [`KeyRing::load`]'s and the rules over the PUT grant are
 //!   `PutPermits::load`'s, the two loads an owner's start runs over the same view. The loader runs each once
-//!   over a scratch budget it drops and restates neither.
+//!   over a scratch budget it drops and restates neither, and [`PrincipalKeys::with_view`] is the one body
+//!   that builds the view, for the loader's check and for the caller.
 
 use std::path::Path;
 
@@ -31,7 +33,7 @@ pub enum KeysError {
         principal: u32,
     },
     /// The key ring refused the peers and their keys: a principal with no key, with two, outside the
-    /// configuration or configured as two peers, or a key two principals share.
+    /// configuration or configured as two peers, a key two principals share, or more than 65,535 peers.
     Ring(KeyError),
     /// The PUT grant refused the configuration's `put` key: a principal that is no peer, or one listed twice.
     Put(KeyError),
@@ -78,7 +80,8 @@ impl PrincipalKeys {
     /// [`KeyRing::load`], and behind it `Put` with the refusal of `PutPermits::load`.
     pub fn load(path: &Path, principals: &[u32], put: &[u32]) -> Result<Self, KeysError> {
         let text = read(path).map_err(KeysError::File)?;
-        let mut keys = Vec::new();
+        // One allocation holds the keys, so no outgrown buffer of key bytes is left behind.
+        let mut keys = Vec::with_capacity(text.lines().count());
         for (at, line) in text.lines().enumerate() {
             let named = line
                 .split_once('=')
@@ -101,33 +104,31 @@ impl PrincipalKeys {
     /// Runs the two loads of an owner's start over the view, in that start's order, each charging a budget no
     /// caller keeps.
     fn accepted(&self) -> Result<(), KeysError> {
-        let mut scratch = EngineBudget::new(usize::MAX);
-        let ring = KeyRing::load(&self.principals, &self.entries(), EPOCH, &mut scratch)
-            .map_err(KeysError::Ring)?;
-        PutPermits::load(&ring, &self.put, &mut scratch)
-            .map(drop)
-            .map_err(KeysError::Put)
+        self.with_view(|keys| {
+            let mut scratch = EngineBudget::new(usize::MAX);
+            let ring = KeyRing::load(keys.principals, keys.entries, keys.epoch, &mut scratch)
+                .map_err(KeysError::Ring)?;
+            PutPermits::load(&ring, keys.put, &mut scratch)
+                .map(drop)
+                .map_err(KeysError::Put)
+        })
     }
 
-    /// The keys as the entries a view borrows.
-    pub fn entries(&self) -> Vec<KeyEntry<'_>> {
-        self.keys
-            .iter()
+    /// Lends `take` the view an owner's start takes: the peers in peer order, the file's keys at key epoch
+    /// [`EPOCH`] and the PUT grant, as both loads accepted them.
+    pub fn with_view<R>(&self, take: impl FnOnce(Keys<'_>) -> R) -> R {
+        let entries: Vec<KeyEntry<'_>> = (self.keys.iter())
             .map(|(principal, key)| KeyEntry {
                 principal: *principal,
                 key,
             })
-            .collect()
-    }
-
-    /// The view an owner's start takes, over the `entries` that [`entries`](Self::entries) returned.
-    pub fn view<'k>(&'k self, entries: &'k [KeyEntry<'k>]) -> Keys<'k> {
-        Keys {
+            .collect();
+        take(Keys {
             principals: &self.principals,
-            entries,
+            entries: &entries,
             epoch: EPOCH,
             put: &self.put,
-        }
+        })
     }
 }
 

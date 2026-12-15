@@ -12,19 +12,23 @@ use crate::host::config::tests::Scratch;
 use crate::net::{KEY_LEN, KeyError, KeyRing};
 use crate::storage::EngineBudget;
 
-/// A refusal is `Copy` and `'static`: it owns no buffer and borrows nothing, so it holds no text of a key file.
+/// A refusal is `Copy` and `'static`: it owns no buffer, so it carries no copy of a key file's text.
 const _: fn() = || {
-    fn holds_no_text<T: Copy + 'static>() {}
-    holds_no_text::<KeysError>();
+    fn owns_no_buffer<T: Copy + 'static>() {}
+    owns_no_buffer::<KeysError>();
 };
 
-/// The key of `principal`: 32 bytes that each hold the principal's number, as 64 hexadecimal digits.
-fn digits(principal: u32) -> String {
-    format!("{:02x}", byte(principal)).repeat(KEY_LEN)
+/// The key of `principal`: the byte at place `i` holds the principal's number plus `i`, so a decoder that puts a
+/// digit pair in another place returns another key.
+fn key_of(principal: u32) -> [u8; KEY_LEN] {
+    let first = u8::try_from(principal).unwrap();
+    std::array::from_fn(|at| first + u8::try_from(at).unwrap())
 }
 
-fn byte(principal: u32) -> u8 {
-    u8::try_from(principal).unwrap()
+/// [`key_of`] as 64 hexadecimal digits.
+fn digits(principal: u32) -> String {
+    let digits = |byte: &u8| format!("{byte:02x}");
+    key_of(principal).iter().map(digits).collect()
 }
 
 fn line(principal: u32) -> String {
@@ -94,8 +98,12 @@ fn rows() -> Vec<Row> {
         malformed("a key one digit short", digits(12)[1..].to_owned()),
         malformed("a key one digit long", digits(12) + "0"),
         malformed(
-            "a key with a digit outside hexadecimal",
-            digits(12).replacen('0', "g", 1),
+            "a key with a first digit outside hexadecimal",
+            format!("g{}", &digits(12)[1..]),
+        ),
+        malformed(
+            "a key with a last digit outside hexadecimal",
+            format!("{}g", &digits(12)[..63]),
         ),
         malformed("a key behind a sign", format!("+{}", &digits(12)[1..])),
         malformed("no key", String::new()),
@@ -170,7 +178,7 @@ fn refuses_each_row(load: Load) {
             row.name,
             row.error
         );
-        let shown = format!("{:?}", row.error);
+        let shown = format!("{loaded:?}");
         for principal in [11, 12, 13] {
             assert!(!shown.contains(&digits(principal)), "{}: {shown}", row.name);
         }
@@ -203,34 +211,28 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     let text = format!("12={}\n11={}", digits(12).to_uppercase(), digits(11));
     let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
     let keys = PrincipalKeys::load(&path, &PEERS, &PUT).unwrap();
-    let entries = keys.entries();
-    let view = keys.view(&entries);
-    assert_eq!(
-        (view.principals, view.put, view.epoch),
-        (&PEERS[..], &PUT[..], EPOCH)
-    );
-    let held: Vec<(u32, &[u8])> = view
-        .entries
-        .iter()
-        .map(|entry| (entry.principal, entry.key))
-        .collect();
-    assert_eq!(held, [(12, &[12; KEY_LEN][..]), (11, &[11; KEY_LEN][..])]);
-    // The ring's load takes the view over a budget of exactly its charge, outside any engine.
-    let mut scratch_budget = EngineBudget::new(KeyRing::charge(PEERS.len()));
-    let ring = KeyRing::load(
-        view.principals,
-        view.entries,
-        view.epoch,
-        &mut scratch_budget,
-    )
-    .unwrap();
-    assert_eq!((ring.peers(), ring.epoch()), (2, EPOCH));
-    assert_eq!(ring.principal(ring.peer_of(12).unwrap()), Some(12));
+    keys.with_view(|view| {
+        assert_eq!(
+            (view.principals, view.put, view.epoch),
+            (&PEERS[..], &PUT[..], EPOCH)
+        );
+        let held: Vec<(u32, &[u8])> = view
+            .entries
+            .iter()
+            .map(|entry| (entry.principal, entry.key))
+            .collect();
+        assert_eq!(held, [(12, &key_of(12)[..]), (11, &key_of(11)[..])]);
+        // The ring's load takes the view over a budget of exactly its charge, outside any engine.
+        let mut budget = EngineBudget::new(KeyRing::charge(PEERS.len()));
+        let ring = KeyRing::load(view.principals, view.entries, view.epoch, &mut budget).unwrap();
+        assert_eq!((ring.peers(), ring.epoch()), (2, EPOCH));
+        assert_eq!(ring.principal(ring.peer_of(12).unwrap()), Some(12));
+    });
     // `Debug` shows the principals and no key.
     let shown = format!("{keys:?}");
     assert!(shown.contains("[11, 12]"), "{shown}");
     for principal in PEERS {
-        let key = [byte(principal); KEY_LEN];
+        let key = key_of(principal);
         assert!(
             !shown.contains(&digits(principal)) && !shown.contains(&format!("{key:?}")),
             "{shown}"
