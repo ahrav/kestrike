@@ -51,11 +51,11 @@ fn entered(
     hold: impl Fn() -> bool,
 ) -> bool {
     let given = || {
-        let given = hold();
-        if !given {
+        let answer = hold();
+        if !answer {
             live.store(false, Ordering::Release);
         }
-        given
+        answer
     };
     if !installed.load(Ordering::Acquire) {
         if latched {

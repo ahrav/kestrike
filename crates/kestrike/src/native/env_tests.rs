@@ -438,13 +438,8 @@ fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
             "the echo with no hold"
         );
 
-        let mut given = false;
         // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-        let admitted = Environment::ahead(|| given = unsafe { sys::spdk_sys_log_hold() });
-        assert!(
-            admitted && given,
-            "premise: the child's latch is clear and the shim gives the hold"
-        );
+        unsafe { held_ahead() };
         let shim = dpdk_stream();
         assert!(
             shim != error && shim != other,
@@ -483,13 +478,8 @@ const ENDED: &str =
 fn an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line() {
     crate::exact_child::run(ENDED, Duration::from_secs(120), || {
         use spdk_sys as sys;
-        let mut given = false;
         // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-        let admitted = Environment::ahead(|| given = unsafe { sys::spdk_sys_log_hold() });
-        assert!(
-            admitted && given,
-            "premise: the child's latch is clear and the shim gives the hold"
-        );
+        unsafe { held_ahead() };
         let shim = dpdk_stream();
         // SAFETY: the shim's stream stays open, and the text is NUL-terminated.
         let partial = || unsafe { libc::fputs(c"partial".as_ptr(), shim) };
@@ -695,13 +685,8 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
     }
     crate::exact_child::run(BEHIND, Duration::from_secs(120), || {
         use spdk_sys as sys;
-        let mut given = false;
         // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
-        let admitted = Environment::ahead(|| given = unsafe { sys::spdk_sys_log_hold() });
-        assert!(
-            admitted && given,
-            "premise: the child's latch is clear and the shim gives the hold"
-        );
+        unsafe { held_ahead() };
         // SAFETY: the call touches the shim's own state alone.
         unsafe { sys::spdk_sys_log_release() };
         let shim = dpdk_stream() as usize;
@@ -812,6 +797,19 @@ fn dpdk_stream() -> *mut libc::FILE {
     unsafe { spdk_sys::rte_log_get_stream().cast() }
 }
 
+/// # Safety
+///
+/// The calling thread has exclusive access to SPDK's log callback and DPDK's log stream while the hold installs them.
+unsafe fn held_ahead() {
+    let mut given = false;
+    // SAFETY: The caller guarantees exclusive access to SPDK's log callback and DPDK's log stream during installation.
+    let admitted = Environment::ahead(|| given = unsafe { spdk_sys::spdk_sys_log_hold() });
+    assert!(
+        admitted && given,
+        "premise: the child's latch is clear and the shim gives the hold"
+    );
+}
+
 const BESIDE: &str =
     "native::env_tests::a_capture_beside_an_ahead_that_installs_nothing_restores_standard_error";
 
@@ -897,13 +895,8 @@ fn a_capture_under_a_hold_restores_the_shim_s_stream_installed_outside_ahead() {
         // SAFETY: the C library initialized its standard error before the child's main.
         let error = unsafe { stderr() };
         assert_ne!(shim, error, "premise: the shim's stream is DPDK's");
-        let mut given = false;
         // SAFETY: The child starts the hold after installing the shim's callback and stream.
-        let admitted = Environment::ahead(|| given = unsafe { sys::spdk_sys_log_hold() });
-        assert!(
-            admitted && given,
-            "premise: the child's latch is clear and the shim gives the hold"
-        );
+        unsafe { held_ahead() };
         let ((), _) = super::env::capture(|| ());
         let restored = dpdk_stream();
         // SAFETY: the call touches the shim's own state alone.

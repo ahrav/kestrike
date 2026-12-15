@@ -56,7 +56,7 @@ struct Seen {
 
 /// One attempt with a valid configuration: core 0, a hugepage directory
 /// path that is valid UTF-8 without a NUL byte, and no allowed device.
-fn valid_attempt() -> Option<EnvError> {
+pub(crate) fn valid_attempt() -> Option<EnvError> {
     let config = EnvConfig {
         core: 0,
         hugepage_dir: Path::new("/dev/hugepages"),

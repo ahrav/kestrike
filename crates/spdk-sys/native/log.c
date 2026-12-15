@@ -195,6 +195,16 @@ static void logged(int level, const char *file, const int line, const char *func
 	free(whole);
 }
 
+/* forwarded unlocks stderr and decrements forwarding both when printed returns and when thread cancellation interrupts printed. */
+static void forwarded(void *unused)
+{
+	(void)unused;
+	funlockfile(stderr);
+	pthread_mutex_lock(&held_lock);
+	forwarding--;
+	pthread_mutex_unlock(&held_lock);
+}
+
 static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 {
 	size_t at = 0;
@@ -203,25 +213,24 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 	(void)cookie;
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
-	while (hold && at < size) {
-		const char *end = memchr(text + at, '\n', size - at);
-		size_t len = end != NULL ? (size_t)(end - (text + at)) + 1 : size - at;
+	if (hold) {
+		while (at < size) {
+			const char *end = memchr(text + at, '\n', size - at);
+			size_t len = end != NULL ? (size_t)(end - (text + at)) + 1 : size - at;
 
-		appended(text + at, len);
-		at += len;
-	}
-	if (!hold) {
+			appended(text + at, len);
+			at += len;
+		}
+	} else {
 		forwarding++;
 	}
 	pthread_mutex_unlock(&held_lock);
 	/* The C library holds the DPDK stream lock until wrote_dpdk returns, so a stalled stderr write prolongs the lock. */
 	if (!hold) {
 		flockfile(stderr);
+		pthread_cleanup_push(forwarded, NULL);
 		printed(text, size);
-		funlockfile(stderr);
-		pthread_mutex_lock(&held_lock);
-		forwarding--;
-		pthread_mutex_unlock(&held_lock);
+		pthread_cleanup_pop(1);
 	}
 	return (ssize_t)size;
 }

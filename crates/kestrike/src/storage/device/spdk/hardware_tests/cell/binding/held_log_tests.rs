@@ -374,6 +374,8 @@ const STALLED_FORWARD: &str = "KESTRIKE_CELL_CASE_STALLED_FORWARD";
 
 const FORWARDED: &str = "a DPDK line outside a hold\n";
 
+const AFTER: &str = "a DPDK line behind a refused hold\n";
+
 /// A `SYS_write` sample with fd 2 identifies the forwarding thread's stderr write.
 fn waits_in_write(tid: libc::pid_t, limit: Duration) -> bool {
     let (began, path) = (
@@ -409,7 +411,7 @@ fn stalled_forward_child(root: &std::path::Path) {
     });
     let tid = tid.recv_timeout(Duration::from_secs(10));
     let waits = tid.is_ok_and(|tid| waits_in_write(tid, Duration::from_secs(10)));
-    // SAFETY: Calling `HeldLog::begin` while `forward` runs requires callback installation to have completed before `forward` started.
+    // SAFETY: This `HeldLog::begin` call uses the callback and stream that the first hold installed before `forward` started.
     let asked = unsafe { HeldLog::begin() };
     let answer = match (waits, asked.is_some()) {
         (false, _) => "unstalled",
@@ -419,15 +421,17 @@ fn stalled_forward_child(root: &std::path::Path) {
     put("answer", answer);
     drop(asked);
     let joined = forward.join().is_ok();
+    dpdk_wrote(AFTER);
+    let unheld = taken() == (String::new(), 0);
     // SAFETY: `forward` has ended, and this thread is the child's one caller of SPDK.
     let later = unsafe { HeldLog::begin() }.is_some();
-    put("ended", &format!("{joined} {later}"));
+    put("ended", &format!("{joined} {unheld} {later}"));
 }
 
-/// The parent waits for `refused` before draining stderr, so the child must answer while the forwarding write is still blocked. After `forward.join()`, `HeldLog::begin` must succeed.
+/// The parent waits for `refused` before draining stderr, so the child must answer while the forwarding write is still blocked.
 #[test]
 fn a_hold_asked_while_a_dpdk_line_outside_a_hold_waits_on_a_full_error_stream_is_refused() {
-    use super::super::super::commands_tests::{stalled_child_root, stalled_with};
+    use super::super::super::commands_tests::{stalled, stalled_child_root};
     if let Some(root) = stalled_child_root(STALLED_FORWARD) {
         return stalled_forward_child(&root);
     }
@@ -445,17 +449,18 @@ fn a_hold_asked_while_a_dpdk_line_outside_a_hold_waits_on_a_full_error_stream_is
         ))),
     };
     let env = (STALLED_FORWARD, root);
-    let (text, ended) = stalled_with(case, env, std::process::Stdio::null(), take);
+    let (text, ended) = stalled(case, env, take);
     assert!(ended.success(), "{ended}");
     assert_eq!(
-        text, FORWARDED,
+        text,
+        format!("{FORWARDED}{AFTER}"),
         "the child's error stream behind the filler"
     );
     let behind = read("ended").unwrap();
     let behind = behind.as_deref();
     assert_eq!(
         behind,
-        Some("true true"),
-        "the forward's end and a later hold"
+        Some("true true true"),
+        "the forward's end, the unheld line behind the refusal and a later hold"
     );
 }
