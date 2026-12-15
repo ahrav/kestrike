@@ -439,10 +439,10 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} expects {} arguments", function.arity),
                         );
-                    } else if let Some(value) = call.args.get(arg) {
-                        self.resolve(file, site, value);
                     } else {
-                        self.error(file, site, &format!("{name} without its rule argument"));
+                        // A rule parameter's index is below its function's
+                        // arity, and this call passes that many arguments.
+                        self.resolve(file, site, &call.args[arg]);
                     }
                 }
                 Event::Reference(path, local) if is_target(path, *local) => {

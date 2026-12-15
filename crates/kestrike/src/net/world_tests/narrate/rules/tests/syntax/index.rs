@@ -98,9 +98,6 @@ struct Index {
     /// trait impl. The scan treats a method in either list as potentially
     /// reachable from outside the scanned sources.
     is_trait_impl: bool,
-    /// Whether the visited item stands directly in a macro's parsed input,
-    /// outside every block of that input.
-    macro_items: bool,
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
     macro_names: Vec<String>,
@@ -123,7 +120,6 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         is_failure_impl: false,
         is_trait_impl: false,
-        macro_items: false,
         macro_names: Vec::new(),
     };
     match syn::parse_file(text) {
@@ -535,7 +531,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        if self.macro_items {
+        if !self.macro_names.is_empty() {
             self.quoted(&item.ident);
         } else if self.scopes.is_empty() {
             self.unavailable(&item.ident);
@@ -544,9 +540,10 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_foreign_mod(&mut self, item: &'ast syn::ItemForeignMod) {
-        if self.macro_items || self.scopes.is_empty() {
+        let quoted = !self.macro_names.is_empty();
+        if quoted || self.scopes.is_empty() {
             for ident in self.foreign_statics(item) {
-                if self.macro_items {
+                if quoted {
                     self.quoted(ident);
                 } else {
                     self.unavailable(ident);
@@ -577,11 +574,12 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if self.macro_items || self.scopes.is_empty() {
+        let quoted = !self.macro_names.is_empty();
+        if quoted || self.scopes.is_empty() {
             let mut renames = Vec::new();
             rule_renames(&item.tree, &mut renames);
             for ident in renames {
-                if self.macro_items {
+                if quoted {
                     self.quoted(ident);
                 } else {
                     self.unavailable(ident);
@@ -718,7 +716,6 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
-        let macro_items = std::mem::replace(&mut self.macro_items, false);
         let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Const(item)) = stmt
@@ -759,7 +756,6 @@ impl<'ast> Visit<'ast> for Index {
         for stmt in &block.stmts {
             self.visit_stmt(stmt);
         }
-        self.macro_items = macro_items;
         self.is_trait_impl = trait_items;
         self.scopes.pop();
     }
@@ -898,11 +894,9 @@ impl<'ast> Visit<'ast> for Index {
             .parse2(mac.tokens.clone())
         {
             self.macro_names.push(path);
-            let macro_items = std::mem::replace(&mut self.macro_items, true);
             for item in &items {
                 self.visit_item(item);
             }
-            self.macro_items = macro_items;
             self.macro_names.pop();
         } else {
             self.opaque(mac.path.span(), &path, &mac.tokens);
@@ -972,19 +966,21 @@ impl Index {
                 if !module_keyword(&alias.ident)
                     && alias.rename != "_"
                     && (name(&alias.ident) != name(&alias.rename)
-                        || self.hides_rule(&alias.rename)) =>
+                        || self.hides_binding(&alias.rename)) =>
             {
                 self.unavailable(&alias.rename)
             }
-            UseTree::Name(leaf) if !module_keyword(&leaf.ident) && self.hides_rule(&leaf.ident) => {
+            UseTree::Name(leaf)
+                if !module_keyword(&leaf.ident) && self.hides_binding(&leaf.ident) =>
+            {
                 self.unavailable(&leaf.ident)
             }
             _ => {}
         }
     }
 
-    fn hides_rule(&self, ident: &Ident) -> bool {
-        rule_name(&name(ident)) || matches!(self.lookup(&name(ident)), Some(Binding::Rule(..)))
+    fn hides_binding(&self, ident: &Ident) -> bool {
+        rule_name(&name(ident)) || self.lookup(&name(ident)).is_some()
     }
 
     fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
