@@ -54,7 +54,7 @@ last=50
 width=5
 restarts=restarts=20
 long=(turns=100000000 records=10000000 bytes=480000000)
-printf -v long_set '%s,' "${long[@]}"
+builtin printf -v long_set '%s,' "${long[@]}"
 long_set=${long_set%,}
 if ((last % width != 0)); then
   echo "measure.sh: the last root $last is no multiple of the batch width $width" >&2
@@ -150,7 +150,7 @@ release() {
 # `reach-measure hold` reads that byte before starting the command.
 grant() {
   local end=$stop
-  if [[ -n $end ]]; then (printf g >&"$end") 2> /dev/null || :; fi
+  if [[ -n $end ]]; then (builtin printf g >&"$end") 2> /dev/null || :; fi
 }
 signalled() {
   if [[ -z $running ]]; then leave "$1"; fi

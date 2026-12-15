@@ -3086,6 +3086,11 @@ fn a_function_named_exec_leaves_the_stop_of_a_start_whole() {
 }
 
 #[test]
+fn a_function_named_printf_leaves_the_grant_of_a_start_whole() {
+    stopped_behind("printf() { :; }", "printf-function");
+}
+
+#[test]
 fn the_pool_cases_list_children_only_under_a_proc_of_their_own_pid_namespace() {
     let host = Host::new("procfs");
     let own = std::process::id();
