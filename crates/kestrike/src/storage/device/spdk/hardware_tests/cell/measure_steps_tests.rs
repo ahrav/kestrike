@@ -2469,9 +2469,11 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     let (begun, reached) = super::owner_tests::scripted(unsynced(), observe, begin);
     let refused = begun.unwrap_err();
     assert!(!refused.is_marked(), "{refused:?}");
-    assert!(refused.why().starts_with("cell-unstopped: "), "{refused:?}");
-    let told = refused.why().ends_with("; cell-unstopped stays: Other");
-    assert!(told, "the cleanup that left another file: {refused:?}");
+    assert_eq!(
+        refused.why(),
+        "cell-unstopped: Other",
+        "the identity check behind the failed sync reads another file: {refused:?}"
+    );
     assert_eq!(unlinks(&reached), 0, "another file: {reached:?}");
     let kept = std::fs::read_to_string(&marker).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");

@@ -497,6 +497,10 @@ impl Owner for Local {
         [Some(volume), serial].into_iter().flatten().collect()
     }
 
+    fn read_names(&self) -> Vec<String> {
+        vec![Reader::name(VOLUME), Reader::name(SERIAL)]
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         let recorded = self.recorded()?;
         Ok(recorded.map(|nvme| nvme.serial().to_owned()))

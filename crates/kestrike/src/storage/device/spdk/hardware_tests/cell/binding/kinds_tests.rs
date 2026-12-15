@@ -1126,6 +1126,9 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
         stated: hdd(),
     };
     assert_eq!(st1.passed(), [named(VOLUME, VOLUME_ID)]);
+    let reads = ["KESTRIKE_CELL_VOLUME", "KESTRIKE_CELL_SERIAL"];
+    assert_eq!(local.read_names(), reads);
+    assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
     let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
     let exact = words.iter().position(|word| word == "--exact").unwrap();
@@ -4237,6 +4240,10 @@ impl Owner for Unbinding<'_> {
 
     fn passed(&self) -> Vec<(String, String)> {
         self.kind.passed()
+    }
+
+    fn read_names(&self) -> Vec<String> {
+        self.kind.read_names()
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
