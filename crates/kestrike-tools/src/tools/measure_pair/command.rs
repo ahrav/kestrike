@@ -117,7 +117,7 @@ pub(super) fn ended(args: &[OsString]) -> Ended {
 /// The member of a `--member` word, `NAME=NUMBER` with a name and a whole number.
 fn member(word: &OsString) -> Option<(String, u64)> {
     let (name, number) = word.to_str()?.rsplit_once('=')?;
-    if name.is_empty() || number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+    if name.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     Some((name.to_owned(), number.parse().ok()?))
