@@ -457,7 +457,7 @@ fn answer(watch: &Receiver<Watch>, exited: &AtomicUsize) {
 /// starts and resumes the first panic among them.
 fn watching(calls: impl FnOnce(&AtomicUsize) + Send) {
     let exited = AtomicUsize::new(0);
-    let ended = thread::scope(|scope| {
+    thread::scope(|scope| {
         let exited = &exited;
         let (watch, watching) = mpsc::channel();
         let answers = scope.spawn(move || answer(&watching, exited));
@@ -465,11 +465,41 @@ fn watching(calls: impl FnOnce(&AtomicUsize) + Send) {
             watch.send(watched()).unwrap();
             calls(exited);
         });
-        [running.join(), answers.join()]
+        joined(running, answers);
     });
-    if let Some(panic) = ended.into_iter().find_map(Result::err) {
-        panic::resume_unwind(panic);
+}
+
+fn joined<C, A>(
+    case: thread::ScopedJoinHandle<'_, C>,
+    answers: thread::ScopedJoinHandle<'_, A>,
+) -> (C, A) {
+    match (case.join(), answers.join()) {
+        (Ok(case), Ok(answers)) => (case, answers),
+        (Err(panic), _) | (_, Err(panic)) => panic::resume_unwind(panic),
     }
+}
+
+#[test]
+fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
+    let ended = AtomicUsize::new(0);
+    let (left, ended) = thread::scope(|scope| {
+        let ended = &ended;
+        let (hold, held) = mpsc::channel::<()>();
+        let answers = scope.spawn(move || {
+            let _ = held.recv_timeout(CHILD_DEADLINE);
+            thread::sleep(Duration::from_millis(50));
+            ended.store(1, Ordering::SeqCst);
+        });
+        let case = scope.spawn(move || {
+            let _hold = hold;
+            panic::resume_unwind(Box::new("the case's own panic"));
+        });
+        let left = panic::catch_unwind(panic::AssertUnwindSafe(|| joined(case, answers)));
+        (left.err(), ended.load(Ordering::SeqCst))
+    });
+    let payload = left.and_then(|payload| payload.downcast_ref::<&str>().copied());
+    assert_eq!(payload, Some("the case's own panic"));
+    assert_eq!(ended, 1, "the answering thread ended ahead of the panic");
 }
 
 /// The runs one case makes.
@@ -620,18 +650,11 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
         .rewind()
         .and_then(|()| (&held).take(9).read_to_end(&mut kept));
     let made = held.metadata().map(identity);
-    let within = format!("/proc/self/fd/{}/sentinel", directory.as_raw_fd());
-    let named = fs::symlink_metadata(&within).map(identity);
     let ours = fs::symlink_metadata(&planted).map(identity).ok() == Some(made_link);
     if ours && fs::read_link(&planted).is_ok_and(|target| target == sentinel) {
         let _ = fs::remove_file(&planted);
     }
-    if made
-        .as_ref()
-        .is_ok_and(|made| named.as_ref().ok() == Some(made))
-    {
-        let _ = fs::remove_file(&within);
-    }
+    remove_made(&directory, "sentinel", &held);
     remove_held(&private, &directory);
     assert_eq!(
         link.ok().as_deref(),
@@ -708,6 +731,46 @@ fn remove_held(path: &Path, directory: &File) {
     }
 }
 
+fn remove_made(directory: &File, name: &str, made: &File) {
+    let identity = |status: fs::Metadata| (status.dev(), status.ino());
+    let within = format!("/proc/self/fd/{}/{name}", directory.as_raw_fd());
+    let made = made.metadata().map(identity).ok();
+    if made.is_some() && fs::symlink_metadata(&within).map(identity).ok() == made {
+        let _ = fs::remove_file(&within);
+    }
+}
+
+#[test]
+fn a_name_in_a_held_directory_that_gives_another_file_is_left_as_it_stands() {
+    let path = scratch("held-directory-remove");
+    let directory = private_directory(&path);
+    let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    let made = created_within(&directory, "entry").expect("premise: the case adds an entry");
+    let moved = fs::rename(format!("{within}/entry"), format!("{within}/moved"));
+    let other = created_within(&directory, "entry");
+    remove_made(&directory, "entry", &made);
+    let kept = fs::symlink_metadata(format!("{within}/entry")).map(drop);
+    remove_made(&directory, "moved", &made);
+    let gone = fs::symlink_metadata(format!("{within}/moved")).map(drop);
+    if let Ok(other) = &other {
+        remove_made(&directory, "entry", other);
+    }
+    remove_held(&path, &directory);
+    assert!(
+        moved.is_ok() && other.is_ok(),
+        "premise: another file stands at the made file's first name: {moved:?}, {other:?}"
+    );
+    assert!(
+        kept.is_ok(),
+        "the name that gives another file is left: {kept:?}"
+    );
+    assert_eq!(
+        gone.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "the name that gives the made file is removed"
+    );
+}
+
 #[test]
 fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
     let path = scratch("held-directory-checks");
@@ -718,9 +781,9 @@ fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
         .map(|status| (status.mode() & 0o7777, own_and_empty(&directory)));
     let widened = moded(0o755).map(|()| own_and_empty(&directory));
     let narrowed = moded(0o700).map(|()| own_and_empty(&directory));
-    let entry = created_within(&directory, "entry").map(drop);
+    let entry = created_within(&directory, "entry").expect("premise: the case adds an entry");
     let filled = own_and_empty(&directory);
-    let _ = fs::remove_file(format!("/proc/self/fd/{}/entry", directory.as_raw_fd()));
+    remove_made(&directory, "entry", &entry);
     remove_held(&path, &directory);
     match marked {
         Ok((0o2700, passed)) => assert_eq!(
@@ -738,7 +801,6 @@ fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
         matches!(narrowed, Ok(Ok(()))),
         "mode 0700 with no entry passes: {narrowed:?}"
     );
-    assert!(entry.is_ok(), "premise: the case adds an entry: {entry:?}");
     assert!(filled.is_err(), "a directory with an entry is refused");
 }
 
@@ -760,8 +822,8 @@ fn a_file_created_through_a_held_directory_stands_in_it_where_its_name_gives_ano
         .ok();
     let at_name = fs::symlink_metadata(path.join("sentinel")).map(drop);
     let again = created_within(&directory, "sentinel").map(drop);
-    if made.is_some() && in_held == made {
-        let _ = fs::remove_file(format!("/proc/self/fd/{}/sentinel", directory.as_raw_fd()));
+    if let Ok(created) = &created {
+        remove_made(&directory, "sentinel", created);
     }
     remove_held(&path, &other);
     remove_held(&moved, &directory);
@@ -853,8 +915,7 @@ fn a_watch_whose_count_read_answers_past_its_buffer_refuses_ahead_of_its_install
                         .cloned()
                         .unwrap_or_default()
                 });
-                let text = case.join().expect("the case's thread");
-                (text, answers.join().expect("the answering thread"))
+                joined(case, answers)
             });
             let Ok(Some(offered)) = offered else {
                 panic!("the listener answers the watch's read: {offered:?}");

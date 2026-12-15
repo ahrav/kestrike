@@ -589,8 +589,8 @@ fn a_plain_install_whose_two_status_opens_return_one_number_leaves_it_open_where
                     let held = status.metadata().map(identity).ok();
                     (text, (zero, held))
                 });
-                let (text, numbers) = case.join().expect("the case's thread");
-                (text, numbers, answers.join().expect("the answering thread"))
+                let ((text, numbers), reported) = joined(case, answers);
+                (text, numbers, reported)
             });
             assert_eq!(reported, Ok(2), "each status open makes one fstatfs");
             let (zero, held) = numbers;
@@ -665,12 +665,8 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
                     });
                     (refusals, (before, counted()))
                 });
-                let (refusals, counts) = case.join().expect("the case's thread");
-                (
-                    refusals,
-                    counts,
-                    answers.join().expect("the answering thread"),
-                )
+                let ((refusals, counts), answered) = joined(case, answers);
+                (refusals, counts, answered)
             });
             assert_eq!(answered, Ok(()));
             for (kind, number, text, answered, named, kept) in refusals {
@@ -741,12 +737,8 @@ fn a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_
                         .unwrap_or_default();
                     (text, (before, filters()))
                 });
-                let (text, filtered) = case.join().expect("the case's thread");
-                (
-                    text,
-                    filtered,
-                    answers.join().expect("the answering thread"),
-                )
+                let ((text, filtered), offered) = joined(case, answers);
+                (text, filtered, offered)
             });
             let Ok(Some(offered)) = offered else {
                 panic!("the listener answers the install's read: {offered:?}");
@@ -808,6 +800,39 @@ fn listening(filter: &[libc::sock_filter]) -> OwnedFd {
     // SAFETY: `seccomp` returned `number` as a newly owned listener
     // descriptor.
     unsafe { OwnedFd::from_raw_fd(number) }
+}
+
+fn joined<C, A>(
+    case: std::thread::ScopedJoinHandle<'_, C>,
+    answers: std::thread::ScopedJoinHandle<'_, A>,
+) -> (C, A) {
+    match (case.join(), answers.join()) {
+        (Ok(case), Ok(answers)) => (case, answers),
+        (Err(panic), _) | (_, Err(panic)) => panic::resume_unwind(panic),
+    }
+}
+
+#[test]
+fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
+    let ended = AtomicI64::new(0);
+    let (left, ended) = std::thread::scope(|scope| {
+        let ended = &ended;
+        let (hold, held) = mpsc::channel::<()>();
+        let answers = scope.spawn(move || {
+            let _ = held.recv_timeout(CHILD_DEADLINE);
+            std::thread::sleep(Duration::from_millis(50));
+            ended.store(1, Ordering::SeqCst);
+        });
+        let case = scope.spawn(move || {
+            let _hold = hold;
+            panic::resume_unwind(Box::new("the case's own panic"));
+        });
+        let left = panic::catch_unwind(panic::AssertUnwindSafe(|| joined(case, answers)));
+        (left.err(), ended.load(Ordering::SeqCst))
+    });
+    let payload = left.and_then(|payload| payload.downcast_ref::<&str>().copied());
+    assert_eq!(payload, Some("the case's own panic"));
+    assert_eq!(ended, 1, "the answering thread ended ahead of the panic");
 }
 
 fn run_as_made(report: &libc::seccomp_notif) -> libc::seccomp_notif_resp {
