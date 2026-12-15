@@ -90,7 +90,7 @@ The derivation takes the transport's spread as small against the device's: under
 
 ## Inputs of a value
 
-All inputs are read from runs under the kind's first seal, in the order the run record holds them. A void run repeats and the run behind it takes its place. A run of the start commit that is ordered ahead of the seal, to size the workload, carries no seal and enters no input.
+All inputs are read from runs under the kind's first seal, in the order the run record holds them. A void run repeats and the run behind it takes its place. A run of the start commit that is ordered ahead of the seal, to size the workload, carries no seal and enters no input. A `characterization` run is complete where it prints a line for each of the seven rows. A `noise` or `baseline` run is complete for a row where it prints a line for that row.
 
 - **C**, the ceiling of a row: the ceiling run's result for the row.
 - **M**, the noise median of a hit-latency row: the median of the row's values over the cell's first ten complete `noise` runs, five of one build of the start commit and five of a second build of the same source made in another directory. The median of an even count is the mean of its two middle values.
