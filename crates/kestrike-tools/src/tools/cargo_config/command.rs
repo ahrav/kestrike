@@ -99,8 +99,13 @@ fn listed(names: &[String]) -> String {
     shown.join(", ")
 }
 
+/// The alias `check` names: Cargo runs `alias.miri` in place of the `cargo-miri` subcommand that
+/// the Miri and sweep lanes start behind their `check`.
+const MIRI_ALIAS: &str = "miri";
+
 /// `entries` includes every `[env]` key because Cargo passes those settings to the compilers,
-/// build scripts, and tests it starts.
+/// build scripts, and tests it starts, and `alias.miri` behind them where the projection holds
+/// [`MIRI_ALIAS`].
 fn entries(projection: &Object) -> Vec<String> {
     let mut entries = shaping(projection).expect("a projection holds tables for build and env");
     if let Some(Value::Object(env)) = projection.get("env") {
@@ -109,6 +114,11 @@ fn entries(projection: &Object) -> Vec<String> {
         let mut names: Vec<String> = names.iter().map(|name| format!("env.{name}")).collect();
         names.retain(|name| !entries.contains(name));
         entries.extend(names);
+    }
+    if let Some(Value::Object(alias)) = projection.get("alias")
+        && alias.get(MIRI_ALIAS).is_some()
+    {
+        entries.push(format!("alias.{MIRI_ALIAS}"));
     }
     entries
 }
@@ -122,7 +132,7 @@ fn entries(projection: &Object) -> Vec<String> {
 /// that [`shapes_as_variable`] rejects. It returns exit code 1 with one sentence for a failed read
 /// of the configuration, a `build`, `env` or `alias` that is a value other than a table, a refused
 /// or failed write of `record`, and for `check` the names of the variables or, with those absent,
-/// of the entries that shape a build.
+/// of the entries that shape a build, of every other `[env]` name and of `alias.miri`.
 pub fn answer(args: &[OsString], environ: &Environ, limit: Duration) -> Result<String, Stop> {
     let usage = || Stop::exit(2, USAGE);
     let (word, rest) = args.split_first().ok_or_else(usage)?;
