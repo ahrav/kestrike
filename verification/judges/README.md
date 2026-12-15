@@ -18,7 +18,9 @@ paths stand beside them.
 send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
 `SPDK_PKG_CONFIG_PATH` from the judge and the phase's own variables; every
-other variable is cleared. Its child has a parent-death SIGKILL, and starts
+other variable is cleared. The program itself has a parent-death SIGKILL;
+the other members of its group have none, and a grader stops them by the
+group id in `<name>.pgid`. The program starts
 with descriptors 0, 1 and 2 alone: every other descriptor is marked
 close-on-exec ahead of `execve`. The runner finds the program as `execvp`
 does (a name with a slash as given, another name in each directory of the

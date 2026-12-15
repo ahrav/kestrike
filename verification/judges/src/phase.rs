@@ -890,8 +890,9 @@ fn watch(
     let mut sent: Option<(Result<i32, String>, Instant)> = None;
     let mut killed: Option<Instant> = None;
     loop {
+        let seen = owned.observe()?;
         if observed.is_none() {
-            observed = owned.observe()?;
+            observed = seen;
         }
         streams.check(events, readers, name);
         let done = observed.is_some() && streams.done(readers);

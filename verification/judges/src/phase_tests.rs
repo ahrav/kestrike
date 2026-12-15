@@ -56,15 +56,16 @@ fn members(group: libc::pid_t) -> Option<usize> {
             .file_name()
             .to_str()
             .is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()));
-        let Some(stat) = numbered
-            .then(|| std::fs::read_to_string(entry.path().join("stat")).ok())
-            .flatten()
-        else {
+        if !numbered {
             continue;
+        }
+        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
         };
-        let Some((_, fields)) = stat.rsplit_once(')') else {
-            continue;
-        };
+        let (_, fields) = stat.rsplit_once(')')?;
         let mut fields = fields.split_whitespace();
         let (state, pgrp) = (fields.next(), fields.nth(1));
         if state != Some("Z") && pgrp == Some(group.to_string().as_str()) {
