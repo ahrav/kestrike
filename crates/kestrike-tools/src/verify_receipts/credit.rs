@@ -559,6 +559,11 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 /// `credit` refuses an input as changed if `read_once` cannot read its file within
 /// [`READ_LIMIT`].
 ///
+/// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
+/// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
+/// a walk that holds each directory of the name open, and a directory that a writer renames
+/// during the read keeps resolving its entries at its new place.
+///
 /// # Errors
 ///
 /// `credit` returns the faults of `answers` and of each rule it calls, and a fault for a
