@@ -493,7 +493,7 @@ impl Session<'_> {
             }
             None => None,
         };
-        let owned = owned(failure.artifacts, &found, input.as_deref())?;
+        let owned = owned(failure.artifacts, &found, input.as_deref());
         let rooted = base == self.plan.root;
         let entry = |key: &str| (base.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
@@ -529,6 +529,11 @@ impl Session<'_> {
                 .expect("no thread panics holding it");
         };
         let repeat = reserved.is_none();
+        let owned = if repeat && key == OTHER {
+            Vec::new()
+        } else {
+            owned?
+        };
         let rerun = if repeat {
             None
         } else {

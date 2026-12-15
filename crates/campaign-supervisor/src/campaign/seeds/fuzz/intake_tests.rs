@@ -1602,6 +1602,36 @@ fn a_workers_file_that_is_no_regular_file_holds_intake_with_the_files_kept() {
         names(&artifacts),
         ["crash-1", "first-failure.claim", "first-failure.input"]
     );
+    assert!(findings(&plan.root).is_empty());
+    assert!(!plan.root.join("failures").join(id("a claim")).exists());
+}
+
+#[test]
+fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
+    session!(case, plan, worker, session);
+    for number in 0..KEYS {
+        let mut filing = session.filing.lock().unwrap();
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let first = [
+        ("first-failure.claim", "the first\n"),
+        ("first-failure.input", "a"),
+    ];
+    let first = filed(&session, &left(&session, "w0", &first)).unwrap();
+    assert_eq!(first.key, OTHER);
+    let files = [
+        ("first-failure.claim", "the second\n"),
+        ("first-failure.input", "b"),
+    ];
+    let artifacts = left(&session, "w1", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!(repeat.key, OTHER);
+    assert_eq!(count(&plan.root, OTHER), Some(2));
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
 }
 
 /// A claim is paired with the worker's kept input alone. A kill between
