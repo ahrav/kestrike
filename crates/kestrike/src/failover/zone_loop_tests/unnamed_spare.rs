@@ -4,12 +4,14 @@
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::ReconcileError;
 use crate::failover::records::{Host, VolumeId, VolumeState};
-use crate::failover::zone_loop::actuate::{Reason, Verdict};
+use crate::failover::zone_loop::actuate::{Reason, Verdict, records};
+use crate::failover::zone_loop::evidence::loss_run;
+use crate::failover::zone_loop::plan::complete_loss;
 use crate::failover::zone_loop::replace::Replaced;
 
-use super::actuate::{Cell, plant_record};
+use super::actuate::{Cell, plant_record, shard};
 use super::deploy::surveyed_as;
-use super::observe::error;
+use super::observe::{error, in_use};
 use super::rejection::{lost_on_this_tick, spent_writes, step_of};
 use super::replace::{lost_zone, named, queue_handoff, receipt, record_of};
 use super::spend::foreign_instance;
@@ -87,5 +89,33 @@ fn a_lost_named_spare_whose_record_names_no_shard_alarms_and_keeps_its_receipt()
     });
     assert!(refused, "the lost spare's abandon returns ForeignVolume");
     refuses_with_no_write(&mut cell, Some(spare));
+    records_stand(&cell, spare, slot);
+}
+
+#[test]
+fn a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit() {
+    let (mut cell, spare, slot) = unnamed_spare();
+    assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+    cell.fixture.world.attach(spare, foreign_instance());
+    assert_eq!(step_of(&mut cell, 1), REFUSED);
+    let (first, second) = (cell.shard(1).active, cell.shard(2).active);
+    cell.fixture.world.volume(first, in_use());
+    cell.fixture.world.volume(second, error());
+    let needed = loss_run(cell.bounds.config().loss_ticks);
+    let mut admitted = 0;
+    for tick in 0..40 {
+        let (survey, outcomes) = cell.tick();
+        assert_eq!(
+            replace_of(&outcomes, 2),
+            None,
+            "tick {tick}: shard 2's step"
+        );
+        let view = survey.observation().zone.as_ref().unwrap();
+        let lost =
+            records(view, shard(2)).is_some_and(|held| complete_loss(&held.judgement, needed));
+        admitted += usize::from(lost);
+    }
+    assert!(admitted > 1, "the surveys admit shard 2's loss");
+    assert_eq!(receipt(&cell, 2), None);
     records_stand(&cell, spare, slot);
 }
