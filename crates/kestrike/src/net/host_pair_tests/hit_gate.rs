@@ -422,7 +422,7 @@ pub(super) fn open_loop<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS, and the KESTRIKE_HIT_* plan"]
 fn the_client_drives_the_open_loop_hit_gate() {
-    let mut plan = Plan::from_env();
+    let plan = Plan::from_env();
     let path = std::env::var("KESTRIKE_HIT_SAMPLES")
         .expect("set KESTRIKE_HIT_SAMPLES; see the module docs");
     let path = Path::new(&path);
@@ -438,20 +438,37 @@ fn the_client_drives_the_open_loop_hit_gate() {
     samples
         .try_reserve_exact(usize::try_from(plan.requests).unwrap())
         .expect("the samples fit in memory");
-    let (mappings, _lock) = mappings();
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
+    let (mappings, lock) = mappings();
+    let owner = [(peer(), OWNER_PORT)];
+    let station = (CLIENT_PORT, owner.as_slice());
+    let supervisor = Arc::new(Unexpected);
+    served(
+        &mappings,
+        &lock,
+        station,
+        supervisor,
+        &mut (),
+        |dataplane, ()| (drive(dataplane, plan, file, samples), ()),
     );
+}
+
+fn drive<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    mut plan: Plan,
+    file: std::fs::File,
+    mut samples: Vec<Sample>,
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
     let mut pump = Wall::new();
     plan.started_unix_ms = unix_ms();
     let mut client = client(
         client_index(),
-        &view,
+        view,
         &releases,
         Box::default(),
         burst,
@@ -479,10 +496,7 @@ fn the_client_drives_the_open_loop_hit_gate() {
     until_closed(&mut client, &mut pump, key(n as u8 + 1), 64, &record(n));
     let (report, burst) = client.close(pump.now_us());
     eprintln!("close {report:?}");
-    let _undone = teardown(burst.into_port(), pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    burst.into_port()
 }
 
 /// Draws follow the weights: a zero-weight record is never read, and over 4,000 draws each

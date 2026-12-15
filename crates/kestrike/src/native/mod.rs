@@ -142,13 +142,13 @@ pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
 };
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
+#[cfg(test)]
+pub(crate) use dataplane::StopFailure;
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
     stations, stop_port,
 };
-#[cfg(test)]
-pub(crate) use dataplane::{StopFailure, stop_port_watched};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
