@@ -23,7 +23,14 @@ pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
-        Self::under(&std::env::temp_dir())
+        let base = std::env::temp_dir();
+        match base.is_absolute() {
+            true => Self::under(&base),
+            false => {
+                let working = std::env::current_dir().expect("the working directory");
+                Self::under(&working.join(base))
+            }
+        }
     }
 
     pub(crate) fn under(root: &std::path::Path) -> Self {
@@ -1618,10 +1625,8 @@ fn a_failed_publish_leaves_no_staged_file() {
     }
 }
 
-/// Another file takes the staging name as the publish's file sync is reached. The writer refuses ahead of its
-/// rename and leaves that file, and the publish leaves it too: the entry at the staging name keeps its inode and
-/// bytes, and the record keeps the bytes it held. `published` then writes no spare record, whose write would begin
-/// by unlinking the staging name; it removes the record, and the file at the staging name still stands.
+/// Another file takes the staging name as the publish's file sync is reached. The writer refuses before renaming.
+/// `state::publish` preserves the inode and bytes of the file at the staging name.
 #[test]
 fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     use std::os::unix::fs::MetadataExt;
@@ -1686,16 +1691,30 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     let mut notes = Vec::new();
     let (published, _) = scripted(vec![], observe, || {
         let lines = ("two\n", "spare\n");
-        super::commands::published(dir, "record", lines, &mut state::publish, &mut notes)
+        let mut refused =
+            |dir: &std::path::Path, name: &str, bytes: &[u8], _: super::commands::Put| {
+                state::publish(dir, name, bytes)
+            };
+        super::commands::published(dir, "record", lines, &mut refused, &mut notes)
     });
-    assert!(state::foreign_staging(&published.unwrap_err()));
-    assert_eq!(notes, [""; 0], "the record's removal succeeds");
+    let failed = published.unwrap_err();
+    assert_eq!(
+        (state::foreign_staging(&failed.error), failed.spared),
+        (true, false)
+    );
+    assert_eq!(
+        notes,
+        ["record's staging name holds another writer's entry, which stays"]
+    );
     assert!(planted.get().is_some(), "the premise: the file was planted");
     assert_eq!(
         left(dir),
         (Some(b"another writer's file".to_vec()), planted.get())
     );
-    assert_eq!(state::read(dir, "record").unwrap(), None);
+    assert_eq!(
+        state::read(dir, "record").unwrap().as_deref(),
+        Some("one\n")
+    );
 }
 
 #[test]
