@@ -56,7 +56,7 @@
     {
       "property": "d: A write that the owner issued before its kill and that lands on the volume after the kill leaves unchanged what the restarted owner's recovery reads, on the real device.",
       "reason": "no-lane",
-      "detail": "The hardware profile pk1-process-kill holds the exercise and reads pending on every platform. No lane runs a mutated build on a real device. The exercise on the real device carries the statement as a simulation result."
+      "detail": "No profile of scripts/hardware-profiles.json holds a write that is outstanding at the kill: pk1-process-kill kills an owner whose checkpoint units completed before the kill, and reads pending on every platform. No lane runs a mutated build on a real device. An exercise on the real device with writes outstanding at the kill would carry the statement as a simulation result."
     },
     {
       "property": "d: Each exit of a path that holds a claim returns its claims once, and the held extents, free runs and ledger counts stay conserved.",
