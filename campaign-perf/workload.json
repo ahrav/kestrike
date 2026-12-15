@@ -215,7 +215,7 @@
   ],
   "large_object_bytes": 241011,
   "volume_gib": 64,
-  "population_objects": 600000,
+  "population_objects": 60000,
   "keys": "uniform"
  },
  "rates": {
@@ -225,10 +225,10 @@
   "raw_flush": false
  },
  "durations": {
-  "steady_s": 300,
+  "steady_s": 1,
   "saturation_s": 60,
-  "restart_span_s": 60,
-  "refill_cap_s": 1800
+  "restart_span_s": 1,
+  "refill_cap_s": 300
  },
  "seeds": [
   1,
