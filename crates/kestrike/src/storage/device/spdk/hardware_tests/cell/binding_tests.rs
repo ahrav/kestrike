@@ -11161,6 +11161,29 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         .concat();
         let how = format!("block {at}, a file put at the measure staging name ahead of the open");
         rows.push((how, opened, "", vec![], vec![("measure.XXXXXX", other)]));
+        let relinking = concat!(
+            "mv() {\n  case \"${!#}\" in *.units) return 1 ;; esac\n  command mv \"$@\"\n}\n",
+            "rm() {\n  command rm \"$@\" || return\n",
+            "  if test \"${!#}\" = \"$earlier\"; then command ln -T -- \"$KIND-other\" \"$earlier\"; fi\n}\n",
+        );
+        let released = [
+            options,
+            &helpers.concat(),
+            relinking,
+            named,
+            &line(block, "staged= paired= earlier= "),
+            &line(block, "trap undo EXIT"),
+            &held.concat(),
+            "command ln -T -- \"$KIND/measure-t-h\" \"$KIND-other\"\n",
+            renames,
+        ]
+        .concat();
+        let how = format!(
+            "block {at}, another name of the earlier copy linked at its fresh name behind the keep's removal of \
+             that name, and the count file's rename refused"
+        );
+        let left = vec![binder, copy, ("measure.XXXXXX", "standing")];
+        rows.push((how, released, "", files.to_vec(), left));
     }
     let options = between(first, "set -e -o pipefail\n", "shopt -u nocasematch\n");
     let helpers = [function(first, "fresh"), function(first, "owned")].concat();
