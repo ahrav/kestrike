@@ -1099,8 +1099,8 @@ fn a_standard_output_that_takes_no_byte_holds_the_lines_until_a_signal_ends_the_
     signalled(&child);
     let run = crate::restart::bounded_started(child, Duration::from_secs(120));
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
-    let reason = "measure-raw: the lines are not written whole inside the limit: signal 15 \
-                  arrived ahead of the last line; cell-record states exit 0\n";
+    let reason = "measure-raw: the lines are not written whole inside the limit with no signal \
+                  recorded: signal 15 arrived; cell-record states exit 0\n";
     assert!(stderr(&run).contains(reason), "{}", stderr(&run));
     let record = cell.record();
     assert_eq!(*member(&record, "exit"), Value::Integer(0));

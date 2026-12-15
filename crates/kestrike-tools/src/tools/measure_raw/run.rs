@@ -169,8 +169,9 @@ installed to cell-record.withdrawn, removes it there where it is the file it wro
 and exits 1. Where that removal or its sync fails in turn, it says that cell-record may stand.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
-last second. A signal recorded behind the record and ahead of the last line ends that wait: the
-command exits 1 and cell-record states exit 0.
+last second. A signal recorded behind the record refuses the lines where the command reads it
+ahead of that write, during that wait or once the write has returned: the command exits 1 and
+cell-record states exit 0.
 The command makes each write to standard error, the two copies, the reads of the run's files,
 the record's publication and the write of the lines on a thread of its own and waits for that
 thread to a bound: 1 second for a diagnostic, which the command goes on without; the bound of
@@ -179,12 +180,13 @@ limit's last second for a refused run's reads, for the publication and for the l
 that has not returned at its bound stays behind on its thread and ends with the command. The
 run is then refused, a refused run whose reads stay behind states each member they would give
 as null, and a publication left behind can still install cell-record, as its diagnostic says.
-Exit 0 once the lines are written whole ahead of the limit's last second, with no process of
-the run alive. Exit 1 for a refusal, with standard output empty, and where the lines are not
-written whole inside the limit: standard output may then hold part of them, and cell-record
-states exit 0. Exit 2 for a command line of another form or a variable that is unset or of
-another form, with this text, and on a target other than 64-bit Linux on x86-64 or aarch64,
-where the command is not built, with one line.
+Exit 0 once the lines are written whole ahead of the limit's last second with no signal
+recorded and no process of the run alive. Exit 1 for a refusal, with standard output empty,
+and where the lines are not written whole inside the limit or a signal is recorded by the
+write's return: standard output may then hold none of the lines, part of them or all of them,
+and cell-record states exit 0. Exit 2 for a command line of another form or a variable that is
+unset or of another form, with this text, and on a target other than 64-bit Linux on x86-64 or
+aarch64, where the command is not built, with one line.
 The command makes no cell-unstopped and no bind.lock.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,8 +355,24 @@ fn printed(
     interrupt: &Interrupt,
 ) -> Result<(), String> {
     let mut out = File::from(out.map_err(|error| error.to_string())?);
+    unsignalled(last, interrupt, move || written(&mut out, &lines))
+}
+
+fn unsignalled(
+    last: Instant,
+    interrupt: &Interrupt,
+    write: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> Result<(), String> {
+    let arrived = || Some(format!("signal {} arrived", interrupt.recorded()?));
+    if let Some(reason) = arrived() {
+        return Err(reason);
+    }
     let stop = || interrupt.recorded().is_some();
-    match within(last, &stop, move || written(&mut out, &lines)) {
+    let written = within(last, &stop, write);
+    if let Some(reason) = arrived() {
+        return Err(reason);
+    }
+    match written {
         Ok(Ok(())) if Instant::now() > last => Err(format!(
             "the last line was written in the last {} s of KESTRIKE_CELL_LIMIT_S",
             SAID.as_secs()
@@ -364,10 +382,7 @@ fn printed(
             "standard output takes no byte ahead of the last {} s of KESTRIKE_CELL_LIMIT_S",
             SAID.as_secs()
         )),
-        Err(cause) => Err(match interrupt.recorded() {
-            Some(signal) => format!("signal {signal} arrived ahead of the last line"),
-            None => unfinished("the write of the lines", cause),
-        }),
+        Err(cause) => Err(unfinished("the write of the lines", cause)),
     }
 }
 
@@ -792,8 +807,8 @@ impl Run {
             Ok(()) => 0,
             Err(reason) => {
                 self.say(&format!(
-                    "the lines are not written whole inside the limit: {reason}; {RECORD} \
-                     states exit 0"
+                    "the lines are not written whole inside the limit with no signal recorded: \
+                     {reason}; {RECORD} states exit 0"
                 ));
                 1
             }

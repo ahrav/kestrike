@@ -148,15 +148,19 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
 
     let (reader, writer) = full_pipe();
     let interrupt = Interrupt::new();
-    interrupt.record(libc::SIGTERM);
     let begun = Instant::now();
     let far = begun + Duration::from_secs(600);
-    let reason = printed(Ok(writer), lines.clone(), far, &interrupt);
-    assert_eq!(
-        reason,
-        Err("signal 15 arrived ahead of the last line".to_owned())
-    );
-    assert!(begun.elapsed() < Duration::from_secs(30));
+    let pause = Duration::from_millis(200);
+    let reason = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(pause);
+            interrupt.record(libc::SIGTERM);
+        });
+        printed(Ok(writer), lines.clone(), far, &interrupt)
+    });
+    assert_eq!(reason, Err("signal 15 arrived".to_owned()));
+    let took = begun.elapsed();
+    assert!(took >= pause && took < Duration::from_secs(30), "{took:?}");
     drop(reader);
 
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
@@ -195,6 +199,30 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
         &Interrupt::new(),
     );
     assert!(closed.is_err());
+}
+
+#[test]
+fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let far = Instant::now() + Duration::from_secs(600);
+    let refused: Result<(), String> = Err("signal 15 arrived".to_owned());
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let ahead = Interrupt::new();
+    ahead.record(libc::SIGTERM);
+    let writer = Ok(OwnedFd::from(writer));
+    assert_eq!(printed(writer, lines, far, &ahead), refused);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"", "the pipe holds a byte of a line");
+
+    static DURING: Interrupt = Interrupt::new();
+    let during = unsignalled(far, &DURING, || {
+        DURING.record(libc::SIGTERM);
+        Ok(())
+    });
+    assert_eq!(during, refused);
+    assert_eq!(unsignalled(far, &Interrupt::new(), || Ok(())), Ok(()));
 }
 
 #[test]
