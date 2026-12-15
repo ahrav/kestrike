@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -112,18 +112,42 @@ the device acceptance record, so no hold stands on that record's refusal.
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
   `kestrike-soak`) forms and prints a record of the mapped device by an attach of its own, with slot lines `S1`
   to `S4`, each starting with its verdict. Running it beside a held owner reads `TBD - BLOCKS EXECUTION`: no step
-  names its target proof and lock order there. The mode's standard output is one report of that attach, and the
-  report's last line is the device line:
-  `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. Read the
+  names its target proof and lock order there. The mode's standard output is one report of that attach
+  (`OpenReport` in `storage/device/acceptance.rs`), and the report's last line is the device line:
+  `device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused>`, then the reasons. Use an
+  output only with the exit status of the run that printed it (`exit_status` in `soak/acceptance.rs`). The run
+  exits 0 or 1 only behind a report whose write and flush returned no error: the output then ends with the
+  device line and its line feed, and that line reads `verdict=accepted` under status 0 and `verdict=refused`
+  under status 1. Status 3 is a failed print, and its standard output holds no whole report. Status 2 is an
+  error whose line stands on standard error: the run printed no report, or a stop or teardown error followed a
+  report printed whole. An output under status 2 or 3, an output whose last line is not a device line that ends
+  with a line feed, and a verdict that disagrees with the status route nothing in this step. An output is
+  evidence of one run on one host in one boot. Record with it the command, its exit status, its standard error,
+  and the instance ID and boot ID of the host it ran on, read on that host from
+  `/sys/devices/virtual/dmi/id/board_asset_tag` and `/proc/sys/kernel/random/boot_id`. The mode holds the
+  `instance` and `boot` of the mappings file to those two before it attaches, and a printed record's first line
+  names them as `instance=<id> boot=<id>`; an output that holds the device line alone names neither. Hold the
+  instance to the host the shard record's owner names, and both IDs to the record's first line where one was
+  printed: an output of another host or another boot, or one whose run was not recorded, routes nothing. Read the
   device line first. Its `kind`, `serial` and `volume` name the mapped device as the mappings file of the host
-  the mode ran on records it, each as one word, so the first `verdict=` of the line is the report's. Hold its
+  the mode ran on records it. The volume stands as recorded, `vol-` and hexadecimal digits. The serial stands as
+  one word: a backslash, `=` and each character outside `!` to `~` read `\u{<code>}` with the character's code
+  in hexadecimal, so a backslash reads `\u{5c}` and the first `verdict=` of the line is the report's. Hold its
   `volume` to the shard record's active volume before any other word of the output is used: an output that
   names another volume is of another device and routes nothing in this step. Behind `verdict=accepted` stand the
   four supplies, and behind `verdict=refused` each refused supply, as `supply=S<n> reason=<code>` with the
-  reading of that supply, the text its slot line holds behind `S<n>`. A device line that reads
-  `verdict=refused` with one `reason=SpdkAttachError::<code>`, no `supply=` and no record line above it: the
-  mode's attach refused ahead of the record, and the code names the check of the driver's attach that refused,
-  with the value it read. Such an output holds no record and routes as a device no record was printed for. In a
+  reading of that supply, the text its slot line holds behind `S<n>`, and then `reason=SpdkAttachError::<code>`
+  where the attach returned a refusal that its refused supplies do not already state. The first word behind
+  `verdict=refused` routes: `supply=` is a supply the record refuses, and `reason=SpdkAttachError::<code>` an
+  attach that refused with no supply refused. `reason=SpdkAttachError::Qpair` stands below a printed record:
+  the attach formed its record and then failed to allocate its queue pair, so the record's own line can read
+  `verdict=accepted` above a device line that reads `verdict=refused`, and the device line's verdict is the
+  open's. Every other `reason=SpdkAttachError::<code>` stands with no record line above it: the mode's attach
+  refused ahead of the record, and the code names the check of the driver's attach that refused, with the value
+  it read where the check read one. A serial or a model the attach read from the controller stands between
+  double quotes, as `read="<text>"`, with the text's blanks and with a backslash ahead of a quote or a backslash
+  of the text, so read `supply=`, `reason=` and `verdict=` only outside the quotes. An output with no record
+  line routes as a device no record was printed for. In a
   record that mode printed, a line
   starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
   outside the crate's test build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
@@ -178,8 +202,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   named checkpoint and the next incarnation's record names none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; the
-  device line of each acceptance mode output this step read.
+- **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
+  each acceptance mode output this step read, its device line, the run's command, exit status and standard error,
+  and the instance ID and boot ID of the host it ran on.
 
 ### Step D2: Watch the hold end
 
