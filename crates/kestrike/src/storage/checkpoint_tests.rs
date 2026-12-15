@@ -5785,3 +5785,73 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
         assert_eq!(after, (before, (true, own_suffix)), "{write:?}");
     }
 }
+
+/// `open_suffix` reuses the tenure's recorded suffix only where it ends within the `J` blocks of the layout's delta
+/// region from its start, the length a replay reads. A suffix one block longer is refused `Manifest` before any
+/// request, a due certification included, and with the log unplaced. A suffix of `J` blocks is reused with no
+/// reservation, and the same certification over it commits.
+#[test]
+fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_any_request() {
+    let layout = *suffix_set(1).layout();
+    let region = crate::storage::recovery::delta::blocks(&layout);
+    assert_eq!(region, 16, "premise: the delta region holds 16 blocks");
+    let due = [(SESSION, 41)];
+    let rows = [(1, &[][..]), (1, &due[..]), (0, &[][..]), (0, &due[..])];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (over, ends) in rows {
+            let recorded = suffix(SESSION, 40, 40, 40 + region + over);
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 1,
+                checkpoint: Some(prior()),
+                cut: 40,
+                ancestry: crate::failover::records::Ancestry::new(&[recorded]).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+            let attached = attached_as(write, Some((shard(), SESSION)));
+            let current = read(&mut host);
+            assert_eq!(
+                settled_floor(&possible, current.value()),
+                Some(40),
+                "premise: the set is settled and the suffix starts at the floor"
+            );
+            let before = record_state(&store, shard());
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                (current, own()),
+                (&attached, ends),
+                open_bounds(),
+            );
+            let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+            let after = (record_state(&store, shard()), log_state(&attached));
+            let case = format!("{write:?}, {over} past the region, ends {ends:?}");
+            let unplaced = (false, suffix(0, 0, 0, 0));
+            match (over, ends.is_empty()) {
+                (1, _) => {
+                    assert_eq!(opened, Err(WriteRefused::Manifest), "{case}");
+                    assert_eq!(after, (before, unplaced), "{case}: no request, no log");
+                }
+                (_, true) => {
+                    let kept = crate::failover::records::Ancestry::new(&[recorded]).unwrap();
+                    assert_eq!(opened, Ok((kept, true)), "{case}: the suffix is reused");
+                    assert_eq!(after, (before, (true, recorded)), "{case}: no request");
+                }
+                (_, false) => {
+                    let certified = suffix(SESSION, 40, 41, 40 + region);
+                    let chain = crate::failover::records::Ancestry::new(&[certified]).unwrap();
+                    assert_eq!(
+                        opened,
+                        Ok((chain, false)),
+                        "{case}: the certification commits"
+                    );
+                    assert_eq!(after.0.1, before.1 + 1, "{case}: one request");
+                    assert_ne!(after.0.0, before.0, "{case}: the record's version");
+                }
+            }
+        }
+    }
+}

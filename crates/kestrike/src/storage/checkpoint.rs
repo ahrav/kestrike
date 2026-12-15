@@ -699,7 +699,8 @@ pub enum WriteRefused {
     /// blocks under (after a warm attach, the layout the load reads under), or its prefix does not hold its slots.
     Layout,
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
-    /// layout, so no warm load reads it, or a log that never opened would open at an own suffix that starts below
+    /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
+    /// region, which a warm load refuses, or a log that never opened would open at an own suffix that starts below
     /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
     /// stops in place of retrying.
     Manifest,
@@ -972,6 +973,7 @@ pub struct SuffixBounds {
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and a warm load's reader accepts.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, the coordinates a warm load refuses, so a suffix is reserved and opened only over a checkpoint a warm load reads.
+/// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
 /// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. A log the tenure already opened is left as it is, with `false`, also where its own Publish raised the floor past its suffix's start.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
@@ -997,12 +999,19 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     if !named.is_some_and(|named| named_slot(possible.layout(), &named).is_some()) {
         return Err(WriteRefused::Manifest);
     }
-    let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     let (shard, session) = possible.tenure;
     let own_last = |read: &Read<ShardRecord>| {
         let last = read.value().ancestry.as_slice().last().copied();
         last.filter(|last| last.session == session)
     };
+    // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
+    // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
+    // lies within those blocks.
+    let region = delta_blocks(possible.layout());
+    if own_last(&read).is_some_and(|own| own.end > own.start.saturating_add(region)) {
+        return Err(WriteRefused::Manifest);
+    }
+    let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if own_last(&read).is_none() {
         let start = suffix_start(read.value());
         let _ = storage.with_suffix(|log| log.place(start));
