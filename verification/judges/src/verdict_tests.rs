@@ -1047,3 +1047,12 @@ fn a_skip_notice_after_a_prefix_is_a_skip() {
     let plain = judged(&passed("this case can not run: twice"), 0);
     assert_eq!(plain.outcome, Outcome::Credited, "{}", plain.detail);
 }
+
+#[test]
+fn a_passing_test_that_prints_nothing_is_credited() {
+    let silent = format!(
+        "\nrunning 1 test\ntest {PATH} ... ok\n\nsuccesses:\n\nsuccesses:\n    {PATH}\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5849 filtered out; finished in 0.02s\n\n"
+    );
+    let verdict = judged(&out(&silent), 0);
+    assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
+}
