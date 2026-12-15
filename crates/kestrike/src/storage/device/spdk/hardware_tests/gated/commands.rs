@@ -37,7 +37,7 @@ const VERSION_BYTES: usize = 8;
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
-fn usage(why: &str) -> i32 {
+pub(super) fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
     2
 }
