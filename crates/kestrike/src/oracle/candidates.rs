@@ -461,7 +461,7 @@ pub(crate) fn constraints(rows: &[&Row], ops: &[&Row], log: &ActivationLog) -> V
 /// invocation, or response when no invocation is recorded, follows the
 /// effect's landing window. An effect with one such segment samples that
 /// segment's known clock domain, which its constraint's `domain` names.
-fn placements(
+pub(crate) fn placements(
     rows: &[&Row],
     row: &Row,
     place: Place,

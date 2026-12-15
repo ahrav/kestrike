@@ -1967,6 +1967,82 @@ fn a_sample_at_the_deadline_that_may_land_in_the_ends_tenure_excuses_the_expiry_
     assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
 }
 
+fn ended_across_an_unbound_sample(target: Place, later: Option<u64>) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut other = s.begin_publish(K, B, BODY, None);
+    other.set_clock(ClockSample::Seconds(3));
+    other.set_target(target);
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    s.close_custody(other, timed_out);
+    if let Some(second) = later {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(second));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.close(ended, None);
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_unbound_sample_that_the_tenures_later_sample_refuses_excuses_no_expiry_end() {
+    let across = |target: Place, later: Option<u64>| {
+        let (served, hit) = ended_across_an_unbound_sample(target, later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the publication of the other label");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING));
+        assert_eq!((retry.label, other.label), (Some(A), Some(B)));
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert!(other.pending_effect() && other.target == Some(target));
+        assert!(other.invoked < ended.invoked && ended.invoked < other.custody_end);
+        assert!(other.custody_end < ended.responded);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((log.tag(ended), log.latest(other)), (T1_SECOND, T1_SECOND));
+        assert_eq!(miss.map(|miss| miss.sample()), later.map(Some));
+        if let Some(miss) = miss {
+            assert_eq!(log.tag(miss), T1_SECOND);
+            assert!(other.custody_end < miss.invoked && miss.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let unbound = Place::AtLeast(Tenure::INITIAL);
+    let mut unexpected = Vec::new();
+    for (target, later) in [(unbound, Some(2)), (Place::In(Tenure::INITIAL), Some(2))] {
+        let (served, hit) = across(target, later);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{target:?} {later:?}: {:?}", check(&served)));
+        }
+    }
+    for later in [None, Some(3)] {
+        let admitted = check(&across(unbound, later).0);
+        if !matches!(admitted, Verdict::Pass(_)) {
+            unexpected.push(format!("{later:?}: {admitted:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 #[test]
 fn of_two_visibility_ends_by_expiry_ahead_of_the_deadline_neither_excuses_the_other() {
     let ends = |ended: Ended| {

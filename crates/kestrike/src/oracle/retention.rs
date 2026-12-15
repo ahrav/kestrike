@@ -62,7 +62,7 @@
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
-use super::candidates::landings;
+use super::candidates::{landings, placements};
 use super::coverage::Cover;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
@@ -841,12 +841,29 @@ impl Member<'_> {
             }
     }
 
+    /// Whether the sample of `row`, an effect with an unrecorded target,
+    /// satisfies the inclusive clock bounds of every placement in `tenure`
+    /// ([`placements`]).
+    fn sampled_in(&self, row: &Row, tenure: Tenure) -> bool {
+        let Some(sample) = row.sample() else {
+            return true;
+        };
+        let (place, latest) = (self.log.place(row), self.log.latest(row));
+        (placements(self.live, row, place, latest, self.log).iter())
+            .filter(|placement| placement.tenure == tenure)
+            .all(|placement| {
+                placement.floor.is_none_or(|floor| floor <= sample)
+                    && (placement.ceiling).is_none_or(|ceiling| sample <= ceiling.sample)
+            })
+    }
+
     /// Whether `publication` remains within its deadline in every legal
     /// order when `ended`, a visibility end recorded in `tenure`, takes
     /// effect. Returns `false` when one of these rows may precede `ended`:
     /// a row that samples a second at or past the deadline and whose
     /// placement admits `tenure` (an effect with an unrecorded target admits
-    /// every segment from its floor through its latest); an eviction or an
+    /// each segment from its floor through its latest whose clock bounds
+    /// hold its sample, [`Member::sampled_in`]); an eviction or an
     /// expiry of the member recorded in `tenure`; a visibility end of the
     /// member recorded in `tenure` and
     /// caused by eviction, collision collateral or grace end; or an
@@ -866,7 +883,9 @@ impl Member<'_> {
     fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
         let admits = |row: &Row| match self.log.place(row) {
             Place::In(placed) => placed == tenure,
-            Place::AtLeast(floor) => floor <= tenure && tenure <= self.log.latest(row),
+            Place::AtLeast(floor) => {
+                floor <= tenure && tenure <= self.log.latest(row) && self.sampled_in(row, tenure)
+            }
         };
         let restored = |removal: &Row| {
             self.live.iter().any(|restore| {
