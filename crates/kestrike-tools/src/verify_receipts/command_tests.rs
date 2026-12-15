@@ -121,3 +121,39 @@ fn the_second_judgment_lists_a_hundred_malformed_records_and_counts_the_rest_in_
     assert_eq!(second(&items(100)), places(100));
     assert_ne!(rest(&refusals), counted(0));
 }
+
+#[test]
+fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_most() {
+    const NEEDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    let text = |words: String| Value::String(Text::from(words));
+    let cut = |more: usize| {
+        let words = "the record is named by the first 256 characters of its id, which holds";
+        text(format!("{NEEDS}; {words} {more} more"))
+    };
+    let judged = |id: &str| -> (Value, Value, usize) {
+        let mut refusals = again(&format!(r#"[{{"id": {id}}}]"#));
+        assert_eq!(refusals.len(), 1);
+        let refused = refusals.remove(0);
+        let reply = json::line(&refused.row()).len();
+        (refused.record, refused.reason, reply)
+    };
+    let quoted = |count: usize| format!(r#""{}""#, "é".repeat(count));
+
+    let (record, reason, reply) = judged(&quoted(12_000_000));
+    assert!(reply < 4096, "a reply of {reply} bytes");
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, cut(11_999_744));
+
+    let (record, reason, _) = judged(&quoted(257));
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, cut(1));
+    let (record, reason, _) = judged(&quoted(256));
+    assert_eq!(record, text("é".repeat(256)));
+    assert_eq!(reason, text(NEEDS.to_owned()));
+
+    let list = format!("[{}]", vec!["0"; 1000].join(", "));
+    let line = json::line(&json::parse(&list).unwrap());
+    let (record, reason, _) = judged(&list);
+    assert_eq!(record, text(line.chars().take(256).collect()));
+    assert_eq!(reason, cut(line.chars().count() - 256));
+}

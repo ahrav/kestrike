@@ -31,12 +31,14 @@ use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::text::text;
+use crate::text::{no_memory, text};
 use crate::{hit_gate, python};
 
 const UNHELD: &str = "unheld.txt";
 
 const MALFORMED_LISTED: usize = 100;
+
+const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -592,6 +594,33 @@ fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 
+fn listed_refusal(refusal: Refusal) -> Refused {
+    let cut = {
+        let id = match &refusal.record {
+            Value::String(id) => Cow::Borrowed(id),
+            other => Cow::Owned(Text::from(json::line(other))),
+        };
+        let more = id.len().saturating_sub(ID_SHOWN);
+        (more > 0).then(|| (id.try_prefix(ID_SHOWN).unwrap_or_else(no_memory), more))
+    };
+    let Some((shown, more)) = cut else {
+        return lane_refusal(refusal);
+    };
+    let reason = text!(
+        refusal.reason,
+        "; the record is named by the first ",
+        ID_SHOWN,
+        " characters of its id, which holds ",
+        more,
+        " more"
+    );
+    Refused {
+        code: refusal.code,
+        record: Value::String(shown),
+        reason: Value::String(reason),
+    }
+}
+
 /// `malformed_records` returns the refusal [`malformed`] builds for each item of the catalog's
 /// `records` that the shape rule fails under the lanes of `fuzz`: the items of [`keyed`], then
 /// the items of a `records` list in its order.
@@ -606,7 +635,7 @@ fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fau
     let mut refusals: Vec<Refused> = failing
         .by_ref()
         .take(MALFORMED_LISTED)
-        .map(lane_refusal)
+        .map(listed_refusal)
         .collect();
     let more = failing.count();
     if more > 0 {
