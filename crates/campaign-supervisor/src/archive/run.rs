@@ -1,5 +1,5 @@
 use std::io::{self, Read};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,11 +63,11 @@ impl std::fmt::Display for Failure {
 /// wait is left unreaped.
 #[cfg(test)]
 pub(super) fn run(
-    command: Command,
+    command: std::process::Command,
     stderr: Stderr,
     deadline: Option<Duration>,
 ) -> Result<Ran, Failure> {
-    execute(command, stderr, deadline, None)
+    execute(command.into(), stderr, deadline, None)
 }
 
 #[derive(Debug)]
@@ -95,16 +95,21 @@ impl std::fmt::Display for Unsuccessful {
 /// kills the child, and no other process of its group, when the calling
 /// thread exits. The call returns once the child has ended, so that kill
 /// reaches a child only when the process dies during the call.
+/// The child starts in `directory` where one is given.
 ///
 /// # Errors
 ///
 /// [`Unsuccessful::Failed`] for a [`Failure`], or [`Unsuccessful::Ended`]
 /// when [`ExitStatus::success`] returns `false`, regardless of captured
 /// stdout.
-pub(crate) fn output(command: Command, deadline: Duration) -> Result<Vec<u8>, Unsuccessful> {
+pub(crate) fn output(
+    command: impl Into<sys::Passed>,
+    directory: Option<&std::path::Path>,
+    deadline: Duration,
+) -> Result<Vec<u8>, Unsuccessful> {
     let ran = execute_by(
-        sys::spawn_leader,
-        command,
+        |command| sys::spawn_leader(command, directory),
+        command.into(),
         Stderr::Capture,
         Some(deadline),
         None,
@@ -128,22 +133,22 @@ fn check(context: Option<&super::command::Context>) -> Result<(), Failure> {
 }
 
 pub(super) fn execute(
-    command: Command,
+    command: sys::Passed,
     stderr: Stderr,
     deadline: Option<Duration>,
     context: Option<&super::command::Context>,
 ) -> Result<Ran, Failure> {
-    let start: fn(Command) -> io::Result<Child> = if context.is_some() {
+    let start: fn(sys::Passed) -> Result<Child, sys::Unstarted> = if context.is_some() {
         |command| sys::spawn_contained(command, std::path::Path::new("."))
     } else {
-        |mut command| command.spawn()
+        |command| Ok(command.spawn()?)
     };
     execute_by(start, command, stderr, deadline, context)
 }
 
 fn execute_by(
-    start: fn(Command) -> io::Result<Child>,
-    mut command: Command,
+    start: impl FnOnce(sys::Passed) -> Result<Child, sys::Unstarted>,
+    mut command: sys::Passed,
     stderr: Stderr,
     deadline: Option<Duration>,
     context: Option<&super::command::Context>,
@@ -157,8 +162,24 @@ fn execute_by(
             Stderr::Inherit => Stdio::inherit(),
         });
     sys::child_exits().map_err(Failure::Io)?;
-    let mut child = start(command).map_err(Failure::Io)?;
-    let deadline = deadline.map(|duration| Instant::now() + duration);
+    let deadline = deadline
+        .map(|duration| Instant::now().checked_add(duration).ok_or(duration))
+        .transpose()
+        .map_err(|duration| {
+            Failure::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("a deadline {duration:?} ahead passes the clock's range"),
+            ))
+        })?;
+    let mut child = match start(command) {
+        Ok(child) => child,
+        Err(sys::Unstarted { error, unreaped }) => {
+            if let Some(mut child) = unreaped {
+                stop(&mut child);
+            }
+            return Err(Failure::Io(error));
+        }
+    };
     let result = capture(&mut child, deadline, context);
     if result.is_err() {
         if context.is_some() {

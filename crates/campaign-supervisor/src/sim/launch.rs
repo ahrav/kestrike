@@ -16,7 +16,7 @@
 //! makes the output incomplete; bytes already read remain in evidence.
 
 use std::io::{self, Read};
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::sys;
@@ -111,18 +111,26 @@ pub(crate) struct Launched {
 /// Runs `command` under the launch contract until it ends, `watchdog`
 /// passes or an interruption arrives.
 pub(crate) fn launch(
-    mut command: Command,
+    command: impl Into<sys::Passed>,
     directory: &std::path::Path,
     watchdog: Duration,
     interruptions: &mut Interruptions,
 ) -> Launched {
+    let mut command = command.into();
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match sys::spawn_contained(command, directory) {
-        Ok(child) => child,
-        Err(error) => {
+    let (mut child, unstarted) = match sys::spawn_contained(command, directory) {
+        Ok(child) => (child, None),
+        Err(sys::Unstarted {
+            error,
+            unreaped: Some(child),
+        }) => (child, Some(End::Failed(error))),
+        Err(sys::Unstarted {
+            error,
+            unreaped: None,
+        }) => {
             return Launched {
                 end: End::Failed(error),
                 stdout: Vec::new(),
@@ -146,7 +154,10 @@ pub(crate) fn launch(
         streams.out.pipe = None;
         streams.err.pipe = None;
     }
-    let stopped = watch(&child, watchdog, &mut streams, interruptions);
+    let stopped = match unstarted {
+        None => watch(&child, watchdog, &mut streams, interruptions),
+        unstarted => unstarted,
+    };
     let group = child.id();
     let (status, drained) = drain(&mut child, group, &mut streams);
     let deadline = Instant::now() + DRAIN;
@@ -357,6 +368,8 @@ impl<R: Read> Stream<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]

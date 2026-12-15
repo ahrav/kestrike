@@ -97,6 +97,82 @@ fn a_released_gate_whose_parent_death_signal_is_unset_exits_125_ahead_of_its_pro
     );
 }
 
+/// The controller starts with SIGTERM pending, so it withholds the go
+/// byte, under a seccomp filter that answers each read of standard input
+/// with `EINTR`. The gate inherits the filter, so each `read` of its go
+/// byte returns `EINTR`.
+#[test]
+fn an_unreleased_gate_that_never_reads_its_input_is_killed_within_a_bound_and_held() {
+    use std::os::unix::process::CommandExt;
+    let case = Case::new("stuck-gate");
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt,
+        jf,
+        k,
+    };
+    let (load, equal) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+    );
+    let interrupted = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINTR).unwrap();
+    // The call's number is at offset 0 of the filter's data and the low
+    // word of its first argument at offset 16 on a little-endian target.
+    let filter = [
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 3, u32::try_from(libc::SYS_read).unwrap()),
+        statement(load, 0, 0, 16),
+        statement(equal, 0, 1, 0),
+        statement(libc::BPF_RET, 0, 0, interrupted),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let mut command = case.options(&[("--grace", Some("0"))]);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // SAFETY: the hook runs in the forked child ahead of its exec. The
+    // hook passes `PR_SET_NO_NEW_PRIVS` arguments by value and keeps
+    // `program` and `filter` live through `libc::syscall`.
+    unsafe {
+        command.pre_exec(move || {
+            let mut filter = filter;
+            let program = libc::sock_fprog {
+                len: 6,
+                filter: filter.as_mut_ptr(),
+            };
+            let mut term: libc::sigset_t = std::mem::zeroed();
+            let (set, none): (libc::c_ulong, libc::c_ulong) = (1, 0);
+            let mode = libc::c_ulong::from(libc::SECCOMP_SET_MODE_FILTER);
+            let failed = libc::sigemptyset(&raw mut term) != 0
+                || libc::sigaddset(&raw mut term, libc::SIGTERM) != 0
+                || libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) != 0
+                || libc::kill(libc::getpid(), libc::SIGTERM) != 0
+                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, none, none, none) != 0
+                || libc::syscall(libc::SYS_seccomp, mode, none, &raw const program) != 0;
+            if failed {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut controller = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while controller.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let killed = controller.kill().and_then(|()| controller.wait());
+            panic!("the controller waits on its unreleased gate past 60 s: {killed:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let row = result(&controller.wait_with_output().unwrap(), 4);
+    assert_eq!(row["class"], "held");
+    assert_eq!(row["signal"], 9);
+    assert_eq!(row["exit"], Value::Null);
+    assert_eq!(row["stopped"], true);
+    assert!(!case.dir(1).join("ready").exists());
+}
+
 fn recorded(dir: &Path) -> Vec<std::ffi::OsString> {
     use std::os::unix::ffi::OsStrExt;
     let bytes = fs::read(dir.join("argv")).unwrap();

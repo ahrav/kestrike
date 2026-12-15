@@ -126,3 +126,20 @@ fn inherited_stderr_overrides_a_preconfigured_pipe() {
     assert_eq!(ran.stdout, b"done\n");
     assert!(ran.stderr.is_empty());
 }
+
+#[test]
+fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
+    let _processes = processes();
+    let case = Case::new();
+    let pid = case.root.join("pid");
+    let refused = run(
+        shell(&format!("echo $$ > {pid:?}")),
+        Stderr::Capture,
+        Some(Duration::MAX),
+    );
+    assert!(
+        matches!(&refused, Err(Failure::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+        "{refused:?}"
+    );
+    assert!(!pid.exists(), "the refusal starts no child");
+}
