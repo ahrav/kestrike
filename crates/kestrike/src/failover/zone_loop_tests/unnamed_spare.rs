@@ -10,12 +10,15 @@ use crate::failover::zone_loop::actuate::{Reason, Verdict, records};
 use crate::failover::zone_loop::evidence::loss_run;
 use crate::failover::zone_loop::plan::complete_loss;
 use crate::failover::zone_loop::replace::Replaced;
+use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_record, shard};
 use super::deploy::surveyed_as;
 use super::observe::{error, in_use};
 use super::rejection::{lost_on_this_tick, spent_writes, step_of};
-use super::replace::{lost_zone, named, queue_handoff, receipt, record_of};
+use super::replace::{
+    fail_next_write_to, flipped, lost_zone, named, peer, queue_handoff, receipt, record_of,
+};
 use super::spend::foreign_instance;
 use super::turns::replace_of;
 
@@ -196,4 +199,58 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
     );
     assert_eq!(cell.shard(1), shard_before, "shard 1's record");
     records_stand(&cell, spare, slot);
+}
+
+/// Provisions a volume under shard 2 that shard 2's record names in no role, stores its record as active, and
+/// enters its retirement in the loop's `displaced` map with no failed attempt, so the retirement's turn comes
+/// behind the unmarked planned steps of the next tick.
+fn queued_retirement(cell: &mut Cell) -> VolumeId {
+    let volume = VolumeId::new("vol-0d2").unwrap();
+    let layout = cell.bounds.config().replacement;
+    let provisioned = peer(cell).provision_for(shard(2), volume, layout);
+    assert!(provisioned.is_ok(), "{provisioned:?}");
+    plant_record(cell, volume, |held| held.state = VolumeState::Active);
+    cell.zone.displaced.insert((shard(2), volume), None);
+    volume
+}
+
+/// FLIP-ENTRY at a budget of one write a tick. Shard 1's `Replace` step reaches its flip with that write, and the
+/// retirement of a volume of shard 2 has its turn behind the step. A flip that refuses its spare `ForeignVolume`
+/// wrote nothing: the retirement runs on the same tick and the volume reads retired. A flip whose shard write
+/// times out uncommitted has written its fence, one new version of the spare's record: the retirement stays
+/// queued and the volume reads active at the end of the tick.
+#[test]
+fn a_refused_flip_leaves_its_write_to_a_later_retirement_and_a_flip_failed_behind_its_fence_keeps_it()
+ {
+    let mut rows = Vec::new();
+    for unnamed in [true, false] {
+        let (mut cell, lost) = lost_zone();
+        let spare = named(&mut cell);
+        let key = Key::Volume(spare);
+        if unnamed {
+            plant_record(&cell, spare, |held| held.shard = None);
+        } else {
+            fail_next_write_to(&cell, Key::Shard(shard(1)), None);
+        }
+        let queued = queued_retirement(&mut cell);
+        spent_writes(&mut cell, 1);
+        let fenced = cell.store().0.borrow().versions(&key).len();
+        let step = step_of(&mut cell, 1);
+        assert!(!flipped(&cell, &lost), "unnamed {unnamed}: shard 1 flips");
+        rows.push((
+            step,
+            cell.store().0.borrow().versions(&key).len() - fenced,
+            record_of(&cell, queued).state,
+            cell.zone.displaced.contains_key(&(shard(2), queued)),
+        ));
+    }
+    let unknown = (Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(
+        rows,
+        [
+            (REFUSED, 0, VolumeState::Retired, false),
+            (unknown, 1, VolumeState::Active, true)
+        ],
+        "the step, the spare's fence writes, the queued volume's state and whether its retirement stays queued"
+    );
 }

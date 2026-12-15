@@ -2135,6 +2135,7 @@
             "failover::zone_loop::tests::units::an_unread_shard_keeps_a_returned_slot_returned",
             "failover::zone_loop::tests::units::no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit",
             "failover::zone_loop::tests::unnamed_spare::a_lost_named_spare_whose_record_names_no_shard_alarms_and_keeps_its_receipt",
+            "failover::zone_loop::tests::unnamed_spare::a_refused_flip_leaves_its_write_to_a_later_retirement_and_a_flip_failed_behind_its_fence_keeps_it",
             "failover::zone_loop::tests::unnamed_spare::a_refused_named_spare_s_receipt_keeps_the_zone_s_one_replacement_unit",
             "failover::zone_loop::tests::unnamed_spare::a_refused_named_spare_s_step_counts_as_a_designation",
             "failover::zone_loop::tests::unnamed_spare::a_rejected_named_spare_whose_record_names_no_shard_alarms_and_spends_no_write",
