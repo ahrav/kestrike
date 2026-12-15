@@ -33,16 +33,22 @@
 //! recorded in it answer missing, though each was acknowledged at its publication, which waits for no block. That is
 //! the bound `SuffixLimits::uncertified` states and the recovery catalog's row `suffix-tail` applies, and no finding.
 //! A checkpoint unit of a stage that never published changes nothing the successor serves. A payload unit of a fill
-//! that never became ready leaves its key missing. On the media the picked unit holds the bytes the sibling's write
-//! left, or, in `Lost`, the bytes it held when the owner activated.
+//! that never became ready leaves its key missing. On the media the picked unit holds, when the owner's `serve` call
+//! returns and at the history's end, the bytes the sibling's write left or, in `Lost`, the bytes it held before the
+//! owner attached.
+//!
+//! What the arms cannot tell. The staged checkpoint holds the entries of the named one on the same payload units, so
+//! the served objects do not show which slot a load read; the checkpoint arms show that the record still names the
+//! capturing tenure's checkpoint and that the load behind it is the sibling's. The held arms of the checkpoint and
+//! payload histories leave no suffix block on the media: only the journal history's held arms recover over a suffix
+//! that holds records.
 
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::hold_order::{capture_pass, join, quiesce};
 use super::*;
 use crate::storage::UnitDone;
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+use crate::storage::device::BlockWrite;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_sim::{PREFIX, block_unit, layout};
 
@@ -54,6 +60,8 @@ const FILL: u8 = 5;
 const VICTIM: u8 = 1;
 /// The rounds the owner serves with the hold standing before its kill.
 const HELD_ROUNDS: u64 = 8;
+/// The most blocks the journal history's fills are sealed in; the last block is the picked one.
+const BLOCKS: usize = 2;
 /// The roots the seeded test pins. Under the first, which the tests of one kind run, the journal history's picked
 /// block is the second of two, so a lost block leaves a served fill below it.
 const PINNED: [u64; 3] = [17, 20, 21];
@@ -112,12 +120,14 @@ impl Pick {
 
 /// What one arm's history showed.
 struct Seen {
-    /// The first device unit of the picked write, with its bytes when the owner activated and at the history's end.
+    /// The first device unit of the picked write, with its bytes before the owner attached, when the owner's `serve`
+    /// call returned, ahead of the successor's takeover, and at the history's end.
     unit: u32,
     before: Vec<u8>,
+    killed: Vec<u8>,
     after: Vec<u8>,
-    /// The LSN of the picked journal block; zero in the other kinds.
-    lsn: u64,
+    /// The LSN of the picked journal block; `None` in the other kinds.
+    lsn: Option<u64>,
     /// The owner's session.
     session: u64,
     /// Whether the store's record names the capturing tenure's checkpoint at the history's end.
@@ -156,25 +166,35 @@ impl Seen {
 
 /// Runs one arm of `kind`'s history with the hold where `pick` puts it.
 fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
+    assert!(
+        arm != Arm::Strayed || kind == Kind::Payload,
+        "the control's plant runs on the payload history alone"
+    );
     let mut world = World::new(4, false);
     let found = world.a.media.borrow().clone();
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
+    let session = taken.session().get();
     let owner = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert_eq!(
+            serving.storage.block_write(),
+            Some(BlockWrite::Atomic),
+            "premise: the volume writes its metadata blocks whole"
+        );
         let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: C's suffix opens");
         for _ in 0..pick.rounds {
             serving.step();
         }
-        let (unit, lsn) = match kind {
+        match kind {
             Kind::Journal => journal(world, serving, arm, pick),
-            Kind::Checkpoint => (checkpoint(world, serving, arm, pick), 0),
-            Kind::Payload => (payload(world, serving, arm), 0),
-        };
-        (unit, lsn, session_of(serving))
+            Kind::Checkpoint => (checkpoint(world, serving, arm, pick), None),
+            Kind::Payload => (payload(world, serving, arm), None),
+        }
     };
-    let (unit, lsn, session) = serve(&mut world, taken, Source::Named, owner);
+    let (unit, lsn) = serve(&mut world, taken, Source::Named, owner);
+    let killed = world.unit(unit);
 
     // C's host is lost. The reconciler designates a fresh host, which takes the shard over and loads warm.
     world.designate_fresh();
@@ -190,29 +210,17 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
         (outcome, report, ends)
     };
     let (outcome, report, ends) = serve(&mut world, taken, Source::Named, loaded);
-    let (mut hits, mut inexact) = (Vec::new(), Vec::new());
-    let (mut missed, mut unserved) = (Vec::new(), Vec::new());
-    for event in &world.events {
-        match event {
-            Event::Read {
-                n, tenure, answer, ..
-            } if *tenure == successor => match answer {
-                Answer::Hit(label, bytes) => {
-                    if *bytes != content(*n, *label) {
-                        inexact.push(*n);
-                    }
-                    hits.push((*n, bytes.clone()));
-                }
-                Answer::Missing => missed.push(*n),
-                _ => unserved.push(*n),
-            },
-            _ => {}
-        }
-    }
+    let Gets {
+        hits,
+        inexact,
+        missed,
+        unserved,
+    } = gets(&world, successor);
     let at = unit as usize * IO_UNIT;
     Seen {
         unit,
         before: found[at..at + IO_UNIT].to_vec(),
+        killed,
         after: world.unit(unit),
         lsn,
         session,
@@ -228,15 +236,50 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     }
 }
 
-/// The session of `serving`'s tenure.
-fn session_of(serving: &Serving<'_>) -> u64 {
-    serving.tenure.g << 32 | serving.tenure.a
+/// The GETs a tenure answered, as the history recorded them: each hit with its bytes, the hits whose bytes are not
+/// their label's, the misses, and the objects that ended any other way.
+#[derive(Default)]
+struct Gets {
+    hits: Vec<(u8, Vec<u8>)>,
+    inexact: Vec<u8>,
+    missed: Vec<u8>,
+    unserved: Vec<u8>,
+}
+
+/// The GETs `tenure` answered.
+fn gets(world: &World, tenure: Tenure) -> Gets {
+    let mut gets = Gets::default();
+    for event in &world.events {
+        let Event::Read {
+            n,
+            tenure: by,
+            answer,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if *by != tenure {
+            continue;
+        }
+        match answer {
+            Answer::Hit(label, bytes) => {
+                if *bytes != content(*n, *label) {
+                    gets.inexact.push(*n);
+                }
+                gets.hits.push((*n, bytes.clone()));
+            }
+            Answer::Missing => gets.missed.push(*n),
+            _ => gets.unserved.push(*n),
+        }
+    }
+    gets
 }
 
 /// The owner's last act in a held arm. It steps until a write whose first unit lies in `units` waits on its device,
 /// holds that write, serves [`HELD_ROUNDS`] rounds with the hold standing and ends the write as `arm` states.
 /// Returns the write's first device unit.
-fn hold(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -> u32 {
+fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -> u32 {
     let mut held = serving.hold_write(units.clone());
     for _ in 0..4 {
         if held.is_some() {
@@ -271,34 +314,39 @@ fn hold(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -
 /// one block or in two, as `pick` draws: the first fill alone in a block the owner writes, or none. The last block
 /// is the picked write, which a tick stages behind the pass. The fills whose block reached the media join the
 /// retained set; a fill of a lost block has no captured row. Returns the picked block's device unit and LSN.
-fn journal(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> (u32, u64) {
-    let below = pick.among(2);
+fn journal(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    arm: Arm,
+    pick: Pick,
+) -> (u32, Option<u64>) {
+    let below = pick.among(BLOCKS);
     for (at, n) in FILLS.into_iter().enumerate() {
         assert!(
             serving.fill(world, n),
             "premise: the owner publishes fill {n}"
         );
         if at < below {
-            capture_pass(serving);
-            quiesce(serving);
+            serving.capture_pass();
+            serving.quiesce();
         }
     }
     let lsn = durable(serving);
     let unit = block_unit(lsn);
-    capture_pass(serving);
+    serving.capture_pass();
     if arm == Arm::Completed {
-        quiesce(serving);
+        serving.quiesce();
         assert_eq!(durable(serving), lsn + 1, "premise: the block is durable");
     } else {
-        let held = hold(world, serving, journal_units(), arm);
+        let held = hold_to_the_kill(world, serving, journal_units(), arm);
         assert_eq!(held, unit, "premise: the held write is block {lsn}'s");
         assert_eq!(durable(serving), lsn, "premise: the block is not durable");
     }
     let landed = if arm == Arm::Lost { below } else { FILLS.len() };
     for n in &FILLS[..landed] {
-        join(world, serving, *n);
+        world.join_fill(serving, *n);
     }
-    (unit, lsn)
+    (unit, Some(lsn))
 }
 
 /// The durable prefix of `serving`'s suffix: every block below it is written.
@@ -323,7 +371,9 @@ fn slot_units() -> Range<u32> {
 /// The picked write is the write of the unit `pick` draws; a held arm ends at it, and the sibling ends with every
 /// unit read back equal. Every arm ends ahead of the Publish. Returns the picked unit's device unit.
 fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> u32 {
-    let (storage, session) = (serving.storage, session_of(serving));
+    let storage = serving.storage;
+    let tenure = serving.tenure;
+    let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
     let named = restart_tests::shard_now(&world.records).checkpoint;
     let mut possible = PossiblyNamed::new((serving.shard, session), layout(), named);
     let counter = (storage.start_capture(layout().entries as usize, true, 1024))
@@ -339,14 +389,8 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
         session,
         capture: counter,
     };
-    let write = crate::storage::device::BlockWrite::Atomic;
-    assert_eq!(
-        storage.block_write(),
-        Some(write),
-        "premise: the attached volume writes its metadata blocks whole"
-    );
     let budget = EngineBudget::unlimited();
-    let seal = (Crc32c::detect(), write);
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
     let mut staged = StagedCheckpoint::new(seal, &mut possible, (checkpoint, &entries), &budget)
         .expect("premise: the pass stages its checkpoint in a free slot");
     let units = staged.units().len() as u32;
@@ -359,7 +403,7 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
         });
         assert_eq!(written, Ok(Ok(())), "premise: unit {at}'s write is staged");
         if at == picked && arm != Arm::Completed {
-            let held = hold(world, serving, slot_units(), arm);
+            let held = hold_to_the_kill(world, serving, slot_units(), arm);
             assert_eq!(held, unit, "premise: the held write is unit {at}'s");
             return unit;
         }
@@ -395,13 +439,13 @@ fn unit_done(serving: &mut Serving<'_>, staged: &mut StagedCheckpoint) -> UnitDo
 /// durable, and the fill joins the retained set. A held arm hands the owner the fill's bytes, whose one unit write
 /// then waits on the device, and holds that write: the fill is never ready, published or acknowledged, and the
 /// successor is asked for a key no tenure published. Returns the fill's payload unit.
-fn payload<'w>(world: &mut World, serving: &mut Serving<'w>, arm: Arm) -> u32 {
+fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     if arm == Arm::Completed {
         let published = serving.fill(world, FILL);
         assert!(published, "premise: the owner publishes the fill");
-        capture_pass(serving);
-        quiesce(serving);
-        join(world, serving, FILL);
+        serving.capture_pass();
+        serving.quiesce();
+        world.join_fill(serving, FILL);
         return world.units(FILL).1;
     }
     let (key, sizes) = (object_key(FILL), (METADATA as usize, BODY as usize));
@@ -422,7 +466,7 @@ fn payload<'w>(world: &mut World, serving: &mut Serving<'w>, arm: Arm) -> u32 {
         Some(bytes.len()),
         "premise: the owner takes the fill"
     );
-    let unit = hold(world, serving, PREFIX as u32..u32::MAX, arm);
+    let unit = hold_to_the_kill(world, serving, PREFIX as u32..u32::MAX, arm);
     let ready = serving.owner.fill_progress(&fill).is_ready();
     assert!(!ready, "premise: the fill is never ready");
     world.objects.push(Object {
@@ -433,13 +477,32 @@ fn payload<'w>(world: &mut World, serving: &mut Serving<'w>, arm: Arm) -> u32 {
     unit
 }
 
-/// Runs `kind`'s three arms under `root`'s pick and asserts what the arms of every kind share: a clean load, a
-/// completed cut, exact bytes at every hit, the world's judge, and the picked unit's bytes on the media.
+/// Runs `kind`'s three arms under `root`'s pick. Its premises are that the faults formed: every arm picked the same
+/// unit, and at the kill that unit held the bytes of the sibling's write in `Landed` and its earlier bytes in `Lost`.
+/// It then asserts what the arms of every kind share: a clean load, a completed cut, exact bytes at every hit, the
+/// world's judge with every object the successor served, and no other, counted as a retained entry served, and a
+/// successor that leaves the picked unit as the kill left it.
 fn arms(kind: Kind, root: u64) -> [Seen; 3] {
     let pick = Pick::of(root, kind);
-    let seen = [Arm::Completed, Arm::Landed, Arm::Lost].map(|arm| {
+    let arms = [Arm::Completed, Arm::Landed, Arm::Lost];
+    let seen = arms.map(|arm| run(kind, arm, pick));
+    let [completed, landed, lost] = &seen;
+    let unit = completed.unit;
+    assert_eq!(
+        (landed.unit, lost.unit),
+        (unit, unit),
+        "premise: {kind:?} under root {root}: every arm picks the same unit"
+    );
+    assert!(
+        completed.killed != completed.before && landed.killed == completed.killed,
+        "premise: {kind:?} under root {root}: at the kill unit {unit} holds the bytes the sibling's write left"
+    );
+    assert!(
+        lost.killed == lost.before,
+        "premise: {kind:?} under root {root}: the lost write moves no byte of unit {unit}"
+    );
+    for (arm, seen) in arms.iter().zip(&seen) {
         let name = format!("{kind:?} {arm:?} under root {root}");
-        let seen = run(kind, arm, pick);
         let warm = seen.report.warm;
         assert_eq!(
             seen.outcome,
@@ -470,29 +533,22 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
             seen.inexact,
             seen.unserved
         );
+        let kept = seen.hits.len() as u32;
+        let accounted = seen.judged.as_ref().is_ok_and(|accounts| {
+            accounts.last().is_some_and(|account| {
+                (account.members, account.served) == (kept, kept) && account.excused.is_empty()
+            })
+        });
         assert!(
-            seen.judged.is_ok(),
-            "{name}: the world's judge passes: {:?}",
+            accounted,
+            "{name}: the world's judge passes, and the successor's retained set is the {kept} objects it served: {:?}",
             seen.judged
         );
-        seen
-    });
-    let [completed, landed, lost] = &seen;
-    assert_eq!(
-        (landed.unit, lost.unit),
-        (completed.unit, completed.unit),
-        "{kind:?} under root {root}: every arm picks the same unit"
-    );
-    assert!(
-        completed.after != completed.before && landed.after == completed.after,
-        "{kind:?} under root {root}: the late write leaves the bytes the sibling's write left on unit {}",
-        completed.unit
-    );
-    assert!(
-        lost.after == lost.before,
-        "{kind:?} under root {root}: the lost write moves no byte of unit {}",
-        lost.unit
-    );
+        assert!(
+            seen.after == seen.killed,
+            "{name}: the successor's tenure leaves unit {unit} as the kill left it"
+        );
+    }
     seen
 }
 
@@ -502,8 +558,9 @@ fn arms(kind: Kind, root: u64) -> [Seen; 3] {
 /// certified end where a block below it is durable and no end otherwise.
 fn journal_arms(root: u64) -> String {
     let [completed, landed, lost] = arms(Kind::Journal, root);
-    let below = Pick::of(root, Kind::Journal).among(2);
-    let block = completed.lsn;
+    let pick = Pick::of(root, Kind::Journal);
+    let below = pick.among(BLOCKS);
+    let block = completed.lsn.expect("the journal history names its block");
     for (arm, whole) in [("Completed", &completed), ("Landed", &landed)] {
         assert_eq!(
             (whole.served(), &whole.missed, whole.report.warm.installed),
@@ -531,7 +588,8 @@ fn journal_arms(root: u64) -> String {
         (1, (below > 0).then_some(block)),
         "Lost under root {root}: block {block} ends the suffix's unflushed tail"
     );
-    format!("journal block {} of {}", below + 1, below + 1)
+    let blocks = below + 1;
+    format!("journal block {blocks} of {blocks} rounds {}", pick.rounds)
 }
 
 /// The checkpoint history under `root`. Every arm ends ahead of the Publish, so each successor installs and serves
@@ -553,7 +611,8 @@ fn checkpoint_arms(root: u64) -> String {
             "{arm} under root {root}: the installed count is the sibling's"
         );
     }
-    format!("checkpoint unit {}", completed.unit)
+    let rounds = Pick::of(root, Kind::Checkpoint).rounds;
+    format!("checkpoint unit {} rounds {rounds}", completed.unit)
 }
 
 /// The payload history under `root`. `Completed`: the successor serves the fill. `Landed` and `Lost`: the fill's
@@ -572,7 +631,8 @@ fn payload_arms(root: u64) -> String {
             "{arm} under root {root}: the unpublished fill answers missing and nothing else does"
         );
     }
-    format!("payload unit {}", completed.unit)
+    let rounds = Pick::of(root, Kind::Payload).rounds;
+    format!("payload unit {} rounds {rounds}", completed.unit)
 }
 
 /// The control under `root`: the payload history's `Landed` arm with the late write's bytes planted on the payload
@@ -599,54 +659,85 @@ fn control(root: u64) -> &'static str {
     violated(seen.judged).1
 }
 
-/// Runs the three histories' arms and the control under each of `roots`. Returns one line for each root: `Ok` with
-/// the picked writes when every arm passed its judgment and the control ended in its rule, and `Err` with the
-/// message of the first assertion that failed, a caught panic.
-pub(crate) fn on_roots(roots: &[u64]) -> Vec<Result<String, String>> {
-    let line = |root: u64| {
-        let picked = [
-            journal_arms(root),
-            checkpoint_arms(root),
-            payload_arms(root),
-        ];
-        assert_eq!(
-            control(root),
-            crate::oracle::NEVER_SERVED,
-            "the control under root {root} ends in the retention rule"
-        );
-        format!(
-            "held-write: root {root}: {}: Completed, Landed and Lost passed and the control failed by its rule",
-            picked.join(", ")
-        )
-    };
-    let failed = |root: u64, panic: Box<dyn std::any::Any + Send>| {
-        // A tenure that panicked inside its `serve` call left the write guard armed with its record.
-        write_guard::arm(false);
-        let _ = write_guard::take();
-        let message = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("a panic that carries no message");
-        format!("held-write: root {root}: failed: {message}")
-    };
-    let run = |&root: &u64| {
-        catch_unwind(AssertUnwindSafe(|| line(root))).map_err(|panic| failed(root, panic))
-    };
-    roots.iter().map(run).collect()
+/// One root's line: the three histories' arms and the control under `root`, with each kind's pick.
+fn line(root: u64) -> String {
+    let picked = [
+        journal_arms(root),
+        checkpoint_arms(root),
+        payload_arms(root),
+    ];
+    assert_eq!(
+        control(root),
+        crate::oracle::NEVER_SERVED,
+        "the control under root {root} ends in the retention rule"
+    );
+    format!(
+        "held-write: root {root}: {}: Completed, Landed and Lost passed and the control failed by its rule",
+        picked.join(", ")
+    )
 }
 
-/// Test 1, the journal block, under the first pinned root.
+/// Runs the three histories' arms and the control under each of `roots`, one or more distinct roots. Returns one
+/// line for each root: the picked writes, with every arm passed and the control ended in its rule.
+///
+/// # Errors
+///
+/// A refused root list, or one line for each root whose run panicked: the root, `unsuccessful` for a premise that
+/// did not form or `failed` for a judgment, and the panic's location and text. Every root runs, whatever the roots
+/// before it did.
+pub(crate) fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
+    each_root(roots, line)
+}
+
+/// [`on_roots`] with `line` as one root's run.
+fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>, String> {
+    let mut distinct = BTreeSet::new();
+    if roots.is_empty() || !roots.iter().all(|root| distinct.insert(*root)) {
+        return Err(format!(
+            "the held-write histories need one or more distinct roots: {roots:?}"
+        ));
+    }
+    let (mut lines, mut failed) = (Vec::new(), Vec::new());
+    let armed = write_guard::armed();
+    for &root in roots {
+        match crate::sim::unwind::caught(|| line(root)) {
+            Ok(line) => lines.push(line),
+            Err(panic) => {
+                // A tenure that panicked inside its `serve` call left the write guard armed with its record.
+                write_guard::arm(armed);
+                let _ = write_guard::take();
+                // A premise that did not form ends its root unsuccessful; any other panic is a failed judgment.
+                let ending = match panic.contains("premise:") {
+                    true => "unsuccessful",
+                    false => "failed",
+                };
+                failed.push(format!("held-write: root {root}: {ending}: {panic}"));
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(lines)
+    } else {
+        Err(failed.join("\n"))
+    }
+}
+
+/// A journal block held at the owner's kill, under the first pinned root: read whole where it landed, and the end of
+/// the suffix's unflushed tail where it was lost.
 #[test]
 fn a_journal_block_held_at_the_owners_kill_is_read_whole_or_ends_the_unflushed_tail() {
     journal_arms(PINNED[0]);
 }
 
-/// Test 2, the checkpoint unit, under the first pinned root.
+/// A checkpoint unit held at the owner's kill, under the first pinned root: the record names the earlier checkpoint
+/// and every arm's successor installs and serves the same.
 #[test]
 fn a_checkpoint_unit_held_at_the_owners_kill_leaves_the_named_checkpoint_and_its_load() {
     checkpoint_arms(PINNED[0]);
 }
 
-/// Test 3, the payload unit, under the first pinned root.
+/// A payload unit held at the owner's kill, under the first pinned root: its fill's key answers missing and every
+/// other object is served.
 #[test]
 fn a_payload_unit_held_at_the_owners_kill_leaves_its_fill_missing_and_every_other_object_served() {
     payload_arms(PINNED[0]);
@@ -663,16 +754,49 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 /// placements of the journal block and both units of the staged checkpoint.
 #[test]
 fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
-    let lines = on_roots(&PINNED).into_iter();
-    let lines: Vec<String> = lines
-        .map(|line| line.unwrap_or_else(|failed| panic!("{failed}")))
-        .collect();
-    let tail =
-        "payload unit 44: Completed, Landed and Lost passed and the control failed by its rule";
-    let pinned = [
-        format!("held-write: root 17: journal block 2 of 2, checkpoint unit 12, {tail}"),
-        format!("held-write: root 20: journal block 1 of 1, checkpoint unit 13, {tail}"),
-        format!("held-write: root 21: journal block 2 of 2, checkpoint unit 13, {tail}"),
+    let lines = on_roots(&PINNED).unwrap_or_else(|failed| panic!("{failed}"));
+    let tail = "Completed, Landed and Lost passed and the control failed by its rule";
+    let picked = [
+        "root 17: journal block 2 of 2 rounds 1, checkpoint unit 12 rounds 3, payload unit 44 rounds 2",
+        "root 20: journal block 1 of 1 rounds 5, checkpoint unit 13 rounds 4, payload unit 44 rounds 2",
+        "root 21: journal block 2 of 2 rounds 7, checkpoint unit 13 rounds 1, payload unit 44 rounds 7",
     ];
-    assert_eq!(lines, pinned);
+    assert_eq!(
+        lines,
+        picked.map(|picked| format!("held-write: {picked}: {tail}"))
+    );
+}
+
+/// A root whose run panics is reported with the panic's text, as unsuccessful where a premise did not form and as
+/// failed otherwise, and the roots behind it still run: the write guard that a tenure panicking inside its `serve`
+/// call leaves armed is cleared. An empty or a repeated root list is refused.
+#[test]
+fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_still_run() {
+    let ran = Cell::new(0);
+    let failed = each_root(&[1, 2, 3, 4], |root| {
+        ran.set(ran.get() + 1);
+        if root == 2 || root == 3 {
+            write_guard::arm(true);
+            let kind = if root == 3 { "premise: " } else { "" };
+            panic!("{kind}planted");
+        }
+        assert!(!write_guard::armed(), "the guard is clear at root {root}");
+        format!("root {root}")
+    });
+    let failed = failed.expect_err("the planted panics fail the list");
+    let lines: Vec<&str> = failed.lines().collect();
+    let reported =
+        |line: &str, head: &str, tail: &str| line.starts_with(head) && line.ends_with(tail);
+    assert!(
+        lines.len() == 2
+            && reported(lines[0], "held-write: root 2: failed: ", ": planted")
+            && reported(
+                lines[1],
+                "held-write: root 3: unsuccessful: ",
+                ": premise: planted"
+            ),
+        "{failed}"
+    );
+    assert_eq!((ran.get(), write_guard::armed()), (4, false));
+    assert!(each_root(&[], line).is_err() && each_root(&[4, 4], line).is_err());
 }

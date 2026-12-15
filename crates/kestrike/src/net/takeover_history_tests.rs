@@ -119,7 +119,7 @@ pub(crate) mod cycles;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
-mod held_write;
+pub(crate) mod held_write;
 mod hold_order;
 mod stale_owner;
 
@@ -1068,6 +1068,27 @@ impl World {
         }
     }
 
+    /// Joins the fill of object `n` that `serving`'s tenure published to the retained set on its payload unit, as
+    /// the cycle histories' `join_fills` records a FILL of a tenure that reached its boundary: the tenure's suffix
+    /// holds the fill's record on the media, which a later load replays.
+    fn join_fill(&mut self, serving: &Serving<'_>, n: u8) {
+        let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
+            .expect("premise: the fill's key routes")
+            .2;
+        let resident = serving.resident();
+        let unit = (resident.iter().find(|(of, _)| *of == fingerprint))
+            .expect("premise: the fill is resident")
+            .1 as u32;
+        let object = self.objects.iter_mut().find(|object| object.n == n);
+        object.expect("premise: the published fill").units = Some((unit, unit));
+        self.events.push(Event::Captured {
+            n,
+            label: first(n),
+            units: (unit, unit),
+            cut: CUT,
+        });
+    }
+
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
     /// the damage rows and the cut records.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
@@ -1665,6 +1686,30 @@ impl<'w> Serving<'w> {
         let (token, unit) = waiting?;
         self.control.hold(token);
         Some((token, unit))
+    }
+
+    /// A whole capture pass with no checkpoint staged: its start seals the tenure's suffix records.
+    fn capture_pass(&mut self) {
+        let counter = (self.storage.start_capture(1024, true, 1024))
+            .expect("premise: the tenure starts a capture pass");
+        while (self.storage.capture_visit(counter, 64, |_| {})).expect("premise: a capture batch")
+            > 0
+        {}
+        crate::storage::finish_test_capture(self.storage, counter)
+            .expect("premise: the pass finishes");
+    }
+
+    /// Serves 400 rounds, by which every device command the tenure issued has ended, and asserts that none is
+    /// pending.
+    fn quiesce(&mut self) {
+        for _ in 0..400 {
+            self.step();
+        }
+        assert_eq!(
+            self.control.pending(),
+            0,
+            "premise: the tenure's device is quiet"
+        );
     }
 
     /// Starts a client GET of `key` with a deadline of 30 s.
