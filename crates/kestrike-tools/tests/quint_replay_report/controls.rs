@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::state::{Run, State};
 use super::{
-    FAMILIES, Family, MEMBERS, PYTHON, RUNNER, array, checked, member, object, parsed, probes,
-    replay, string, text,
+    FAMILIES, Family, MEMBERS, OVER, PYTHON, RUNNER, array, checked, member, object, parsed,
+    probes, replay, string, text,
 };
 
 /// `changed` is `document` with `change` applied to its head and its rows.
@@ -203,6 +203,36 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
                 family.recorded
             )
         );
+        let second = |commit: Option<&str>| {
+            format!(
+                "the rows name the second commit {commit:?}, where {:?} stands",
+                family.over
+            )
+        };
+        match family.over {
+            Some(over) => {
+                let bare = changed(&document, |head, _| {
+                    head.remove("over").expect("the head names a second commit");
+                });
+                assert_eq!(refusal(family, &bare), second(None));
+                let other = flipped(over);
+                let moved = changed(&document, |head, _| {
+                    let Some(Value::Object(over)) = head.get_mut("over") else {
+                        panic!("the head names a second commit");
+                    };
+                    over.insert("commit", Value::String(other.as_str().into()));
+                });
+                assert_eq!(refusal(family, &moved), second(Some(&other)));
+            }
+            None => {
+                let added = changed(&document, |head, _| {
+                    let mut over = Object::new();
+                    over.insert("commit", Value::String(OVER.into()));
+                    head.insert("over", Value::Object(over));
+                });
+                assert_eq!(refusal(family, &added), second(Some(OVER)));
+            }
+        }
         assert_eq!(
             head("python", "3.9.24"),
             format!("the rows were recorded under another Python than {PYTHON}")
