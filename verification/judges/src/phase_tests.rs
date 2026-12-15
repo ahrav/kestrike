@@ -431,12 +431,13 @@ fn helper() {
             rlim_cur: 1 << 20,
             rlim_max: libc::RLIM_INFINITY,
         };
-        // SAFETY: `limit` is a live `rlimit`, and lowering the soft limit needs no privilege.
+        // SAFETY: `limit` stays valid through the call. An unprivileged process can lower its own
+        // soft limit.
         let lowered = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
         assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
     }
     if case == "xfsz" {
-        // SAFETY: `signal` takes integer operands, and the helper process runs one case.
+        // SAFETY: `SIG_IGN` is a valid disposition for `SIGXFSZ`.
         unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     }
     let storm = (case == "interrupted").then(interrupting);
@@ -487,9 +488,6 @@ extern "C" fn noted(_: libc::c_int) {}
 
 static HELPER_STOP: AtomicI32 = AtomicI32::new(0);
 
-/// Installs a SIGUSR1 handler without `SA_RESTART` and starts a thread that sends SIGUSR1 to
-/// each other thread of the process every millisecond until the returned flag is set; after a
-/// second it sets the helper's stop flag to SIGTERM.
 fn interrupting() -> (
     Arc<std::sync::atomic::AtomicBool>,
     thread::JoinHandle<usize>,
@@ -497,13 +495,12 @@ fn interrupting() -> (
     // SAFETY: an all-zero `sigaction` is SIG_DFL with no flags and an empty mask.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = noted as *const () as libc::sighandler_t;
-    // SAFETY: `noted` is an async-signal-safe handler, and the helper process runs one case.
     let set = unsafe { libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) };
     assert_eq!(set, 0);
     let halt = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = Arc::clone(&halt);
     let storm = thread::spawn(move || {
-        // SAFETY: `getpid` and `gettid` take no operands.
+        // SAFETY: Any thread may call `getpid` and `gettid` to query its own process and thread IDs.
         let (process, own) = unsafe { (libc::getpid(), libc::gettid()) };
         let (mut sent, began) = (0, Instant::now());
         while !seen.load(Ordering::SeqCst) {
@@ -517,7 +514,8 @@ fn interrupting() -> (
                     .to_str()
                     .and_then(|name| name.parse().ok())
                     .expect("a thread id");
-                // SAFETY: `tgkill` takes integer operands; a thread that has ended is ESRCH.
+                // SAFETY: `tgkill` takes integer arguments. If `(process, tid)` identifies no thread,
+                // `tgkill` returns -1 and sets `errno` to `ESRCH`.
                 if tid != own && unsafe { libc::tgkill(process, tid, libc::SIGUSR1) } == 0 {
                     sent += 1;
                 }
@@ -1658,7 +1656,6 @@ fn leaver() {
         .spawn()
         .expect("a process of another group");
     let group = other.id() as libc::pid_t;
-    // SAFETY: `setpgid` and `signal` take integer operands and change only this process.
     unsafe {
         assert_eq!(libc::setpgid(0, group), 0);
         libc::signal(libc::SIGTERM, libc::SIG_IGN);

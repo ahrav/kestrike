@@ -100,6 +100,8 @@ fn beneath(root: &Root, relative: &Path) -> io::Result<File> {
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC) as u64;
     how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
+    let vacant = vacant_zero();
+    let mut tries = 0;
     let fd = loop {
         // SAFETY: `name` is a NUL-terminated path and `how` a live `open_how` of the size
         // passed; the call passes six words of C's `long`, of which the kernel reads four.
@@ -114,15 +116,49 @@ fn beneath(root: &Root, relative: &Path) -> io::Result<File> {
                 0 as libc::c_long,
             )
         };
-        if fd >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        let transient = matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::EINTR | libc::EAGAIN)
+        );
+        tries += 1;
+        if fd >= 0 || !transient || tries == RETRIES {
             break fd;
         }
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `openat2` returned a new descriptor, and this `File` is its only owner.
-    Ok(unsafe { File::from_raw_fd(fd as i32) })
+    adopted(fd, vacant)
+}
+
+/// `beneath` retries `openat2` at most `RETRIES` times after `EINTR` or `EAGAIN`.
+const RETRIES: usize = 8;
+
+/// Whether descriptor 0 is closed: `fcntl` reports `EBADF` for it.
+fn vacant_zero() -> bool {
+    // SAFETY: `fcntl` with `F_GETFD` reads descriptor 0's flags and reports `EBADF` if descriptor 0 is closed.
+    let flags = unsafe { libc::fcntl(0, libc::F_GETFD) };
+    flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// The returned `File` owns the descriptor from `openat2`. `adopted` refuses descriptor 0 when
+/// `vacant` is false, leaving descriptor 0 open. `adopted` also rejects invalid descriptors.
+/// `beneath` reads `vacant` once before `openat2`, so another thread that opens or closes
+/// descriptor 0 in between defeats the check.
+fn adopted(fd: libc::c_long, vacant: bool) -> io::Result<File> {
+    let fd = libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
+    if fd == 0 && !vacant {
+        return Err(io::Error::other(
+            "openat2 returned descriptor 0, which was open before the call",
+        ));
+    }
+    // SAFETY: `fcntl` with `F_GETFD` reads the flags of `fd` and reports `EBADF` if `fd` is closed.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat2` returned `fd` as a new descriptor that is open, and this `File` is its
+    // only owner.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// Reads the contract file `relative` beneath `root` as [`read`] does.
@@ -132,7 +168,7 @@ fn contract(root: &Root, relative: &str) -> Judged<(PathBuf, Vec<u8>)> {
     let bytes = match opened {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             return Err(refuse(format!(
-                "{} resolves outside the root {}",
+                "{} resolves outside the root {} or through an absolute link",
                 path.display(),
                 root.path.display()
             )));
@@ -315,6 +351,24 @@ const BREAKS: [char; 9] = [
     '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 
+fn unclosed(value: &str) -> bool {
+    let closing = match value.chars().next() {
+        Some('"') => '"',
+        Some('\'') => '\'',
+        Some('[') => ']',
+        Some('{') => '}',
+        _ => return false,
+    };
+    value.len() < 2 || !value.ends_with(closing)
+}
+
+fn scalar(version: &str) -> bool {
+    !version.is_empty()
+        && !version.starts_with(['"', '\'', '[', '{', '&', '*', '!', '|', '>', '%', '@', '`'])
+        && !version.contains(": ")
+        && !version.ends_with(':')
+}
+
 fn plain(key: &str) -> bool {
     !key.is_empty()
         && key
@@ -356,6 +410,9 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
             if !plain(key) {
                 return Err(at("a top-level key that is no plain key"));
             }
+            if unclosed(value.trim_start_matches([' ', '\t'])) {
+                return Err(at("a quoted or flow value that its line does not close"));
+            }
             let tools = key == "tools";
             if tools && !value.is_empty() {
                 return Err(at("a tools key that is not the block form `tools:`"));
@@ -379,9 +436,14 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
                 "a tools item holds a space character other than a space or a tab",
             ));
         }
-        let mut words = content.split_ascii_whitespace();
-        let item = (words.next(), words.next(), words.next(), words.next());
-        let (Some("-"), Some(name), Some(version), None) = item else {
+        let item = content[lead..]
+            .strip_prefix('-')
+            .filter(|rest| rest.starts_with([' ', '\t']))
+            .map(|rest| rest.trim_start_matches([' ', '\t']))
+            .and_then(|rest| rest.split_once([' ', '\t']))
+            .map(|(name, version)| (name, version.trim_start_matches([' ', '\t'])));
+        let Some((name, version)) = item.filter(|(name, version)| plain(name) && scalar(version))
+        else {
             return Err(at("a tools item is not `- <name> <version>`"));
         };
         names.push(name);
