@@ -108,6 +108,10 @@ fn a_rebuilt_row_s_baseline_stands_while_the_view_omits_its_shard() {
 #[test]
 fn a_gate_with_no_wave_and_no_action_keeps_the_baseline_of_an_omitted_shard() {
     let mut world = World::new();
+    world.put(ShardRecord {
+        active: volume(SIXTH),
+        ..shard_record(2, 2, Some(4))
+    });
     let mut gate = gate();
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);

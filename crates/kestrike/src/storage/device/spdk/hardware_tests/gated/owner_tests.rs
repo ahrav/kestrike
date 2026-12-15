@@ -2343,7 +2343,7 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
         (Opened::Refused, "Exit::Retire", Recorded::Written),
         "{tenured:?}"
     );
-    let persist = "RecoveryRefusal { check: Persist, next: Flip, store: None, lineage: false }";
+    let persist = "RecoveryRefusal { check: Persist, next: Flip, store: None, lineage: false, unsent: false }";
     assert_eq!(tenured.reason.as_deref(), Some(persist), "{tenured:?}");
     assert!(!tenured.start_unsettled, "{tenured:?}");
     assert_eq!((drivers.get(), sim.stops), (0, 0));

@@ -631,7 +631,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
-const REPLACEMENTS: [(&str, &str, &str); 46] = [
+const REPLACEMENTS: [(&str, &str, &str); 47] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1096,6 +1096,22 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "        self.0.nsid == expected.nvme.nsid\n",
             "            && self.0.sector_size == expected.nvme.sector_size\n",
             "            && self.0.capacity == expected.nvme.capacity\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) fn eio_on(dir: &Path) -> Scripted {\n",
+            "    let meta = fs::metadata(dir).unwrap();\n",
+            "    Scripted::ErrnoOn {\n",
+            "        errno: libc::EIO,\n",
+            "        device: meta.dev(),\n",
+            "        inode: meta.ino(),\n",
+            "    }\n",
+        ),
+        concat!(
+            "pub(crate) fn eio_on(_dir: &Path) -> Scripted {\n",
+            "    Scripted::Errno(libc::EIO)\n",
         ),
     ),
     (
@@ -7712,7 +7728,7 @@ pub(crate) struct Bound {
     pub(crate) state: PathBuf,
     host: Host,
     pub(crate) mappings: Record,
-    recorded: Recorded,
+    pub(crate) recorded: Recorded,
     restored: PathBuf,
     untouched: PathBuf,
 }
@@ -8713,6 +8729,7 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let other = bound.state.with_file_name("other");
     super::owner_tests::private(&other);
     drop(locked(&other));
+    std::fs::write(other.join("cell-unstopped"), boot).unwrap();
     let stood = || {
         let dirs = (listing(&bound.state), listing(&other));
         (bound.record(), dirs, bound.overrides())
@@ -9620,26 +9637,54 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
         "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
         "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
         "    Some(Box::new(move || {\n",
-        "        node_read(&host, &namespace, |rdev| {\n",
+        "        node_read(&host, &namespace, open, |rdev| {\n",
         "            same_node(host.sys(), rdev, &serial, &whole)\n",
         "        })\n",
         "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
-    let whole = "    kernel_node(host, serial, whole)?()\n";
+    let opener = concat!(
+        "pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {\n",
+        "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n",
+        "}\n",
+    );
+    assert_eq!(source.matches(opener).count(), 1);
+    let whole = concat!(
+        "pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {\n",
+        "    kernel_node(host, serial, whole)?()\n",
+        "}\n",
+    );
     assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [
-        "    let meta = file.metadata().ok()?;\n",
-        "        || !same(meta.rdev())\n    {\n        return None;\n    }\n",
-        "file.read_at(",
+        "    let node = open(&host.dev().join(namespace))?;\n",
+        "        || !same(node.rdev)\n    {\n        return None;\n    }\n",
+        "    let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;\n",
+        "    Some(read_label((node.first_block)(block)))",
     ];
     let at = steps.map(|step| opened.find(step));
     assert!(
-        at[0].is_some() && at[0] < at[1] && at[1] < at[2],
+        at[0].is_some() && at[0] < at[1] && at[1] < at[2] && at[2] < at[3],
         "{opened}"
     );
+    let node = concat!(
+        "    let file = OpenOptions::new()\n",
+        "        .read(true)\n",
+        "        .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)\n",
+        "        .open(path)\n",
+        "        .ok()?;\n",
+        "    let meta = file.metadata().ok()?;\n",
+        "    Some(OpenedNode {\n",
+        "        rdev: meta.rdev(),\n",
+        "        block: meta.file_type().is_block_device(),\n",
+        "        first_block: Box::new(move |block| file.read_at(block, 0)),\n",
+        "    })\n",
+        "}\n",
+    );
+    let opener = &source[source.find("\nfn node_opened(").unwrap()..];
+    assert!(opener.split_once(" {\n").unwrap().1.starts_with(node));
+    assert_eq!(source.matches("read_at(").count(), 1);
     let rdev = libc::makedev(259, 3);
     let entry = super::measure::node_entry(bound.host.sys(), rdev);
     let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
@@ -9655,8 +9700,24 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
 }
 
+/// The recorded read opens the resolved namespace's name in the `dev` directory under the root that `Host::rooted` was given.
+#[test]
+fn the_recorded_read_opens_the_namespace_in_the_planted_root_s_dev_directory() {
+    use super::measure::{Opener, kernel_node_by};
+    let bound = Bound::on("nvme");
+    let (opens, opened) = std::sync::mpsc::channel();
+    let open: Opener = Box::new(move |path: &std::path::Path| {
+        opens.send(path.to_owned()).unwrap();
+        None
+    });
+    let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open).unwrap();
+    assert_eq!(read(), None, "a path where no node opens");
+    let dev = bound.scratch.path().join("dev");
+    assert_eq!(opened.try_iter().collect::<Vec<_>>(), [dev.join("nvme1n1")]);
+}
+
 fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
-    use crate::oracle::guard_tests::tokens;
+    use crate::oracle::guard_tests::{attribute_names_path, tokens};
     let own = ["binding/kinds.rs", "binding/kinds_tests.rs"];
     let mut named = Vec::new();
     for (path, text) in tree
@@ -9664,17 +9725,18 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
         .filter(|(path, _)| !own.contains(&path.as_str()))
     {
         let tokens = tokens(text);
-        let loads = |at: usize| {
-            let (before, after) = (at.checked_sub(1).map(|at| tokens[at]), tokens.get(at + 1));
-            match tokens[at] {
-                "kinds" => true,
-                "path" => before == Some("[") && after == Some(&"="),
-                "include" => after == Some(&"!"),
-                _ => false,
-            }
+        let opens = |at: usize| match tokens.get(at + 1) {
+            Some(&"!") => tokens.get(at + 2) == Some(&"["),
+            next => next == Some(&"["),
         };
-        for at in (0..tokens.len()).filter(|&at| loads(at)) {
-            let around = &tokens[at.saturating_sub(1)..tokens.len().min(at + 2)];
+        for at in 0..tokens.len() {
+            let (from, to) = match tokens[at] {
+                "kinds" => (at.saturating_sub(1), at + 2),
+                "#" if opens(at) && attribute_names_path(&tokens[at + 1..]) => (at, at + 3),
+                "include" if tokens.get(at + 1) == Some(&"!") => (at.saturating_sub(1), at + 2),
+                _ => continue,
+            };
+            let around = &tokens[from..tokens.len().min(to)];
             named.push((path.clone(), around.concat()));
         }
     }
@@ -9709,7 +9771,19 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             "// kinds::measure\nconst NAME: &str = \"kinds\";",
         ),
         source("mod.rs", "#[path = \"binding/kinds.rs\"]\nmod alternate;"),
+        source(
+            "device.rs",
+            "#[cfg_attr(test, path = \"binding/kinds.rs\")]\nmod alternate;",
+        ),
         source("exercise.rs", "include!(\"binding/kinds.rs\");"),
+        source(
+            "rules.rs",
+            "const SPELLED: &str = stringify!([#] [[path]]);",
+        ),
+        source(
+            "units.rs",
+            "#![cfg_attr(test, path = \"binding/kinds.rs\")]",
+        ),
         source(
             "measure_tests.rs",
             "const TEXT: &str = include_str!(\"binding/kinds.rs\");",
@@ -9721,8 +9795,10 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             source("commands.rs", "::kinds::"),
             source("binding.rs", "modkinds;"),
             source("binding.rs", "{kinds::"),
-            source("mod.rs", "[path="),
+            source("mod.rs", "#[path"),
+            source("device.rs", "#[cfg_attr"),
             source("exercise.rs", "include!"),
+            source("units.rs", "#!["),
         ]
     );
 }
