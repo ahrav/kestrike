@@ -8,7 +8,8 @@
 //! pinger starts behind that line and reads four more environment values: `KESTRIKE_RAW_PLAN`, the file
 //! `measure-raw-pair plan` printed for the workload; `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's
 //! seed; `KESTRIKE_RAW_COMMIT`, the 40 hexadecimal digits of the commit the executable was built from; and
-//! `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the pinger creates the raw samples file.
+//! `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, in a directory that root and the running user
+//! alone can write, where the pinger creates the raw samples file.
 //!
 //! The rules the cases keep:
 //!
@@ -23,30 +24,49 @@
 //!   carries a range of one arena buffer filled before the part. A request's header takes its exchange's kind,
 //!   sequence and object bytes at the send, and the responder answers under the header it received, with the
 //!   answer's kind.
+//! - FLOW: a header also holds its slot where the transport reads a request's wire slot, so an exchange's
+//!   datagrams leave from the source port the transport gives that slot, in both directions, and the exchanges of
+//!   a part spread over the host's source ports as the requests of the cache's slots do. An exchange stays on one
+//!   flow, as a request of the cache no longer than the transport's stripe does.
 //! - SPAN: a row's `start_us` is the clock read at the send of its request, and its `end_us` the clock read
 //!   behind the receive that returned the exchange's last datagram. A request the transport or the slots cannot
 //!   take waits and keeps its intended send. An exchange that is not complete [`LOST_US`] after its send is a row
-//!   `lost`, which ends at the turn that found it so. The slots and the rows' storage are reserved and touched
-//!   before a part starts, and a part runs inside that memory.
+//!   `lost`: it ends at the turn that found it so, or at its last datagram where that arrives [`LOST_US`] or more
+//!   behind the send. An end counts the datagrams of an exchange and reads no order among them: the transport
+//!   sends each datagram once, and a datagram the path doubled would end its row one datagram early. The slots
+//!   and the rows' storage are reserved and touched before a part starts, and a part runs inside that memory.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` each class's DATA datagrams. The parts `open`,
 //! `hit-1`, `hit`, `fill-1` and `fill` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
-//! tape's order, a key of the population as a hit and a key above it as a fill. A rate part runs for
-//! `saturation_s` at its depth, hits over the saturation section's keys and fills over the load section's, and
-//! holds its rows in the order they started, each intended at its start.
+//! tape's order, a key of the population as a hit and a key above it as a fill. A rate part holds its depth in
+//! flight for `saturation_s`, hits over the saturation section's keys and fills over the load section's, and
+//! holds its rows in the order they started, each intended at its start. It starts no exchange at or behind
+//! `saturation_s` from its begin, and its `end_us` is read behind the end of the last exchange in flight, a lost
+//! one included, so the depth holds over the first `saturation_s` of the part alone.
 
 use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use super::*;
-use crate::net::datagram::{HEADER_LEN, Outgoing, Payload, PeerId, Received};
-use crate::net::packet::PacketLease;
-use crate::storage::Buffer;
+use super::{over, release, route};
+use crate::bind::{Host, private_state_dir};
+use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, start_port};
+use crate::net::REQUEST_AT;
+use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
+use crate::net::ena_hardware_tests::{
+    BATCH, CLIENT_PORT, OWNER_PORT, RECEIVE, RESERVE, Unexpected, arena, check_page_edges,
+    check_report, dataplane, environment, finish, mappings, peer, teardown,
+};
+use crate::net::geometry::FRAGMENT_LEN;
+use crate::net::packet::{PacketLease, PacketPool};
+use crate::net::serving::Serving;
+use crate::storage::{Buffer, EngineBudget, PoolKind};
 
 /// The line the responder prints once its port answers.
 const READY: &str = "observe: raw-wire responder ready";
@@ -54,12 +74,16 @@ const READY: &str = "observe: raw-wire responder ready";
 const SLOTS: u32 = 1024;
 /// How long behind its send an exchange that is not complete is lost.
 const LOST_US: u64 = 1_000_000;
-/// The rows a rate part reserves for each second it runs, and the exchanges the loss scan follows at once.
+/// The slots one turn's loss scan reads at most.
+const SCAN: u32 = 16;
+/// The rows a rate part reserves for each second it runs.
 const ROWS_PER_SECOND: u64 = 300_000;
 /// The longest payload of a DATA datagram.
 const DATA_LEN: u32 = FRAGMENT_LEN;
 /// Where a raw header holds its slot, its sequence and its object's bytes, each four bytes in little-endian
-/// order, and its kind. Every other byte is zero, so the transport sends each raw datagram from the base port.
+/// order, and its kind. The slot's low 16 bits also stand, in big-endian order, at [`REQUEST_AT`], where the
+/// transport reads the wire slot it picks a datagram's source port by. Every other byte is zero: the transport
+/// reads a raw datagram as no DATA fragment of the cache, so no stripe moves its port.
 const SLOT_AT: usize = 16;
 const SEQUENCE_AT: usize = 20;
 const TOTAL_AT: usize = 24;
@@ -100,7 +124,8 @@ impl Plan {
     ///
     /// The first line that carries another name than its place's or a value of another form, a plan of another
     /// count of lines, and a plan whose sizes name no class, more than 255 classes or another count of metadata
-    /// sizes, or whose concurrency is zero or above [`SLOTS`].
+    /// sizes, or whose concurrency is zero or above [`SLOTS`]. The reader checks the form of `volume_gib` and
+    /// `raw_flush` and keeps neither.
     fn read(text: &str) -> Result<Self, String> {
         let lines: Vec<&str> = text.lines().collect();
         let value = |at: usize| {
@@ -126,14 +151,18 @@ impl Plan {
             object_bytes: numbers(0)?,
             metadata_bytes: numbers(1)?,
             population_objects: number(2)?,
-            concurrency: number(4)?,
+            concurrency: {
+                number(3)?;
+                number(4)?
+            },
             steady_s: number(5)?,
             saturation_s: number(6)?,
         };
+        if !matches!(value(7)?, "true" | "false") {
+            return Err("the plan's raw_flush is neither true nor false".to_owned());
+        }
         let classes = plan.object_bytes.len();
-        let formed = number(3).is_ok()
-            && matches!(value(7)?, "true" | "false")
-            && lines.len() == PLAN.len()
+        let formed = lines.len() == PLAN.len()
             && (1..=255).contains(&classes)
             && plan.metadata_bytes.len() == classes
             && (1..=u64::from(SLOTS)).contains(&plan.concurrency);
@@ -169,8 +198,8 @@ impl Tape {
     ///
     /// # Errors
     ///
-    /// A first line that is no header of form 1, a section that does not open in the tape's order, and a row of
-    /// another form or count than its section states.
+    /// A first line that is no header of form 1, a section that does not open in the tape's order, a row of
+    /// another form or count than its section states, and a line behind the last section's rows.
     fn read(text: &str, steady_us: u64) -> Result<Self, String> {
         let mut lines = text.lines();
         let header = lines.next().unwrap_or("");
@@ -193,10 +222,13 @@ impl Tape {
             for _ in 0..count {
                 let row = lines.next().and_then(request);
                 let row = row.ok_or(format!("a row of the tape's section {name} does not read"))?;
-                if row.offset_us < steady_us {
+                if name != "open" || row.offset_us < steady_us {
                     rows.push(row);
                 }
             }
+        }
+        if lines.next().is_some() {
+            return Err("a line stands behind the tape's last section".to_owned());
         }
         let [load, open, saturation] = sections;
         Ok(Self {
@@ -235,6 +267,7 @@ fn datagrams(total: u32) -> u32 {
 /// Writes an exchange's kind, slot, sequence and object bytes into `header`, whose other bytes stay zero.
 fn stamp(header: &mut [u8; HEADER_LEN], kind: u8, slot: u32, sequence: u32, total: u32) {
     header[SLOT_AT..SLOT_AT + 4].copy_from_slice(&slot.to_le_bytes());
+    header[REQUEST_AT..REQUEST_AT + 2].copy_from_slice(&(slot as u16).to_be_bytes());
     header[SEQUENCE_AT..SEQUENCE_AT + 4].copy_from_slice(&sequence.to_le_bytes());
     header[TOTAL_AT..TOTAL_AT + 4].copy_from_slice(&total.to_le_bytes());
     header[KIND] = kind;
@@ -285,10 +318,18 @@ struct End<'p, 'a, D> {
 impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// An end over `link` with [`SLOTS`] idle slots, each header stamped with its slot, whose DATA payloads are
     /// ranges of `source`, which the end fills with a pattern.
+    ///
+    /// # Panics
+    ///
+    /// When `source` is shorter than a DATA payload.
     fn new(link: D, pool: &'p PacketPool<'a>, mut source: Buffer<'a>) -> Self {
         for (at, byte) in source.bytes_mut().iter_mut().enumerate() {
             *byte = (at % 251) as u8;
         }
+        assert!(
+            source.source(0..DATA_LEN as usize).is_some(),
+            "the source buffer holds a DATA payload"
+        );
         let idle = |slot: u32| {
             let mut header = [0; HEADER_LEN];
             stamp(&mut header, 0, slot, 0, 0);
@@ -448,8 +489,10 @@ struct Pinger<'e, 'p, 'a, D> {
     /// Each class's object bytes, body and metadata.
     totals: Vec<u32>,
     free: Vec<u32>,
-    /// The slot and sequence of each exchange in the order they started; the loss scan reads the oldest.
-    started: VecDeque<(u32, u32)>,
+    /// The slots the pinger has taken so far, the slots below this number, and the next of them the loss scan
+    /// reads.
+    used: u32,
+    scan: u32,
     rows: Vec<Stamp>,
     sequence: u32,
     /// The exchanges in flight.
@@ -457,8 +500,7 @@ struct Pinger<'e, 'p, 'a, D> {
 }
 
 impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
-    /// A pinger over `end` with every slot free, which reserves and touches the storage of `rows` rows and of the
-    /// loss scan.
+    /// A pinger over `end` with every slot free, which reserves and touches the storage of `rows` rows.
     ///
     /// # Errors
     ///
@@ -469,14 +511,12 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         reserved.map_err(|_| format!("no memory for the {rows} rows of a part"))?;
         stamps.resize(rows, Stamp::default());
         stamps.clear();
-        let mut started = VecDeque::with_capacity(ROWS_PER_SECOND as usize);
-        started.resize(ROWS_PER_SECOND as usize, (0, 0));
-        started.clear();
         Ok(Self {
             end,
             totals,
             free: (0..SLOTS).rev().collect(),
-            started,
+            used: 0,
+            scan: 0,
             rows: stamps,
             sequence: 0,
             live: 0,
@@ -484,15 +524,14 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     }
 
     /// Sends the request of one exchange from a free slot and opens its row, or returns `false` with nothing
-    /// sent while no slot is free, the transport takes no datagram, or the rows' storage or the loss scan is
-    /// full. The clock is read at the send.
+    /// sent while no slot is free, the transport takes no datagram or the rows' storage is full. The clock is
+    /// read at the send.
     ///
     /// # Panics
     ///
     /// When the transport fails the send.
     fn start(&mut self, fill: bool, class: usize, clock: &impl Fn() -> u64) -> bool {
-        let room =
-            self.rows.len() < self.rows.capacity() && self.started.len() < self.started.capacity();
+        let room = self.rows.len() < self.rows.capacity();
         let Some(&slot) = self.free.last().filter(|_| room) else {
             return false;
         };
@@ -523,7 +562,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         };
         self.sequence = sequence;
         self.free.pop();
-        self.started.push_back((slot, sequence));
+        // The free slots leave in the order of their numbers until one returns, so the taken slots are the
+        // lowest numbers.
+        self.used = self.used.max(SLOTS - self.free.len() as u32);
         self.rows.push(Stamp {
             start_us,
             span_us: 0,
@@ -546,23 +587,23 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         self.live -= 1;
     }
 
-    /// Ends as lost each exchange that is in flight [`LOST_US`] behind its send at `now_us`, oldest first.
+    /// Ends as lost each exchange, of up to [`SCAN`] slots read in turn over the taken slots, that is in flight
+    /// [`LOST_US`] behind its send at `now_us`.
     fn expire(&mut self, now_us: u64) {
-        while let Some(&(slot, sequence)) = self.started.front() {
+        for _ in 0..SCAN.min(self.used) {
+            let slot = self.scan;
+            self.scan = (slot + 1) % self.used;
             let run = &self.end.slots[slot as usize];
-            if run.sequence == sequence && run.awaits != 0 {
-                if now_us.saturating_sub(self.rows[run.row].start_us) < LOST_US {
-                    break;
-                }
+            if run.awaits != 0 && now_us.saturating_sub(self.rows[run.row].start_us) >= LOST_US {
                 self.close(slot, now_us, true);
             }
-            self.started.pop_front();
         }
     }
 
     /// Receives one batch. The clock is read behind a receive that returned a datagram, and that reading ends
     /// each exchange whose last datagram the batch held: the last DATA datagram of a hit, the acknowledgment of a
-    /// fill. A fill's reply queues the object's DATA datagrams. A datagram of no exchange in flight is dropped.
+    /// fill. Such an exchange is lost where the reading stands [`LOST_US`] or more behind its send. A fill's
+    /// reply queues the object's DATA datagrams. A datagram of no exchange in flight is dropped.
     ///
     /// # Panics
     ///
@@ -597,7 +638,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                 let total = self.totals[usize::from(self.rows[run.row].class)];
                 self.end.queue(slot, DATA, datagrams(total), total);
             } else {
-                self.close(slot, end_us, false);
+                let late = end_us.saturating_sub(self.rows[run.row].start_us) >= LOST_US;
+                self.close(slot, end_us, late);
             }
         }
     }
@@ -800,8 +842,9 @@ fn the_owner_answers_prepared_datagrams() {
 }
 
 /// The pinger of the raw wire: against the responder, the tape's open section and the four rate parts run from
-/// prepared buffers, and the samples file holds a row for each exchange. The case creates the samples file before
-/// it brings its port up.
+/// prepared buffers, and the samples file holds a row for each exchange. The case reads its inputs and checks the
+/// samples path, a path with no entry in a directory no other user can write, before it brings its port up, and
+/// creates the samples file once the port is started.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {
@@ -826,7 +869,18 @@ fn the_client_times_prepared_datagrams() {
         samples.is_absolute(),
         "KESTRIKE_RAW_SAMPLES is an absolute path"
     );
-    let file = created(samples).expect("the samples file is created new");
+    let parent = samples.parent().unwrap_or(samples);
+    // SAFETY: reads the effective user ID.
+    let private = private_state_dir(parent, unsafe { libc::geteuid() });
+    if let Err(shared) = private {
+        panic!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        );
+    }
+    assert!(
+        samples.symlink_metadata().is_err(),
+        "KESTRIKE_RAW_SAMPLES names a path that holds an entry"
+    );
     let (mappings, _lock) = mappings();
     dataplane!(mappings, env, arena, registration, view, pools, port);
     let stations = route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]);
@@ -837,6 +891,7 @@ fn the_client_times_prepared_datagrams() {
         &view,
         source.expect("a buffer for the DATA payloads"),
     );
+    let file = created(samples).expect("the samples file is created new");
     let start = Instant::now();
     let clock = || start.elapsed().as_micros() as u64;
     let mut out = std::io::BufWriter::new(file);
