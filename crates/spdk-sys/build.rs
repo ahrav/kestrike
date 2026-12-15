@@ -24,8 +24,8 @@
 //! with the install's include root normalized, and an install no record
 //! names fails the build. The header digest is taken with the install's
 //! prefix replaced by the record's, so an install that holds the record's
-//! headers under another prefix is accepted, and one whose headers differ in
-//! anything else fails the build.
+//! headers under another prefix passes this check, and one whose headers
+//! differ in anything else fails the build.
 //!
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's
@@ -78,10 +78,13 @@ fn main() {
     let pc = PkgConfig { path: pc_path };
 
     let [nvme, env_dpdk] = SPDK_MODULES;
+    // The prefix query runs beside the others and is read behind them as the
+    // bytes pkg-config printed, which `select::digest_words` takes.
+    let prefix_query: &[&str] = &["--variable=prefix", DPDK_MODULE];
+    let prefix = pc.spawn(prefix_query);
     let [
         libdir,
         includedir,
-        prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
@@ -90,13 +93,13 @@ fn main() {
     ] = pc.outputs([
         &["--variable=libdir", DPDK_MODULE],
         &["--variable=includedir", DPDK_MODULE],
-        &["--variable=prefix", DPDK_MODULE],
         &["--cflags", DPDK_MODULE, nvme, env_dpdk],
         &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
         &["--static", "--libs", DPDK_MODULE],
         &["--libs-only-L", nvme],
         &["--libs-only-L", env_dpdk],
     ]);
+    let prefix = pc.stdout(prefix_query, prefix);
     let libdir = PathBuf::from(libdir);
     for (module, dirs) in SPDK_MODULES.iter().zip([nvme_dirs, env_dirs]) {
         if !dirs
@@ -133,9 +136,9 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
     metadata::check_spdk_version(&version, &declared).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rerun-if-changed={includedir}");
-    // An install at another prefix than its record's holds the record's
-    // headers apart from that prefix, so the digest is taken with the
-    // install's prefix replaced by the record's.
+    // The digest is taken with the install's prefix replaced by the record's,
+    // so an install that holds the record's headers under another prefix has
+    // the record's digest.
     let headers = Digest::start(
         "native/header-digest.sh",
         select::digest_words(&prefix, &includedir, &install.target)
@@ -605,6 +608,13 @@ impl PkgConfig {
     }
 
     fn finish(&self, args: &[&str], child: Child) -> String {
+        String::from_utf8_lossy(&self.stdout(args, child))
+            .trim()
+            .to_owned()
+    }
+
+    /// The bytes the query printed. The build fails where the query failed.
+    fn stdout(&self, args: &[&str], child: Child) -> Vec<u8> {
         let out = child
             .wait_with_output()
             .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")));
@@ -616,7 +626,7 @@ impl PkgConfig {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        out.stdout
     }
 }
 

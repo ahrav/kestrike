@@ -256,13 +256,14 @@ pub fn include_root(cflags: &[String], includedir: &str) -> Result<(), String> {
 /// The install's prefix and the record's, for `native/header-digest.sh` to
 /// take the install's header digest with the first replaced by the second,
 /// or `None` for the digest of the raw bytes. `prefix` is the `prefix`
-/// variable of the install's libdpdk metadata, from which the installed
-/// `rte_build_config.h` forms the one line that holds it, and `includedir`
-/// its include root. The record's prefix is the include root of its target
-/// line `recorded` without [`INCLUDE`]. An install whose include root is
-/// another path than its prefix and [`INCLUDE`], and a record whose line
-/// names no include root or one that does not end in [`INCLUDE`], give
-/// `None`. `native/install.sh record` holds the same rule.
+/// variable of the install's libdpdk metadata, which names the configured
+/// prefix that the one line of the installed `rte_build_config.h` that holds
+/// it is formed from, and `includedir` its include root. The record's prefix
+/// is the include root of its target line `recorded` without [`INCLUDE`]. An
+/// install whose include root is another path than its prefix and
+/// [`INCLUDE`], and a record whose line names no include root or one that
+/// does not end in [`INCLUDE`], give `None`. `native/install.sh record`
+/// holds the same rule.
 pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Option<[&'a str; 2]> {
     let root = recorded
         .split(' ')
@@ -275,9 +276,18 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// The words `native/header-digest.sh` takes ahead of the install's flags
 /// for the digest the build compares with the record of the target line
 /// `recorded`: the option `--prefixes` with the install's prefix and the
-/// record's where [`prefixes`] gives them, then the include root.
-pub fn digest_words<'a>(prefix: &'a str, includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
-    match prefixes(prefix, includedir, recorded) {
+/// record's where [`prefixes`] gives them, then the include root. `printed`
+/// is what `pkg-config` printed for the `prefix` variable of the install's
+/// libdpdk metadata. The install's prefix is that text without its final
+/// line feeds and otherwise byte for byte, as the command substitution of
+/// `native/install.sh record` reads it, so a prefix that a space ends gives
+/// both callers the digest of the raw bytes. Text that is no UTF-8 names no
+/// prefix.
+pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
+    let prefix = std::str::from_utf8(printed)
+        .ok()
+        .map(|text| text.trim_end_matches('\n'));
+    match prefix.and_then(|prefix| prefixes(prefix, includedir, recorded)) {
         Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
         None => std::vec![includedir],
     }

@@ -1268,13 +1268,15 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
 /// each of the two include roots is its prefix and `/include`, and of the raw bytes otherwise.
 /// Each row names a record's include root and the prefix the install's DPDK metadata names, `None`
 /// for the install's own path, and tells whether the two give prefixes. The install is the second
-/// of the pair, and its `rte_build_config.h` names the row's prefix, so a digest taken with that
-/// prefix replaced is the first's and differs from the raw one. Where the row gives prefixes the
+/// of the pair, and its `rte_build_config.h` names the row's prefix without the space that ends
+/// it, so a digest taken with that prefix replaced is the first's and differs from the raw one.
+/// Where the row gives prefixes the
 /// install's digest is the first's, and where it gives none, its raw digest: `record` accepts
 /// the record that holds that value and refuses the one that holds the other, naming that value
 /// as the install's. The rows that give none: a record's root whose last name only ends in
 /// `include` or that ends in a slash, and an install whose metadata names a directory beside
-/// its include root, its own with a slash behind it, the directory above it, or none.
+/// its include root, its own with a slash behind it, the directory above it, its own with a
+/// space behind it, which `record` reads as `pkg-config` prints it, or none.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
@@ -1282,25 +1284,27 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let machine = machine();
     let (first, second) = (shown(&pair.first), shown(&pair.second));
     let root = format!("{first}/include");
-    let (ended, aside, slashed, above) = (
+    let (ended, aside, slashed, above, padded) = (
         format!("{root}/"),
         format!("{second}/usr"),
         format!("{second}/"),
         shown(lane.dir()),
+        format!("{second} "),
     );
-    let rows: [(&str, Option<&str>, bool); 7] = [
+    let rows: [(&str, Option<&str>, bool); 8] = [
         (&root, None, true),
         ("/elsewhere/xinclude", None, false),
         (&ended, None, false),
         (&root, Some(&aside), false),
         (&root, Some(&slashed), false),
         (&root, Some(&above), false),
+        (&root, Some(&padded), false),
         (&root, Some(""), false),
     ];
     let config = pair.second.join("include/rte_build_config.h");
     for (root, prefix, gives) in rows {
         let row = format!("the record root {root} and the install prefix {prefix:?}");
-        let named = prefix.unwrap_or(&second);
+        let named = prefix.map_or(second.as_str(), str::trim_end);
         written(
             &config,
             build_config(named, "#define RTE_CACHE_LINE_SIZE 64\n"),

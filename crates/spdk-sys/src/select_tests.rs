@@ -284,11 +284,16 @@ fn the_install_s_flags_open_with_its_include_root_once() {
 /// whose metadata names another directory than its include root's parent, that parent with a
 /// slash behind it or none, and a record whose include root ends in another name, ends in a slash
 /// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
-/// than `-Inative`. Each checked-in record's include root gives the prefix it was taken at, so an
-/// install at that prefix is digested with two equal prefixes. The words the build script hands
-/// the digest script ahead of the install's flags open with `--prefixes`, the install's prefix
-/// and the record's, in that order, ahead of the include root, and are the include root alone
-/// where the rule gives no prefixes. `native/install.sh record` holds the same rule, and the case
+/// than `-Inative`, also where a later token ends in `/include` and the first does not. Each
+/// checked-in record's include root gives the prefix it was taken at, so an install at that
+/// prefix is digested with two equal prefixes. The words the build script hands the digest script
+/// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
+/// that order, ahead of the include root, and are the include root alone where the rule gives no
+/// prefixes. They are formed from the text `pkg-config` printed for the prefix: its final line
+/// feeds are no part of the prefix and every other byte is, so a prefix with a space, a tab or a
+/// carriage return at either end is another path than the include root's parent, and text that
+/// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
+/// parent. `native/install.sh record` holds the same rule, and the case
 /// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest` of the
 /// tools crate holds it there.
 #[test]
@@ -300,11 +305,30 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         prefixes("/opt/spdk", install, &local),
         Some(["/opt/spdk", "/usr/local"])
     );
-    assert_eq!(
-        digest_words("/opt/spdk", install, &local),
-        ["--prefixes", "/opt/spdk", "/usr/local", install]
-    );
-    assert_eq!(digest_words("/opt", install, &local), [install]);
+    for printed in [&b"/opt/spdk"[..], b"/opt/spdk\n", b"/opt/spdk\n\n"] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            ["--prefixes", "/opt/spdk", "/usr/local", install],
+            "{printed:?}"
+        );
+    }
+    for printed in [
+        &b"/opt\n"[..],
+        b"/opt/spdk \n",
+        b" /opt/spdk\n",
+        b"/opt/spdk\t\n",
+        b"/opt/spdk\r\n",
+        b"/opt/spdk\n ",
+        b"/opt/sp\xffdk\n",
+    ] {
+        assert_eq!(
+            digest_words(printed, install, &local),
+            [install],
+            "{printed:?}"
+        );
+    }
+    let lossy = "/opt/sp\u{fffd}dk/include";
+    assert_eq!(digest_words(b"/opt/sp\xffdk\n", lossy, &local), [lossy]);
     assert_eq!(
         prefixes("/usr/local", "/usr/local/include", &local),
         Some(["/usr/local", "/usr/local"])
@@ -323,6 +347,7 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         line("-I/usr/local/xinclude"),
         line("-I/usr/local/include/"),
         "Target: x. Flags: -Inative".to_string(),
+        "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
     ] {
         assert_eq!(
             prefixes("/opt/spdk", install, &recorded),
