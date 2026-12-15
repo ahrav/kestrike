@@ -1,0 +1,340 @@
+use super::workflow::{self, job_lane_commands, lane_commands};
+use super::{FIRST, FOLDED, OPEN, SECOND, fis};
+
+const SECOND_START: &str = "two run values start the lane fis";
+const UNKEYED: &str =
+    "a step the run reader cannot place, a line of a form the reader cannot place";
+
+fn command(text: &str) -> Result<Option<String>, String> {
+    lane_commands(text).map(|commands| commands.find("fis").map(str::to_owned))
+}
+
+fn behind(planted: &str) -> Result<Option<String>, String> {
+    fis(&[OPEN, FIRST, SECOND, planted])
+}
+
+#[test]
+fn a_property_on_a_step_s_first_key_leaves_the_key_column_at_the_property() {
+    for planted in [
+        "      - &two name: two\n        run: bash scripts/rust-lane.sh fis",
+        "      - &two run: >-\n          bash scripts/rust-lane.sh fis",
+        "      - !!map run: >-\n          bash scripts/rust-lane.sh fis",
+        "      - name: two\n        &key run: >-\n          bash scripts/rust-lane.sh fis",
+    ] {
+        assert_eq!(behind(planted), Err(SECOND_START.to_owned()), "{planted:?}");
+    }
+    assert_eq!(
+        fis(&["        &key run: >-", FIRST, SECOND]),
+        Ok(Some(FOLDED.to_owned()))
+    );
+    let nested = concat!(
+        "jobs:\n  fis:\n    steps:\n",
+        "      - &one name: one\n",
+        "        env:\n",
+        "             run: bash scripts/rust-lane.sh fis --planted\n",
+        "        run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        command(nested),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+    assert_eq!(
+        behind("      - &two run: bash scripts/rust-lane.sh fis\n          --planted"),
+        Err("the step of the lane fis: the run value continues on a deeper line".to_owned())
+    );
+}
+
+#[test]
+fn a_steps_key_behind_node_properties_opens_the_job_s_steps() {
+    let sound = Some("bash scripts/rust-lane.sh fis".to_owned());
+    for key in ["&s steps:", "!!str steps:", "&s !!str steps:"] {
+        let text =
+            format!("jobs:\n  fis:\n    {key}\n      - run: bash scripts/rust-lane.sh fis\n");
+        assert_eq!(command(&text), Ok(sound.clone()), "{key}");
+        let twice = format!("{text}      - run: bash scripts/rust-lane.sh fis --planted\n");
+        assert_eq!(command(&twice), Err(SECOND_START.to_owned()), "{key}");
+        let elsewhere = format!(
+            "jobs:\n  a:\n    steps:\n      - run: bash scripts/rust-lane.sh fis --planted\n{}",
+            &text[5..]
+        );
+        assert_eq!(command(&elsewhere), Err(SECOND_START.to_owned()), "{key}");
+    }
+    assert_eq!(
+        command("jobs:\n  fis:\n    &s steps: [{run: x}]\n"),
+        Err("a step the run reader cannot place, a steps key with a value behind its colon: [{run: x}]".to_owned())
+    );
+}
+
+#[test]
+fn a_key_the_run_reader_cannot_read_is_refused() {
+    assert_eq!(
+        behind("      - run\t: bash scripts/rust-lane.sh fis --planted"),
+        Err(SECOND_START.to_owned())
+    );
+    assert_eq!(
+        command("jobs:\n  fis:\n    steps\t:\n      - run: bash scripts/rust-lane.sh fis\n"),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+    for (planted, line) in [
+        (
+            "      - \"r\\x75n\": bash scripts/rust-lane.sh fis --planted",
+            "\"r\\x75n\": bash scripts/rust-lane.sh fis --planted",
+        ),
+        (
+            "      - ? run\n        : bash scripts/rust-lane.sh fis --planted",
+            "? run",
+        ),
+        ("      - <<: *first", "<<: *first"),
+        ("      - name: two\n        run.x: y", "run.x: y"),
+    ] {
+        assert_eq!(
+            behind(planted),
+            Err(format!("{UNKEYED}: {line}")),
+            "{planted:?}"
+        );
+    }
+    let matrix = concat!(
+        "jobs:\n  steps:\n    strategy:\n      matrix:\n        steps:\n        - a\n",
+        "    steps:\n    - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(
+        command(matrix),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+}
+
+#[test]
+fn an_ambiguous_line_break_anywhere_in_the_text_is_refused() {
+    for code in ['\u{85}', '\u{2028}', '\u{2029}'] {
+        let refusal = format!(
+            "the workflow holds U+{:04X}, a character the run reader refuses",
+            u32::from(code)
+        );
+        for text in [
+            format!(
+                "jobs:\n  fis:\n    steps:\n      - name: FIS{code}\n        run: bash scripts/rust-lane.sh fis\n"
+            ),
+            format!(
+                "jobs:\n  fis:\n    steps:\n      # note{code}\n      - run: bash scripts/rust-lane.sh fis\n"
+            ),
+            format!(
+                "# note{code}\njobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n"
+            ),
+        ] {
+            assert_eq!(command(&text), Err(refusal.clone()), "{text:?}");
+        }
+        let header =
+            format!("jobs:\n  fis:\n    steps:\n      - run: >-{code}\n{FIRST}\n{SECOND}\n");
+        assert!(command(&header).is_err(), "{header:?}");
+    }
+    assert_eq!(
+        command("jobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n"),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+}
+
+#[test]
+fn a_flow_or_alias_node_below_a_dash_or_a_steps_key_is_refused() {
+    let flow = "a step the run reader cannot place, a step of a flow or alias form";
+    for (planted, node) in [
+        (
+            "      -\n        {run: bash scripts/rust-lane.sh fis --planted}",
+            "{run: bash scripts/rust-lane.sh fis --planted}",
+        ),
+        (
+            "      - &two\n        {run: bash scripts/rust-lane.sh fis --planted}",
+            "{run: bash scripts/rust-lane.sh fis --planted}",
+        ),
+        ("      - # note\n        *first", "*first"),
+        ("      -\n        [run, x]", "[run, x]"),
+    ] {
+        assert_eq!(
+            behind(planted),
+            Err(format!("{flow}: {node}")),
+            "{planted:?}"
+        );
+    }
+    let below = "a step the run reader cannot place, a steps value below its key of another form than a block sequence";
+    for node in ["[{run: bash scripts/rust-lane.sh fis}]", "*steps"] {
+        assert_eq!(
+            command(&format!("jobs:\n  fis:\n    steps:\n      {node}\n")),
+            Err(format!("{below}: {node}")),
+            "{node}"
+        );
+    }
+}
+
+#[test]
+fn only_a_job_s_own_steps_key_opens_a_steps_sequence() {
+    let sound = Some("bash scripts/rust-lane.sh fis".to_owned());
+    let env = "jobs:\n  fis:\n    env:\n      steps: one\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(command(env), Ok(sound.clone()));
+    let scalar = concat!(
+        "jobs:\n  fis:\n    env:\n      NOTE: |\n        steps:\n",
+        "          - run: bash scripts/rust-lane.sh fis --planted\n",
+        "    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(command(scalar), Ok(sound.clone()));
+    let sibling = concat!(
+        "jobs:\n  other:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+        "  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh toolchains\n",
+    );
+    assert_eq!(command(sibling), Ok(sound.clone()));
+    let own = |text: &str| {
+        job_lane_commands(text, "fis").map(|commands| commands.find("fis").map(str::to_owned))
+    };
+    assert_eq!(own(sibling), Ok(None));
+    let swapped = concat!(
+        "jobs:\n  other:\n    steps:\n      - run: bash scripts/rust-lane.sh toolchains\n",
+        "  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+    );
+    assert_eq!(own(swapped), Ok(sound));
+}
+
+#[test]
+fn a_run_value_behind_a_comment_line_is_refused() {
+    let refusal =
+        "a step the run reader cannot place, the run value continues behind a comment line";
+    for comment in ["        # note", "      # note", "# note"] {
+        let planted =
+            format!("      - run:\n{comment}\n          bash scripts/rust-lane.sh fis --planted");
+        assert_eq!(
+            behind(&planted),
+            Err(format!(
+                "{refusal}: bash scripts/rust-lane.sh fis --planted"
+            )),
+            "{planted:?}"
+        );
+    }
+    let header =
+        "      - run:\n        # note\n          >-\n            bash scripts/rust-lane.sh fis";
+    assert_eq!(
+        behind(header),
+        Err(format!("{refusal}: >- bash scripts/rust-lane.sh fis"))
+    );
+    assert_eq!(
+        fis(&[OPEN, FIRST, SECOND, "        # note"]),
+        Ok(Some(FOLDED.to_owned()))
+    );
+    let plain = format!("        run: {FOLDED}");
+    assert_eq!(
+        fis(&[&plain, "      # note", ""]),
+        Ok(Some(FOLDED.to_owned()))
+    );
+}
+
+#[test]
+fn a_last_line_of_white_space_outside_ascii_is_refused() {
+    let edge = "the step of the lane fis: a line of the run value holds white space outside ASCII";
+    let plain = format!("        run: {FOLDED}");
+    for refused in [
+        &[OPEN, FIRST, SECOND, "          \u{a0}"][..],
+        &[OPEN, FIRST, SECOND, "          \u{3000}"],
+        &[&plain, "          \u{a0}"],
+    ] {
+        assert_eq!(fis(refused), Err(edge.to_owned()), "{refused:?}");
+    }
+    assert_eq!(
+        fis(&[OPEN, FIRST, SECOND, "", "   "]),
+        Ok(Some(FOLDED.to_owned()))
+    );
+}
+
+#[test]
+fn a_plain_run_value_ends_at_its_comment() {
+    let lane = "bash scripts/rust-lane.sh fis";
+    for (value, read) in [
+        (
+            "bash scripts/rust-lane.sh fis # then bash scripts/rust-lane.sh loom",
+            lane,
+        ),
+        ("bash scripts/rust-lane.sh fis\t# note", lane),
+        (
+            "bash scripts/rust-lane.sh fis \"x # y\"",
+            "bash scripts/rust-lane.sh fis \"x",
+        ),
+        (
+            "bash scripts/rust-lane.sh fis a#b $#",
+            "bash scripts/rust-lane.sh fis a#b $#",
+        ),
+    ] {
+        let line = format!("        run: {value}");
+        assert_eq!(fis(&[&line]), Ok(Some(read.to_owned())), "{value}");
+    }
+    let kept = [
+        OPEN,
+        FIRST,
+        "          bash scripts/rust-lane.sh fis # kept",
+    ];
+    assert_eq!(fis(&kept), Ok(Some(format!("{FOLDED} # kept"))));
+    assert_eq!(
+        fis(&["        run: # bash scripts/rust-lane.sh fis"]),
+        Err("the step of the lane fis: the run value opens with a YAML indicator".to_owned())
+    );
+}
+
+#[test]
+fn a_run_value_whose_text_can_hide_its_lane_is_refused_where_it_names_none() {
+    let refused = "a run value the reader cannot read";
+    for (planted, refusal, text) in [
+        (
+            "      - run: *fis",
+            "the run value opens with a YAML indicator",
+            "*fis",
+        ),
+        (
+            "      - run: \"bash scripts/rust-lane.sh\\x20fis --planted\"",
+            "the run value opens with a YAML indicator",
+            "\"bash scripts/rust-lane.sh\\x20fis --planted\"",
+        ),
+        (
+            "      - run: \"bash scripts/rust-lane.sh\\tfis\"",
+            "the run value opens with a YAML indicator",
+            "\"bash scripts/rust-lane.sh\\tfis\"",
+        ),
+        (
+            "      - run:\n          *fis",
+            "the run value continues on a deeper line",
+            "*fis",
+        ),
+    ] {
+        assert_eq!(
+            behind(planted),
+            Err(format!("{refused}, {refusal}: {text}")),
+            "{planted:?}"
+        );
+    }
+    let literal = "      - run: |\n          echo done\n          bash scripts/build.sh";
+    assert_eq!(behind(literal), Ok(Some(FOLDED.to_owned())));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_credit_step_keeps_each_character_of_its_line_until_the_run_reader_judges_it() {
+    let text = |command: &str| {
+        format!(
+            "name: x\njobs:\n  miri:\n    steps:\n      - name: Obligation receipt and credit\n        run: {command}\n      - name: after\n        run: true\n"
+        )
+    };
+    let sound = "bash scripts/rust-lane.sh summary miri evidence";
+    assert_eq!(workflow::credit(&text(sound), "miri"), sound);
+    for code in ['\u{2028}', '\u{2029}', '\u{85}', '\u{1c}'] {
+        let planted = text(&format!(
+            "bash scripts/rust-lane.sh summary miri{code}evidence"
+        ));
+        let refusal = std::panic::catch_unwind(|| workflow::credit(&planted, "miri"))
+            .expect_err("the credit step is refused");
+        assert_eq!(
+            refusal.downcast_ref::<String>().map(String::as_str),
+            Some(
+                format!(
+                    "{} holds U+{:04X}, which the run reader refuses",
+                    workflow::WORKFLOW,
+                    u32::from(code)
+                )
+                .as_str()
+            ),
+            "{code:?}"
+        );
+    }
+}

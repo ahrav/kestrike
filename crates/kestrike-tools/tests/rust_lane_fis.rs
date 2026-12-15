@@ -28,7 +28,7 @@ fn cancelled_fis_step_leaves_no_process() {
         "trap 'echo \"$$\" >> \"$STUB_PIDS.stopped\"; sleep 1; exit 130' INT TERM\n",
         "echo 'fixture campaign started'\necho \"$$\" >> \"$STUB_PIDS\"\nwhile :; do sleep 0.1; done\n",
     ));
-    let commands = workflow::lane_commands(&workflow::read(HARDWARE_WORKFLOW))
+    let commands = workflow::job_lane_commands(&workflow::read(HARDWARE_WORKFLOW), "fis")
         .unwrap_or_else(|refusal| panic!("the hardware workflow's lane steps: {refusal}"));
     let run = commands.get("fis");
     let form =

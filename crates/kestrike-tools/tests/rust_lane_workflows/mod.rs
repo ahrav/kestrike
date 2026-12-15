@@ -20,6 +20,7 @@
 //! A case that names a missing job fails with the job's name.
 
 mod event_policy;
+mod run_reader;
 pub mod selector;
 pub mod workflow;
 
@@ -1863,26 +1864,34 @@ fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_syn
         lane_commands(SYNTHETIC).err().as_deref(),
         Some("a run value calls the lane loom behind its first call")
     );
-    let value = |text: &str, refusal| workflow::RunValue {
+    let value = |job: &str, text: &str, refusal| workflow::RunValue {
+        job: job.to_owned(),
         text: text.to_owned(),
         refusal,
     };
     assert_eq!(
         run_values(SYNTHETIC),
         [
-            value("bash scripts/rust-lane.sh workspace first", None),
-            value("bash scripts/rust-lane.sh miri", None),
-            value("bash scripts/rust-lane.sh summary miri", None),
             value(
+                "quint-shard",
+                "bash scripts/rust-lane.sh workspace first",
+                None
+            ),
+            value("quint-shard", "bash scripts/rust-lane.sh miri", None),
+            value("miri", "bash scripts/rust-lane.sh summary miri", None),
+            value(
+                "rc11",
                 "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
                 None,
             ),
-            value("bash scripts/rust-lane.sh fuzz", None),
+            value("rc11", "bash scripts/rust-lane.sh fuzz", None),
             value(
+                "rc11",
                 "bash scripts/rust-lane.sh loom",
                 Some("the run block is no `>-` block"),
             ),
             value(
+                "miri",
                 "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
                 Some("a blank line stands inside the run block"),
             ),
@@ -1933,15 +1942,14 @@ fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_syn
             ("e", "    tail"),
         ]
     );
-    let outside = lane_commands(STR_RULES).expect("the text holds no step");
-    assert_eq!(outside.names().count(), 0);
+    assert_eq!(
+        lane_commands(STR_RULES).err().as_deref(),
+        Some("a step the run reader cannot place, a line of a form the reader cannot place: x")
+    );
     let stripped = "jobs:\n  a:\n    steps:\n      - run: >-\n          bash scripts/rust-lane.sh miri\u{1f}\n";
     assert_eq!(
-        lane_commands(stripped)
-            .expect("the step is sound")
-            .iter()
-            .collect::<Vec<_>>(),
-        [("miri", "bash scripts/rust-lane.sh miri")]
+        lane_commands(stripped).err().as_deref(),
+        Some("the workflow holds U+001F, a character the run reader refuses")
     );
     let mut left = workflow::Keyed::default();
     left.insert("a".to_owned(), "1".to_owned());
@@ -1964,7 +1972,7 @@ const FOLDED: &str = "exec timeout --kill-after=900s 225m bash scripts/rust-lane
 /// `fis` returns the command that [`lane_commands`] reads for the lane `fis` from a job of two
 /// steps, whose first step holds a name line and then the lines of `run`.
 fn fis(run: &[&str]) -> Result<Option<String>, String> {
-    let head = "    steps:\n      - name: FIS qualification episodes\n";
+    let head = "jobs:\n  fis:\n    steps:\n      - name: FIS qualification episodes\n";
     let job = format!("{head}{}\n      - name: Evidence\n", run.join("\n"));
     lane_commands(&job).map(|commands| commands.find("fis").map(str::to_owned))
 }
@@ -2114,7 +2122,7 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
     ];
     assert_eq!(fis(&listed), Ok(Some(FOLDED.to_owned())));
     let fis_of = |text: &str| {
-        lane_commands(text)
+        lane_commands(&format!("jobs:\n  fis:\n{text}"))
             .expect("the steps are sound")
             .find("fis")
             .map(str::to_owned)
@@ -2148,10 +2156,23 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
     ] {
         assert_eq!(fis_of(text), command, "{form}");
     }
-    let closed = "    steps:\n      - name: one\n    - run: bash scripts/rust-lane.sh fis\n";
-    assert_eq!(fis_of(closed), None);
-    let reopened = "    steps:\n      - name: one\n    - name: two\n        run: bash scripts/rust-lane.sh fis\n";
-    assert_eq!(fis_of(reopened), None);
+    let unkeyed = "a step the run reader cannot place, a line of a form the reader cannot place";
+    for (text, line) in [
+        (
+            "    steps:\n      - name: one\n    - run: bash scripts/rust-lane.sh fis\n",
+            "- run: bash scripts/rust-lane.sh fis",
+        ),
+        (
+            "    steps:\n      - name: one\n    - name: two\n        run: bash scripts/rust-lane.sh fis\n",
+            "- name: two",
+        ),
+    ] {
+        assert_eq!(
+            lane_commands(&format!("jobs:\n  fis:\n{text}")).err(),
+            Some(format!("{unkeyed}: {line}")),
+            "{text}"
+        );
+    }
     let noted = "    steps: # the lane\n      - run: bash scripts/rust-lane.sh fis\n";
     assert_eq!(fis_of(noted), command);
     let second = "two run values start the lane fis";
@@ -2235,7 +2256,7 @@ fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_asc
         ("[{run: bash scripts/rust-lane.sh fis}]", ""),
     ] {
         assert_eq!(
-            lane_commands(&format!("    steps: {tail}{below}\n")).err(),
+            lane_commands(&format!("jobs:\n  fis:\n    steps: {tail}{below}\n")).err(),
             Some(format!("{unread}: {tail}")),
             "{tail}"
         );

@@ -45,6 +45,10 @@ pub struct Host<'h> {
 /// search skips each entry of `libc::PATH_MAX` bytes or more and tries the remaining entries in
 /// order, so a program in another entry starts.
 ///
+/// The caller of `command` upholds [`captured`]'s preconditions: `captured` is the sole waiter of
+/// the child from its spawn until `command` returns, and where SIGCHLD is ignored or has
+/// `SA_NOCLDWAIT` set, the process defers further child creation until `command` returns.
+///
 /// # Errors
 ///
 /// `command` returns a refusal for `words` that name no program, for a program that cannot start,
@@ -81,9 +85,9 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
 /// `\r\n` and `\r` read as `\n`. `communicated` sets `status` to `None` where the wait failed with
 /// `ECHILD`, as under an ignored SIGCHLD, and `captured` reports that child's code as 0.
 ///
-/// The caller starts no other child of this process from the spawn of `child` until `captured`
-/// returns, as `communicated` requires of its caller where SIGCHLD is ignored or has `SA_NOCLDWAIT`
-/// set.
+/// From the spawn of `child` until `captured` returns, `captured` is the sole waiter of `child`, and
+/// where SIGCHLD is ignored or has `SA_NOCLDWAIT` set, the process defers further child creation
+/// until `captured` returns, as `communicated` requires of its caller.
 ///
 /// # Errors
 ///
