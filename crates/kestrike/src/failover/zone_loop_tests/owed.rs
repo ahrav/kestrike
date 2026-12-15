@@ -3,7 +3,7 @@
 
 use crate::failover::loss::{Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
-use crate::failover::records::{VolumeId, VolumeState};
+use crate::failover::records::{ShardRecord, VolumeId, VolumeState};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::actuate::{Discard, Reason, Verdict};
 use crate::failover::zone_loop::plan::Survey;
@@ -19,7 +19,7 @@ use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
     attach_requests, attached, fail_next_write_to, lost_zone, named, open_with, peer, receipt,
-    record_of, recorded,
+    record_of, recorded, warning,
 };
 use super::spend::foreign_instance;
 use super::turns::{replace_marked, replace_of};
@@ -712,6 +712,168 @@ fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_wri
     assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
     assert_eq!(kept, Some((1, Phase::Created(replacement))));
+}
+
+/// A designated zone of two shards at one write a tick, with each shard's record as the zone holds it.
+fn two_shards_at_one_write() -> (Cell, [ShardRecord; 2]) {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    (cell, before)
+}
+
+/// One tick's verdicts of the `Replace` steps of shards 1 and 2, whether shard 1's step holds its mark behind the
+/// tick, and the health the loop's listing memory then gives the replacement.
+type Turn = ([Option<Verdict>; 2], bool, Option<Health>);
+
+/// Runs one tick and returns its [`Turn`] for shard 1's `replacement`.
+fn turn(cell: &mut Cell, replacement: VolumeId) -> Turn {
+    let (_, outcomes) = cell.tick();
+    let verdict = |number| replace_of(&outcomes, number).map(|step| step.verdict);
+    let health = cell.zone.volumes.health(replacement, cell.zone.ticks);
+    ([verdict(1), verdict(2)], replace_marked(cell, 1), health)
+}
+
+/// No tick in either list of [`starved_and_unmarked`].
+const NO_TICKS: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+
+/// The ticks of `turns` on which shard 2's `Replace` step waits `Budget`, and the ticks behind which shard 1's
+/// step holds no mark.
+fn starved_and_unmarked(turns: &[Turn]) -> [Vec<usize>; 2] {
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let ticks = |wanted: &dyn Fn(&Turn) -> bool| {
+        let found = turns.iter().enumerate().filter(|(_, turn)| wanted(turn));
+        found.map(|(tick, _)| tick).collect::<Vec<_>>()
+    };
+    [
+        ticks(&|(steps, ..)| steps[1] == budget),
+        ticks(&|&(_, marked, _)| !marked),
+    ]
+}
+
+/// WRITE-YIELD at `writes_per_tick = 1`: shard 1's record names its replacement spare, the replacement's record
+/// reads retired, and every write of shard 1's record returns unknown. `ZoneLoop::replace` selects the spare's
+/// retirement on the retired record its step reads, ahead of every attachment read, and each settling shard
+/// write it sends returns unknown. The stage of a retired record reads `landed` as `None`, so the step's mark
+/// stands while the spare's row alternates between its own instance and an empty attachment list, with the
+/// spare available on every tick. On each tick shard 1's step fails that write or waits `Budget` behind an
+/// advance of shard 2's replacement, which waits `Budget` on no tick and flips, and shard 1's record keeps the
+/// spare.
+#[test]
+fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_alternates() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], layout, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = named(&mut cell);
+    plant_record(&cell, replacement, |record| {
+        record.state = VolumeState::Retired
+    });
+    let failing = Key::Shard(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    let marked = (0..40).any(|_| {
+        cell.tick();
+        replace_marked(&cell, 1)
+    });
+    assert!(marked, "the spare's retirement spends its write");
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let own = instance(record_of(&cell, replacement).events[0].host.get());
+    let mut turns = Vec::new();
+    for tick in 0..16 {
+        let world = &mut cell.fixture.world;
+        world.detach(replacement, own);
+        if tick % 2 == 1 {
+            world.attach(replacement, own);
+        }
+        turns.push(turn(&mut cell, replacement));
+    }
+    let available = |&(.., health): &Turn| health == Some(Health::Available);
+    assert!(turns.iter().all(available), "{turns:?}");
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let behind = [Some(Verdict::Wait(Reason::Budget)), Some(Verdict::Advance)];
+    let yields = |(steps, ..): &Turn| steps[0] == unknown || *steps == behind;
+    assert!(turns.iter().all(yields), "{turns:?}");
+    let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
+    assert!(failed.count() >= 2, "{turns:?}");
+    let flipped = before[1].generation.get() + 1;
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    assert_eq!(
+        cell.shard(1).spare.map(|(spare, _)| spare),
+        Some(replacement)
+    );
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(kept, Some((1, Phase::Created(replacement))));
+}
+
+/// WRITE-YIELD at `writes_per_tick = 1`: shard 1's receipt records its replacement as created and stands unheld
+/// and unreleased when shard 2's active volume reads in error, so the correlated hold is due until shard 2
+/// flips, and every write of shard 1's receipt returns unknown. `ZoneLoop::replace` selects the latch ahead of
+/// every read of the created volume, so the stage of a due hold reads `landed` and `health` as `None`, and the
+/// step's mark stands while the replacement's row alternates, by its own attachment or by its health. On each
+/// tick up to shard 2's flip the latch fails behind shard 2's step, which waits `Budget` on none of them, and
+/// shard 1's receipt stays unheld at its attempt.
+#[test]
+fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
+    for alternates in [Alternates::Attachment, Alternates::Health] {
+        let (mut cell, before) = two_shards_at_one_write();
+        let layout = cell.bounds.config().replacement;
+        open_with(&mut cell, &before[0], layout, false);
+        cell.fixture.world.volume(before[0].active, error());
+        let replacement = attached(&mut cell);
+        let failing = Key::Replacement(shard(1));
+        cell.faults.borrow_mut().unwritten.push(failing);
+        open_with(&mut cell, &before[1], layout, true);
+        cell.fixture.world.volume(before[1].active, error());
+        let marked = (0..40).any(|_| {
+            cell.tick();
+            replace_marked(&cell, 1)
+        });
+        assert!(marked, "{alternates:?}: the latch spends a write");
+        let own = instance(record_of(&cell, replacement).events[0].host.get());
+        let flipped = before[1].generation.get() + 1;
+        let mut turns = Vec::new();
+        for tick in 0..16 {
+            if cell.shard(2).generation.get() == flipped {
+                break;
+            }
+            let even = tick % 2 == 0;
+            let world = &mut cell.fixture.world;
+            match alternates {
+                Alternates::Attachment if even => world.detach(replacement, own),
+                Alternates::Attachment => world.attach(replacement, own),
+                Alternates::Health if even => world.volume(replacement, warning()),
+                Alternates::Health => world.volume(replacement, in_use()),
+            }
+            turns.push(turn(&mut cell, replacement));
+        }
+        let found = starved_and_unmarked(&turns);
+        assert_eq!(found, NO_TICKS, "{alternates:?}: {turns:?}");
+        assert!(turns.len() >= 4, "{alternates:?}: {turns:?}");
+        assert_eq!(
+            cell.shard(2).generation.get(),
+            flipped,
+            "{alternates:?}: {turns:?}"
+        );
+        let unknown = Some(Verdict::Wait(Reason::Unknown));
+        let failed = turns.iter().filter(|(steps, ..)| steps[0] == unknown);
+        assert_eq!(failed.count(), turns.len(), "{alternates:?}: {turns:?}");
+        let reads = |wanted| turns.iter().any(|&(.., health)| health == Some(wanted));
+        let read = (reads(Health::Available), reads(Health::Impaired));
+        let impaired = alternates == Alternates::Health;
+        assert_eq!(read, (true, impaired), "{alternates:?}: {turns:?}");
+        let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase, held.held));
+        assert_eq!(
+            kept,
+            Some((1, Phase::Created(replacement), false)),
+            "{alternates:?}"
+        );
+    }
 }
 
 /// A survey ends an entry with no witness over a record short of retired, whatever the shard's step does. The

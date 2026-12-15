@@ -88,6 +88,17 @@
 //!   the volume's row alternates between its own instance and an empty attachment list. When a survey
 //!   leaves the health unread, the stage holds the row's attachment reading. A later survey that reads the
 //!   other of attached and missing ends the mark.
+//!   The stage holds the row's attachment reading only while the created volume's surveyed record reads
+//!   short of retired. When that record reads retired, the stage treats the attachment as unread: the
+//!   step's own read of the record ends in the settling shard write of a spare the shard record names or
+//!   in `Reason::Foreign`, ahead of every attachment read (VERIFY-BEFORE-NAMING in `zone_loop::replace`).
+//!   The stage holds that volume's health, since the step reads the record only while the volume lists
+//!   available. A settling shard write that fails on every tick keeps its mark while the retired spare's
+//!   row alternates between its own instance and an empty attachment list. While the survey's records make
+//!   the correlated hold due, the stage treats attachment and health as unread: the step returns the
+//!   latch's result ahead of every read of the created volume (CORRELATED-HOLD in `zone_loop::replace`). A
+//!   latch that fails on every tick keeps its mark while the created volume's row alternates in its
+//!   attachment or health.
 //!   The bound counts a `Replace` step again for each stage the surveys read of it, and for a
 //!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
@@ -634,13 +645,16 @@ pub(crate) type Stage = Option<Staged>;
 /// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
 /// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
 /// the step's effect is the hold's write. `kept` holds whether the loop keeps a rejection of the created volume or
-/// an owed abandon that satisfies `replace::Owing::stands`; either condition determines the step's
-/// write, and the stage reads `landed` and `health` as `None`. `landed` holds the attachment reading for the
-/// created volume ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the
-/// reading of the listing that step read. `health` holds the health the loop's listing memory gives the created
-/// volume on the survey's tick, which decides whether the step's effect is the volume's retirement; `None` is
-/// unread. While `health` is `Some(Health::Lost)` the stage reads `landed` as `None`: the step's effect is the
-/// volume's abandon whatever the listing row shows.
+/// an owed abandon that satisfies `replace::Owing::stands`. A due hold and a kept entry each determine the step's
+/// write ahead of every read of the created volume's row, and the stage then reads `landed` and `health` as
+/// `None`. `landed` holds the attachment reading for the created volume ([`landed`]); the mark of a call whose
+/// step ran the spare naming holds `Some(true)`, the reading of the listing that step read. `health` holds the
+/// health the loop's listing memory gives the created volume on the survey's tick, which decides whether the
+/// step's effect is the volume's retirement; `None` is unread. While `health` is `Some(Health::Lost)` the stage
+/// reads `landed` as `None`: the step's effect is the volume's abandon whatever the listing row shows. While
+/// `recorded` holds a state at or past `VolumeState::Retired` the stage reads `landed` as `None`: the step's
+/// read of that record ends in the settling shard write of a spare the shard record names or in
+/// `Reason::Foreign`, ahead of every attachment read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
@@ -695,14 +709,15 @@ fn stage(
     let flags = [receipt.held, receipt.released, named];
     let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
-    let listed = made.filter(|_| !kept);
+    let hold = hold_due(held);
+    let listed = made.filter(|_| !kept && !hold);
     let health = listed.and_then(|made| volumes.health(made, tick));
-    // `ZoneLoop::replace` selects the abandon of a lost volume on its health alone.
-    let rowed = listed.filter(|_| health != Some(Health::Lost));
+    let settled = volume.is_some_and(|volume| volume.state >= VolumeState::Retired);
+    let rowed = listed.filter(|_| health != Some(Health::Lost) && !settled);
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
-        hold: hold_due(held),
+        hold,
         kept,
         landed: rowed.and_then(|made| landed(view, held, made)),
         health,
