@@ -161,6 +161,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         replacement: None,
         entries: Vec::new(),
         held: false,
+        unsent: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
