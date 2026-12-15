@@ -128,10 +128,9 @@ pub struct Renewal<'c> {
 pub(crate) enum Own {
     /// The client's record equals the enrolled read.
     Matched,
-    /// The client's record names a tenure other than the session's.
+    /// The client's record names a tenure other than the session's at a version other than the enrolled read's.
     Superseded,
-    /// The client's record names the session's tenure and differs from the enrolled read, or the handle holds no
-    /// enrolled read.
+    /// The client's record differs from the enrolled read and either names the session's tenure or carries the enrolled read's version, or the handle holds no enrolled read.
     Foreign,
 }
 
@@ -157,8 +156,8 @@ impl<'c> Renewal<'c> {
 
     /// `enrolled_own` compares the enrolled and client reads using `Read<ShardRecord>` equality. With an enrolled
     /// read and `own == false`, each call reads the shard through the client. A match lets later calls reuse
-    /// [`Own::Matched`] for the same enrollment. A client read that differs answers [`Own::Foreign`] when it names
-    /// `session`'s tenure, else [`Own::Superseded`]; the next call rechecks the shard.
+    /// [`Own::Matched`] for the same enrollment.
+    /// A client read that differs answers [`Own::Foreign`] when it names `session`'s tenure or carries the enrolled read's version, else [`Own::Superseded`]; the next call rechecks the shard.
     ///
     /// # Errors
     ///

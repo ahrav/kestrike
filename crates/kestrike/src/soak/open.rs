@@ -73,10 +73,9 @@ pub(crate) enum Step {
     Closed { store: Option<StoreClass> },
 }
 
-/// `read_step` sends a read when one is due, or when `superseded` is true: the handle answers [`Own::Superseded`]
-/// on the record basis. After a read, authority withdrawal takes precedence over the read result and yields
-/// [`SoakFailure::Withdrawn`]. While the tenure stands, `StoreError::Unavailable` yields [`Step::Closed`] when
-/// `superseded` is false and [`SoakFailure::Records`] when `superseded` is true.
+/// `read_step` sends a read when one is due, or when the handle answers [`Own::Superseded`] on the record basis.
+/// After a read, authority withdrawal takes precedence over the read result and yields [`SoakFailure::Withdrawn`].
+/// While the tenure stands, `StoreError::Unavailable` yields [`SoakFailure::Records`] when the handle answers [`Own::Superseded`] on the record basis and [`Step::Closed`] otherwise.
 ///
 /// # Errors
 ///

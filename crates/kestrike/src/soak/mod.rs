@@ -406,7 +406,8 @@ struct Filling<'s, 'a, P: Platform> {
     taken: usize,
     bytes: Vec<u8>,
     begun: Instant,
-    /// When `pause()` finds an open fill, `paused` preserves pause handling after renewal: a write-set failure returns to `pause()` if `terminal_failed` is false.
+    /// During close, the soak calls `pause()` on the open fill.
+    /// Each poll of a paused fill returns to `pause()`. Outside close, outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the drain deadline bounds that wait.
     paused: bool,
 }
 
@@ -1376,16 +1377,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.stepped = 0;
     }
 
-    /// Cuts the window the steps since the last cut make, releases every
-    /// held lease and polls terminals and overdue reads, then requests
-    /// cancellation of every live read and drains them, then closes the
-    /// volume until it quiesces within a fresh `patience` window, and writes
-    /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands. The fill open at the close stays open until its
-    /// write terminals arrive or the drain's `patience` passes; a write whose
-    /// device terminal failed, or one still outstanding at the drain's end,
-    /// triggers [`SoakFailure::Fill`], and a write whose terminal the serving
-    /// token refused ends with the fill's abort.
+    /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before its first poll, `close` calls `pause()`, which records [`SoakFailure::Fill`] with the open fill's key if a write terminal reports failure.
+    /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
