@@ -1627,12 +1627,14 @@ impl Exchange for TableExchange {
 /// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
 /// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
 /// write it was given under the key's text, a create of an empty value included, and no read for a write.
+/// It maps [`Fault::Unsent`] to `NotCommitted` with [`Refusal::Unsent`].
 #[test]
 fn dynamo_classifies_recorded_errors() {
     let committed = Version::new(5).unwrap();
     let mut replies = vec![
         (Ok(committed), Outcome::Committed(committed)),
         (Err(Fault::Transport), Outcome::Unknown),
+        (Err(Fault::Unsent), Outcome::NotCommitted(Refusal::Unsent)),
     ];
     for (code, refusal) in DYNAMO_RECORDED {
         for form in dynamo_forms(code) {
@@ -1757,10 +1759,14 @@ fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
 /// it held, and the client still reads the record it created. With no fault the same create commits at the first
 /// version and the same bump at the second, each in one write call, and each raises both watermarks: the client's
 /// shard mark then holds the committed version with the committed record's `(g, E)`.
+/// Under [`Fault::Unsent`] both writes return [`StoreError::Refused`] with [`Refusal::Unsent`].
 #[test]
 fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
     let key = Key::Shard(shard());
-    let mut replies = vec![(Fault::Transport, StoreError::Unknown)];
+    let mut replies = vec![
+        (Fault::Transport, StoreError::Unknown),
+        (Fault::Unsent, StoreError::Refused(Refusal::Unsent)),
+    ];
     for code in DYNAMO_OTHERS {
         for form in dynamo_forms(code) {
             replies.push((Fault::Error(form), StoreError::Unknown));
