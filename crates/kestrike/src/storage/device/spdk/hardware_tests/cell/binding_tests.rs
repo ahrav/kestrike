@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep,
     Recorded, Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet, private_to,
-    requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    eio_on, handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet,
+    private_to, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
 use super::inputs::Inputs;
 use super::measure::{
@@ -9749,14 +9749,25 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
         }
     };
     let sync = RecordStep::DirectorySync;
-    let unsynced = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let handoff = bound.state.join(HANDOFF);
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            let unsynced = [(sync, Scripted::Pass), (sync, eio_on(&handoff))];
+            SCRIPT.with_borrow_mut(|script| {
+                let script = script.as_mut().expect("the row's script");
+                script.outcomes.extend(unsynced);
+            });
+        }
+    };
     let binder = bound.binder();
     let release = || freed(|| binder.release(SERIAL, None));
-    let (released, reached) = scripted(unsynced, Box::new(at_the_unlink), release);
-    let refused = released.unwrap_err();
+    let run = || scripted(Vec::new(), Box::new(at_the_unlink), release);
+    let (released, reached) = handing(at_the_write, run);
+    let unsynced = "release: mappings failed: ";
+    let refused = released.as_ref().err();
     assert!(
-        refused.starts_with("release: mappings failed: "),
-        "{refused}"
+        refused.is_some_and(|refused| refused.starts_with(unsynced)),
+        "the failed sync of the handoff directory: {released:?}"
     );
     let unlinks: Vec<usize> = (reached.iter().enumerate())
         .filter_map(|(at, (step, _))| (*step == RecordStep::Unlink).then_some(at))
@@ -9764,8 +9775,10 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     let &[product, cell] = unlinks.as_slice() else {
         panic!("the product's unlink and the cell's: {reached:?}");
     };
-    let failed = (sync, Some(Scripted::Errno(libc::EIO)));
-    let unsynced = reached.iter().position(|reached| *reached == failed);
+    let failed = |(step, outcome): &(RecordStep, Option<Scripted>)| {
+        *step == sync && outcome.is_some_and(|outcome| outcome != Scripted::Pass)
+    };
+    let unsynced = reached.iter().position(failed);
     assert!(
         unsynced.is_some_and(|at| product < at && at < cell),
         "the sync behind the product's unlink: {reached:?}"
