@@ -195,7 +195,7 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
 /// ends the pass. Returns the committed record.
-fn publish_pass<'s, S: Store, L: WatermarkLog>(
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
