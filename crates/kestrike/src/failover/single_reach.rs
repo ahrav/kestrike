@@ -338,7 +338,7 @@ impl Restart<'_> {
 fn unconfirmed(record: &ShardRecord) -> bool {
     #[cfg(test)]
     if tests::planted(tests::Plant::IgnoresHold)
-        || tests::planted(tests::Plant::SkipsCommittedCheck)
+        || tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck)
     {
         return false;
     }
@@ -347,7 +347,7 @@ fn unconfirmed(record: &ShardRecord) -> bool {
 
 fn committed_names(committed: &ShardRecord) -> bool {
     #[cfg(test)]
-    if tests::planted(tests::Plant::SkipsCommittedCheck) {
+    if tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck) {
         return false;
     }
     !names_nothing(committed)
