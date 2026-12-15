@@ -1,0 +1,482 @@
+//! `measure` without a device: the refusals ahead of any act, the kind's gate, the record of a run that ran whole and of no other, the command's status, and the frame's text beside the cell's.
+
+use std::cell::Cell;
+
+use serde_json::Value;
+
+use super::super::cell::binding::{Binder, Host, attached};
+use super::super::cell::measure::{Steps, ebs, kind_gate};
+use super::super::cell::owner::Opened;
+use super::super::cell::state;
+use super::given::given;
+use super::given_tests::Inputs;
+use super::judged_tests::{self, opened};
+use super::measure::{Closing, bound, measured, recorded, sealed};
+use super::record;
+use super::requests::Row;
+use super::run_tests::Scratch;
+use crate::oracle::guard_tests::tokens;
+
+/// The standing admission behind a count of its calls: the gate asks it once for each run that reaches the binder.
+fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String> + '_ {
+    move |binder| {
+        made.set(made.get() + 1);
+        ebs(binder)
+    }
+}
+
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: the binder is never asked and the state directory is not made.
+#[test]
+fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
+    let refused = [
+        Inputs::new("ebs").without("ROW"),
+        Inputs::new("ebs").without("SEED"),
+        Inputs::new("ebs").without("FILLS"),
+        Inputs::new("ebs").without("HITS"),
+        Inputs::new("ebs").without("WORKLOAD"),
+        Inputs::new("ebs").without("STATE"),
+        Inputs::new("ebs").with("ROW", "load"),
+        Inputs::new("ebs").with("FILLS", "0"),
+    ];
+    for inputs in refused {
+        let made = Cell::new(0);
+        assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
+        assert_eq!(made.get(), 0, "the binder is not asked");
+        assert!(!inputs.state().exists(), "the state directory is not made");
+    }
+}
+
+/// A workload file whose kind is not `ebs` is refused by the cell's gate under the cell's admission, with the gate's words and exit 2, and so is an ENI. The gate refuses the kind word that `given` read of each such file behind one call of the admission, admits `ebs`, and refuses an ENI with the admission unasked; `bound` returns the gate's status with nothing written. The text of `bound` holds the word it hands the gate.
+#[test]
+fn a_workload_of_another_kind_is_refused_by_the_standing_gate_with_nothing_written() {
+    let gate = |inputs: &Inputs| {
+        let given = given(&inputs.var()).unwrap();
+        let (state, made) = (&given.base.state, Cell::new(0));
+        let var = inputs.var();
+        let gated = kind_gate(&var, Host::system(), state, &given.kind, &counted(&made));
+        (given, gated.err(), made.get())
+    };
+    for word in ["nvme", "io2", "made"] {
+        let inputs = Inputs::new(word);
+        let (given, gated, asked) = gate(&inputs);
+        assert_eq!((given.kind.as_str(), gated, asked), (word, Some(2), 1));
+        let made = Cell::new(0);
+        let status = bound(&inputs.var(), Host::system(), &given, &counted(&made));
+        assert_eq!((status, made.get()), (2, 1), "{word}");
+        assert!(
+            !inputs.state().exists(),
+            "{word}: the state directory is not made"
+        );
+        let words = format!("kind {word}: the measure command attaches ebs alone");
+        assert_eq!(attached(word), Err(words));
+    }
+    assert_eq!(attached("ebs"), Ok(()));
+    let (given, gated, asked) = gate(&Inputs::new("ebs"));
+    assert_eq!((given.kind.as_str(), gated, asked), ("ebs", None, 1));
+    let inputs = Inputs::new("ebs").with("ENI", "eni-0");
+    let (given, gated, asked) = gate(&inputs);
+    assert_eq!((gated, asked), (Some(2), 0), "an ENI");
+    let made = Cell::new(0);
+    let status = bound(&inputs.var(), Host::system(), &given, &counted(&made));
+    assert_eq!((status, made.get()), (2, 0), "an ENI");
+    assert!(!inputs.state().exists());
+}
+
+const LINES: [&str; 2] = [
+    "BATCH {\"row\": \"hit\", \"seed\": 7, \"count\": 64, \"concurrency\": 8}",
+    "WORK 0a1b2c3d",
+];
+
+/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, and the kind word and the SHA-256 of the workload file, and no other member.
+#[test]
+fn the_record_of_a_whole_run_holds_the_stated_members() {
+    let state = std::path::Path::new("/var/lib/kestrike/batch");
+    let lines = LINES.map(str::to_owned);
+    for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+        let given = judged_tests::given(row, state);
+        let open = opened(open);
+        let closing = Closing {
+            cut: None,
+            open: Some(&open),
+            lines: &lines,
+            teardown: None,
+            unreleased: None,
+            late: false,
+        };
+        for shipped_tick in [false, true] {
+            let line = sealed(&given, &closing, shipped_tick).unwrap();
+            let record: Value = serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap();
+            let expected = serde_json::json!({
+                "row": row.word(),
+                "seed": 7,
+                "fills": 24,
+                "hits": 64,
+                "concurrency": 8,
+                "open": open.open.word(),
+                "reason_code": "Open",
+                "format_version": crate::storage::recovery::BLOCK_VERSION,
+                "batch": LINES[0],
+                "work": LINES[1],
+                "shipped_tick": shipped_tick,
+                "workload": {"kind": "ebs", "sha256": "5".repeat(64)},
+            });
+            assert_eq!(record, expected, "{row:?}");
+        }
+    }
+}
+
+/// A run that did not run whole has no record: a refusal ahead of the frame or a cut, an unprinted line, an open that gave no record, a failed teardown step, a refused release and a passed limit each leave the run's flaws in place of the record's line.
+#[test]
+fn a_run_that_did_not_run_whole_has_no_record() {
+    let given = judged_tests::given(Row::Hit, std::path::Path::new("/var/lib/kestrike/batch"));
+    let both = LINES.map(str::to_owned);
+    let warm = opened(Opened::Warm);
+    let sound = Closing {
+        cut: None,
+        open: Some(&warm),
+        lines: &both,
+        teardown: None,
+        unreleased: None,
+        late: false,
+    };
+    assert!(sealed(&given, &sound, false).is_ok());
+    let unreleased = Some("no release behind an unproven driver stop");
+    let flawed = [
+        (
+            Closing {
+                cut: Some("the limit passed ahead of the bind"),
+                open: None,
+                lines: &[],
+                ..sound
+            },
+            vec!["cut: the limit passed ahead of the bind"],
+        ),
+        (
+            Closing {
+                cut: Some("hit: get of key 3 miss"),
+                lines: &both[..1],
+                ..sound
+            },
+            vec!["cut: hit: get of key 3 miss"],
+        ),
+        (
+            Closing {
+                lines: &both[..1],
+                ..sound
+            },
+            vec!["cut: a line is unprinted"],
+        ),
+        (
+            Closing {
+                open: None,
+                ..sound
+            },
+            vec!["cut: no open ahead of the counted work"],
+        ),
+        (
+            Closing {
+                teardown: Some("the arena stayed held"),
+                ..sound
+            },
+            vec!["teardown: the arena stayed held"],
+        ),
+        (
+            Closing {
+                unreleased,
+                ..sound
+            },
+            vec!["release: no release behind an unproven driver stop"],
+        ),
+        (
+            Closing {
+                late: true,
+                ..sound
+            },
+            vec!["the command passed its limit"],
+        ),
+        (
+            Closing {
+                cut: Some("hit: get of key 3 miss"),
+                teardown: Some("a driver's stop is unproven"),
+                unreleased,
+                late: true,
+                ..sound
+            },
+            vec![
+                "cut: hit: get of key 3 miss",
+                "teardown: a driver's stop is unproven",
+                "release: no release behind an unproven driver stop",
+                "the command passed its limit",
+            ],
+        ),
+    ];
+    for (closing, flaws) in flawed {
+        let flaws: Vec<String> = flaws.into_iter().map(str::to_owned).collect();
+        assert_eq!(sealed(&given, &closing, true), Err(flaws));
+    }
+}
+
+/// The command's status is 0 exactly where the record is published: the line of a whole run is published at the record's name in the held state directory with status 0, and a flawed run, a state directory that is not held and a refused publication each give status 1 and publish nothing.
+#[test]
+fn the_status_is_0_exactly_where_the_record_is_published() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name("batch-7", 4));
+    let line = "{\"row\": \"hit\"}\n".to_owned();
+    let flawed = Err(vec!["cut: limit".to_owned()]);
+    assert_eq!(recorded(Some(dir), &name, flawed), 1, "a flawed run");
+    assert_eq!(recorded(None, &name, Ok(line.clone())), 1, "no held lock");
+    assert_eq!(state::read(dir, &name).unwrap(), None, "nothing published");
+    assert_eq!(recorded(Some(dir), &name, Ok(line.clone())), 0);
+    assert_eq!(state::read(dir, &name).unwrap(), Some(line.clone()));
+    let other = record::name("batch-7", 5);
+    std::fs::create_dir(dir.join(&other)).unwrap();
+    assert_eq!(recorded(Some(dir), &other, Ok(line)), 1, "a refused name");
+    assert!(state::read(dir, &other).ok().flatten().is_none());
+}
+
+const STANDING: &str = include_str!("../cell/measure.rs");
+const STANDING_BENCH: &str = include_str!("../cell/device.rs");
+const OWN: &str = include_str!("measure.rs");
+
+/// The text of one item of `source` from `from` to the line `end`, which closes its body, with space and comments dropped.
+fn body(source: &str, from: &str, end: &str) -> String {
+    let at = source.find(from).unwrap_or_else(|| panic!("{from}"));
+    let text = &source[at..];
+    tokens(&text[..text.find(end).expect("the body's end")]).concat()
+}
+
+/// The places of `calls` in `text`, each of which stands there, in rising order.
+fn ordered(text: &str, calls: &[&str]) {
+    let places: Vec<usize> = (calls.iter())
+        .map(|call| text.find(call).unwrap_or_else(|| panic!("{call}")))
+        .collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+}
+
+/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run`, so every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
+#[test]
+fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_bench() {
+    let end = "\n}\n";
+    let named = |text: String| text.replace("&mutBound<", "&mutRigs<");
+    let standing = named(body(STANDING, "\npub(crate) fn tenures<T>(", end));
+    let tenures = body(OWN, "\nfn tenures<T>(", end);
+    assert_eq!(tenures, standing.replacen("pub(crate)fn", "fn", 1));
+    let split = |driven: String| {
+        let (head, rest) = driven.split_once("letmutbench=").expect("the bench");
+        let (bench, tail) = rest
+            .split_once("};letran=run(&mutbench);")
+            .expect("the run");
+        (head.to_owned(), bench.to_owned(), tail.to_owned())
+    };
+    let standing = split(named(body(STANDING, "\nfn driven<T>(", end)));
+    let driven = body(OWN, "\nfn driven<T>(", end);
+    let own = split(driven.clone());
+    assert_eq!((&own.0, &own.2), (&standing.0, &standing.2));
+    let sessions = "Bound{sessions:Sessions::new(&mutlock),";
+    let members = (standing.1.strip_prefix(sessions)).expect("the cell's sessions");
+    let lock = "Rigs{lock:&mutlock,";
+    let drawn = "drawn:VecDeque::new(),";
+    let own_members = own.1.strip_prefix(lock).expect("the owner lock");
+    assert_eq!(own_members.matches(drawn).count(), 1);
+    assert_eq!(own_members.replacen(drawn, "", 1), members);
+    ordered(
+        &tenures,
+        &[
+            "if!inside(clock_us(),of.limit_us)",
+            ".bound(of.state,of.binding,of.boot,of.shape.cpus)?",
+            "held_dir(&lock,of.state)",
+            "Untenured::refused(cut.what).behind(unbound(env))",
+            "no_iommu_allowed()",
+            "custody_begun(of.state,of.boot,early)",
+            "driven(of,io,(lock,env),custody,run,last)",
+            "closed(of.state,of.boot,early,driven)",
+        ],
+    );
+    ordered(
+        &driven,
+        &[
+            "binding::held_state(&lock)",
+            "recover_store(&held)",
+            "recover_held_store(&held)",
+            "arena(of.shape,TestPlatform::linux())",
+            "letguard=AbortOnUnwind;",
+            "letmutbench=Rigs{",
+            "letran=run(&mutbench);",
+            "reported(&mutbench.started);",
+            "*io=bench.io.take();",
+            "drop(guard);",
+            "std::mem::forget((env,arena));",
+            "*custody=Some(lock);",
+            "advanced(||drawn(&mutlock),timely,last,tries)",
+            "stopped(finish(env,arena),advance)",
+        ],
+    );
+}
+
+/// Each stretch's rig is the rig the cell's bench gives the five phases: the body of the bench's `over` is the cell's, token for token, over the owner lock itself in place of the sessions' borrow of it, from the guard of an unproven stop to the members the bench takes back. The guard is the cell's, and it opens the draw as it opens the stretch; the draw, the admitted directory and the held path are the cell's sessions' own.
+#[test]
+fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
+    let end = "\n    }\n";
+    let over = "    fn over<C: FnMut() -> Option<u64>>(";
+    let standing = body(STANDING_BENCH, over, end);
+    assert!(standing.contains("(self.sessions.drawn,self.started)=(authorities,started);ended"));
+    assert!(standing.contains("lock:&*self.sessions.lock,"));
+    assert_eq!(
+        body(OWN, over, end),
+        standing.replace("self.sessions.", "self.")
+    );
+    let guard = "    fn stopped(&self) -> Result<(), Cut> {";
+    assert_eq!(body(OWN, guard, end), body(STANDING_BENCH, guard, end));
+    let draw = body(OWN, "    fn draw(&mut self, opens: usize)", end);
+    let opening = "fndraw(&mutself,opens:usize)->Result<(),Cut>{self.stopped()?;";
+    assert!(draw.starts_with(opening), "{draw}");
+    assert!(standing.contains("->Result<(),Cut>{self.stopped()?;letmutrig=Spdk{"));
+    ordered(
+        &draw,
+        &[
+            "self.stopped()?",
+            "Sessions::new(self.lock)",
+            "sessions.draw(opens)?",
+            "self.drawn=sessions.drawn",
+        ],
+    );
+    let admits = body(OWN, "    fn admits(&mut self, dir: &Path)", end);
+    assert!(
+        admits.ends_with("{Sessions::new(self.lock).admits(dir)"),
+        "{admits}"
+    );
+    let held = body(OWN, "    fn held(&mut self)", end);
+    assert!(held.ends_with("{Sessions::new(self.lock).held()"), "{held}");
+}
+
+/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread into the shape behind the inputs' check and ahead of `bound`, which hands the shape to the environment's start.
+#[test]
+fn the_command_holds_the_log_ahead_of_the_run() {
+    let command = body(OWN, "\nfn command(", "\n}\n");
+    let code =
+        "{letheld=unsafe{HeldLog::begin()};letexit=queued(||measured(var,kind));drop(held);exit";
+    assert!(command.ends_with(code), "{command}");
+    let at = OWN.find("\nfn command(").unwrap();
+    let lines: Vec<&str> = OWN[at..].lines().skip(2).take(2).collect();
+    assert!(lines[0].starts_with("    // SAFETY: "), "{}", lines[0]);
+    assert_eq!(lines[1], "    let held = unsafe { HeldLog::begin() };");
+    assert_eq!(OWN.matches("unsafe").count(), 1);
+    assert_eq!(
+        OWN.matches("command(").count(),
+        2,
+        "the item and its one call"
+    );
+    let case = body(OWN, "\nfn measure() {", "\n}\n");
+    let ended = "{entered();std::process::exit(command(&|name|std::env::var_os(name),&ebs));";
+    assert!(case.ends_with(ended), "{case}");
+    let measured = body(OWN, "\npub(super) fn measured(", "\n}\n");
+    ordered(
+        &measured,
+        &[
+            "limits_as_errors().and_then(|()|children_awaited())",
+            "letmutgiven=matchgiven(var){",
+            "matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
+            "Ok(pair)=>given.batch.shape.cpus=Some(pair),Err(reason)=>returnusage(&reason),}",
+            "own_euid()!=0",
+            "bound(var,host,&given,kind)",
+        ],
+    );
+    assert!(
+        measured.ends_with("bound(var,host,&given,kind)"),
+        "{measured}"
+    );
+    assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
+}
+
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission, the checks ahead of the bind, the bind, the frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order, and both advance the store past the last session an open took. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge.
+#[test]
+fn the_command_binds_and_releases_in_the_standing_command_s_order() {
+    let end = "\n}\n";
+    let standing = body(STANDING, "\nfn measured(", end);
+    let own = body(OWN, "\npub(super) fn bound(", end);
+    let calls = [
+        "kind_gate(var,host,",
+        "Manifest::read(",
+        "settled(",
+        "admit(",
+        "begun(&binding::held_state(&lock),&device,left)",
+        ".and_then(|()|timely(&mutnow,limit_us,&device,lock))",
+        "approved(&manifest,device.step)?",
+        "bind(&device,manifest,&*binder,lock,clock,",
+        "letof=Tenures{",
+        "ran.opens.iter().filter_map(|open|open.session).max();",
+        "tenures(&of,",
+        "concluded(ran,",
+        "release(&device.serial,Some(&binding),&*binder,||limit_us)",
+        "mark_written(",
+        "parted(sealing,unstopped);",
+    ];
+    ordered(&standing, &calls);
+    ordered(&own, &calls);
+    assert!(standing.contains("kind_gate(var,host,&inputs.state,&workload.kind,kind)"));
+    assert!(own.contains("kind_gate(var,host,&given.base.state,&given.kind,kind)"));
+    let of = "letof=Tenures{state:&base.state,binding:&binding,shape:&batch.shape,scope:(&base.run,base.cycle),limit_us,boot:&device.boot,binder:&*binder,};";
+    assert!(own.contains(of), "{own}");
+    let stated = of
+        .replace("&base.state", "&inputs.state")
+        .replace("&batch.shape", "&plan.shape")
+        .replace("(&base.run,base.cycle)", "(&inputs.run,inputs.cycle)")
+        .replace("limit_us,boot", "limit_us:plan.limit_us,boot");
+    assert!(standing.contains(&stated), "{stated}");
+    assert!(own.contains("tenures(&of,&mutio,&mutcustody,run,last)"));
+    let unwound = "unwound(&device,standing,&*binder,limit_us)";
+    assert_eq!(
+        (
+            standing.matches(unwound).count(),
+            own.matches(unwound).count()
+        ),
+        (1, 1)
+    );
+    ordered(
+        &own,
+        &[
+            "admit(",
+            "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
+            "begun(",
+            "lines=ran.lines;",
+            "opens:ran.opens,",
+            "cut:ran.cut,",
+            "concluded(ran,",
+            "letsealing=custody.or_else(||OwnerLock::acquire(&base.state).ok());",
+            "letheld=sealing.as_ref().map(binding::held_state);",
+            "cut:match&ran{Ok(ran)=>ran.cut.as_ref().map(|cut|cut.what.as_str()),Err(refused)=>Some(refused),},",
+            "open:ran.as_ref().ok().and_then(|ran|ran.opens.last()),",
+            "lines:&lines,",
+            "teardown:teardown.as_deref(),",
+            "unreleased:released.as_ref().err().map(String::as_str),",
+            "late:!inside(clock_us(),limit_us),",
+            "letshipped_tick=warm_cycle::install_run()==SHIPPED_INSTALL_RUN;",
+            "letexit=recorded(held.as_deref(),&name,sealed(given,&closing,shipped_tick),);",
+            "ifunproven{",
+            "mark_written(",
+            "parted(sealing,unstopped);exit",
+        ],
+    );
+    assert_eq!(OWN.matches("install_run()").count(), 1);
+    assert!(own.ends_with("parted(sealing,unstopped);exit"), "{own}");
+    let recorded = body(OWN, "\npub(super) fn recorded(", end);
+    ordered(
+        &recorded,
+        &[
+            "sealed.and_then(|line|",
+            "Some(dir)=>record::published(dir,name,&line),",
+            "None=>Err(",
+            "i32::from(written.is_err())",
+        ],
+    );
+    assert!(recorded.ends_with("i32::from(written.is_err())"));
+    assert_eq!(OWN.matches("record::published(").count(), 1);
+    assert_eq!(OWN.matches("recorded(").count(), 2, "the item and its call");
+    assert_eq!(OWN.matches("state::publish(").count(), 0);
+    for absent in ["taped(", "Tools", "judged(", "runnable("] {
+        assert!(!own.contains(absent), "{absent}");
+    }
+}

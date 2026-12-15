@@ -24,6 +24,12 @@ impl Row {
             Self::Hit => "hit",
         }
     }
+
+    pub(super) fn parse(word: &str) -> Option<Self> {
+        [Self::Fill, Self::Hit]
+            .into_iter()
+            .find(|row| row.word() == word)
+    }
 }
 
 /// One batch: the row, the pattern of the seed over the keys `0..fills`, the two counts, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
