@@ -121,10 +121,13 @@ fn n(v: &Value, key: &str) -> u64 {
 ///
 /// # Errors
 ///
-/// `ws` must hold an ITF map with one `[key, state]` pair for each of the two keys, 0 and 1, and each `state` must belong to [`RANGE_STATES`]. On failure, the error names `ws` and the malformed value, row or key, or the missing or repeated key.
+/// `ws` must be an object whose one member, `#map`, holds an array with one `[key, state]` pair for each of the two keys, 0 and 1, and each `state` must belong to [`RANGE_STATES`]. On failure, the error names `ws` and the malformed value, row or key, or the missing or repeated key.
 fn ranges(model: &Value) -> Result<[&str; 2], String> {
-    let rows = model["ws"]["#map"]
-        .as_array()
+    let rows = model["ws"]
+        .as_object()
+        .filter(|ws| ws.len() == 1)
+        .and_then(|ws| ws.get("#map"))
+        .and_then(Value::as_array)
         .ok_or_else(|| format!("ws {}", model["ws"]))?;
     let mut states = [None; 2];
     for row in rows {
@@ -828,6 +831,10 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
     assert_eq!(
         edited(&|state| state["ws"] = serde_json::json!({ "#set": [] })),
         Err(r##"ws {"#set":[]} at 9"##.into())
+    );
+    assert_eq!(
+        edited(&|state| state["ws"]["#set"] = serde_json::json!([])),
+        Err(r##"ws {"#map":[[0,"written"],[1,"written"]],"#set":[]} at 9"##.into())
     );
     assert_eq!(
         edited(&|state| state["ws"]["#map"][0][1] = "done".into()),
