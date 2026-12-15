@@ -239,6 +239,9 @@ fn ends(lines: &[&str], at: usize) -> bool {
 /// after any blank lines and `\*` comments, if present, must start with a keyword from
 /// `KEYWORDS` in column one.
 pub fn configuration(text: &str, invariant: &str) -> Judged<String> {
+    if text.contains("(*") {
+        return Err(refuse("the configuration holds a (* block comment"));
+    }
     let lines: Vec<&str> = text.lines().collect();
     let mut rewritten = String::new();
     let mut invariants = 0;

@@ -18,7 +18,7 @@ The judge writes `tla/<Model>.judge.cfg` in the copy: the configuration with its
 such line, with two, or with a targeted section that continues past its header line is refused:
 the next line that is neither blank nor a `\* ` comment must start a configuration keyword
 (`CONSTANTS`, `SPECIFICATION`, `INVARIANTS` and the others of TLC's grammar) at its first
-column. In
+column. A configuration that holds a `(*` block comment is refused too. In
 `tla/` of the copy the judge then runs, as its build phase and its run phase,
 
 ```text
