@@ -11135,6 +11135,11 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
     .concat();
     let seeded = [("start-form.held", "lock"), ("closure.held", "listing")];
     let (lock, listing) = (("start-form.lock", "lock"), ("closure.txt", "listing"));
+    let unread = [
+        reporting,
+        "stat() {\n  case \"${!#}\" in */start-form.lock) return 1 ;; esac\n  command stat \"$@\"\n}\n",
+    ]
+    .concat();
     for (stub, vacated, how, left) in [
         (
             vacating,
@@ -11146,6 +11151,12 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
             reporting,
             "start-form.held",
             "the lock file's rename made and then reported as failed",
+            vec![listing, lock],
+        ),
+        (
+            unread.as_str(),
+            "start-form.held",
+            "the lock file's rename made and then reported as failed, with the read of start-form.lock failing",
             vec![listing, lock],
         ),
         (
