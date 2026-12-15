@@ -43,8 +43,8 @@ fn the_relay_s_word_reads_the_loss_of_the_driver_it_samples() {
 #[test]
 #[should_panic(expected = "a word taken behind the fault misses the loss")]
 fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing() {
-    use crate::storage::device::disk_contract_control_tests::{Broken, Plant, broken};
-    let (disk, control) = broken(Plant::FreshAtFault);
+    use crate::storage::device::disk_contract_control_tests::{Broken, fresh_at_fault};
+    let (disk, control) = fresh_at_fault();
     let cap = disk.geometry().capacity;
     let capped = Capped::new(disk, cap)
         .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));

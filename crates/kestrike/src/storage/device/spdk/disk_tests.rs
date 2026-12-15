@@ -1831,19 +1831,22 @@ fn read_then_submit(disk: &mut SpdkDisk<'_, Scripted>) -> Option<RefusalReason> 
 fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop() {
     SCRIPT.take();
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:loss-pairing", limits(4));
-    let refused = |disk: &mut SpdkDisk<'_, Scripted>| {
-        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-        assert!(
-            submit_one(disk, 0).is_err(),
-            "the script refuses the submit"
-        );
-    };
-    super::super::loss_pairing::reports::<SpdkDisk<'_, Scripted>>(&mut disk, refused, |disk| {
-        disk.quiesce()
-    });
+    super::super::loss_pairing::reports::<SpdkDisk<'_, Scripted>>(
+        &mut disk,
+        refuse_submit_as_gone,
+        |disk| disk.quiesce(),
+    );
 }
 
-pub(super) fn submit_one(
+pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    assert!(
+        submit_one(disk, 0).is_err(),
+        "the script refuses the submit"
+    );
+}
+
+fn submit_one(
     disk: &mut SpdkDisk<'_, Scripted>,
     token: u64,
 ) -> Result<(), crate::storage::device::SubmitRefusal> {

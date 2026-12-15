@@ -3231,16 +3231,9 @@ fn the_recording_wrapper_forwards_its_scripted_driver_s_loss_and_word() {
         "scripted:recording-loss-pairing",
         super::disk_tests::limits(4),
     );
-    let refused = |disk: &mut Recording<'_>| {
-        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-        assert!(
-            super::disk_tests::submit_one(&mut disk.0, 0).is_err(),
-            "the script refuses the submit"
-        );
-    };
     crate::storage::device::loss_pairing::reports::<Recording<'_>>(
         &mut Recording(disk),
-        refused,
+        |disk| super::disk_tests::refuse_submit_as_gone(&mut disk.0),
         |disk| disk.quiesce(),
     );
 }
