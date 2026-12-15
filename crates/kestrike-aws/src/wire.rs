@@ -65,6 +65,8 @@ pub struct Reply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostAt {
     /// A refused request or a failed name lookup, connect or TLS handshake.
+    /// `Connect` marks a send that ended before its first request byte.
+    /// The store classifies such a write as `Refusal::Unsent`.
     Connect,
     /// The send may have written request bytes, so the request may have
     /// reached the service.
@@ -100,6 +102,7 @@ pub trait Wire {
     /// # Errors
     ///
     /// `send` returns `Lost` if it ends before receiving a complete reply.
+    /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
 }
 

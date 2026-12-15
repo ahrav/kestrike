@@ -314,6 +314,7 @@ mod verification {
             replacement: None,
             entries: Vec::new(),
             held: kani::any(),
+            unsent: kani::any(),
             judgement,
         }
     }
