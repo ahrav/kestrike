@@ -765,6 +765,64 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
 }
 
 #[test]
+fn a_link_at_the_staging_name_of_miri_env_txt_ends_the_miri_lane_with_the_create_line() {
+    let corpus = Corpus::load("miri");
+    let rows = [
+        "a symbolic link to an empty outside.txt",
+        "a hard link to an empty outside.txt",
+        "a symbolic link to an absent name",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for row in rows {
+        let lane = Lane::new();
+        lane.tree().create(Path::new("outside.txt"), b"").unwrap();
+        let (outside, absent) = (lane.path("outside.txt"), lane.path("absent.txt"));
+        let put = match row {
+            "a symbolic link to an empty outside.txt" => {
+                format!("ln -s -- {}", shell_word(&outside))
+            }
+            "a hard link to an empty outside.txt" => format!("ln -- {}", shell_word(&outside)),
+            "a symbolic link to an absent name" => format!("ln -s -- {}", shell_word(&absent)),
+            _ => panic!("{row} names no entry"),
+        };
+        executable(
+            &lane.bin().join("mktemp"),
+            &format!(
+                "#!/bin/bash\ncase \"$*\" in\n  *miri-env.txt.XXXXXXXXXX)\n    {put} \"$EVIDENCE/miri-env.txt.planted\" \
+                 || exit 1\n    printf '%s\\n' \"$EVIDENCE/miri-env.txt.planted\"; exit 0 ;;\nesac\n\
+                 PATH=${{PATH#*:}} exec mktemp \"$@\"\n"
+            ),
+        );
+        let mut command = step(&lane, "miri");
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        ended.push((
+            row,
+            got.code,
+            lane.read("evidence/failure.txt"),
+            miri_calls(&lane),
+            fs::read_to_string(&outside).ok(),
+            fs::symlink_metadata(&absent).is_ok(),
+            fs::symlink_metadata(lane.path("evidence/miri-env.txt")).is_ok(),
+            fs::symlink_metadata(lane.path("evidence/miri-env.txt.planted")).is_ok(),
+        ));
+        expected.push((
+            row,
+            Some(1),
+            format!("{CREATED}\n"),
+            Vec::new(),
+            Some(String::new()),
+            false,
+            false,
+            true,
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+#[test]
 fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
     let lane = Lane::new();
     let corpus = Corpus::load("miri");

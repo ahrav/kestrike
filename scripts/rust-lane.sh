@@ -1398,7 +1398,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors inputs record unlinked made='' linked=''
+  local version survivors inputs record unlinked made='' linked='' opened='' clobber=+C
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1420,12 +1420,19 @@ interpreter() {
   # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
   unlinked=$(command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
     || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
-  # `ln -LT` hard-links the file held by `$record` at `$EVIDENCE/miri-env.txt`. If an entry occupies that path at
-  # link time, `ln` fails and leaves the entry intact.
-  made=$(mktemp "$EVIDENCE/miri-env.txt.XXXXXXXXXX" 2> /dev/null) && { exec {record}<> "$made"; } 2> /dev/null \
-    && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
+  # `mktemp -u` names the staging file without creating it. Under `noclobber` Bash opens an absent name with
+  # `O_EXCL`, so the descriptor holds a file this step created, and the lane's own `noclobber` setting is restored
+  # behind the open. `ln -LT` hard-links the file held by `$record` at `$EVIDENCE/miri-env.txt`. If an entry
+  # occupies that path at link time, `ln` fails and leaves the entry intact.
+  [[ $- != *C* ]] || clobber=-C
+  made=$(mktemp -u "$EVIDENCE/miri-env.txt.XXXXXXXXXX" 2> /dev/null) && {
+    set -C
+    { exec {record}> "$made"; } 2> /dev/null && opened=1
+    set "$clobber"
+  }
+  [ -n "$opened" ] && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
     && ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/miri-env.txt" 2> /dev/null && linked=1
-  [ -z "$made" ] || rm -f -- "$made"
+  [ -z "$opened" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not create miri-env.txt in the evidence for the check of the variables that survive clearing"
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
