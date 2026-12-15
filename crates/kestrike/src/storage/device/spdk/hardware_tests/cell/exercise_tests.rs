@@ -1298,6 +1298,10 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
 #[test]
 fn the_usage_text_says_a_failed_open_write_exits_one() {
     assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert!(unwrapped.contains(
+        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
+    ));
 }
 
 #[test]

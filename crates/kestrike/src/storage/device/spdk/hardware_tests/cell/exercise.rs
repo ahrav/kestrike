@@ -212,7 +212,10 @@ under the lock and exits 2 where an entry took the ledger's name behind its firs
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
-start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+start exits 1 if writing or flushing its OPEN line fails. start waits one limit for standard output to take
+that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit
+and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line.
+start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
 directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a

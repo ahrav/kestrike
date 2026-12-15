@@ -24,7 +24,7 @@ use super::tools::{
     Clock, Hashed, IMAGE_BYTES, Output, POLL, Pinned, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
     read_apart, readable, relayed, sha256_of, sha256_read_at, sha256_through, sha256_within, taped,
-    threaded, tool, turn, until, watched,
+    threaded, tool, turn, until, watched, written_within,
 };
 use super::units::Ran;
 
@@ -102,6 +102,60 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let mut turns = (0..12_000).map(|_| drained(&mut pipe, &mut stage, &mut left).ok());
     let last = turns.find(|turn| *turn != Some(Output::Quiet));
     assert_eq!((last, left), (Some(Some(Output::Ended)), 9));
+}
+
+#[test]
+fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has_room() {
+    use super::commands_tests::{filler_of, topped_up};
+    use std::io::Read;
+    let case = "a timed write";
+    let (mut pipe, out) = io::pipe().unwrap();
+    let fd = out.as_raw_fd();
+    let unread = written_within(fd, b"line", &mut || None, 1);
+    assert_eq!(unread.ok(), Some(4), "a writable pipe needs no reading");
+    let mut line = [0; 4];
+    pipe.read_exact(&mut line).unwrap();
+    assert_eq!(&line, b"line");
+    let long = vec![b'x'; libc::PIPE_BUF * 2];
+    let capped = written_within(fd, &long, &mut || None, 1);
+    assert_eq!(capped.ok(), Some(libc::PIPE_BUF));
+
+    let mut filling = filler_of(&out);
+    let held = libc::PIPE_BUF + topped_up(case, &mut filling);
+    let mut readings = 0_u64;
+    let mut stepping = || {
+        readings += 1;
+        Some(readings * 400_000)
+    };
+    let late = written_within(fd, b"line", &mut stepping, 1);
+    assert_eq!(
+        (late.map_err(|error| error.kind()), readings),
+        (Err(io::ErrorKind::TimedOut), 4),
+        "the window's reading, then one reading behind each poll up to the deadline"
+    );
+    let unread = written_within(fd, b"line", &mut || None, 1);
+    assert_eq!(
+        unread.map_err(|error| error.kind()),
+        Err(io::ErrorKind::TimedOut),
+        "a full pipe beside an absent reading"
+    );
+    assert_eq!(topped_up(case, &mut filling), 0, "the pipe stayed full");
+
+    let mut filler = vec![1; held];
+    let mut readings = 0_u64;
+    let mut draining = || {
+        readings += 1;
+        if readings == 3 {
+            pipe.read_exact(&mut filler).unwrap();
+        }
+        Some(readings)
+    };
+    let wrote = written_within(fd, b"line", &mut draining, 1);
+    assert_eq!((wrote.ok(), readings), (Some(4), 3));
+    assert!(filler[..libc::PIPE_BUF].iter().all(|byte| *byte == b'x'));
+    assert!(filler[libc::PIPE_BUF..].iter().all(|byte| *byte == 0));
+    pipe.read_exact(&mut line).unwrap();
+    assert_eq!(&line, b"line");
 }
 
 #[test]

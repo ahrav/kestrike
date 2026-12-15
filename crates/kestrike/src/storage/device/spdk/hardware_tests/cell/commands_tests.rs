@@ -6167,7 +6167,7 @@ fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Reopening the pipe gives the filler a separate open file description, so `O_NONBLOCK` applies only to the filler.
-fn filler_of(out: &std::io::PipeWriter) -> std::fs::File {
+pub(crate) fn filler_of(out: &std::io::PipeWriter) -> std::fs::File {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let again = format!("/proc/self/fd/{}", out.as_raw_fd());
@@ -6179,7 +6179,7 @@ fn filler_of(out: &std::io::PipeWriter) -> std::fs::File {
 
 /// `topped_up` returns the number of bytes added before a one-byte write would block. A pipe that stays full
 /// yields 0.
-fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
+pub(crate) fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
     use std::io::Write;
     let mut wrote = 0;
     for block in [&[0u8; 4096][..], &[0u8]] {
@@ -6219,7 +6219,6 @@ fn stalled_by<L>(
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
     use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -12063,8 +12062,9 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let bound = &source[source.find("\npub(crate) fn submit_bound(").unwrap()..];
     let bound = tokens(&bound[..bound.find("\n}\n").unwrap()]);
     let passed = concat!(
-        "letwrite_open=|opened|opened_by(opened,&mutPrinted);",
-        "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),)};",
+        "letlimit_s=given.0.limit_s;",
+        "letwrite_open=|opened|{letclock=&mut||clock();opened_by(opened,&mutPrintedWithin{clock,limit_s})};",
+        "letrelease=|limit|{lettimed=&mut||clock();letout=&mutPrintedWithin{clock:&mut||clock(),limit_s,};released_to(binder,admitted.serial(),Some(admitted),(timed,limit),out,)};",
         "submitted(var,binder,given,units,clock,write_open,release)",
     );
     assert!(bound.ends_with(passed), "{bound}");
@@ -13044,10 +13044,11 @@ fn a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_th
     let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
     assert_eq!(lines_of(&out, ENDED), [unwound.as_str()], "{out}\n{err}");
     assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+    assert_eq!(lines_of(&out, "RELEASE"), Vec::<&str>::new(), "{out}");
     assert_eq!(
         err.matches("cell: standard output: TimedOut").count(),
-        1,
-        "{err}"
+        2,
+        "the OPEN line's write and the RELEASE line's: {err}"
     );
 }
 

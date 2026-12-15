@@ -32,7 +32,9 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{Clock, Printed, children_awaited, limits_as_errors, sha256_of};
+use super::tools::{
+    Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
+};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
     digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
@@ -93,11 +95,6 @@ fn failed(why: &str) -> i32 {
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
 pub(crate) fn told(line: std::fmt::Arguments<'_>) {
     super::said::said(format_args!("cell: {line}"));
-}
-
-/// The deadline of one wait: `limit_s` seconds after the clock's reading at the call, so each wait has its own window.
-fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
-    clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
 const NOT_ROOT: &str = "the command runs as root";
@@ -687,8 +684,18 @@ pub(crate) fn released(
     whole: Option<&Recorded>,
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> bool {
+    released_to(binder, serial, whole, timed, &mut Printed)
+}
+
+pub(crate) fn released_to(
+    binder: &dyn Owner,
+    serial: &str,
+    whole: Option<&Recorded>,
+    timed: (&mut dyn FnMut() -> Option<u64>, u64),
+    out: &mut impl std::io::Write,
+) -> bool {
     let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, &mut Printed)
+    released_by(settled, out)
 }
 
 pub(crate) fn released_by(
@@ -2222,13 +2229,23 @@ pub(crate) fn submit_bound(
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
 ) -> Result<(), Vec<String>> {
-    let write_open = |opened| opened_by(opened, &mut Printed);
+    let limit_s = given.0.limit_s;
+    let write_open = |opened| {
+        let clock = &mut || clock();
+        opened_by(opened, &mut PrintedWithin { clock, limit_s })
+    };
     let release = |limit| {
-        released(
+        let timed = &mut || clock();
+        let out = &mut PrintedWithin {
+            clock: &mut || clock(),
+            limit_s,
+        };
+        released_to(
             binder,
             admitted.serial(),
             Some(admitted),
-            (&mut || clock(), limit),
+            (timed, limit),
+            out,
         )
     };
     submitted(var, binder, given, units, clock, write_open, release)
