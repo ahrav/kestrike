@@ -5,16 +5,18 @@
 //! rejects a symbolic link at the last component. The digests are of the files as they stand
 //! after the judgment's reads, so the caller keeps every other writer out of the evidence
 //! directory during the call.
+//!
+//! For a file read through [`Held`], the receipt binds the digest of the bytes the judgment read.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
 use super::fuzz::{count, fuzz_completion};
-use super::lane_evidence::{SELECTED, lane_evidence};
+use super::lane_evidence::lane_evidence;
 use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
 use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -208,10 +210,6 @@ pub fn selection_args(
     Ok(Some(vec![text!("--cfg=", cfg)]))
 }
 
-fn exists(evidence: &Path, name: &str) -> Result<bool, Fault> {
-    Ok(ownership::status(&named(evidence, name))?.is_some())
-}
-
 /// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
 /// the name.
 fn bytes_of(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
@@ -222,20 +220,76 @@ fn bytes_of(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
     }
 }
 
-/// `text_of` returns the evidence file `name` decoded as UTF-8, with `\r\n` and `\r` read as
-/// `\n` and Python's white space stripped from both ends, or `None` where no entry stands at the
-/// name.
-fn text_of(evidence: &Path, name: &str) -> Result<Option<String>, Fault> {
-    let Some(bytes) = bytes_of(evidence, name)? else {
-        return Ok(None);
-    };
-    let text = String::from_utf8(bytes).map_err(|error| {
-        Fault::new(
-            "UnicodeDecodeError",
-            text!(named(evidence, name), ": ", error.utf8_error().to_string()),
-        )
-    })?;
-    Ok(Some(crate::text::strip_str(&newlines(text)).to_owned()))
+/// `Selected` holds the text the selector derives from a file's bytes or the error it returns
+/// for those bytes.
+type Selected = Result<Text, selector::Error>;
+
+/// `Held` reads the files of one lane's evidence directory for one receipt. [`Held::bytes`]
+/// records the SHA-256 of the bytes it returns, and [`Held::digest`] answers from that record.
+/// Invariant: the digest the receipt binds under a name is the digest of the bytes the judgment
+/// read under that name.
+struct Held<'a> {
+    evidence: &'a Path,
+    /// `digests` maps each name read to the SHA-256 of its bytes or to null if the read found
+    /// no entry.
+    digests: Object,
+}
+
+impl<'a> Held<'a> {
+    fn new(evidence: &'a Path) -> Self {
+        Self {
+            evidence,
+            digests: Object::new(),
+        }
+    }
+
+    /// `bytes` reads the evidence file `name` through [`bytes_of`] and records the digest of the
+    /// bytes, or null for `None`.
+    fn bytes(&mut self, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+        let bytes = bytes_of(self.evidence, name)?;
+        let digest = bytes.as_ref().map_or(Value::Null, |bytes| {
+            Value::String(python::hexdigest(bytes).into())
+        });
+        self.digests.insert(name, digest);
+        Ok(bytes)
+    }
+
+    /// `text` returns the evidence file `name` decoded as UTF-8, with `\r\n` and `\r` read as
+    /// `\n` and Python's white space stripped from both ends, or `None` where no entry stands at
+    /// the name.
+    fn text(&mut self, name: &str) -> Result<Option<String>, Fault> {
+        let Some(bytes) = self.bytes(name)? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(bytes).map_err(|error| {
+            Fault::new(
+                "UnicodeDecodeError",
+                text!(
+                    named(self.evidence, name),
+                    ": ",
+                    error.utf8_error().to_string()
+                ),
+            )
+        })?;
+        Ok(Some(crate::text::strip_str(&newlines(text)).to_owned()))
+    }
+
+    /// `selected` applies the selector's rules to the bytes of the evidence file `name`.
+    fn selected(&mut self, name: &str) -> Result<Option<Selected>, Fault> {
+        let path = named(self.evidence, name);
+        let bytes = self.bytes(name)?;
+        Ok(bytes.map(|bytes| selector::read_stream(&path, bytes.as_slice())))
+    }
+
+    fn digest(&mut self, name: &str) -> Result<Option<Value>, Fault> {
+        if self.digests.get(name).is_none() {
+            self.bytes(name)?;
+        }
+        let recorded = self.digests.get(name);
+        Ok(recorded
+            .filter(|digest| !matches!(digest, Value::Null))
+            .cloned())
+    }
 }
 
 /// `is_exit_code` holds for an optional `-` and one to nine ASCII digits.
@@ -263,11 +317,11 @@ fn names_cancel(reason: &Value) -> Result<bool, Fault> {
 /// judges, with its detail. The first rule that holds decides: `Timeout` for an interrupted
 /// `exit` or a report whose reason names a cancelled run, with the report's reason, the
 /// `failure` or `the run exited <exit>`; `Skipped` where the lane left no report, no failure and
-/// no `run.txt`; `ToolFailure` with the `failure` where the report is absent or credited;
-/// `ToolFailure` for an absent report; `ToolFailure` with the report's reason for a report of
-/// code 2; and `Completed`.
+/// no `run.txt`, which `ran` states; `ToolFailure` with the `failure` where the report is absent
+/// or credited; `ToolFailure` for an absent report; `ToolFailure` with the report's reason for a
+/// report of code 2; and `Completed`.
 fn test_completion(
-    evidence: &Path,
+    ran: bool,
     failure: Option<&Text>,
     report: Option<&Object>,
     exit: Option<&Integer>,
@@ -290,9 +344,7 @@ fn test_completion(
     }
     let said = |words: &str| Value::String(Text::from(words));
     match (report, failure) {
-        (None, None) if !exists(evidence, "run.txt")? => {
-            Ok((Completion::Skipped, said("the lane wrote no report.json")))
-        }
+        (None, None) if !ran => Ok((Completion::Skipped, said("the lane wrote no report.json"))),
         (_, Some(failure)) if report.is_none() || held("credited").is_some() => {
             Ok((Completion::ToolFailure, Value::String(failure.clone())))
         }
@@ -331,28 +383,32 @@ struct Judged {
     unbound: Vec<Text>,
 }
 
-/// `judged_selection` runs the selection judge's `judged` word over the lane's [`SELECTED`]
-/// files under `cfg_args`, against the committed inventory, registry and catalog below `top`.
+/// `judged_selection` runs the selection judge's `judged` word over `list.txt`, `ignored.txt`
+/// and `run` under `cfg_args`, against the committed inventory, registry and catalog below `top`.
 /// Each path and the exit code reach the judge inside its option's own word, so a path that
-/// opens with `-` reads as a path. Where a [`SELECTED`] file is no regular file or `exit_text`
+/// opens with `-` reads as a path. Where `held.selected` returns `Ok(None)` for `list.txt` or
+/// `ignored.txt`, where `run` or `exit_text` is `None`, or where `exit_text`
 /// is no exit code, no judgment runs and `unbound` names each such input; a judge that refuses
 /// its arguments gives one `unbound` reason with its exit.
 fn judged_selection(
     top: &Path,
     cfg_args: &[Text],
-    evidence: &Path,
+    held: &mut Held<'_>,
+    run: Option<&Selected>,
     exit_text: Option<&str>,
 ) -> Result<Judged, Fault> {
-    let mut unbound = Vec::new();
-    for name in SELECTED {
-        if !ownership::is_file(&named(evidence, name))? {
-            unbound.push(text!(
-                "the lane holds no ",
-                name,
-                " to judge its selection from"
-            ));
-        }
-    }
+    let (list, ignored) = (held.selected("list.txt")?, held.selected("ignored.txt")?);
+    let files = [
+        ("--list=", "list.txt", list.as_ref()),
+        ("--ignored=", "ignored.txt", ignored.as_ref()),
+        ("--output=", "run.txt", run),
+    ];
+    let absent = files.iter().filter(|(_, _, text)| text.is_none());
+    let mut unbound: Vec<Text> = absent
+        .map(|(_, name, _)| *name)
+        .chain(exit_text.is_none().then_some("exit.txt"))
+        .map(|name| text!("the lane holds no ", name, " to judge its selection from"))
+        .collect();
     if let Some(exit_text) = exit_text.filter(|exit_text| !is_exit_code(exit_text)) {
         let head: String = exit_text.chars().take(40).collect();
         unbound.push(text!(
@@ -369,7 +425,7 @@ fn judged_selection(
     if !unbound.is_empty() {
         return Ok(none(unbound));
     }
-    let mut words = vec![OsString::from("judged")];
+    let mut words = Vec::new();
     for word in cfg_args {
         words.push(word.to_os().ok_or_else(|| {
             Fault::new(
@@ -378,21 +434,25 @@ fn judged_selection(
             )
         })?);
     }
-    for (option, name) in [
-        ("--list=", "list.txt"),
-        ("--ignored=", "ignored.txt"),
-        ("--output=", "run.txt"),
-    ] {
+    let served: Vec<(PathBuf, &Selected)> = files
+        .iter()
+        .filter_map(|(_, name, text)| Some((named(held.evidence, name), (*text)?)))
+        .collect();
+    for ((option, _, _), (path, _)) in files.iter().zip(&served) {
         let mut word = OsString::from(option);
-        word.push(named(evidence, name));
+        word.push(path);
         words.push(word);
     }
     words.push(OsString::from(format!(
         "--exit={}",
         exit_text.unwrap_or("None")
     )));
+    let inputs = |path: &Path| match served.iter().find(|(held, _)| held == path) {
+        Some((_, text)) => (*text).clone(),
+        None => selector::read(path),
+    };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let exit = selector::serve(top, &words, &mut out, &mut err);
+    let exit = selector::judged_through(top, &words, &inputs, &mut out, &mut err);
     if exit != 0 {
         return Ok(none(vec![text!(
             "the selection judge refused its arguments ",
@@ -449,11 +509,12 @@ fn ran(summaries: &Object) -> Result<Names, Fault> {
     Ok((executed, failed))
 }
 
-/// `parsed_run` parses `run.txt` of `evidence` into the names it passed and failed, or returns
-/// the sentence with which the selector refuses the file or its text.
-fn parsed_run(evidence: &Path) -> Result<Result<Names, Text>, Fault> {
-    let parsed = selector::read(&named(evidence, "run.txt"))
-        .and_then(|text| selector::parse_summaries(&text));
+/// The inner `Err` carries the refusal reason from either `run` or `selector::parse_summaries`.
+fn parsed_run(run: &Selected) -> Result<Result<Names, Text>, Fault> {
+    let parsed = match run {
+        Ok(text) => selector::parse_summaries(text),
+        Err(error) => Err(error.clone()),
+    };
     match parsed {
         Ok(summaries) => {
             let names = |pick: fn(&selector::Summary) -> &[String]| -> Vec<Text> {
@@ -477,11 +538,11 @@ fn parsed_run(evidence: &Path) -> Result<Result<Names, Text>, Fault> {
 /// name: each of [`INPUTS`] that stands in `evidence`; for the Miri lane and a fuzz lane each
 /// further regular file of [`lane_evidence`]; and each of [`COMMITTED`] below the checkout, by
 /// its path there.
-fn digests(lane: &LaneRun<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fault> {
+fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object, Fault> {
     let mut inputs = Object::new();
     for name in INPUTS {
-        if let Some(bytes) = bytes_of(evidence, name)? {
-            inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
+        if let Some(digest) = held.digest(name)? {
+            inputs.insert(name, digest);
         }
     }
     if *lane.job == "miri" || fuzz {
@@ -490,10 +551,10 @@ fn digests(lane: &LaneRun<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fa
                 continue;
             };
             if inputs.get(name).is_none()
-                && ownership::is_file(&named(evidence, name))?
-                && let Some(bytes) = bytes_of(evidence, name)?
+                && ownership::is_file(&named(held.evidence, name))?
+                && let Some(digest) = held.digest(name)?
             {
-                inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
+                inputs.insert(name, digest);
             }
         }
     }
@@ -542,13 +603,19 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
             }
         },
     };
-    let exit_text = text_of(evidence, "exit.txt")?;
+    let mut held = Held::new(evidence);
+    let exit_text = held.text("exit.txt")?;
     let cfg_args = selection_args(lane.inventory, job, module)?;
     let exit_code = match &exit_text {
         Some(text) if cfg_args.is_none() || is_exit_code(text) => Some(integer(text)?),
         _ => None,
     };
-    let failure = text_of(evidence, "failure.txt")?.map(Text::from);
+    let failure = held.text("failure.txt")?.map(Text::from);
+    let run = if fuzz {
+        None
+    } else {
+        held.selected("run.txt")?
+    };
     let (mut completion, mut detail) = if fuzz {
         let rows = fuzz_rows(lane.inventory, job)?;
         let (completion, detail) =
@@ -556,7 +623,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         (completion, detail.map_or(Value::Null, Value::String))
     } else {
         test_completion(
-            evidence,
+            run.is_some(),
             failure.as_ref(),
             report.as_ref(),
             exit_code.as_ref(),
@@ -566,7 +633,8 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         Some(cfg_args) if completion == Completion::Completed => Some(judged_selection(
             lane.top,
             cfg_args,
-            evidence,
+            &mut held,
+            run.as_ref(),
             exit_text.as_deref(),
         )?),
         _ => None,
@@ -587,10 +655,10 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         {
             executions = runs.clone();
         }
-    } else if exists(evidence, "run.txt")? {
+    } else if let Some(run) = &run {
         let names = match judged.as_ref().and_then(|judged| judged.summaries.as_ref()) {
             Some(summaries) => Ok(ran(summaries)?),
-            None => parsed_run(evidence)?,
+            None => parsed_run(run)?,
         };
         match names {
             Ok(names) => (executed, failed) = names,
@@ -620,13 +688,14 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
     }
     executed.sort();
     failed.sort();
-    let pins: Vec<Value> = text_of(evidence, "pins.txt")?
+    let pins: Vec<Value> = held
+        .text("pins.txt")?
         .map(|pins| Text::from(pins).splitlines())
         .unwrap_or_default()
         .into_iter()
         .map(Value::String)
         .collect();
-    let inputs = digests(lane, evidence, fuzz)?;
+    let inputs = digests(lane, &mut held, fuzz)?;
     let name = match (job.to_str(), module) {
         (Some("loom"), Some(module)) => text!("loom ", module),
         (Some("loom"), None) => Text::from("loom None"),

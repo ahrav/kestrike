@@ -304,8 +304,8 @@ fn unreadable(path: &Path, error: impl Display) -> Error {
 ///
 /// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's or the
 /// decoding's error, or `over 268435456 bytes`.
-pub fn read_stream(source: &str, stream: impl Read) -> Result<Text, Error> {
-    let path = Path::new(source);
+pub fn read_stream(source: impl AsRef<Path>, stream: impl Read) -> Result<Text, Error> {
+    let path = source.as_ref();
     let mut bytes = Vec::new();
     stream
         .take(READ_BYTES + 1)

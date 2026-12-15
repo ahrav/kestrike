@@ -8,8 +8,8 @@
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
-//! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
-//! without `--output`, the clock for a default `--today`, and, for `check`, the output of
+//! [`run`], [`serve`] and [`judged_through`] read the checkout under the supplied root, standard input
+//! for `summaries` without `--output`, the clock for a default `--today`, and, for `check`, the output of
 //! `git ls-files`; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
@@ -34,6 +34,7 @@ mod summaries;
 
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
+pub use documents::judged_through;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read, read_stream};
 pub use inventory::{

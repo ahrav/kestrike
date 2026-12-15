@@ -205,13 +205,26 @@ fn harness(top: &Path, values: &Values) -> Result<Value, Error> {
 /// `judged` accepts the options of `run`; the document's `summaries` is null where the judgment ended
 /// before the parse of `--output`, and for the miri-sweep cfg, which parses each seed's block apart.
 fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    judged_through(top, args, &|path| read(path), out, err)
+}
+
+/// `args` contains the arguments following `judged`. `judged_through` takes the text of `--list`,
+/// `--ignored` and `--output` from `inputs`, which receives each path as its option spells it, so
+/// callers can supply text from bytes they already hold.
+pub fn judged_through(
+    top: &Path,
+    args: &[OsString],
+    inputs: &dyn Fn(&Path) -> Result<Text, Error>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let mut words = vec![OsString::from("run")];
     words.extend_from_slice(args);
     let args = match answered(parse_args(&words), out, err) {
         Ok(args) => args,
         Err(exit) => return exit,
     };
-    let (report, state) = verdict(top, &args, &|path| read(path));
+    let (report, state) = verdict(top, &args, inputs);
     let summaries = state
         .summaries
         .as_deref()

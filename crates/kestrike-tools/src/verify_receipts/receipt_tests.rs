@@ -2,15 +2,20 @@
 //! `build_receipt` derives from it. `planted` uses a small inventory and a scratch checkout;
 //! the cases that run the selection judge use the checkout this crate stands in.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{COMMITTED, LaneRun, build_receipt, ci_of, selection_args};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
-use crate::python;
 use crate::verify_receipts::shared::read_json;
+use crate::{python, selector};
 
 const INVENTORY: &str = r#"{
     "qualified": {
@@ -453,4 +458,187 @@ fn a_completed_lane_is_judged_again_from_its_raw_files_in_the_checkout() {
     );
     assert_eq!(line(&receipt, &["selection", "report", "credited"]), "true");
     assert_eq!(line(&receipt, &["bounds", "exit"]), "0");
+}
+
+/// `Opens` watches one directory for `IN_OPEN` and `IN_CLOSE_NOWRITE`. The kernel merges an
+/// event into an identical unread event directly before it. An intervening `IN_CLOSE_NOWRITE`
+/// event keeps two `IN_OPEN` events for the same file from coalescing.
+struct Opens(File);
+
+impl Opens {
+    fn of(directory: &Path) -> Self {
+        // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let refused = io::Error::last_os_error();
+        assert!(fd >= 0, "the kernel grants an inotify instance: {refused}");
+        // SAFETY: `fd` is an open descriptor that this function alone owns.
+        let watch = unsafe { File::from_raw_fd(fd) };
+        let path = CString::new(directory.as_os_str().as_bytes()).unwrap();
+        let mask = libc::IN_OPEN | libc::IN_CLOSE_NOWRITE;
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), mask) };
+        let refused = io::Error::last_os_error();
+        assert!(added >= 0, "watching {}: {refused}", directory.display());
+        Self(watch)
+    }
+
+    /// `counted` drains the queue and returns the count of `IN_OPEN` events by entry name.
+    fn counted(&mut self) -> BTreeMap<String, usize> {
+        /// The bytes of an event before its name: the watch, the mask, the cookie and the
+        /// name's length, each of four bytes.
+        const HEADER: usize = 16;
+        let (mut counts, mut events) = (BTreeMap::new(), [0_u8; 4096]);
+        loop {
+            let read = match self.0.read(&mut events) {
+                Ok(0) => return counts,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return counts,
+                Err(error) => panic!("{error}"),
+            };
+            // The kernel returns whole events, each a header and its name padded with NUL bytes.
+            let mut rest = &events[..read];
+            while let Some((header, after)) = rest.split_first_chunk::<HEADER>() {
+                let [_, _, _, _, m0, m1, m2, m3, .., l0, l1, l2, l3] = *header;
+                let mask = u32::from_ne_bytes([m0, m1, m2, m3]);
+                assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "the queue kept every event");
+                let (name, after) = after.split_at(u32::from_ne_bytes([l0, l1, l2, l3]) as usize);
+                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+                if mask & libc::IN_OPEN != 0 {
+                    let name = String::from_utf8_lossy(name).into_owned();
+                    *counts.entry(name).or_default() += 1;
+                }
+                rest = after;
+            }
+        }
+    }
+}
+
+/// `once` requires one observed `IN_OPEN` event per name and the SHA-256 of the file's bytes
+/// under the name in the receipt's `inputs`.
+fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names: &[&str]) {
+    for name in names {
+        assert_eq!(opens.get(*name), Some(&1), "{name} of {opens:?}");
+        let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
+        assert_eq!(
+            line(receipt, &["inputs", name]),
+            format!("{held:?}"),
+            "{name}"
+        );
+    }
+}
+
+const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", RUN),
+        ("exit.txt", "0\n"),
+        ("failure.txt", "late\n"),
+        ("pins.txt", "rustc 1.99.0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::of(&evidence);
+    let receipt = planted.receipt("campaigns").unwrap();
+    let opens = opens.counted();
+    once(
+        &receipt,
+        &evidence,
+        &opens,
+        &["run.txt", "exit.txt", "failure.txt", "pins.txt"],
+    );
+    assert_eq!(line(&receipt, &["executed"]), r#"["a::one", "a::two"]"#);
+    assert_eq!(line(&receipt, &["detail"]), r#""late""#);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judgment_that_ends_at_the_listings_opens_each_judged_file_once() {
+    let top = checkout();
+    let inventory = read_json(&top.join(COMMITTED[0])).unwrap();
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", RUN),
+        ("list.txt", "a::one: test\na::two: test\n"),
+        ("ignored.txt", ""),
+        ("exit.txt", "0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::of(&evidence);
+    let receipt = built(&top, &inventory, "workspace", None, &evidence).unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &JUDGED);
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
+    assert_eq!(line(&receipt, &["executed"]), r#"["a::one", "a::two"]"#);
+}
+
+fn names(value: &Value, path: &[&str]) -> Vec<String> {
+    match at(value, path) {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(name) => name.to_str().unwrap().to_owned(),
+                other => panic!("{other:?} is no name"),
+            })
+            .collect(),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
+    const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
+    let top = checkout();
+    let [inventory, registry, catalog] = COMMITTED.map(|name| top.join(name));
+    let declared = selector::load_inventory(&inventory, &registry, &catalog).unwrap();
+    let tests = names(&declared, &["loom", "credit_model", "tests"]);
+    let ignored = names(&declared, &["loom", "credit_model", "ignored"]);
+    let listing = |names: &[String]| {
+        let mut text = format!("{HEADER}\n");
+        text.extend(names.iter().map(|name| format!("{name}: test\n")));
+        let plural = if names.len() == 1 { "" } else { "s" };
+        text + &format!("\n{} test{plural}, 0 benchmarks\n", names.len())
+    };
+    let mut ran: Vec<&String> = tests
+        .iter()
+        .filter(|name| !ignored.contains(name))
+        .collect();
+    let mut run = format!("{HEADER}\n\nrunning {} tests\n", tests.len());
+    run.extend(ran.iter().map(|name| format!("test {name} ... ok\n")));
+    run.extend(
+        ignored
+            .iter()
+            .map(|name| format!("test {name} ... ignored\n")),
+    );
+    run += &format!(
+        "\ntest result: ok. {} passed; 0 failed; {} ignored; 0 measured; 0 filtered out; finished in 0.79s\n",
+        ran.len(),
+        ignored.len()
+    );
+    let planted = Planted::new(&[
+        ("report.json", CREDITED),
+        ("run.txt", &run),
+        ("list.txt", &listing(&tests)),
+        ("ignored.txt", &listing(&ignored)),
+        ("exit.txt", "0\n"),
+    ]);
+    let evidence = planted.evidence();
+    let committed = read_json(&inventory).unwrap();
+    let mut opens = Opens::of(&evidence);
+    let receipt = built(&top, &committed, "loom", Some("credit_model"), &evidence).unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &JUDGED);
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "reason"]), "null");
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
+    ran.sort();
+    assert!(!ran.is_empty());
+    assert_eq!(
+        names(&receipt, &["executed"]).iter().collect::<Vec<_>>(),
+        ran
+    );
 }

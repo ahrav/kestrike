@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -12,6 +13,7 @@ use regex::Regex;
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
 use super::contract::contract_command;
+use super::evidence::read_open;
 use super::fault::Fault;
 use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
@@ -24,7 +26,7 @@ use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
 use super::shapes::check_shape;
-use super::shared::{Crash, read_json, spelled};
+use super::shared::{Crash, READ_LIMIT, read_json, spelled};
 use super::starts::Starts;
 use super::values::{member, members};
 use super::world_rules::rule_texts;
@@ -67,8 +69,17 @@ fn path(top: &Path, relative: &str) -> PathBuf {
     spelled(&top.join(relative))
 }
 
+/// `read_text` follows symbolic links, reads the file once within [`READ_LIMIT`] bytes, and
+/// converts `\r\n` and `\r` to `\n`.
+///
+/// # Errors
+///
+/// `read_text` returns a system fault if opening `path` fails, an unread fault if reading fails
+/// or the file is nonregular or holds more than [`READ_LIMIT`] bytes, and a
+/// `UnicodeDecodeError` fault for bytes outside UTF-8.
 fn read_text(path: &Path) -> Result<String, Fault> {
-    let bytes = std::fs::read(path).map_err(|error| Fault::system(path, &error))?;
+    let file = File::open(path).map_err(|error| Fault::system(path, &error))?;
+    let bytes = read_open(file, path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
     Ok(newlines(text))
@@ -77,7 +88,7 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 /// # Errors
 ///
 /// `read_catalog` returns the crash `unreadable <path>: <reason>` where the file cannot be read,
-/// is no UTF-8 or is no strict JSON.
+/// holds more than [`READ_LIMIT`] bytes, fails UTF-8 decoding or fails strict JSON parsing.
 fn read_catalog(top: &Path) -> Result<Value, Fault> {
     let catalog = top.join(CATALOG);
     let unreadable =
@@ -375,3 +386,7 @@ pub(super) fn admit(top: &Path, base: Option<&OsStr>, environ: &Environ) -> Outp
     judged(top, base, environ, &mut notices)
         .unwrap_or_else(|fault| crashed("admit", &fault, notices))
 }
+
+#[cfg(test)]
+#[path = "admit_tests.rs"]
+mod tests;
