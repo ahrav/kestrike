@@ -72,15 +72,21 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
-    let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
+    let (tokens, file) = parsed(text).map_err(refused)?;
     let mut scan = Scan::default();
-    scan.level(tokens.clone(), false, false);
-    let file = syn::parse2(tokens).map_err(refused)?;
+    scan.level(tokens, false, false);
     scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
     left.iter().for_each(|ident| scan.visit_ident(ident));
     Ok(scan.found.into_values().collect())
+}
+
+/// `parsed` passes a leading shebang line's tokens to `syn::parse2`, which fails on them.
+pub fn parsed(text: &str) -> syn::Result<(TokenStream, syn::File)> {
+    let tokens: TokenStream = text.parse().map_err(syn::Error::from)?;
+    let file = syn::parse2(tokens.clone())?;
+    Ok((tokens, file))
 }
 
 /// Each record pairs a guard's name with the flag that lets the guard credit a start, and a record
@@ -312,13 +318,15 @@ fn dropped(stmt: &Stmt) -> Option<String> {
 /// `wrapped` interprets the call's tokens as the macro's expansion and matches the macro by its
 /// final path segment alone, so a call that resolves to another macro of that name reads the same.
 /// An outer attribute, as `cfg` or an attribute macro, can remove or rewrite the call's items, so
-/// an attributed call returns `None`.
+/// an attributed call returns `None`. Rust rejects a leading inner attribute in an item-position
+/// macro expansion, so `wrapped` returns `None` when the parsed file has an inner attribute.
 fn wrapped(item: &syn::ItemMacro) -> Option<syn::File> {
     let last = item.mac.path.segments.last()?;
     let named = item.attrs.is_empty() && name(&last.ident) == HEAD_FORM;
-    named
+    let file: syn::File = named
         .then(|| syn::parse2(item.mac.tokens.clone()).ok())
-        .flatten()
+        .flatten()?;
+    file.attrs.is_empty().then_some(file)
 }
 
 #[derive(Default)]
@@ -603,6 +611,10 @@ impl<'ast> Visit<'ast> for Scan {
         if let [syn::Item::Macro(call)] = file.items.as_slice()
             && let Some(items) = wrapped(call)
         {
+            // The outer file's inner attributes apply to the module that holds the parsed items.
+            for attr in &file.attrs {
+                self.visit_attribute(attr);
+            }
             return self.visit_file(&items);
         }
         visit::visit_file(self, file);

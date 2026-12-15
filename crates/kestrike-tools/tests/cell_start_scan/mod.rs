@@ -49,14 +49,15 @@ fn source(path: &Path) -> Result<String, String> {
 }
 
 /// If a symlink or FIFO replaces the checked entry before `open`, `O_NOFOLLOW` rejects the symlink
-/// and `O_NONBLOCK` prevents a wait for a FIFO writer.
+/// and `O_NONBLOCK` prevents a wait for a FIFO writer. `O_NOCTTY` preserves the process's
+/// controlling-terminal state when a terminal replaces the entry.
 fn opened(path: &Path) -> Result<fs::File, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let refused = || format!("{}: the entry is no regular file", path.display());
     let mut options = fs::OpenOptions::new();
     options
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
     let file = match options.open(path) {
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(refused()),
         opened => opened.map_err(failed)?,
@@ -177,7 +178,7 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 /// identifier `head_form` after unrawing, `defines` counts one match in the file's tokens, and
 /// every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
-    let (tokens, file) = parsed(text)?;
+    let (tokens, file) = scan::parsed(text).map_err(|error| error.to_string())?;
     let all = defines(tokens);
     let defined = file.items.iter().filter_map(|item| match item {
         syn::Item::Macro(item)
@@ -201,14 +202,6 @@ fn definition(text: &str) -> Result<String, String> {
         return Err("head_form is defined under an attribute other than a doc comment".to_owned());
     }
     Ok(item.mac.tokens.to_string())
-}
-
-/// `parsed` passes a leading shebang line's tokens to `syn::parse2`, which fails on them.
-fn parsed(text: &str) -> Result<(TokenStream, syn::File), String> {
-    let lexed = text.parse::<TokenStream>();
-    let tokens = lexed.map_err(|error| error.to_string())?;
-    let file = syn::parse2(tokens.clone()).map_err(|error| error.to_string())?;
-    Ok((tokens, file))
 }
 
 const SEQUENCES: &str = "`macro_rules ! head_form` or `as head_form`";
@@ -239,7 +232,7 @@ fn defines(tokens: TokenStream) -> usize {
 fn defining(directory: &Path) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     walk(directory, directory, &mut |named, text| {
-        let (tokens, _) = parsed(text).map_err(|error| format!("{named}: {error}"))?;
+        let (tokens, _) = scan::parsed(text).map_err(|error| format!("{named}: {error}"))?;
         if defines(tokens) > 0 {
             found.push(named.to_owned());
         }

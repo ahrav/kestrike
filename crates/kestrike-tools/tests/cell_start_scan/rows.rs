@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 111] = [
+pub const KINDS: [(&str, &str); 113] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -805,6 +805,14 @@ pub const KINDS: [(&str, &str); 111] = [
     (
         "head_form! {\nuse std::process::Command as Run;\nuse libc::*;\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
         "2|Command as, 3|libc::*, 6|.status()|g",
+    ),
+    (
+        "head_form! {\n//! The cases.\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
     ),
 ];
 
