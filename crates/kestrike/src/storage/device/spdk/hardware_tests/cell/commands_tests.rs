@@ -16334,4 +16334,14 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
         "with no event the hit takes version 1: {out}"
     );
     assert_eq!(mem.asked, KEYS as usize, "check reads each key");
+
+    mem.held.insert(0, 99);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&Value::Bool(false), &Value::from("check:1")),
+        "bytes of no issued version stay a hit of version 0: {out}"
+    );
 }
