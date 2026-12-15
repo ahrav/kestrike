@@ -374,6 +374,7 @@ const EXCHANGING: &str = concat!(
 const EXCHANGE: &str =
     "mv -T \"$KIND/$NAME\" \"$ASIDE\" && printf '%s' \"$OTHER\" > \"$KIND/$NAME\"\n";
 const TAKEN_BACK: &str = "mv -f -T \"$ASIDE\" \"$KIND/$NAME\"\n";
+const WRITTEN: &str = "printf '%s' \"$OTHER\" > \"$MINE\"\n";
 
 /// `Exchange` names the kind's file that a test replaces and whether the replacement happens before or after the tool's check.
 #[derive(Clone, Copy)]
@@ -383,6 +384,8 @@ enum Exchange {
     BehindCheck(&'static str),
     /// The exchange begins before the block's lines run and ends before the tool's check starts.
     AheadOfCheck(&'static str),
+    /// A byte-for-byte copy occupies the name before the block's lines run. The kept file returns to the name before the tool's check starts. After the check, the copy's contents change in place.
+    WrittenBehindCheck(&'static str),
 }
 
 #[test]
@@ -429,6 +432,7 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
         let launcher = scratch.0.join("scripts/tool.sh");
         fs::write(&launcher, EXCHANGING).unwrap();
         let aside = scratch.0.join("aside");
+        let mine = scratch.0.join("mine");
         let tool = |args: &[&str]| ran(&scratch.0, "022", args);
         let seeded = tool(&["seed", "kind", COMMIT, &lock_sum, &listing_sum]);
         assert_eq!(seeded, passed(), "the seeding");
@@ -448,6 +452,14 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
                 fs::write(scratch.0.join("scripts/tool.sh.ahead"), TAKEN_BACK).unwrap();
                 Some(name)
             }
+            Exchange::WrittenBehindCheck(name) => {
+                fs::rename(kind.join(name), &aside).unwrap();
+                fs::copy(&aside, &mine).unwrap();
+                fs::hard_link(&mine, kind.join(name)).unwrap();
+                fs::write(scratch.0.join("scripts/tool.sh.ahead"), TAKEN_BACK).unwrap();
+                fs::write(scratch.0.join("scripts/tool.sh.behind"), WRITTEN).unwrap();
+                Some(name)
+            }
         };
         let named = "set -e -o pipefail\nroot=\"$ROOT\" kind=\"$KIND\" head=\"$HEAD\" listed=\"${LISTING%$'\\n'}\"\n";
         let script = [named, &functions(block), stand_ins, lines].concat();
@@ -462,6 +474,8 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
             .env("NAME", exchanged.unwrap_or(""))
             .env("OTHER", exchanged.map_or("", other_of))
             .env("ASIDE", &aside)
+            .env("MINE", &mine)
+            .env("LC_ALL", "C")
             .current_dir(&tree)
             .output()
             .expect("bash starts");
@@ -479,6 +493,19 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
                 let standing = aside.exists();
                 if standing {
                     fs::rename(&aside, kind.join(name)).unwrap();
+                }
+                standing
+            }
+            Exchange::WrittenBehindCheck(name) => {
+                let standing = aside.exists();
+                if standing {
+                    fs::rename(&aside, kind.join(name)).unwrap();
+                } else {
+                    assert_eq!(
+                        fs::read_to_string(&mine).unwrap(),
+                        other_of(name),
+                        "the write in place of the file that stood at {name} ran behind the check"
+                    );
                 }
                 standing
             }
@@ -535,6 +562,7 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
     let summed = "exit Some(0), the three digests of the seeded files";
     let behind = Exchange::BehindCheck;
     let ahead = Exchange::AheadOfCheck;
+    let written = Exchange::WrittenBehindCheck;
     let mut found = Vec::new();
     let mut wanted = Vec::new();
     let mut row = |name: String, read: String, want: String| {
@@ -578,6 +606,18 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
             ahead(kept_listing),
             refused(kept_listing),
         ),
+        (
+            "a copy of the lock at its name ahead of the open, written in place behind the check",
+            listing,
+            written(kept_lock),
+            copied.to_owned(),
+        ),
+        (
+            "another listing, written behind the check into a copy of the kind's that stood at its name ahead of the open",
+            other_listing,
+            written(kept_listing),
+            ended.to_owned(),
+        ),
     ] {
         let read = ran(first, further, tree, exchange);
         row(format!("a further tree's first read, {name}"), read, want);
@@ -613,6 +653,12 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
             ahead(kept_listing),
             refused(kept_listing),
         ),
+        (
+            "another listing, written behind the check into a copy of the kind's that stood at its name ahead of the open",
+            other_listing,
+            written(kept_listing),
+            "exit Some(1), the compare ends the block".to_owned(),
+        ),
     ] {
         let read = ran(later, compared, tree, exchange);
         row(format!("a later build's first read, {name}"), read, want);
@@ -641,6 +687,16 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
                 behind(kept_listing),
                 summed.to_owned(),
             ),
+            (
+                "a copy of the lock at its name ahead of the digests, written in place behind the check",
+                written(kept_lock),
+                summed.to_owned(),
+            ),
+            (
+                "a copy of the listing at its name ahead of the digests, written in place behind the check",
+                written(kept_listing),
+                summed.to_owned(),
+            ),
         ] {
             let read = ran(block, &lines, listing, exchange);
             row(format!("block {at}'s second read, {name}"), read, want);
@@ -648,8 +704,137 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
     }
     assert_eq!(
         found, wanted,
-        "each read behind the check takes the file the check read: an exchange made behind the \
-         check reaches no copy, compare or printed digest, and a file exchanged ahead of the \
-         block's open and taken back ahead of the check ends the block at the tool's refusal"
+        "each read behind the check takes the bytes the check read: an exchange made behind the \
+         check reaches no copy, compare or printed digest, a file exchanged ahead of the \
+         block's open and taken back ahead of the check ends the block at the tool's refusal, \
+         and a write in place behind the check to a file that stood at a name ahead of the \
+         open reaches no copy, compare or printed digest"
+    );
+}
+
+const STARTING: &str = concat!(
+    "#!/bin/bash\n",
+    ": > \"$0.started\"\n",
+    "exec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n",
+);
+
+#[test]
+fn receipted_starts_the_check_on_two_unnamed_copies_and_ends_ahead_of_it_where_a_copy_s_file_is_not_the_block_s_alone_or_a_kept_file_is_no_regular_file()
+ {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let real = std::env::var_os("PATH").expect("a search path");
+    let lines = concat!(
+        "receipted\n",
+        "cmp -- \"$kind/start-form.lock\" /dev/fd/3\n",
+        "cmp -- \"$kind/closure.txt\" /dev/fd/4\n",
+        "test -z \"$(ls -A -- \"$TMPDIR\")\"\n",
+        "echo passed\n",
+    );
+    let rows: [(&str, Option<&str>, bool, bool); 5] = [
+        ("the file that mktemp makes", None, false, true),
+        (
+            "a file that keeps a second name",
+            Some("ln \"$made\" \"$made.kept\""),
+            false,
+            false,
+        ),
+        (
+            "a file of mode 0644",
+            Some("chmod 0644 \"$made\""),
+            false,
+            false,
+        ),
+        (
+            "a file that holds a byte",
+            Some("printf x > \"$made\""),
+            false,
+            false,
+        ),
+        ("the listing's name leads to a device", None, true, false),
+    ];
+    let mut found = Vec::new();
+    let mut wanted = Vec::new();
+    for (at, block) in publishing_blocks(&recipe).into_iter().enumerate() {
+        for (name, step, device, passes) in rows {
+            let scratch = Scratch::new();
+            let [lock_sum, listing_sum] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+            let kind = scratch.0.join("kind");
+            let seeded = ran(
+                &scratch.0,
+                "022",
+                &["seed", "kind", COMMIT, &lock_sum, &listing_sum],
+            );
+            assert_eq!(seeded, passed(), "the seeding");
+            for dir in ["scripts", "bin", "tmp"] {
+                fs::create_dir(scratch.0.join(dir)).unwrap();
+            }
+            let launcher = scratch.0.join("scripts/tool.sh");
+            fs::write(&launcher, STARTING).unwrap();
+            if let Some(step) = step {
+                let stand_in = scratch.0.join("bin/mktemp");
+                let text = format!(
+                    "#!/bin/bash\nmade=\"$(PATH=\"$REAL\" mktemp)\" && {step} && printf '%s\\n' \"$made\"\n"
+                );
+                fs::write(&stand_in, text).unwrap();
+                fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
+            }
+            if device {
+                fs::remove_file(kind.join("closure.txt")).unwrap();
+                symlink("/dev/null", kind.join("closure.txt")).unwrap();
+            }
+            let mut path = scratch.0.join("bin").into_os_string();
+            path.push(":");
+            path.push(&real);
+            let named = "set -e -o pipefail\nroot=\"$ROOT\" kind=\"$KIND\"\n";
+            let script = [named, &functions(block), lines].concat();
+            let output = Command::new("bash")
+                .args(["--noprofile", "--norc", "-c", &script])
+                .env("BUILT_TOOLS", BINARY)
+                .env("TOP_LEVEL", &top)
+                .env("ROOT", &scratch.0)
+                .env("KIND", &kind)
+                .env("TMPDIR", scratch.0.join("tmp"))
+                .env("PATH", path)
+                .env("REAL", &real)
+                .env("LC_ALL", "C")
+                .current_dir(&scratch.0)
+                .output()
+                .expect("bash starts");
+            let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+            let started = scratch.0.join("scripts/tool.sh.started").exists();
+            let read = (
+                output.status.code(),
+                text(output.stdout),
+                text(output.stderr),
+                started,
+            );
+            let refusal = match device {
+                true => "is open as no regular file, or its copy fails",
+                false => "is not an empty file of this block alone",
+            };
+            let lead = match device {
+                true => "a kept file of",
+                false => "a file made for a copy of a kept file of",
+            };
+            let want = match passes {
+                true => (Some(0), "passed\n".to_owned(), String::new(), true),
+                false => (
+                    Some(1),
+                    String::new(),
+                    format!("{lead} {} {refusal}\n", kind.display()),
+                    false,
+                ),
+            };
+            found.push(format!("block {}, {name}: {read:?}", at + 1));
+            wanted.push(format!("block {}, {name}: {want:?}", at + 1));
+        }
+    }
+    assert_eq!(
+        found, wanted,
+        "the check starts on two copies that equal the kept files and hold no name under TMPDIR, \
+         and the block ends ahead of the tool's start where a file made for a copy keeps a name, \
+         has another mode than 600 or holds a byte, and where a kept file's name leads to a device"
     );
 }

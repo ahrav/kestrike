@@ -502,8 +502,14 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 receipted() {
-  exec 3< "$kind/start-form.lock" 4< "$kind/closure.txt" || return 1
-  test -f /dev/fd/3 && test -f /dev/fd/4 || { printf 'a kept file of %s is open as no regular file\n' "$kind" >&2; return 1; }
+  local taken user
+  taken="$(mktemp)" && exec 3<> "$taken" && rm -f -- "$taken" || return 1
+  taken="$(mktemp)" && exec 4<> "$taken" && rm -f -- "$taken" || return 1
+  user="$(id -u)" && test "$(stat -L --printf ' %h:%s:%a:%u' /dev/fd/3 /dev/fd/4)" = " 0:0:600:$user 0:0:600:$user" || {
+    printf 'a file made for a copy of a kept file of %s is not an empty file of this block alone\n' "$kind" >&2; return 1; }
+  { test -f /dev/fd/5 && cat /dev/fd/5 >&3; } 5< "$kind/start-form.lock" && { test -f /dev/fd/5 && cat /dev/fd/5 >&4; } 5< "$kind/closure.txt" || {
+    printf 'a kept file of %s is open as no regular file, or its copy fails\n' "$kind" >&2; return 1; }
+  exec 3< /dev/fd/3 4< /dev/fd/4 || return 1
   locksum="$(sha256sum < /dev/fd/3)" && listsum="$(sha256sum < /dev/fd/4)" || return 1
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind" "${locksum%% *}" "${listsum%% *}"
 }
@@ -843,8 +849,14 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 receipted() {
-  exec 3< "$kind/start-form.lock" 4< "$kind/closure.txt" || return 1
-  test -f /dev/fd/3 && test -f /dev/fd/4 || { printf 'a kept file of %s is open as no regular file\n' "$kind" >&2; return 1; }
+  local taken user
+  taken="$(mktemp)" && exec 3<> "$taken" && rm -f -- "$taken" || return 1
+  taken="$(mktemp)" && exec 4<> "$taken" && rm -f -- "$taken" || return 1
+  user="$(id -u)" && test "$(stat -L --printf ' %h:%s:%a:%u' /dev/fd/3 /dev/fd/4)" = " 0:0:600:$user 0:0:600:$user" || {
+    printf 'a file made for a copy of a kept file of %s is not an empty file of this block alone\n' "$kind" >&2; return 1; }
+  { test -f /dev/fd/5 && cat /dev/fd/5 >&3; } 5< "$kind/start-form.lock" && { test -f /dev/fd/5 && cat /dev/fd/5 >&4; } 5< "$kind/closure.txt" || {
+    printf 'a kept file of %s is open as no regular file, or its copy fails\n' "$kind" >&2; return 1; }
+  exec 3< /dev/fd/3 4< /dev/fd/4 || return 1
   locksum="$(sha256sum < /dev/fd/3)" && listsum="$(sha256sum < /dev/fd/4)" || return 1
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind" "${locksum%% *}" "${listsum%% *}"
 }
@@ -1087,13 +1099,17 @@ Each block starts the tool through
 the launcher with `CARGO_RESOLVER_LOCKFILE_PATH` taken out of its environment, since the launcher builds
 the tools under the checkout's own lock file; the launcher's first call in a checkout compiles the tools.
 
-A publishing block's copy of the kept lock, its compares and the digests it prints read the kind's two
-files through descriptors that the function `receipted` opens. `receipted` opens `start-form.lock` on
-descriptor 3 and `closure.txt` on descriptor 4, each once, by its name and for reading, ends the block
-with a message where the file open on either descriptor is no regular file, takes the SHA-256 of each
-through `/dev/fd/3` and `/dev/fd/4`, and starts the check with those two digests. A pass says that the
-two files the block holds open held, at those digests, the bytes the receipt names, whatever entry
-stands at either name behind the open. A further tree of the start form calls `receipted`
+A publishing block's copy of the kept lock, its compares and the digests it prints read copies of the
+kind's two files, which the function `receipted` makes and holds open on descriptors 3 and 4. `receipted`
+makes two files with `mktemp`, under `TMPDIR`, opens the first on descriptor 3 and the second on
+descriptor 4, removes each name behind its open, and ends the block with a message where either open
+file is not an empty file of mode 600 that the block's user owns and that no name holds. It then opens
+`start-form.lock` and `closure.txt`, each once, by its name and for reading, ends the block with a
+message where the file it opened is no regular file, and writes the file's bytes to the copy on
+descriptor 3 or 4. It opens each copy again on its descriptor for reading alone, takes the SHA-256 of
+each through `/dev/fd/3` and `/dev/fd/4`, and starts the check with those two digests. A pass says that
+the two copies hold the bytes the receipt names, whatever entry stands at either name behind the copy
+and whatever is written to a file that stood there. A further tree of the start form calls `receipted`
 ahead of its copy of the kept lock, which it reads from `/dev/fd/3`, and compares its listing with
 `/dev/fd/4`. A later build calls it ahead of its compare with the kind's listing, which reads `/dev/fd/4`.
 Each closes both descriptors behind that compare.
@@ -1111,13 +1127,14 @@ that parent directory can replace the receipt with the two files, which the reco
 kind's directory and its parents covers. The check opens the receipt, the kind's directory and the two
 files one after another,
 so an exchange made and taken back between two of its opens is not seen by the check, and the link count
-and the mode say what stood at the check alone. No read of a publishing block rests on a name behind
-the check: `receipted` opened the two files ahead of it and gave it their digests, so an entry put at
-either name behind that open, taken back or left, reaches no copy, no compare and no printed digest of
-the block. A file exchanged ahead of that open and taken back ahead of the check ends the block at the
-check, which reads another digest than the one given for it. The descriptors hold the two files and not
-their bytes: a writer that a kept file's mode lets write it, its owner and root among them, changes in
-place what a read behind the digest takes. The receipt's mode keeps out a writer that is neither its
+and the mode say what stood at the check alone. No read of a publishing block rests on a name or on a
+kept file behind the check: `receipted` copied the two files ahead of it and gave it the copies' digests,
+so an entry put at either name behind that copy, taken back or left, and a write made in place to a
+file that stood at either name reach no copy of the lock, no compare and no printed digest of the
+block. A file of other bytes exchanged ahead of that copy and taken back ahead of the check ends the
+block at the check, which reads another digest than the one given for it; a file of the kept file's
+bytes passes, and the block reads those bytes. A copy has no name and mode 600, so the block's user and
+root alone can write it. The receipt's mode keeps out a writer that is neither its
 owner nor root.
 
 A seeding whose process ends behind its last rename leaves one of three states. Where it ended ahead of the
@@ -1534,13 +1551,14 @@ as no pair.
   stands; with the start tree removed it runs as a further tree of the start form, and ends at the
   receipt's check unless the receipt stands and the kind's two files are the ones it names.
   Every Cargo command behind that carries `--locked`, so Cargo writes no lock file, and at its second read
-  the block compares the working copy with the kept file byte for byte and ends where they differ; a change
+  the block compares the working copy byte for byte with the copy of the kept file that its second
+  `receipted` held to the receipt, and ends where they differ; a change
   of the working copy made and taken back ahead of that comparison is not seen.
-- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it opens
-  the kept lock and the listing and holds them to the kind's receipt, creates
-  the working copy exclusively from the lock it holds open, runs no `cargo metadata`, and compares the tree's listing
-  with the listing it holds open in place of writing it. Its Cargo commands all carry `--locked`, and its second
-  read compares the working copy with the kept file as the first build's does.
+- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it copies
+  the kept lock and the listing and holds the copies to the kind's receipt, creates
+  the working copy exclusively from its copy of the lock, runs no `cargo metadata`, and compares the tree's listing
+  with its copy of the listing in place of writing it. Its Cargo commands all carry `--locked`, and its second
+  read compares the working copy with a receipted copy of the kept file as the first build's does.
 - The `cmp` of a later build, and of a further tree of the start form, compares the packages of `kestrike`'s
   normal, build and dev dependencies, each by name, version, source and enabled features, with the first
   build's listing, byte for byte, and the build ends there where they differ. A line of the listing is a
@@ -1629,7 +1647,7 @@ as no pair.
   candidate is built only by a ruling that names each line that differs.
 - Each build prints three SHA-256 values ahead of its receipt: the kept file `start-form.lock`, the tree's own lock file (the
   same bytes in a start tree, the tracked file in a later tree) and the kind's listing, `closure.txt`. The
-  first and the third are the digests that the second read's `receipted` took through its descriptors and
+  first and the third are the digests that the second read's `receipted` took of its two copies and
   gave the check. A later
   build prints two digests of a listing: at its start the digest of its own whole listing, beside its commit,
   and at its end the digest of the kind's listing, which the kind's first build wrote. Whoever starts a

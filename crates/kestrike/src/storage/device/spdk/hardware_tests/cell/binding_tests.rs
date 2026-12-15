@@ -3023,8 +3023,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nreceipted\nLC_ALL=C",
-            "receipted\nLC_ALL=C",
+            "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\nreceipted\nsums=",
+            "receipted\nsums=",
             key,
         ),
         (
@@ -3752,8 +3752,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "receipted",
         &[
             "receipted() {",
-            r#"  exec 3< "$kind/start-form.lock" 4< "$kind/closure.txt" || return 1"#,
-            r#"  test -f /dev/fd/3 && test -f /dev/fd/4 || { printf 'a kept file of %s is open as no regular file\n' "$kind" >&2; return 1; }"#,
+            "  local taken user",
+            r#"  taken="$(mktemp)" && exec 3<> "$taken" && rm -f -- "$taken" || return 1"#,
+            r#"  taken="$(mktemp)" && exec 4<> "$taken" && rm -f -- "$taken" || return 1"#,
+            r#"  user="$(id -u)" && test "$(stat -L --printf ' %h:%s:%a:%u' /dev/fd/3 /dev/fd/4)" = " 0:0:600:$user 0:0:600:$user" || {"#,
+            r#"    printf 'a file made for a copy of a kept file of %s is not an empty file of this block alone\n' "$kind" >&2; return 1; }"#,
+            r#"  { test -f /dev/fd/5 && cat /dev/fd/5 >&3; } 5< "$kind/start-form.lock" && { test -f /dev/fd/5 && cat /dev/fd/5 >&4; } 5< "$kind/closure.txt" || {"#,
+            r#"    printf 'a kept file of %s is open as no regular file, or its copy fails\n' "$kind" >&2; return 1; }"#,
+            "  exec 3< /dev/fd/3 4< /dev/fd/4 || return 1",
             r#"  locksum="$(sha256sum < /dev/fd/3)" && listsum="$(sha256sum < /dev/fd/4)" || return 1"#,
             r#"  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind" "${locksum%% *}" "${listsum%% *}""#,
             "}",
@@ -3811,7 +3817,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     for (name, count) in [
         ("plain", 6),
         ("regular", 4),
-        ("receipted", 6),
+        ("receipted", 12),
         ("fresh", 4),
         ("owned", 10),
         ("undo", 17),
