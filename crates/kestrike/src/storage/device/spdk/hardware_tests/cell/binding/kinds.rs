@@ -655,6 +655,8 @@ const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
 const ENDED: &str = "the caller's end has passed or is unread ahead of the release's first write";
 const ENDED_BOUND: &str = "the caller's end has passed or is unread behind the release's own bind";
+const LATE_SHOWN: &str =
+    "the read that showed the recorded device returned at or past the window's end";
 
 fn past((within, waited): (Duration, Duration), last: &str) -> String {
     let (ms, spent) = (within.as_millis(), waited.as_millis());
@@ -674,13 +676,21 @@ impl<K: Kernel> Restoring<'_, K> {
         let spent = |(opened, within): (Instant, Duration)| {
             (within, self.kernel.now().saturating_duration_since(opened))
         };
+        let mut retry = false;
         loop {
             let sighted = self.local.sighted(self.record);
             if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
                 return Err(UNLINKED.to_owned());
             }
             let (answer, listing) = match sighted {
-                Ok(()) => return Ok(()),
+                Ok(()) if !retry => return Ok(()),
+                Ok(()) => {
+                    let (within, waited) = spent(self.window());
+                    return match waited < within {
+                        true => Ok(()),
+                        false => Err(past((within, waited), LATE_SHOWN)),
+                    };
+                }
                 Err(unsighted) => unsighted,
             };
             if !(self.bound.get() && listing) {
@@ -695,6 +705,7 @@ impl<K: Kernel> Restoring<'_, K> {
             if waited >= within {
                 return Err(past((within, waited), &last));
             }
+            retry = true;
         }
     }
 

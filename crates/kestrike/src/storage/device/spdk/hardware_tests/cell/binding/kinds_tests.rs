@@ -1823,7 +1823,7 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     assert_eq!(read(&handed.attribute), "\n");
 }
 
-/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far.
+/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. The second clock reading behind each settle adds `reading`, the time of the identity's read between the guard's two looks at the clock.
 struct Moved<'m> {
     devices: PathBuf,
     binds: bool,
@@ -1833,6 +1833,8 @@ struct Moved<'m> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     overshoot: std::time::Duration,
+    reading: std::time::Duration,
+    behind: std::cell::Cell<u32>,
 }
 
 impl crate::bind::Kernel for Moved<'_> {
@@ -1886,10 +1888,16 @@ impl crate::bind::Kernel for Moved<'_> {
         self.waited
             .set(self.waited.get() + interval + self.overshoot);
         self.settles.set(self.settles.get() + 1);
+        self.behind.set(0);
         (self.settled)(self.settles.get());
     }
 
     fn now(&self) -> std::time::Instant {
+        let behind = self.behind.get();
+        if behind == 1 {
+            self.waited.set(self.waited.get() + self.reading);
+        }
+        self.behind.set(behind.saturating_add(1));
         self.opened + self.waited.get()
     }
 
@@ -1945,6 +1953,8 @@ impl Handed {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::default(),
             overshoot: std::time::Duration::ZERO,
+            reading: std::time::Duration::ZERO,
+            behind: std::cell::Cell::new(u32::MAX),
         }
     }
 
@@ -3664,6 +3674,55 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
     let back = handed.device();
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
     assert_eq!(handed.driver().as_deref(), Some("nvme"));
+}
+
+#[test]
+fn a_retry_read_that_shows_the_device_at_its_window_s_end_is_refused_behind_the_release_s_own_bind()
+{
+    let _quiet = spawn_quiet();
+    const WINDOW: Duration = Duration::from_millis(200);
+    let late_words = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the read that showed the recorded device returned at or past the window's end; device now";
+    let rows = [
+        ("a retry that ends at 200 ms", 40_000, 10_000, false),
+        ("a retry that ends at 199 ms", 40_500, 9_000, true),
+    ];
+    for (row, overshoot_us, reading_us, admitted) in rows {
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let before = (handed.cell.record(), listing(&handed.cell.state));
+        let settles = std::cell::Cell::new(0);
+        let listed = |settle: u32| {
+            settles.set(settle);
+            if settle == 2 {
+                (1..=3).for_each(|step| late.step(step));
+            }
+        };
+        let kernel = Moved {
+            overshoot: Duration::from_micros(overshoot_us),
+            reading: Duration::from_micros(reading_us),
+            ..handed.settling(true, &listed)
+        };
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let window = || WINDOW;
+        let released =
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window));
+        assert_eq!(settles.get(), 2, "{row}: {released:?}");
+        match admitted {
+            true => {
+                assert_eq!(released.as_ref(), Ok(&handed.recorded), "{row}");
+                assert_eq!(handed.device().2, "\n", "{row}");
+            }
+            false => {
+                let refused = released.unwrap_err();
+                assert!(refused.starts_with(late_words), "{row}: {refused}");
+                let after = (handed.cell.record(), listing(&handed.cell.state));
+                assert_eq!(after, before, "{row}");
+                assert_eq!(handed.device().2, "nvme", "{row}");
+            }
+        }
+    }
 }
 
 /// A release whose window passes with the recorded device not shown refuses at the override behind its own bind. The refusal names the limit, the record and the state directory stand, and the function stays on the kernel driver under that driver's name. The next release finds the function on the kernel driver, reads the identity once, and finishes when the device shows.
