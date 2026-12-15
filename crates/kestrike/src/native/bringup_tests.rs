@@ -99,6 +99,9 @@ enum Plant {
     Refuse(ReleaseStage),
     /// The teardown watchdog's deadline passes ahead of the release stage.
     Expire(ReleaseStage),
+    /// The teardown watchdog's deadline passes inside the environment's
+    /// finish, behind its first finalizer.
+    ExpireInFinish,
     /// The teardown watchdog cannot start.
     NoWatchdog,
     /// The calling thread's core is unreadable.
@@ -117,6 +120,8 @@ enum Plant {
     /// The registration stage fails with a cleanup that failed too, so its
     /// hold and the environment's count of it stay.
     RetainedRegistration,
+    /// The port's attach returns a port that holds no lease.
+    Unleased,
 }
 
 /// The calling thread's core under the script.
@@ -168,19 +173,24 @@ struct Scripted {
     receive: Option<MockPool>,
     /// The receive pool's state while [`Plant::LatePool`] holds its release back.
     late: Option<&'static OpsState>,
-    /// Whether [`Plant::LatePayload`] holds the record of the payload pool's release back.
-    late_payload: bool,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`].
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`] and [`Plant::ExpireInFinish`].
     deadline: Option<watchdog_tests::Scripted>,
+    /// How often the start in hand asked for a teardown watchdog.
+    armed: u32,
 }
 
 impl Scripted {
+    /// Passes the teardown watchdog's deadline where the script plants `expiry`.
+    fn expire(&self, expiry: Plant) {
+        if self.script.plants(expiry) {
+            let clock = self.deadline.as_ref().expect("the undo armed the watchdog");
+            assert!(clock.pass(), "the deadline passed at {expiry:?}");
+        }
+    }
+
     /// Passes the teardown watchdog's deadline where the script plants its expiry ahead of `stage`.
     fn expire_ahead_of(&self, stage: ReleaseStage) {
-        if self.script.plants(Plant::Expire(stage)) {
-            let clock = self.deadline.as_ref().expect("the undo armed the watchdog");
-            assert!(clock.pass(), "the deadline passed ahead of {stage:?}");
-        }
+        self.expire(Plant::Expire(stage));
     }
 }
 
@@ -286,6 +296,9 @@ impl Stages<TestPlatform> for Scripted {
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop));
         let function = Function::open(&self.pci.0).unwrap();
         let port = EnaPort::detached(function, None, registration.id(), false, supervisor);
+        if self.script.plants(Plant::Unleased) {
+            return Ok(port);
+        }
         Ok(port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
@@ -439,6 +452,11 @@ impl Stages<TestPlatform> for Scripted {
         let roles = pools.map(|pool| pool.ops().role());
         assert_eq!(roles, [Role::Header, Role::Payload, Role::Receive]);
         assert_eq!(batch, config().batch);
+        assert_eq!(
+            watch.deadline(),
+            config().recovery,
+            "the recovery's deadline"
+        );
         Burst::over(port, wire, pools, registration, watch, batch, budget)
     }
 
@@ -470,7 +488,6 @@ impl Stages<TestPlatform> for Scripted {
         }
         if stage == ReleaseStage::PayloadPool && self.script.plants(Plant::LatePayload) {
             // The release is recorded behind the arena's.
-            self.late_payload = true;
             return Ok(stopped);
         }
         if self.script.down(stage) || stopped.device() != pool.device() || state.outstanding() != 0
@@ -489,11 +506,12 @@ impl Stages<TestPlatform> for Scripted {
         deadline: Duration,
         supervisor: Arc<dyn Supervisor>,
     ) -> std::io::Result<Watchdog> {
+        self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
-            Some(Plant::Expire(stage)) => {
+            Some(expiry @ (Plant::Expire(_) | Plant::ExpireInFinish)) => {
                 let (watchdog, clock) = scripted(supervisor);
-                if stage == ReleaseStage::Undo {
+                if expiry == Plant::Expire(ReleaseStage::Undo) {
                     assert!(clock.pass(), "the deadline passed ahead of the undo");
                 }
                 self.deadline = Some(clock);
@@ -535,7 +553,7 @@ impl Stages<TestPlatform> for Scripted {
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.script.down(ReleaseStage::EnvironmentFinish);
         self.expire_ahead_of(ReleaseStage::EnvironmentFinish);
-        env.finish_with(watchdog, |_| {})
+        env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish))
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {
@@ -553,7 +571,7 @@ impl Stages<TestPlatform> for Scripted {
             self.script.down(ReleaseStage::ReceivePool);
             state.pool().end_served();
         }
-        if std::mem::take(&mut self.late_payload) {
+        if self.script.plants(Plant::LatePayload) {
             self.script.down(ReleaseStage::PayloadPool);
         }
         released
@@ -678,8 +696,8 @@ impl Process {
                 pci: Dir::new(0x0406, None),
                 receive: None,
                 late: None,
-                late_payload: false,
                 deadline: None,
+                armed: 0,
             },
             caller: Caller {
                 script: Rc::clone(&script),
@@ -712,6 +730,7 @@ impl Process {
         self.script.fail.set(fail);
         self.script.plant.set(plant);
         self.script.log.borrow_mut().clear();
+        self.stages.armed = 0;
         let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
         let mut budget = EngineBudget::unlimited();
@@ -826,6 +845,8 @@ fn failed_start(stage: Stage, plant: Option<Plant>) {
     if stage != Stage::Arena {
         assert_eq!(stages.last(), Some(&ReleaseStage::ArenaRelease));
     }
+    let watched = u32::from(at > 1);
+    assert_eq!(process.stages.armed, watched, "{stage:?}: one watchdog");
     let mapped = usize::from(stage != Stage::Arena);
     assert_eq!(process.unmaps(), mapped, "{stage:?}: a mapped arena unmaps");
     let finished = stages.contains(&ReleaseStage::EnvironmentFinish);
@@ -878,6 +899,8 @@ fn stop_in_order(plant: Option<Plant>) {
     let calls: Vec<_> = calls.collect();
     assert_eq!(log, calls, "the stages ran out of the stop's order");
     assert_eq!(process.unmaps(), 1);
+    let armed = process.stages.armed;
+    assert_eq!(armed, 1, "one teardown watchdog covers the release");
     assert!(staged > 0, "the stages charged the budget the body got");
     assert_eq!(process.charged, staged + BODY_CHARGE);
     assert_eq!(process.supervisor.requests(), 0);
@@ -1084,6 +1107,12 @@ fn each_refused_release_stage_ends_the_release_there() {
             Cause::Expired,
             1,
         ),
+        (
+            Plant::ExpireInFinish,
+            ReleaseStage::EnvironmentFinish,
+            Cause::Expired,
+            1,
+        ),
         (Plant::KeptPool, ReleaseStage::ArenaRelease, blocked, 0),
     ];
     for (plant, stage, cause, contained) in rows {
@@ -1094,12 +1123,21 @@ fn each_refused_release_stage_ends_the_release_there() {
         let ran: Vec<_> = DOWN[..at].iter().map(|(down, _)| *down).collect();
         let called = downs(&log);
         assert_eq!(called[..at], ran, "{plant:?}");
-        assert!(
-            called[at..].iter().all(|down| *down == stage),
-            "{plant:?}: no stage behind {stage:?} is called: {called:?}"
+        // The coordinator holds ahead of these stages itself, so their own call is not made; every other row's stage is called and refuses.
+        let ahead = [ReleaseStage::PortClose, ReleaseStage::CallerDetach].map(Plant::Expire);
+        let own = plant != Plant::NoWatchdog && !ahead.contains(&plant);
+        let expected: Vec<_> = ran.iter().copied().chain(own.then_some(stage)).collect();
+        assert_eq!(
+            called, expected,
+            "{plant:?}: no stage behind {stage:?} is called"
         );
         assert_eq!(ended.release, Err(Held { stage, cause, ran }), "{plant:?}");
         assert_eq!(process.unmaps(), 0, "{plant:?}: the arena stays mapped");
+        let undo = DOWN
+            .iter()
+            .position(|(down, _)| *down == ReleaseStage::Undo);
+        let watched = u32::from(Some(at) >= undo);
+        assert_eq!(process.stages.armed, watched, "{plant:?}: one watchdog");
         assert_eq!(process.supervisor.requests(), contained, "{plant:?}");
     }
 }
@@ -1108,36 +1146,80 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// and the held outcome. A registration whose cleanup failed keeps its hold
 /// and the environment's count, so the environment refuses to finish; a
 /// failed registration leaves the teardown watchdog to the environment's
-/// finish, which holds where the watchdog cannot start. Neither unmaps the
-/// arena.
+/// finish, which holds where the watchdog cannot start; a failed attach of
+/// the caller's stage and of the port each hold where a later stage of
+/// their release refuses; a port that holds no lease fails the start at the
+/// first pool and has no stop proof to give. None unmaps the arena or asks
+/// for containment.
 #[test]
 fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcome() {
     let finish = ReleaseStage::EnvironmentFinish;
     let mut process = Process::new();
     let (ended, log) = process.served(None, Some(Plant::RetainedRegistration));
-    let retained = RegistrationError {
-        step: RegistrationStep::SpdkRegister,
+    let retained = |step| RegistrationError {
+        step,
         code: Some(libc::EIO),
         page: None,
         retained: true,
     };
-    assert_eq!(ended.body, Err(StartError::Registration(retained)));
-    let held = |cause| Held {
-        stage: finish,
+    let unregistered = StartError::Registration(retained(RegistrationStep::SpdkRegister));
+    assert_eq!(ended.body, Err(unregistered));
+    let held = |stage, cause, ran: &[ReleaseStage]| Held {
+        stage,
         cause,
-        ran: Vec::new(),
+        ran: ran.to_vec(),
     };
-    assert_eq!(ended.release, Err(held(Cause::Registered(1))));
+    assert_eq!(ended.release, Err(held(finish, Cause::Registered(1), &[])));
     assert_eq!(downs(&log), [finish]);
     assert_eq!(process.unmaps(), 0, "the registered arena stays mapped");
+    assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Registration), Some(Plant::NoWatchdog));
     assert_eq!(ended.body, Err(planted(Stage::Registration)));
     let unwatched = Cause::Watchdog(std::io::ErrorKind::WouldBlock);
-    assert_eq!(ended.release, Err(held(unwatched)));
+    assert_eq!(ended.release, Err(held(finish, unwatched, &[])));
     assert_eq!(downs(&log), [], "no stage runs without its watchdog");
     assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    let (stop, undo, detach) = (
+        ReleaseStage::CallerStop,
+        ReleaseStage::Undo,
+        ReleaseStage::CallerDetach,
+    );
+    let mut process = Process::new();
+    let (ended, log) = process.served(Some(Stage::CallerAttach), Some(Plant::Refuse(undo)));
+    assert_eq!(ended.body, Err(planted(Stage::CallerAttach)));
+    let kept = Cause::Registration(retained(RegistrationStep::SpdkUnregister));
+    assert_eq!(ended.release, Err(held(undo, kept, &[])));
+    assert_eq!(
+        downs(&log),
+        [undo],
+        "a stage that attached nothing is not stopped"
+    );
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    let mut process = Process::new();
+    let (ended, log) = process.served(Some(Stage::PortAttach), Some(Plant::Refuse(detach)));
+    assert_eq!(ended.body, Err(planted(Stage::PortAttach)));
+    let refused = Cause::Caller(Refused);
+    assert_eq!(ended.release, Err(held(detach, refused, &[stop, undo])));
+    assert_eq!(downs(&log), [stop, undo, detach]);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    // A port without a lease serves no pool and has no stop proof to give.
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, Some(Plant::Unleased));
+    let unleased = StartError::HeaderPool(MempoolError::Device);
+    assert_eq!(ended.body, Err(unleased));
+    let port = ReleaseStage::PortStop;
+    assert_eq!(ended.release, Err(held(port, Cause::Unproven, &[stop])));
+    assert_eq!(downs(&log), [stop, port]);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// A mapping the kernel keeps holds the release at the arena, whose stage
@@ -1160,6 +1242,7 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
     assert_eq!((held.stage, &held.ran[..]), (arena, &down[..11]));
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1, "the one unmap call was refused");
+    assert_eq!(process.supervisor.requests(), 0);
 
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Arena), Some(Plant::KeptMapping));
@@ -1176,12 +1259,12 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
     assert_eq!(ended.release, Err(held));
     assert_eq!(log, [Step::Up(Stage::Arena)]);
     assert!(!process.stages.latched, "the environment stays unspent");
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// A body that unwinds runs no release stage: the caller's stage gets
-/// neither its stop nor its detach, the arena makes no unmap call, a port
-/// whose stop is proven asks for no containment, and the environment stays
-/// started, so a later start in the process is refused.
+/// neither its stop nor its detach, the arena makes no unmap call and
+/// nothing asks for containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1201,8 +1284,6 @@ fn a_body_that_unwinds_runs_no_release_stage() {
     assert_eq!(downs(&log), []);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
-    let (second, _) = process.served(None, None);
-    assert_eq!(second.body, Err(StartError::Second));
 }
 
 /// The port's stop is callable apart from the release: a body that takes

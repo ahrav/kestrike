@@ -93,6 +93,12 @@ impl RecoveryWatch {
         }
     }
 
+    /// The deadline each episode is armed with.
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Duration {
+        self.deadline
+    }
+
     /// Starts one episode's deadline and returns `true`. `arm` returns
     /// `false` when the worker failed to start or an earlier episode's
     /// deadline expired.
