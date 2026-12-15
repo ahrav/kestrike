@@ -355,6 +355,7 @@ pub fn sources<'a, P: Platform>(
         }
         slots.push(SourceSlot::new(buffer));
     }
+    let slots = slots.into_boxed_slice();
     *budget = staged;
-    Ok(slots.into_boxed_slice())
+    Ok(slots)
 }
