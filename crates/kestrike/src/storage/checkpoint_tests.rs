@@ -5817,6 +5817,76 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
     }
 }
 
+#[test]
+fn a_reservation_under_a_layout_that_fails_its_floor_is_refused_before_any_request() {
+    use crate::failover::records::LayoutRefusal;
+    let floored = *suffix_set(1).layout();
+    let few = Layout {
+        slots: floored.slots - 1,
+        ..floored
+    };
+    let wide = Layout {
+        entries: floored.entries + 1,
+        ..floored
+    };
+    let short = Layout {
+        units: layout(floored.slot_units).units - 1,
+        ..floored
+    };
+    assert_eq!(floored.check_floor(), Ok(()));
+    let refusals = [few, wide, short].map(|layout| layout.check_floor().unwrap_err());
+    assert!(
+        matches!(
+            refusals,
+            [
+                LayoutRefusal::TooFewSlots { .. },
+                LayoutRefusal::SlotUnits { .. },
+                LayoutRefusal::BelowFloor { .. }
+            ]
+        ),
+        "{refusals:?}"
+    );
+    let (first, longer) = (suffix(SESSION, 0, 0, 4), suffix(SESSION, 0, 0, 8));
+    let reservations = [
+        ("append", &[][..], first),
+        ("extension", &[first][..], longer),
+    ];
+    let layouts = [
+        ("two slots", few),
+        ("entry cap past the slot width", wide),
+        ("prefix short of the slots", short),
+        ("floored", floored),
+    ];
+    let mut observed = Vec::new();
+    for (row, layout) in layouts {
+        for (kind, chain, reserved) in reservations {
+            let (store, mut host, own) = tenure(1, chain);
+            let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+            let current = read(&mut host);
+            let before = record_state(&store, shard());
+            let outcome = reserve_suffix(&mut host, &mut possible, (&current, own), reserved)
+                .map(|read| read.value().ancestry.as_slice().to_vec());
+            let after = record_state(&store, shard());
+            observed.push((row, kind, outcome, after.0 == before.0, after.1 - before.1));
+        }
+    }
+    let refused = |row, kind| (row, kind, Err(WriteRefused::Layout), true, 0);
+    let expected = vec![
+        refused("two slots", "append"),
+        refused("two slots", "extension"),
+        refused("entry cap past the slot width", "append"),
+        refused("entry cap past the slot width", "extension"),
+        refused("prefix short of the slots", "append"),
+        refused("prefix short of the slots", "extension"),
+        ("floored", "append", Ok(vec![first]), false, 1),
+        ("floored", "extension", Ok(vec![longer]), false, 1),
+    ];
+    assert_eq!(
+        observed, expected,
+        "each row: the outcome, whether the record's version stayed, and the store requests sent"
+    );
+}
+
 /// The tenure opens its log, publishes at a cut inside its open suffix and opens again. The Publish raises the
 /// record's floor past the suffix's start, and the second opening leaves the open log as it is and returns the read
 /// with `false` and no request: the floor refusal is for a log that never opened.

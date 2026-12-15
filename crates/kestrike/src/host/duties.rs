@@ -207,6 +207,7 @@ pub enum Open {
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
     /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
+    /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
 
@@ -1356,6 +1357,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
+    /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1374,7 +1376,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.read = Some(read);
             }
             Err(WriteRefused::Store(_)) => self.read = None,
-            Err(WriteRefused::Tenure) => self.open = Open::Stopped,
+            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists.
+            Err(WriteRefused::Tenure | WriteRefused::Layout) => self.open = Open::Stopped,
             Err(_) => {}
         }
         #[cfg(test)]

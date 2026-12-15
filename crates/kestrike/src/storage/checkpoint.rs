@@ -837,11 +837,9 @@ pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
     (required, delta_blocks(layout))
 }
 
-/// The first prefix unit of the slot `named` names under `layout`, where the checkpoint's coordinates fit the layout:
-/// its slot is one of the layout's slots and its unit count lies between one and a slot's units. `None` for every
-/// other checkpoint. A warm load reads a checkpoint only at coordinates this admits, and [`open_suffix`] reserves
-/// and opens a suffix only over such a checkpoint. The result states the coordinates alone: the layout's floor and
-/// the checkpoint's bytes are other checks. [`reserve_suffix`] checks the checkpoint's presence alone.
+/// `named_slot` returns the first prefix unit of the slot `named` names under `layout` when `named.slot` is below `layout.slots` and `named.units` lies in `1..=layout.slot_units`, and `None` otherwise.
+/// [`SlotReader::with_read_len`] and [`open_suffix`] each refuse a checkpoint for which `named_slot` returns `None`.
+/// [`reserve_suffix`] checks checkpoint presence and enforces the layout floor before issuing a request.
 fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
     let first = layout.prefix_unit(named.slot, 0)?;
     (1..=layout.slot_units)
@@ -882,6 +880,8 @@ pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Optio
 /// suffix of another session than the set's tenure, a chain at its cap or a suffix ending past
 /// `min(floor, start) + J`, the appender's capacity over the read record's floor and the region's `J` blocks, before
 /// any request.
+/// Before issuing a request, `reserve_suffix` returns `Layout` if the tenure and checkpoint checks pass but
+/// `possible.layout().check_floor()` fails.
 pub fn reserve_suffix<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -893,6 +893,10 @@ pub fn reserve_suffix<S: Store, L: WatermarkLog>(
     }
     if read.value().checkpoint.is_none() {
         return Err(WriteRefused::Chain);
+    }
+    // `reserve_suffix` enforces `SlotReader`'s layout floor before reserving a suffix.
+    if possible.layout().check_floor().is_err() {
+        return Err(WriteRefused::Layout);
     }
     let region = super::recovery::delta::blocks(possible.layout());
     let (session, floor) = (possible.tenure.1, suffix_floor(read.value()));

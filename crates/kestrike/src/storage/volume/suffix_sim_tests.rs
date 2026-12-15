@@ -2670,6 +2670,70 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     }
 }
 
+#[test]
+fn a_store_step_whose_extension_is_due_under_a_layout_that_fails_its_floor_records_nothing() {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let unfloored = Layout {
+        entries: layout().entries + 1,
+        ..layout()
+    };
+    assert_eq!(
+        (
+            layout().check_floor().is_ok(),
+            unfloored.check_floor().is_ok()
+        ),
+        (true, false)
+    );
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 8,
+        margin: 5,
+    };
+    let extended = Suffix { end: 12, ..mine };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (set, refused) in [(unfloored, true), (layout(), false)] {
+            let (storage, records) = open_below_the_cut(
+                write,
+                mine,
+                ((shard(), session), (shard(), session)),
+                (named(), None),
+            );
+            let mut possible = PossiblyNamed::new((shard(), session), set, Some(named()));
+            let mut host = client(&records);
+            let shard_key = super::super::super::store::Key::Shard(shard());
+            let read = host.read::<ShardRecord>(shard_key).unwrap();
+            let own = Own::of(read.value());
+            let sent = records.0.borrow().requests(&shard_key);
+            let (stepped, due) =
+                suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+            let stepped = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+            let after = (
+                storage.with_suffix(|log| log.recorded()).unwrap(),
+                records.0.borrow().requests(&shard_key) - sent,
+            );
+            assert!(
+                due.is_some(),
+                "{write:?} {refused}: the held step's signals"
+            );
+            if refused {
+                assert_eq!(stepped, Err(WriteRefused::Layout), "{write:?}");
+                assert_eq!(after, (mine, 0), "{write:?}: no request, the reserved end");
+            } else {
+                assert_eq!(stepped, Ok(vec![extended]), "{write:?}: the control");
+                assert_eq!(after, (extended, 1), "{write:?}: the control's request");
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Flags {
     inherited: bool,
