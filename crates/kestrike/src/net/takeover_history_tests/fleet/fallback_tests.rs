@@ -1091,6 +1091,55 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
         passed.extend(Some((name, judged)).filter(|(_, judged)| *judged != failed));
     }
     assert!(passed.is_empty(), "{passed:#?}");
+    let beside = FAULTED + 1;
+    let (next, records) = &legal.evidence.histories[beside];
+    let named = *records.last().expect("a record");
+    assert!(named.checkpoint.is_some());
+    let cleared = hosts::emptied(&named);
+    let stored = &legal.evidence.shard_versions[beside].1;
+    let version = *stored.last().expect("a stored version") + 1;
+    let mut appended = legal.clone();
+    appended.evidence.histories[beside].1.push(cleared);
+    appended.evidence.shard_versions[beside].1.push(version);
+    let mut split = legal.clone();
+    split.evidence.histories.push((*next, vec![cleared]));
+    let mut split_and_stored = split.clone();
+    split_and_stored.evidence.shard_versions[beside]
+        .1
+        .push(version);
+    let reports = [
+        (
+            "the next shard's unrecorded clear, appended to its history row",
+            &appended,
+        ),
+        (
+            "the next shard's unrecorded clear, filed as a second history row",
+            &split,
+        ),
+        (
+            "the next shard's unrecorded clear, filed as a second history row with its store version",
+            &split_and_stored,
+        ),
+    ];
+    let failed = Verdict::Fail(hosts::CHECKPOINT, format!("shard {}", next.get()));
+    let mut passed = Vec::new();
+    for (name, report) in reports {
+        let judged = (
+            hosts::checkpoint_outcome(report),
+            hosts::expected(report),
+            report.credit(),
+        );
+        let required = (Some(failed.clone()), failed.clone(), failed.clone());
+        passed.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(passed.is_empty(), "{passed:#?}");
+    let mut twin = legal.clone();
+    twin.evidence.histories.push((*next, records.clone()));
+    assert_eq!(
+        hosts::checkpoint_outcome(&twin),
+        None,
+        "the next shard's history row filed twice with equal records and no recorded drop"
+    );
 }
 
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.

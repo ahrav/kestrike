@@ -2256,7 +2256,9 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// tenure of the shard activated, at or before the tenure the version itself names. Each pair of versions that
 /// `drop_of` recognizes, in any generation's run, is an admitted clear, and the shard's recorded drops number the
 /// admitted clears of each of its history rows. A history row admits a clear when [`paired`] returns store
-/// versions for that row. From an admitted clear on, each version of that generation has an
+/// versions for that row. The rule fails a shard if two history rows that name it hold different records. From an
+/// admitted clear on,
+/// each version of that generation has an
 /// empty checkpoint field or a published checkpoint later, in (session, capture) order, than the checkpoint the
 /// latest admitted clear at or before that version cleared. A
 /// shard listed in `DutyLog::plain` names the seeded checkpoint until an admitted drop clears it, and names that
@@ -2271,7 +2273,9 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
 /// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
 pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdict> {
-    for (shard, versions) in report.evidence.histories.iter() {
+    let histories = &report.evidence.histories;
+    for (shard, versions) in histories.iter() {
+        let split = (histories.iter()).any(|(of, other)| of == shard && other != versions);
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let validated = paired(report, shard.get()).map(|(_, stored)| stored);
@@ -2349,7 +2353,7 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
         let clears: usize = admitted.iter().map(Vec::len).sum();
-        if changed || receipts != clears {
+        if split || changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
