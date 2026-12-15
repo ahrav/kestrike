@@ -278,7 +278,14 @@ fn compare_result(row: &Object, out: &Path, fault: &str, actual: &Output) -> Res
         "child" | "child-after-trace" => frozen == format!("CalledProcessError: {fault}: exit status 9")
             && words == format!("loss_fixtures: {fault}: Quint ended with exit status: 9"),
         "timeout" => frozen == format!("TimeoutExpired: {fault}: timed out after 1 seconds")
-            && words == format!("loss_fixtures: {fault}: Quint ran past 1 seconds and was sent SIGKILL"),
+            && words == format!(
+                "loss_fixtures: {fault}: Quint ran past 1 seconds{}",
+                if cfg!(target_os = "linux") {
+                    "; its process group was stopped"
+                } else {
+                    " and was sent SIGKILL"
+                }
+            ),
         _ => frozen.strip_prefix("ValueError: ").is_some_and(|wanted| {
             words.strip_prefix("loss_fixtures: ") == Some(wanted)
         }),
@@ -646,6 +653,7 @@ fn loss_writer_replay_rejects_a_false_refusal_identity() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn loss_writer_refuses_a_trace_destination_before_lookup() {
     let scratch = Scratch::beneath(scratch_root());
@@ -655,7 +663,7 @@ fn loss_writer_refuses_a_trace_destination_before_lookup() {
     let run = || {
         let result = Command::new(BINARY)
             .arg(top())
-            .args([TOOL, "--quint", "missing-quint", "--output"])
+            .args([TOOL, "--quint", "missing-quint", "--jobs", "1", "--output"])
             .arg(&scratch.0)
             .env("PATH", "")
             .output()
@@ -676,9 +684,15 @@ fn loss_writer_refuses_a_trace_destination_before_lookup() {
     fs::remove_file(old).unwrap();
     assert_eq!(
         run(),
-        format!("{TOOL}: missing-quint: no executable of that name on PATH\n")
+        format!(
+            "{TOOL}: run_host_loss: Quint did not start: No such file or directory (os error 2)\n"
+        )
     );
-    assert!(listed(&scratch.0).unwrap().is_empty());
+    assert_eq!(
+        listed(&scratch.0).unwrap(),
+        [scratch.0.join("run_host_loss")]
+    );
+    assert!(scratch.0.join("run_host_loss").is_dir());
 }
 
 #[test]

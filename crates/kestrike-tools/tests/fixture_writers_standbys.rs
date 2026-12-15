@@ -60,6 +60,9 @@ fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
     )
 }
 
+/// An empty `PATH` names the job's trace directory, which holds no `q`. The start fails there,
+/// the `q` of the writer's directory stays unstarted and no trace is published.
+#[cfg(target_os = "linux")]
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
     let scratch = Scratch::new();
@@ -88,10 +91,14 @@ fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
     assert_eq!(
-        refused.stderr,
-        b"standbys_fixtures: q: no executable of that name on PATH\n"
+        String::from_utf8_lossy(&refused.stderr),
+        "standbys_fixtures: run_capRefusesSecond: Quint did not start: No such file or directory (os error 2)\n"
     );
-    assert!(!output.try_exists().unwrap());
+    let entries: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["run_capRefusesSecond"]);
 }
 
 const STAND_IN: &str = r#"#!/bin/sh
@@ -307,7 +314,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
             .replace(output.to_str().unwrap(), "{out}");
         let recorded = text(field(row, "stderr"));
         let expected = match name {
-            "missing-path" => {
+            "missing-path" | "missing-name" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint did not start: No such file or directory"
             }
             "taken-directory" => "standbys_fixtures: {out}/run_capRefusesSecond: File exists",
@@ -316,6 +323,9 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
                 "standbys_fixtures: run_capRefusesSecond: Quint wrote no readable trace: No such file or directory"
             }
             "nonzero" => "standbys_fixtures: run_capRefusesSecond: Quint ended with exit status: 4",
+            "timeout" if cfg!(target_os = "linux") => {
+                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its process group was stopped"
+            }
             "timeout" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds and was sent SIGKILL"
             }

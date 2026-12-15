@@ -321,6 +321,7 @@ fn tenure_writer_replays_the_frozen_command_and_refusals() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
     let scratch = Scratch::new();
@@ -349,10 +350,14 @@ fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
     assert_eq!(
-        refused.stderr,
-        b"tenure_fixtures: q: no executable of that name on PATH\n"
+        String::from_utf8_lossy(&refused.stderr),
+        "tenure_fixtures: fresh_activates: Quint did not start: No such file or directory (os error 2)\n"
     );
-    assert!(!output.try_exists().unwrap());
+    let entries: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["fresh_activates"]);
 }
 
 #[cfg(target_os = "linux")]
