@@ -8,14 +8,46 @@
 //!   padding, the pool records and the device reference counts; this
 //!   module's constructors charge only what they allocate themselves, the
 //!   request tables and the source slots of [`sources`], and a client's or
-//!   an owner's initialization charges its own state. The
-//!   transport's constructors charge their own state, the payload
-//!   descriptor pool its descriptor memory, so each byte is charged by the
-//!   one that allocates it.
-//! - [`EndpointConfig::validate`] refuses an arena without both packet kinds,
-//!   a receive data room shorter than one whole frame, and every shape the
-//!   endpoint cannot run; it computes every product with checked
-//!   arithmetic, and its charge is the bytes of one request table.
+//!   an owner's initialization charges its own state. To the engine
+//!   budget the native transport charges the boxed ops state of each
+//!   [`PacketMempool`](crate::native::PacketMempool), with the descriptor
+//!   stack, out flags and descriptor memory of the payload descriptor
+//!   pool, in its constructor; the source table and header templates of a
+//!   [`Wire`](crate::native::Wire) in
+//!   [`Wire::new`](crate::native::Wire::new); and the translations, routes
+//!   and batch arrays of a [`Burst`](crate::native::Burst) in
+//!   [`Burst::over`](crate::native::Burst::over). So each of these bytes
+//!   is charged by the one that allocates it. From the host's hugepage
+//!   reservation under
+//!   [`EnvConfig::hugepage_dir`](crate::native::EnvConfig::hugepage_dir),
+//!   outside the engine budget, DPDK allocates each mempool's native pool
+//!   structure and the device queues an
+//!   [`EnaPort`](crate::native::EnaPort) sets up when it starts;
+//!   [`crate::native`] states the accounts.
+//! - [`EndpointConfig::validate`] checks the configuration against the
+//!   arena's configuration. It refuses a configuration with no peers,
+//!   request slots that are zero or above [`MAX_REQUEST_SLOTS`], a peer
+//!   share that is zero or that, taken once for each peer, exceeds the
+//!   slots, an arena without both packet kinds, a receive data room
+//!   shorter than one whole frame, a batch that is zero or above the
+//!   receive reserve, a reserve at or above the receive pool's count, and
+//!   a request table whose bytes overflow `usize`. It takes the peers'
+//!   shares as a `u16` times a `u32` in `u64`, which holds every such
+//!   product. The charge it computes is the bytes of one request table,
+//!   from [`RequestTable::metadata_bytes`]: the slots times one slot's
+//!   bytes under `checked_mul`, added under `checked_add` to the peer
+//!   count times the size of one peer's counts, a product the count's
+//!   `u16` range and that fixed size bound. Each role's start checks the
+//!   receive pool it is given:
+//!   [`Client::initialize`](super::Client::initialize) refuses with
+//!   [`ClientError::Pool`](super::ClientError::Pool) a control reserve
+//!   below its transport's receive ring plus its batch, a data cap below
+//!   its fetch boxes, or a data room below [`MAX_DATAGRAM`], and
+//!   [`Owner::start`](super::Owner::start) refuses with
+//!   [`OwnerError::Batch`](super::OwnerError::Batch) a batch below two or
+//!   a control reserve below its transport's receive ring plus its batch,
+//!   and with [`OwnerError::Puts`](super::OwnerError::Puts) a data cap
+//!   below `put.puts` times `put.window`.
 //! - [`ValidEndpointConfig::request_table`] is the module's one body that
 //!   charges and allocates a request table, and
 //!   [`ValidEndpointConfig::initialize`] takes its table from it. A build
