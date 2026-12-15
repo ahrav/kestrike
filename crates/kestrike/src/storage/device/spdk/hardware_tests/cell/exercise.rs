@@ -58,13 +58,15 @@ starts once the driver has stopped, whatever that timeout leaves. The owner's pa
 end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
 its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
-returned block node until that end. It writes an end record of status 1 and exits 1 where that end has passed
-or is unread behind the release, with the block node unread, and where the read gives no answer ahead of that
-end, returns fewer than 4096 bytes or fails. An open or read of the block node that the kernel still holds at
-that end stays on a thread of its own: the owner stops waiting for it and writes an end record of status 1,
-and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the
-service manager can list the unit as failed. An owner that fails ahead of its serve
-hands the device back by the same release. A release the owner left undone is the stop case's,
+returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
+unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails. The end entry
+can be missing or belong to another writer if publication fails. A resolution already in flight can delay
+the owner past that end. An open or read still held by the kernel stays on a thread of its own; the owner
+stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
+hands the device back by the same release. The hand-back opens a node-read window of one whole limit
+when release returns and requires a whole read inside it. A resolution already in flight can delay
+hand-back past the window. If the service manager ends the owner before it publishes, no end record
+is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -

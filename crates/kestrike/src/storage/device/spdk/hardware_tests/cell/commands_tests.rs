@@ -484,8 +484,9 @@ fn whole_node(
     _: &dyn super::measure::Reads,
     _: &str,
     _: &Recorded,
+    _: &dyn Fn() -> bool,
 ) -> super::measure::NodeResolved {
-    Ok(Some(Box::new(|| {
+    Ok(Some(Box::new(|_| {
         Some(super::measure::WHOLE_READ.to_owned())
     })))
 }
@@ -534,8 +535,9 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
             early: false,
             clock: &|| stepped(&now),
             read: &whole_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
-            pause: &std::thread::sleep,
+            pause: &|delay, _| std::thread::sleep(delay),
         };
         let host = binder.host();
         let moved = std::cell::RefCell::new(None);
@@ -604,8 +606,9 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
         early: false,
         clock: &|| stepped(&now),
         read: &whole_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     taken(state, 1, boot, false).unwrap();
     assert!(hand.parted(
@@ -764,8 +767,9 @@ fn a_parting_clears_the_took_record_of_the_locked_directory_behind_a_re_pointed_
         early: false,
         clock: &|| stepped(&now),
         read: &super::measure::kernel_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     taken(state, 1, boot, false).unwrap();
     let took = record_name("took", 1);
@@ -806,8 +810,9 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
         early: false,
         clock: &clock,
         read: &super::measure::kernel_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     hand.back(locked(&bound.state), Some(&binding), false);
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -823,38 +828,43 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
 #[test]
 fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
     let _quiet = super::binding::spawn_quiet();
-    let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
-    let binder = Told(
-        bound.binder(),
-        Ok(None),
-        Default::default(),
-        Seams::default(),
-    );
-    let readings = std::cell::Cell::new(0_u64);
-    let clock = || {
-        readings.set(readings.get() + 1);
-        match readings.get() {
-            1 => None,
-            2 => Some(1),
-            more => panic!("reading {more}: the wait went on behind a window that never opened"),
-        }
-    };
-    let hand = Hand {
-        base: &base,
-        ordinal: 1,
-        serial: SERIAL,
-        binder: &binder,
-        early: false,
-        clock: &clock,
-        read: &super::measure::kernel_node,
-        stop_asked: &|| false,
-        pause: &std::thread::sleep,
-    };
-    hand.back(locked(&bound.state), Some(&binding), false);
-    assert_eq!(bound.record(), None, "the release removed the record");
-    assert_eq!(readings.get(), 2, "the window's reading and the wait's one");
-    assert_eq!(*binder.2.borrow(), ["release_under"], "no read of the node");
+    for opening in [None, Some(u64::MAX)] {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let binder = Told(
+            bound.binder(),
+            Ok(None),
+            Default::default(),
+            Seams::default(),
+        );
+        let readings = std::cell::Cell::new(0_u64);
+        let clock = || {
+            readings.set(readings.get() + 1);
+            match readings.get() {
+                1 => opening,
+                2 => Some(1),
+                more => {
+                    panic!("reading {more}: the wait went on behind a window that never opened")
+                }
+            }
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &clock,
+            read: &super::measure::kernel_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
+            stop_asked: &|| false,
+            pause: &|delay, _| std::thread::sleep(delay),
+        };
+        hand.back(locked(&bound.state), Some(&binding), false);
+        assert_eq!(bound.record(), None, "the release removed the record");
+        assert_eq!(readings.get(), 2, "the window's reading and the wait's one");
+        assert_eq!(*binder.2.borrow(), ["release_under"], "no read of the node");
+    }
 }
 
 #[test]
@@ -869,18 +879,31 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
         Seams::default(),
     );
     let now = std::cell::Cell::new(0);
+    let entered = std::cell::Cell::new(false);
+    let wait = |read, deadline: super::measure::ReadDeadline<'_>| {
+        entered.set(true);
+        assert_eq!(deadline.end, base.limit_s * 1_000_000 + 1);
+        let answer = super::measure::read_inline(read, deadline);
+        now.set(deadline.end);
+        answer
+    };
     let hand = Hand {
         base: &base,
         ordinal: 1,
         serial: SERIAL,
         binder: &binder,
         early: false,
-        clock: &|| stepped(&now),
+        clock: &|| {
+            now.set(now.get() + 1);
+            Some(now.get())
+        },
         read: &super::measure::kernel_node,
+        wait: &wait,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|_, _| panic!("the wait has already spent its window"),
     };
     hand.back(locked(&bound.state), Some(&binding), false);
+    assert!(entered.get(), "the hand-back enters the bounded node wait");
     assert_eq!(bound.record(), None, "the release removed the record");
     assert_eq!(
         *binder.2.borrow(),
@@ -888,11 +911,13 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
         "one read of the node resolves the serial once"
     );
     let source = include_str!("commands.rs");
-    let back = &source[source.find("    pub(crate) fn back(").unwrap()..];
+    let back = &source[source.find("    pub(super) fn back_with(").unwrap()..];
     let back = &back[..back.find("\n    }\n").unwrap()];
-    let read = "|admitted| match (self.read)(self.binder, self.serial, admitted) {";
-    assert_eq!(back.matches(read).count(), 1, "{back}");
-    assert_eq!(back.matches("(self.read)(").count(), 1, "{back}");
+    assert_eq!(
+        back.matches("self.read_returned(&admitted, end,").count(),
+        1,
+        "{back}"
+    );
     assert!(!back.contains("unrecorded_read"), "{back}");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
@@ -900,10 +925,86 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 }
 
 #[test]
+fn a_hand_back_reports_the_label_of_a_short_or_failed_block_read() {
+    for label in ["Short 512", "Uncategorized errno 5"] {
+        let _quiet = super::binding::spawn_quiet();
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let binder = bound.binder();
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| Some(1),
+            read: &|_, _, _, _| Ok(Some(Box::new(move |_| Some(label.to_owned())))),
+            wait: &super::measure::read_inline,
+            stop_asked: &|| false,
+            pause: &|_, _| panic!("one read answers"),
+        };
+        let mut error = None;
+        hand.back_with(locked(&bound.state), Some(&binding), false, |why| {
+            error = Some(why)
+        });
+        assert_eq!(
+            error,
+            Some(format!("the block node's read answered {label}"))
+        );
+        assert_eq!(bound.record(), None);
+    }
+}
+
+#[test]
+fn an_unread_clock_during_a_parting_poll_does_not_admit_a_second_resolution() {
+    use std::cell::Cell;
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = parting_on(&bound);
+    let state = bound.state.as_path();
+    let (_, boot) = bound.mappings.pair();
+    let binder = bound.binder();
+    let unread = Cell::new(false);
+    let attempts = Cell::new(0);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| (!unread.replace(false)).then_some(1),
+        read: &|_, _, _, _| {
+            assert_eq!(
+                attempts.replace(attempts.get() + 1),
+                0,
+                "a failed clock ends the parting"
+            );
+            unread.set(true);
+            Ok(None)
+        },
+        wait: &super::measure::read_inline,
+        stop_asked: &|| false,
+        pause: &|_, _| panic!("an unread clock admits no wait"),
+    };
+    let exit = owned(&base, 1, |lock| {
+        taken(state, 1, boot, false).unwrap();
+        hand.parted(
+            boot.to_owned(),
+            &binding,
+            super::measure::Stopped::Clean,
+            (lock, Some(100)),
+        )
+    });
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(exit, 1);
+    assert_eq!(end_status(state, 1, &base), Ok(Some(1)));
+}
+
+#[test]
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
-    const BEHIND_THE_READ: i32 = 5;
+    const BEHIND_THE_READ: i32 = 3;
     const UNRETURNED: &str = "the volume's block node did not return by the parting's end";
     const PASSED: &str = "the block node is unread: the parting's end has passed or is unread";
     const UNTIMED: &str = "the clock is unread behind the block node's read";
@@ -917,7 +1018,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(WHOLE_READ),
             None,
             None,
-            Some((1, 5)),
+            Some((1, 3)),
             None,
         ),
         (
@@ -935,7 +1036,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some("Short 512"),
             None,
             Some(SHORT),
-            Some((1, 4)),
+            Some((1, 3)),
             None,
         ),
         (
@@ -980,7 +1081,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(WHOLE_READ),
             Some(BEHIND_THE_READ),
             Some(UNTIMED),
-            Some((1, 5)),
+            Some((1, 3)),
             None,
         ),
         (
@@ -1007,7 +1108,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(WHOLE_READ),
             None,
             Some(LATE),
-            Some((1, 5)),
+            Some((1, 3)),
             Some(("read", END - 1_000_000)),
         ),
     ];
@@ -1039,7 +1140,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     false => stepped(&now),
                 }
             };
-            let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| {
+            let planted = |_: &dyn Reads, serial: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
                 binder.2.borrow_mut().push("read");
                 let read = (serial, whole);
                 assert_eq!(
@@ -1047,7 +1148,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     (SERIAL, &binding),
                     "{row}: the read's serial and record"
                 );
-                let node: NodeRead = Box::new(move || answer.map(str::to_owned));
+                let node: NodeRead = Box::new(move |_| answer.map(str::to_owned));
                 Ok(answer.is_some().then_some(node))
             };
             let hand = Hand {
@@ -1061,8 +1162,9 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     "the owner's read" => &kernel_node,
                     _ => &planted,
                 },
+                wait: &super::measure::read_inline,
                 stop_asked: &|| false,
-                pause: &|_| {},
+                pause: &|_, _| {},
             };
             taken(state, 1, boot, false).unwrap();
             let lock = locked(state);
@@ -1113,9 +1215,13 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
     let source = include_str!("commands.rs");
     let released = &source[source.find("    pub(crate) fn released(").unwrap()..];
     let released = &released[..released.find("\n    }\n").unwrap()];
-    let read = "let node = match (self.read)(self.binder, self.serial, &admitted) {";
-    assert_eq!(released.matches(read).count(), 1, "{released}");
-    assert_eq!(released.matches("(self.read)(").count(), 1, "{released}");
+    assert_eq!(
+        released
+            .matches("self.read_returned(&admitted, until_us,")
+            .count(),
+        1,
+        "{released}"
+    );
 }
 
 #[test]
@@ -1138,9 +1244,9 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
         let (now, read) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
-        let counted = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+        let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
             read.set(read.get() + 1);
-            whole_node(host, serial, whole)
+            whole_node(host, serial, whole, super::measure::NO_END)
         };
         let hand = Hand {
             base: &base,
@@ -1150,8 +1256,9 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             early: false,
             clock: &|| stepped(&now),
             read: &counted,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
-            pause: &|_| {},
+            pause: &|_, _| {},
         };
         let exit = owned(&base, 1, |lock| {
             taken(state, 1, boot, false).unwrap();
@@ -1166,6 +1273,168 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
         );
         assert_eq!(read.get(), reads, "{row}: the reads of the block node");
         assert_eq!(bound.record(), None, "{row}: the release ran");
+    }
+}
+
+#[test]
+fn an_ebs_owner_publishes_status_one_while_the_real_node_read_is_still_held() {
+    use super::measure::{
+        NodeRead, OpenedNode, ReadDeadline, kernel_node_by, node_entry, read_started,
+    };
+    use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const BOUND: Duration = Duration::from_secs(10);
+    const END: u64 = 800_000;
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = parting_on(&bound);
+    let state = bound.state.as_path();
+    let (_, boot) = bound.mappings.pair();
+    let binder = bound.binder();
+    let sys = binder.host().sys();
+    let rdev = libc::makedev(259, 3);
+    let entry = node_entry(sys, rdev);
+    for (path, data) in [
+        (sys.join("block/nvme1n1/dev"), "259:3\n".to_owned()),
+        (entry.join("device/serial"), format!("{SERIAL}\n")),
+        (entry.join("nsid"), format!("{}\n", binding.nsid())),
+        (
+            entry.join("size"),
+            format!("{}\n", binding.capacity() / 512),
+        ),
+        (
+            entry.join("device/device/uevent"),
+            format!("PCI_SLOT_NAME={}\n", binding.bdf()),
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    let (entered, in_read) = mpsc::channel();
+    let (unblock, held) = mpsc::channel();
+    let (finished, returned) = mpsc::channel();
+    let ends = RefCell::new(Some((entered, held, finished)));
+    let now = Cell::new(0);
+    let resolve = |host: &dyn super::measure::Reads,
+                   serial: &str,
+                   whole: &Recorded,
+                   ahead: super::measure::Ahead<'_>| {
+        let (entered, held, finished) = ends.take().expect("one resolution");
+        now.set(END - 200_000);
+        let open: super::measure::Opener = Box::new(move |_| {
+            Some(OpenedNode {
+                rdev,
+                block: true,
+                first_block: Box::new(move |block| {
+                    entered.send(block.len()).unwrap();
+                    held.recv_timeout(BOUND)
+                        .expect("the owner releases the held read");
+                    finished.send(()).unwrap();
+                    Ok(block.len())
+                }),
+            })
+        });
+        kernel_node_by(host, serial, whole, open, ahead)
+    };
+    let wait = |node: NodeRead, deadline: ReadDeadline<'_>| {
+        read_started(
+            node,
+            deadline,
+            super::tools::threaded,
+            || Some(END - 200_000),
+            |_, end| {
+                assert_eq!(in_read.recv_timeout(BOUND).unwrap(), 4096);
+                assert_eq!(end, END);
+                now.set(end);
+                Ok(false)
+            },
+        )
+    };
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &|| Some(now.get()),
+        read: &resolve,
+        wait: &wait,
+        stop_asked: &|| false,
+        pause: &|_, _| panic!("the read has started"),
+    };
+    let exit = owned(&base, 1, |lock| {
+        taken(state, 1, boot, false).unwrap();
+        hand.parted(
+            boot.to_owned(),
+            &binding,
+            super::measure::Stopped::Clean,
+            (lock, Some(END)),
+        )
+    });
+    assert_eq!(exit, 1);
+    assert_eq!(end_status(state, 1, &base), Ok(Some(1)));
+    assert!(
+        returned.try_recv().is_err(),
+        "the owner publishes while the block read is held"
+    );
+    assert_eq!(bound.record(), None);
+    unblock.send(()).unwrap();
+    returned
+        .recv_timeout(BOUND)
+        .expect("the read finishes when released");
+}
+
+#[test]
+fn measure_release_and_stop_settle_keep_a_terminal_resolution_answer() {
+    use super::commands::settled_on;
+    use super::measure::{clock_us, kernel_read, release, unrecorded_read};
+    use std::cell::Cell;
+    let _quiet = super::binding::spawn_quiet();
+    let terminal = "the serial's resolution answered Duplicate";
+    for stop in [false, true] {
+        for listings in [0, 1] {
+            let bound = Bound::on("nvme");
+            let (_, whole) = admitted_on(&bound);
+            let count = Cell::new(0);
+            let resolve = || {
+                let before = count.replace(count.get() + 1);
+                assert!(
+                    before <= listings,
+                    "a terminal resolution must end the wait"
+                );
+                Some(
+                    if before < listings {
+                        "NotFound"
+                    } else {
+                        "Duplicate"
+                    }
+                    .to_owned(),
+                )
+            };
+            let seams = Seams {
+                resolved: Some(&resolve),
+                ..Seams::default()
+            };
+            let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
+            let end = clock_us().unwrap() + 10_000_000;
+            if stop {
+                let (label, result) = settled_on(
+                    &binder,
+                    SERIAL,
+                    Some(&whole),
+                    (&mut clock_us, end),
+                    (kernel_read, unrecorded_read),
+                );
+                assert_eq!(label, "Unopened");
+                assert_eq!(result.unwrap_err(), terminal);
+            } else {
+                let result = release(SERIAL, Some(&whole), &binder, || end);
+                assert_eq!(result.unwrap_err(), terminal);
+            }
+            assert_eq!(count.get(), listings + 1);
+            assert_eq!(bound.record(), None);
+        }
     }
 }
 
@@ -1205,13 +1474,22 @@ fn a_resolution_answer_that_stays_ends_the_read_behind_the_parting_s_release_and
                 early: false,
                 clock: &clock,
                 read: &kernel_node,
+                wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
                 stop_asked: &|| false,
-                pause: &|_| {},
+                pause: &|_, _| {},
             };
             taken(state, 1, boot, false).unwrap();
             let lock = locked(state);
             match hand_back {
-                true => hand.back(lock, Some(&binding), false),
+                true => {
+                    let mut reported = None;
+                    hand.back_with(lock, Some(&binding), false, |why| reported = Some(why));
+                    assert_eq!(
+                        reported.as_deref() == Some(UNREAD),
+                        stays,
+                        "{row}: {reported:?}"
+                    );
+                }
                 false => {
                     let released = hand.released(lock, &binding, Some(10_000_000)).unwrap_err();
                     assert_eq!(released == UNREAD, stays, "{row}: {released}");
@@ -1223,7 +1501,11 @@ fn a_resolution_answer_that_stays_ends_the_read_behind_the_parting_s_release_and
             match stays {
                 true => {
                     assert_eq!(steps, ["release_under", "resolved"], "{row}");
-                    assert_eq!(readings.get(), 2, "{row}: the end's and the wait's");
+                    assert_eq!(
+                        readings.get(),
+                        3,
+                        "{row}: the end, the wait and the resolver's admission"
+                    );
                 }
                 false => {
                     assert!(resolved > 1, "{row}: {steps:?}");
@@ -1639,8 +1921,9 @@ fn a_failed_attach_hands_the_device_back_only_where_its_state_path_names_the_loc
             early: false,
             clock: &|| stepped(&now),
             read: &super::measure::kernel_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
-            pause: &std::thread::sleep,
+            pause: &|delay, _| std::thread::sleep(delay),
         };
         let failed =
             Err::<(OwnerLock, ()), _>(super::measure::Untenured::refused("environment".to_owned()));
@@ -5473,21 +5756,30 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     use super::measure::{node_serial, shown_identity};
     let source = include_str!("measure.rs");
     let read = concat!(
-        "pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {\n",
+        "pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str, ahead: Ahead<'_>) -> Option<String> {\n",
+        "    if !ahead() {\n",
+        "        return None;\n",
+        "    }\n",
         "    let controller = host.resolved(serial).ok()?;\n",
         "    let open = Box::new(node_opened);\n",
-        "    node_read(host.host(), controller.namespace(), open, |rdev| {\n",
-        "        let sys = host.host().sys();\n",
-        "        shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
-        "    })\n",
+        "    node_read(\n",
+        "        host.host(),\n",
+        "        controller.namespace(),\n",
+        "        open,\n",
+        "        |rdev| {\n",
+        "            let sys = host.host().sys();\n",
+        "            ahead() && shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
+        "        },\n",
+        "        ahead,\n",
+        "    )\n",
         "}\n",
     );
     assert_eq!(source.matches(read).count(), 1);
     let settled = include_str!("commands.rs");
     let fallback = concat!(
         "        || match caller {\n",
-        "            Some(expected) => recorded(binder, serial, expected),\n",
-        "            None => unrecorded(binder, serial),\n",
+        "            Some(expected) => recorded(binder, serial, expected, &|| inside(tick(), limit_us)),\n",
+        "            None => Ok(unrecorded(binder, serial, &|| inside(tick(), limit_us))),\n",
         "        },\n",
     );
     assert_eq!(settled.matches(fallback).count(), 1);
@@ -5552,7 +5844,7 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     };
     let (opens, blocks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let shape = std::cell::Cell::new((true, 4096));
-    let recorded = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+    let recorded = |host: &dyn Reads, serial: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
         let ((block, bytes), blocks, opens) = (shape.get(), blocks.clone(), opens.clone());
         let open = move |_: &Path| {
             opens.fetch_add(1, Ordering::Relaxed);
@@ -5568,11 +5860,10 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
                 first_block,
             })
         };
-        kernel_node_by(host, serial, whole, Box::new(open))
-            .ok()
-            .flatten()?()
+        kernel_node_by(host, serial, whole, Box::new(open), super::measure::NO_END)
+            .map(|node| node.and_then(|read| read(super::measure::NO_END)))
     };
-    let unrecorded = |host: &dyn Reads, serial: &str| {
+    let unrecorded = |host: &dyn Reads, serial: &str, _: &dyn Fn() -> bool| {
         let sys = host.host().sys();
         let shown = shown_attribute(sys, &node_serial(sys, rdev));
         (host.resolved(serial).is_ok() && shown.as_deref() == Some(serial)).then(|| "ok".to_owned())
@@ -5677,8 +5968,12 @@ fn the_settle_releases_with_the_caller_s_record_or_the_one_its_step_read_under_t
     use super::commands::settled_on;
     use super::measure::Reads;
     let _quiet = super::binding::spawn_quiet();
-    let read = |_: &dyn Reads, _: &str, whole: &Recorded| Some(whole.serial().to_owned());
-    let unread = |_: &dyn Reads, _: &str| -> Option<String> { panic!("a release answers") };
+    let read = |_: &dyn Reads, _: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
+        Ok(Some(whole.serial().to_owned()))
+    };
+    let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| -> Option<String> {
+        panic!("a release answers")
+    };
     for caller_holds in [false, true] {
         let bound = Bound::on("nvme");
         let (record, current) = held(&locked(&bound.state), bound.mappings.pair())
@@ -5741,7 +6036,7 @@ fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_ch
             "{row}: the opened number's entry"
         );
         let reads = Arc::new(AtomicUsize::new(0));
-        let read = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+        let read = |host: &dyn Reads, serial: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
             let reads = reads.clone();
             let open = move |_: &Path| {
                 let first_block = move |block: &mut [u8]| -> std::io::Result<usize> {
@@ -5756,11 +6051,12 @@ fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_ch
                     first_block,
                 })
             };
-            kernel_node_by(host, serial, whole, Box::new(open))
-                .ok()
-                .flatten()?()
+            kernel_node_by(host, serial, whole, Box::new(open), super::measure::NO_END)
+                .map(|node| node.and_then(|read| read(super::measure::NO_END)))
         };
-        let unread = |_: &dyn Reads, _: &str| -> Option<String> { panic!("a release answers") };
+        let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| -> Option<String> {
+            panic!("a release answers")
+        };
         let mut clock = counting();
         let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
         assert_eq!(
@@ -5804,8 +6100,8 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
         ..Seams::default()
     };
     let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
-    let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
-    let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+    let read = |_: &dyn Reads, _: &str, _: &Recorded, _: &dyn Fn() -> bool| Ok(None);
+    let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| -> Option<String> { None };
     let mut clock = counting();
     let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
     assert_eq!(label, "Unopened");
@@ -5872,8 +6168,8 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
             ..Seams::default()
         };
         let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
-        let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
-        let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+        let read = |_: &dyn Reads, _: &str, _: &Recorded, _: &dyn Fn() -> bool| Ok(None);
+        let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| -> Option<String> { None };
         let mut clock = counting();
         let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
         assert_eq!(label, "Unopened", "{field}");
@@ -10104,8 +10400,9 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
             early: false,
             clock: &|| stepped(&now),
             read: &whole_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
-            pause: &std::thread::sleep,
+            pause: &|delay, _| std::thread::sleep(delay),
         };
         taken(state, 1, boot, false).unwrap();
         let shape = super::owner_tests::shape();
@@ -10269,9 +10566,10 @@ fn stalled_native_child(root: &Path) {
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
-        read: &|_, _, _| Ok(Some(Box::new(move || Some(label.to_owned())))),
+        read: &|_, _, _, _| Ok(Some(Box::new(move |_| Some(label.to_owned())))),
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     let put = |name: &str, text: &str| {
         super::owner_tests::put(&root.join(name), text.as_bytes()).unwrap();
@@ -11264,6 +11562,10 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
         1,
         "an unpublished record"
     );
+    let end = dir.join(record_name("end", 4));
+    std::fs::write(&end, b"another writer\n").unwrap();
+    assert_eq!(end_published(&base, 4, Ended::Failed), 1);
+    assert_eq!(std::fs::read(end).unwrap(), b"another writer\n");
 }
 
 const FORMER: u64 = (2 << 32) + 2;
@@ -12968,7 +13270,7 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
     assert_eq!(
         now.get(),
-        7_000_000,
+        8_000_000,
         "the wait, the unwind and the release read the handed clock alone"
     );
 
@@ -13917,8 +14219,9 @@ fn owner_cleanup(blocked_end: bool) -> String {
             early: true,
             clock: &stepped,
             read: &super::measure::kernel_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
-            pause: &std::thread::sleep,
+            pause: &|delay, _| std::thread::sleep(delay),
         };
         owned(&exercise.base, ordinal, |lock| {
             let dir = exercise.base.state.as_path();
@@ -15094,7 +15397,8 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     const UNPROVEN: &str = "a driver's stop is unproven";
     const UNASKED: &str = "the asks to extend the unit's stop timeout did not start: NotFound";
     const UNBOUND: &str = "the environment stayed up";
-    const UNREAD_NODE: &str = "the volume's block node did not return inside the limit";
+    const UNREAD_NODE: &str =
+        "the volume's block node did not return by the end of the hand-back's limit";
     const HELD: &str =
         "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
     if let Some(root) = stalled_child_root(ROOT) {
@@ -15118,8 +15422,9 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
                 "untaken" => &super::measure::kernel_node,
                 _ => &whole_node,
             },
+            wait: &super::measure::read_inline,
             stop_asked: &|| false,
-            pause: &std::thread::sleep,
+            pause: &|delay, _| std::thread::sleep(delay),
         };
         let shape = super::owner_tests::shape();
         let arena = shape.arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
@@ -15753,8 +16058,10 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
             lingering: 0,
         };
         let (mut clock, mut node_clock) = (counting(), counting());
-        let read = |_: &dyn Reads, _: &str, _: &Recorded| Some("recorded".to_owned());
-        let unread = |_: &dyn Reads, _: &str| Some("ok".to_owned());
+        let read = |_: &dyn Reads, _: &str, _: &Recorded, _: &dyn Fn() -> bool| {
+            Ok(Some("recorded".to_owned()))
+        };
+        let unread = |_: &dyn Reads, _: &str, _: &dyn Fn() -> bool| Some("ok".to_owned());
         let release = |serial: &str, limit| {
             let settled = settled_on(
                 &binder,
