@@ -32,6 +32,7 @@ const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
 const LIB: &str = "crates/kestrike-tools/src/lib.rs";
 const TOOLS: &str = "crates/kestrike-tools/src/tools/mod.rs";
 const LIST: &str = "OUT_DIR/tools.rs";
+const INCLUDED: &str = "(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"))";
 const TOOL_LIST: &str = include_str!(concat!(env!("OUT_DIR"), "/tools.rs"));
 const SEED: &str = "6";
 
@@ -1042,13 +1043,22 @@ fn sealed() -> Vec<String> {
 }
 
 /// `tools/mod.rs` includes the file that declares both modules in `ROOTS`.
-fn modules_above<'a>(file: &str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
-    let above = |path, text, child| Above { path, text, child };
-    if ROOTS.contains(&file) {
-        let lib = above(LIB, lib, Some("tools"));
-        return vec![lib, above(TOOLS, tools, None), above(LIST, list, None)];
+fn modules_above<'a>(file: &'a str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
+    let above = |path, text, edge, whole| Above {
+        path,
+        text,
+        edge,
+        whole,
+    };
+    let child = |name| ["mod", name, ";"];
+    match file.strip_suffix(".rs").filter(|_| ROOTS.contains(&file)) {
+        Some(root) => vec![
+            above(LIB, lib, child("tools"), false),
+            above(TOOLS, tools, ["include", "!", INCLUDED], true),
+            above(LIST, list, child(root), true),
+        ],
+        None => vec![above(LIB, lib, child("measure"), false)],
     }
-    vec![above(LIB, lib, Some("measure"))]
 }
 
 const KEYWORDS: [&str; 22] = [
@@ -1537,8 +1547,8 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             3,
         ),
         (
-            format!("{gated}\n{format}\n#[cfg(not(unix))]\npub mod measure;"),
-            3,
+            format!("pub mod measure;\n{format}\npub mod json;\npub mod measure;"),
+            2,
         ),
     ] {
         assert!(rust_tokens::read(&lib).is_ok(), "{lib} lexes");
@@ -1568,9 +1578,7 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     assert_eq!(under(keyword, "if !(a && b) { return !(c); }"), Ok(()));
     let raw_call = under(keyword, "let v = r#if!(a);");
     assert_eq!(raw_call, defined("tape.rs", 1, "if", 1, LIB));
-    let unplaced = Err(format!(
-        "{LIB}: no top-level line declares the module measure"
-    ));
+    let unplaced = Err(format!("{LIB}: the top level holds no mod measure ;"));
     for lib in [
         format!("include!(\"modules.rs\");\n{format}"),
         format!(
@@ -1589,13 +1597,15 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
             2,
         ),
         (
-            "#[r#path = \"sealed/mod.rs\"]\npub mod measure;\n#[cfg(unix)]\npub mod measure;",
-            1,
+            "pub mod measure;\n#[r#path = \"sealed/mod.rs\"]\npub mod measure;",
+            2,
         ),
+        ("pub mod json;\n#[cfg(any())]\npub mod measure;", 2),
+        (gated, 1),
     ] {
         assert!(rust_tokens::read(lib).is_ok(), "{lib} lexes");
         let refusal = Err(format!(
-            "{LIB}: line {line} loads the module measure through a path attribute"
+            "{LIB}: line {line} holds an attribute on mod measure ;"
         ));
         assert_eq!(under(lib, call), refusal, "{lib}");
     }
@@ -1644,19 +1654,34 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         let generated = format!("{format}\n{listed}");
         let refusal = defined(name, 1, "format", 1, LIST);
         assert_eq!(root(name, lib, include, &generated), refusal, "{name}");
-        let unplaced = Err(format!(
-            "{LIB}: no top-level line declares the module tools"
-        ));
+        let unplaced = Err(format!("{LIB}: the top level holds no mod tools ;"));
         let moved = root(name, "pub mod outer;", include, &listed);
         assert_eq!(moved, unplaced, "{name}");
+        let wrapped = format!("mod wrap {{\n    {format}\n    {include}\n}}");
+        for tools in ["mod group;", "include!(\"tools.rs\");", &wrapped] {
+            let unplaced = Err(format!(
+                "{TOOLS}: the top level holds no include ! {INCLUDED}"
+            ));
+            assert_eq!(root(name, lib, tools, &listed), unplaced, "{name}: {tools}");
+        }
+        let nested = format!("mod wrap {{\n    {format}\n    {listed}\n}}");
+        for list in ["tools!();", &nested] {
+            let unplaced = Err(format!("{LIST}: the top level holds no mod {stem} ;"));
+            assert_eq!(root(name, lib, include, list), unplaced, "{name}: {list}");
+        }
     }
 
     let outer = "crates/kestrike-tools/src/outer.rs";
     let nested = |text: &str| {
-        let above = |path, text, child| Above { path, text, child };
+        let above = |path, text, child| Above {
+            path,
+            text,
+            edge: ["mod", child, ";"],
+            whole: false,
+        };
         let above = [
-            above(LIB, "pub mod outer;", Some("outer")),
-            above(outer, text, Some("measure")),
+            above(LIB, "pub mod outer;", "outer"),
+            above(outer, text, "measure"),
         ];
         scan(call, "tape.rs", &[], &above)
     };
@@ -1700,10 +1725,17 @@ fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<
 fn loaded(package: &Path, from: &Path, target: &str) -> Result<(PathBuf, String), String> {
     let outside = || format!("the path {target:?} leaves the package");
     let mut path = from.parent().ok_or_else(outside)?.to_path_buf();
+    let mut named = false;
     for part in Path::new(target).components() {
         match part {
-            Component::Normal(name) => path.push(name),
+            Component::Normal(name) => {
+                path.push(name);
+                named = true;
+            }
             Component::CurDir => {}
+            Component::ParentDir if named => {
+                return Err(format!("the path {target:?} holds .. behind a name"));
+            }
             Component::ParentDir if path != package && path.pop() => {}
             _ => return Err(outside()),
         }
@@ -1884,6 +1916,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         "#[path = \"/outside.rs\"]",
         "#[path = r\"helpers.inc\"]",
         "#[path = \"missing.rs\"]",
+        "#[path = \"tools/../helpers.inc\"]",
     ]
     .map(loads);
     let reset = rooted(lib);
@@ -1941,7 +1974,10 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         absolute,
         raw,
         missing,
+        back,
     ] = loaded;
+    let refusal = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
+    assert_eq!(back, Err(refusal));
     assert_eq!(inc, held("src/helpers.inc"));
     assert_eq!(tests, held("tests/helpers.rs"));
     assert_eq!(build, held("build.rs"));
