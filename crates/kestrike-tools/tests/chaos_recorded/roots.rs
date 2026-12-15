@@ -175,6 +175,12 @@ impl Capture {
             }
         }
     }
+
+    /// A failed `metadata()` call counts as longer than `cap`.
+    pub(super) fn longer(&self, cap: u64) -> bool {
+        let status = self.file.metadata();
+        status.map_or(true, |status| status.len() > cap)
+    }
 }
 
 /// A pipe or device stream contributes an empty byte vector to `Outcome`.

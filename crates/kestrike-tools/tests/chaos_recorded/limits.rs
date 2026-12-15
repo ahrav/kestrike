@@ -8,6 +8,11 @@
 //! status of a start is the tool's. When `ulimit -v` fails, the shell exits 125 and the replay
 //! fails that start with the limit named.
 //!
+//! [`readelf`] reads the image's headers and its dynamic section through [`listed`], with
+//! [`LIMIT`] as the deadline. When `listed` polls a running child and either the deadline has
+//! elapsed or an output stream exceeds [`LISTED`] bytes, `listed` reports an error naming the
+//! command.
+//!
 //! The tool's image holds address space the script never held, and its size follows the build's
 //! profile and the tools the binary carries. The address space limit applies both to the initial
 //! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
@@ -60,7 +65,7 @@
 //! ([`unframed`]) and compares every other line with the tool's.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
@@ -74,12 +79,14 @@ use kestrike_tools::json::{self, Object, Value};
 use super::command::{ENVIRONMENT, TOOLS};
 use super::contract_child::limited;
 use super::judges::{now, receipt};
-use super::roots::{end, read, stream};
+use super::roots::{Capture, end, read, stream};
 use super::support::{
     COMMIT, Document, Outcome, PYTHON, Part, Snapshot, Tree, array, document, items_of, object,
     snapshot, string, text_of, with_exit, with_text,
 };
-use crate::scratch_support::executable_on;
+use crate::pre_push_checks::push::{alive, fresh, process_id};
+use crate::scratch_support::{executable_on, scratch_root};
+use crate::stand_in::executable;
 
 const NAME: &str = "judges_limit_command_recorded.json";
 
@@ -458,17 +465,82 @@ fn span(loads: &[(u64, u64)], page: u64) -> Option<u64> {
     end.checked_sub(first)
 }
 
+/// The replay rejects a `readelf` output stream larger than `LISTED` bytes.
+const LISTED: u64 = 1 << 20;
+
+/// `readelf` returns what `readelf <flag>` writes on standard output for the built tool image.
+///
+/// # Panics
+///
+/// `readelf` passes [`LIMIT`] to [`listed`] and panics with its error message if [`listed`]
+/// returns `Err`.
+pub(super) fn readelf(flag: &str) -> String {
+    listed(OsStr::new("readelf"), flag, LIMIT).unwrap_or_else(|fault| panic!("{fault}"))
+}
+
+/// `listed` runs `program <flag> <tool image>` under `LC_ALL=C` with the null device as standard
+/// input. Each output stream goes to a file in a new scratch directory, which `listed` removes.
+/// It returns the standard output of a run that exits 0.
+///
+/// # Errors
+///
+/// Each error starts with the command. `listed` returns one if the program fails to start, exits
+/// with another status, or writes standard output that is not UTF-8. If the program is still
+/// running when polled and either `limit` has elapsed or a stream exceeds [`LISTED`] bytes,
+/// `listed` calls `kill()` and then `wait()` on the child and returns an error.
+fn listed(program: &OsStr, flag: &str, limit: Duration) -> Result<String, String> {
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let ((stdout, out), (stderr, err)) = (
+        Capture::made(&kept, "stdout"),
+        Capture::made(&kept, "stderr"),
+    );
+    let run = || {
+        let mut child = Command::new(program)
+            .args([flag, binary])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .map_err(|error| format!("the program does not start: {error}"))?;
+        let begun = Instant::now();
+        let status = loop {
+            let flooded = out.longer(LISTED) || err.longer(LISTED);
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if !flooded && begun.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                waited => {
+                    let (killed, ended) = (child.kill(), child.wait());
+                    let fault = if flooded {
+                        format!("a stream holds more than {LISTED} bytes")
+                    } else {
+                        format!("the program has not ended within {limit:?}")
+                    };
+                    return Err(format!("{fault}: {waited:?}, {killed:?}, {ended:?}"));
+                }
+            }
+        };
+        let (out, err) = (out.read(LISTED)?, err.read(LISTED)?);
+        if !status.success() {
+            let said = String::from_utf8_lossy(&err);
+            return Err(format!("the program ended by {status}: {said}"));
+        }
+        String::from_utf8(out).map_err(|_| "standard output is no UTF-8 text".to_owned())
+    };
+    let ran = run();
+    fs::remove_dir_all(&kept).expect("the listing's directory is removed");
+    ran.map_err(|fault| format!("{} {flag} {binary}: {fault}", program.display()))
+}
+
 /// `image` reads the segments of the built tool image once for the test process.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
-        let result = Command::new("readelf")
-            .args(["-lW", env!("CARGO_BIN_EXE_kestrike-tools")])
-            .env("LC_ALL", "C")
-            .output()
-            .expect("read the image headers");
-        assert!(result.status.success(), "{result:?}");
-        let listing = String::from_utf8(result.stdout).expect("readelf writes text");
+        let listing = readelf("-lW");
         // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
         let page =
             u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
@@ -1839,4 +1911,59 @@ fn a_listing_cut_short_of_its_announced_program_headers_is_refused() {
     ] {
         assert_eq!(read(&text), Err(fault.to_owned()), "{text}");
     }
+}
+
+#[test]
+fn a_readelf_that_stalls_is_killed_at_its_deadline_and_named() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let (stand_in, record) = (kept.join("readelf"), kept.join("pid"));
+    let script = format!(
+        "#!/bin/sh\necho \"$$\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\nexec sleep 30\n",
+        record.display()
+    );
+    executable(&stand_in, &script);
+    let begun = Instant::now();
+    let refused = listed(stand_in.as_os_str(), "-lW", Duration::from_secs(1));
+    let took = begun.elapsed();
+    let pid = process_id(&record);
+    let gone = !alive(pid);
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let named = format!(
+        "{} -lW {binary}: the program has not ended within 1s: ",
+        stand_in.display()
+    );
+    let said = refused.expect_err("a stalled readelf gives no listing");
+    assert!(said.starts_with(&named), "{said}");
+    assert!(gone, "the stand-in {pid} is reaped");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+#[test]
+fn a_readelf_that_floods_a_stream_or_fails_is_refused_by_name() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let stand_in = |name: &str, script: &str| {
+        let path = kept.join(name);
+        executable(&path, script);
+        path
+    };
+    let flood = stand_in("flood", "#!/bin/sh\nexec yes\n");
+    let fails = stand_in("fails", "#!/bin/sh\necho lost >&2\nexit 3\n");
+    let lists = stand_in("lists", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    let run = |path: &std::path::Path| listed(path.as_os_str(), "-dW", Duration::from_secs(60));
+    let (flooded, failed, gave) = (run(&flood), run(&fails), run(&lists));
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let named = |path: &std::path::Path| format!("{} -dW {binary}: ", path.display());
+    let over = format!("{}a stream holds more than {LISTED} bytes: ", named(&flood));
+    let flooded = flooded.expect_err("a flooded stream gives no listing");
+    assert!(flooded.starts_with(&over), "{flooded}");
+    let ended = format!(
+        "{}the program ended by exit status: 3: lost\n",
+        named(&fails)
+    );
+    assert_eq!(failed, Err(ended));
+    assert_eq!(gave, Ok(format!("-dW\n{binary}\n")));
 }
