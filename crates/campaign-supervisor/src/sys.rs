@@ -2945,6 +2945,47 @@ pub(crate) mod tests {
         );
     }
 
+    /// `limits` returns the scripted soft and hard limits for a resource
+    /// the script lists and the measured pair for any other resource. It
+    /// checks the scripted pair as it checks a query's output: a scripted
+    /// pair equal to `UNWRITTEN` fails with `EIO`.
+    #[test]
+    fn a_scripted_pair_replaces_both_limits_ahead_of_the_check_of_the_query_s_output() {
+        let pair = |resource: u64| {
+            let limit = super::limits(resource).map_err(|error| error.raw_os_error());
+            limit.map(|limit| (limit.rlim_cur, limit.rlim_max))
+        };
+        let (cpu, files, open) = (
+            libc::RLIMIT_CPU as u64,
+            libc::RLIMIT_FSIZE as u64,
+            libc::RLIMIT_NOFILE as u64,
+        );
+        let measured = (pair(files), pair(open));
+        let (Ok((soft, hard)), Ok(unscripted)) = measured else {
+            panic!("premise: the file size and descriptor limits are measured: {measured:?}");
+        };
+        assert!(
+            soft != 5 && hard != 32,
+            "premise: the measured file size limits differ from the scripted ones"
+        );
+        crate::step::install(Some(crate::step::Script {
+            limits: vec![
+                (files, (5, 32)),
+                (cpu, (super::UNWRITTEN.rlim_cur, super::UNWRITTEN.rlim_max)),
+            ],
+            ..crate::step::Script::default()
+        }));
+        let read = (pair(files), pair(cpu), pair(open));
+        crate::step::install(None);
+        assert_eq!(
+            read,
+            (Ok((5, 32)), Err(Some(libc::EIO)), Ok(unscripted)),
+            "the file size limits scripted as 5 and 32, the CPU limits scripted as the pair \
+             a query's storage holds ahead of the call, and the descriptor limits the \
+             script leaves out"
+        );
+    }
+
     #[test]
     fn a_wrapper_answered_below_minus_one_is_refused_with_no_read_of_errno() {
         const ID: &str =

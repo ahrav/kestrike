@@ -261,6 +261,45 @@ fn the_file_a_key_rests_on_is_removed_last() {
     );
 }
 
+/// A filing removes the worker's files in the order of `Evidence::files`.
+/// The observer replaces the kept input with a directory at the filing's
+/// last step, so the input's removal fails: the filing returns
+/// `Error::Held` with the libFuzzer copy removed and the claim in place.
+#[test]
+fn a_removal_cut_at_the_input_has_removed_its_copy_and_keeps_the_claim() {
+    let files = [
+        ("crash-0", "i"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let last = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        filed.expect("the filing returns").unwrap();
+        assert!(names(&artifacts).is_empty());
+        reached.len() - 1
+    };
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let (mut step, input) = (0, artifacts.join("first-failure.input"));
+    let observe = move |_| {
+        if step == last {
+            std::fs::remove_file(&input).unwrap();
+            std::fs::create_dir(&input).unwrap();
+        }
+        step += 1;
+    };
+    let cut = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(matches!(cut, Err(Error::Held(_))), "{cut:?}");
+    assert_eq!(
+        names(&artifacts),
+        ["first-failure.claim", "first-failure.input"]
+    );
+    assert!(artifacts.join("first-failure.input").is_dir());
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+}
+
 /// Two bundles have one digest when they differ only in diagnostic and
 /// checkpoint records, which carry a run's timings, and another when a
 /// semantic record or the bytes after the last whole record differ.
@@ -1567,6 +1606,8 @@ fn a_failed_comparison_of_a_workers_file_holds_intake_with_its_claim_in_place() 
         assert!(findings(&plan.root).is_empty(), "{errno}");
         let directory = plan.root.join("failures").join(id("a claim"));
         assert!(!directory.exists(), "{errno}");
+        let storing = session.filing.lock().unwrap().storing.clone();
+        assert!(storing.is_empty(), "{errno}: {storing:?}");
         let again = filed(&session, &artifacts).unwrap();
         assert_eq!(again.key, "a claim", "{errno}");
         assert_eq!(count(&plan.root, "a claim"), Some(1), "{errno}");
@@ -1634,6 +1675,39 @@ fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
     );
 }
 
+/// A repeat of a stored key whose worker directory holds an entry that
+/// fails its comparison returns the comparison's error and leaves the
+/// count and the worker's files unchanged. The entry here is a directory
+/// under a libFuzzer name. After the entry's removal, the retry counts
+/// the repeat once and removes the worker's files.
+#[test]
+fn a_repeat_with_a_file_it_cannot_compare_is_held_uncounted() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let artifacts = left(&session, "w1", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(refused, Err(Error::Unreadable(Unreadable::NotRegular))),
+        "{refused:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+    std::fs::remove_dir(artifacts.join("crash-1")).unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!(repeat.key, "a claim");
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+    assert!(names(&artifacts).is_empty());
+    assert_eq!(findings(&plan.root).len(), 1);
+}
+
 /// At `KEYS - 1` recorded keys, a failed comparison leaves `storing`
 /// unchanged, so the next distinct failure can reserve its own key. For
 /// an already reserved key, `admitted` returns `Admitted::Staged` and
@@ -1689,6 +1763,29 @@ fn a_failed_comparison_reserves_no_key_toward_the_bound() {
     assert!(!failures.join(id("the failing")).exists());
 }
 
+#[test]
+fn a_full_key_table_sends_a_new_key_to_other_at_the_root_alone() {
+    let case = Case::new();
+    let mut filing = Filing {
+        record: super::super::Record::default(),
+        storing: BTreeSet::new(),
+    };
+    for number in 0..KEYS {
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let control = case.root.join("control");
+    let under = filing.admitted(&control, false, "a new key", &mut None);
+    assert!(
+        matches!(&under, Ok(Admitted::Reserved(key)) if key == "a new key"),
+        "{under:?}"
+    );
+    let rooted = filing.admitted(&case.root, true, "a new key", &mut None);
+    assert!(
+        matches!(&rooted, Ok(Admitted::Reserved(key)) if key == OTHER),
+        "{rooted:?}"
+    );
+}
+
 /// Dropping `Reserved` after `release` under the record lock preserves a
 /// later reservation for the same key in `storing`.
 #[test]
@@ -1709,6 +1806,75 @@ fn a_released_reservation_keeps_a_later_reservation_of_its_key() {
     drop(reserved);
     let filing = session.filing.lock().unwrap();
     assert!(filing.storing.contains(&entry), "{:?}", filing.storing);
+}
+
+/// A failed intake releases its `(base, key)` reservation before
+/// returning, and the next intake of the key files it. The scripted `EIO`
+/// fails the first directory creation, which staging makes for a reserved
+/// key.
+#[test]
+fn a_staging_that_fails_frees_its_key_for_the_next_intake() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    crate::step::install(Some(Script {
+        nth: Some((Step::Mkdir, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let refused = filed(&session, &artifacts);
+    let reached = crate::step::install(None).unwrap().reached;
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+    let made = reached.iter().filter(|step| **step == Step::Mkdir);
+    assert_eq!(
+        (made.count(), reached.last()),
+        (1, Some(&Step::Mkdir)),
+        "premise: the intake ends at its first directory creation: {reached:?}"
+    );
+    let storing = session.filing.lock().unwrap().storing.clone();
+    assert!(storing.is_empty(), "{storing:?}");
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    let again = filed(&session, &artifacts).unwrap();
+    assert_eq!(again.key, "a claim");
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    assert!(names(&artifacts).is_empty());
+}
+
+/// `release` notifies `stored`, which wakes an intake waiting for the
+/// released key. The waiter sends its signal while it holds the record
+/// lock, so the releasing thread acquires the lock after the waiter
+/// enters its wait.
+#[test]
+fn a_released_reservation_wakes_an_intake_that_waits_for_its_key() {
+    session!(case, plan, worker, session);
+    let entry = (plan.root.clone(), "a claim".to_owned());
+    let mut reserved = Reserved {
+        session: &session,
+        entry: Some(entry.clone()),
+    };
+    session.filing.lock().unwrap().storing.insert(entry.clone());
+    let (waiting, waits) = std::sync::mpsc::channel();
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let woke = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut filing = session.filing.lock().unwrap();
+            waiting.send(()).unwrap();
+            while filing.storing.contains(&entry) {
+                filing = session.stored.wait(filing).unwrap();
+            }
+            woken.send(()).unwrap();
+        });
+        waits.recv().unwrap();
+        reserved.release(&mut session.filing.lock().unwrap());
+        let woke = wakes.recv_timeout(Duration::from_secs(10)).is_ok();
+        session.stored.notify_all();
+        woke
+    });
+    assert!(woke, "the release wakes the waiting intake");
 }
 
 /// If a corpus file grows after its status query, the discard keeps the
