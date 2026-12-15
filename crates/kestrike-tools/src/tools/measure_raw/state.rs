@@ -48,6 +48,35 @@ fn procfs_name(held: &File) -> String {
     format!("/proc/self/fd/{}", held.as_raw_fd())
 }
 
+const READ_BYTES: usize = 1 << 16;
+
+fn taken(mut source: impl Read, go: Go<'_>) -> io::Result<Vec<u8>> {
+    let (mut bytes, mut chunk) = (Vec::new(), vec![0_u8; READ_BYTES]);
+    loop {
+        go()?;
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => bytes.extend_from_slice(chunk.get(..count).unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn written(mut file: &File, bytes: &[u8], go: Go<'_>) -> io::Result<()> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        go()?;
+        match file.write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => rest = rest.get(count..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Callers must open `pinned` with `O_PATH` so `read_through` can verify the file type before
 /// the open for reading.
 fn read_through(
@@ -79,12 +108,8 @@ fn read_through(
             "{subject} opens as another file than the one checked"
         ));
     }
-    go().map_err(unread)?;
-    let mut bytes = Vec::new();
-    let read = (&file)
-        .take(length.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unread)? as u64;
+    let bytes = taken((&file).take(length.saturating_add(1)), go).map_err(unread)?;
+    let read = bytes.len() as u64;
     match read.cmp(&length) {
         std::cmp::Ordering::Equal => Ok((file, bytes)),
         std::cmp::Ordering::Less => Err(format!(
@@ -291,9 +316,8 @@ impl State {
 
     pub(super) fn copy(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<String, String> {
         let unmade = |error: io::Error| format!("{name}: {error}");
-        let mut file = self.create(name, COPY_MODE, go).map_err(unmade)?;
-        let written = go()
-            .and_then(|()| file.write_all(bytes))
+        let file = self.create(name, COPY_MODE, go).map_err(unmade)?;
+        let written = written(&file, bytes, go)
             .and_then(|()| go())
             .and_then(|()| file.sync_all());
         let copied = written
@@ -353,8 +377,7 @@ impl State {
             Ok(()) => format!("{name}: {error}"),
             Err(left) => format!("{name}: {error}; {staging} is not removed: {left}"),
         };
-        let written = go()
-            .and_then(|()| (&file).write_all(bytes))
+        let written = written(&file, bytes, go)
             .and_then(|()| go())
             .and_then(|()| file.sync_all())
             .and_then(|()| go())
