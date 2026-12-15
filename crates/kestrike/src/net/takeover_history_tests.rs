@@ -119,6 +119,7 @@ pub(crate) mod cycles;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
+mod held_write;
 mod hold_order;
 mod stale_owner;
 
@@ -1644,6 +1645,26 @@ impl<'w> Serving<'w> {
     /// command.
     fn idle_device(&self) {
         assert_eq!(self.control.pending(), 0, "a command waits on the device");
+    }
+
+    /// Holds the first write the tenure's device has accepted and not executed whose first device unit lies in
+    /// `units`, with the simulated device's `hold`: no tick moves its bytes or posts its completion until a release.
+    /// Returns the command and its first device unit, or `None` when no such write waits unheld.
+    fn hold_write(&self, units: std::ops::Range<u32>) -> Option<(CommandToken, u32)> {
+        let ready = self.control.ready(Stage::Execute);
+        let candidates = self.control.candidates(Stage::Execute);
+        let waiting = ready
+            .into_iter()
+            .zip(candidates)
+            .find_map(|(token, candidate)| {
+                // A candidate ends with the operation, the length in sectors and the first unit, big-endian.
+                let [.., operation, _, _, high, mid, low] = candidate.0;
+                let unit = u32::from_be_bytes([0, high, mid, low]);
+                (operation == 1 && units.contains(&unit)).then_some((token, unit))
+            });
+        let (token, unit) = waiting?;
+        self.control.hold(token);
+        Some((token, unit))
     }
 
     /// Starts a client GET of `key` with a deadline of 30 s.

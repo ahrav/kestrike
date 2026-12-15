@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-successive-owner-scenarios-pass-on-their-scheduled-roots",
+  "kind": "contract-change",
+  "changed": "The invariant of successive-owner-scenarios-pass-on-their-scheduled-roots in verification/obligations.json gains one clause: a deposed tenure's device command behind its successor's fence ends in Reservation Conflict and changes no byte of the volume's media. The clause names one of the assertions the record already takes for root 2 from successive-owners-of-a-retained-volume-keep-one-winner-and-the-deposed-tenure-acknowledges-nothing: that record's witness reservation-conflict and its sentence that no deposed tenure changes the volume's media. It is the standing check of a device command behind a fence. The held-write takeover histories of the new record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill run no such command: their owner is killed and is never stepped behind its successor's fence. No check, test list, control or rule text changes, and no line that a production build compiles.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "successive-owner-scenarios-pass-on-their-scheduled-roots",
+    "reason": "Its invariant now states the clause in its own words. The record's one test, net::takeover_history_tests::fleet::repair_tests::the_repair_and_host_scenarios_pass_on_their_scheduled_roots, runs the successive-owner cells on root 2, where the fleet's judgment needs the witness reservation-conflict, each deposed tenure that offered its FILL first meeting Reservation Conflict on its device command, and passes the rule a deposed tenure's device command after its successor's preempt changed the volume's media; on root 1 the live control StaleDeviceEffect, whose deposed devices meet no Reservation Conflict, fails that rule, as the record's invariant already says. The clause adds no assertion and no case; it names the one that covers a command behind the fence, so that a record of a write held ahead of the fence can cite it."
+  }
+}

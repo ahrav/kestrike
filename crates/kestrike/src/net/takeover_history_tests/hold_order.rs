@@ -100,9 +100,8 @@ fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
     acknowledged.len()
 }
 
-/// A whole capture pass, whose start seals the tenure's suffix records, then ticks until no device command is
-/// pending.
-fn seal(serving: &mut Serving<'_>) {
+/// A whole capture pass, whose start seals the tenure's suffix records.
+pub(super) fn capture_pass(serving: &mut Serving<'_>) {
     let counter = (serving.storage.start_capture(1024, true, 1024))
         .expect("premise: the tenure starts a capture pass");
     while (serving.storage.capture_visit(counter, 64, |_| {})).expect("premise: a capture batch")
@@ -110,6 +109,10 @@ fn seal(serving: &mut Serving<'_>) {
     {}
     crate::storage::finish_test_capture(serving.storage, counter)
         .expect("premise: the pass finishes");
+}
+
+/// Ticks until no device command is pending.
+pub(super) fn quiesce(serving: &mut Serving<'_>) {
     for _ in 0..400 {
         serving.step();
     }
@@ -118,6 +121,26 @@ fn seal(serving: &mut Serving<'_>) {
         0,
         "premise: the tenure's device is quiet before the host is lost"
     );
+}
+
+/// The fill of object `n` joins the retained set on its payload unit, as the cycle histories' `join_fills` records a
+/// FILL of a tenure that reached its boundary: the tenure's suffix holds the fill's record on the media.
+pub(super) fn join(world: &mut World, serving: &Serving<'_>, n: u8) {
+    let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
+        .expect("premise: the member's key routes")
+        .2;
+    let resident = serving.resident();
+    let unit = (resident.iter().find(|(of, _)| *of == fingerprint))
+        .expect("premise: the member is resident at the tenure's end")
+        .1 as u32;
+    let object = world.objects.iter_mut().find(|object| object.n == n);
+    object.expect("premise: the published fill").units = Some((unit, unit));
+    world.events.push(Event::Captured {
+        n,
+        label: first(n),
+        units: (unit, unit),
+        cut: super::CUT,
+    });
 }
 
 /// Runs the module's history. The burst holds the member's two INVALIDATEs and `others` INVALIDATEs of other keys,
@@ -195,24 +218,9 @@ fn run(others: u64, arrangement: u8) -> Seen {
             );
             // A capture pass over the tenure's membership seals the tenure's suffix records, and the tenure
             // runs on until its device is quiet, as a tenure of the cycle histories does before its cut.
-            seal(serving);
-            // The fill joins the retained set on its payload unit, as the cycle histories' `join_fills` records
-            // a FILL of a tenure that reached its boundary.
-            let fingerprint = (serving.storage.fingerprint_of(&member))
-                .expect("premise: the member's key routes")
-                .2;
-            let resident = serving.resident();
-            let unit = (resident.iter().find(|(of, _)| *of == fingerprint))
-                .expect("premise: the member is resident at the tenure's end")
-                .1 as u32;
-            let object = world.objects.iter_mut().find(|object| object.n == MEMBER);
-            object.expect("premise: the published fill").units = Some((unit, unit));
-            world.events.push(Event::Captured {
-                n: MEMBER,
-                label: first(MEMBER),
-                units: (unit, unit),
-                cut: super::CUT,
-            });
+            capture_pass(serving);
+            quiesce(serving);
+            join(world, serving, MEMBER);
             let served = serving.read_all(world);
             (pending, served, covered(serving, &member, PUBLISHED))
         },
