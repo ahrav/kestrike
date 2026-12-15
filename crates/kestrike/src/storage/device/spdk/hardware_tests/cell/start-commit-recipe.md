@@ -54,7 +54,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
 | `head_form!` | expands its tokens | expands to nothing |
-| `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` and `begin_at` return none: the start commit's shim has no log callback, and the start form holds no line |
+| `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
+| `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
@@ -78,6 +79,18 @@ The binding file also holds the macro `forward_single_reach!`, which `cell/cap.r
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
+
+The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
+around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
+cases' file `cell/binding/held_log_tests.rs` are the two files of the executor that name a log function of the
+shim or the environment's latch, neither of which the start commit holds. The one line `mod held_log;` of
+`cell/binding.rs` names the first, a `path` attribute in it names the second, and no line of
+`cell/binding_start.rs` names either, so the start tree leaves both as text. A case that needs the hold
+therefore stands in `cell/binding/held_log_tests.rs`, or returns at its first statement where the two forms of
+the binding file are one text. The usage text's sentence on the held lines states the head form: an executable
+of the start form holds no line and writes its banner at once. The case
+`binding_tests::the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone`
+holds the rule.
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
 of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
@@ -110,9 +123,19 @@ mutable reference and answers with a `bool`, as the start commit's detach does.
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
-process or on a probe's own thread. In `cell/binding.rs` it forwards to the crate's `seccomp::install`, and in
-`cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the start commit holds no
-`seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call of it.
+process or on a probe's own thread; and one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
+test process, for a targets copy whose `memfd_create` is refused. In `cell/binding.rs` it forwards to the crate's
+`seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
+start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
+of it.
+
+The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
+`cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the
+record step's outcome by directory, `ErrnoOn` with the device and inode of the directory it is given: the sync
+fails where it syncs that directory, and a sync of another directory runs. In `cell/binding_start.rs` it is the
+plain `Errno`, which fails the next directory sync whichever directory it syncs, since the `Scripted` of the start
+commit holds an outcome by its step alone. No command of the cell calls it, so a baseline and a run differ by no
+call of it.
 
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,
@@ -239,7 +262,9 @@ bash that reads no startup file, under an
 environment that its command line names, with the block's text in a file:
 `env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" bash --noprofile --norc <block-file>`.
 It hands the block the calling shell's `TMPDIR`, or `/tmp` where that shell holds none or an empty one: the
-cell's cases make their scratch directories under it, and an empty value gives them a relative path.
+cell's cases make their scratch directories under it, and `Scratch::new` takes an absolute value as given and
+resolves a relative one against the test process's working directory, so an empty value, which the form
+replaces with `/tmp`, puts a case's scratch directory in that working directory itself.
 The form passes no `CARGO_HOME`, `RUSTUP_HOME` or `RUSTUP_TOOLCHAIN`: under it Cargo's home is `$HOME/.cargo`,
 whose configuration file is the one the operator keeps empty, rustup's home is `$HOME/.rustup`, and the
 toolchain is the one rustup selects there.
@@ -294,9 +319,9 @@ it ends.
 set -e -o pipefail
 hash -r
 shopt -u nocasematch
-set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
-  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -378,8 +403,8 @@ compiler() {
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
       exit n != 1 }'
 }
 clean() {
@@ -476,10 +501,35 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
-undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
-    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
+fresh() {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1"):600" = "$(stat -L -c %d:%i:1:0:%a "/dev/fd/$2")" || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
+owned() {
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
   fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
+}
+undo() {
+  local copy_read=0 kept_read=0
+  owned "$copy" "$made" || copy_read=$?
+  owned "$kept" "$mated" || kept_read=$?
+  if test "$copy_read:$kept_read" = 0:1; then
+    if test -z "$aside"; then rm -f -- "$copy" || :
+    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    earlier=
+  fi
+  case "$copy_read:$kept_read" in *2*) earlier= ;; esac
+  owned "$earlier" "$aside" || owned "$earlier" "$blank" || earlier=
+  owned "$staged" "$made" || staged=
+  owned "$paired" "$mated" || paired=
+  owned "$summed" "$filed" || summed=
+  owned "$counted" "$tallied" || counted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 configured() {
@@ -530,19 +580,25 @@ else
   (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
   cargo metadata --format-version 1 > /dev/null
   adapted
-  seeded= closure=
-  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
-  seeded="$(mktemp "$kind/start-form.XXXXXX")"
-  closure="$(mktemp "$kind/closure.XXXXXX")"
-  cp Cargo.lock "$seeded"
+  seeded= closure= sown= noted=
+  trap 'owned "$seeded" "$sown" || seeded=; owned "$closure" "$noted" || closure=; rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
+  seeded="$(mktemp -u "$kind/start-form.XXXXXX")"
+  closure="$(mktemp -u "$kind/closure.XXXXXX")"
+  set -C; mask="$(umask)"; umask 077; exec 7> "$seeded"; umask "$mask"; set +C
+  test ! -f /dev/fd/7 || sown="$(stat -L -c %d:%i /dev/fd/7)"
+  fresh "$seeded" 7
+  set -C; mask="$(umask)"; umask 077; exec 8> "$closure"; umask "$mask"; set +C
+  test ! -f /dev/fd/8 || noted="$(stat -L -c %d:%i /dev/fd/8)"
+  fresh "$closure" 8
+  cp Cargo.lock /dev/fd/7
   whole="$(sha256sum < Cargo.lock)"
-  exec 8< "$closure"
-  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
-  exec 8<&-
-  chmod 0644 "$seeded" "$closure"
-  mv -T "$closure" "$kind/closure.txt"
-  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
+  chmod 0644 /dev/fd/7 /dev/fd/8
+  exec 7<&- 8<&-
+  mv -T "$closure" "$kind/closure.txt"; closure=
+  mv -T "$seeded" "$kind/start-form.lock" || {
+    if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
+    false; }
   trap - EXIT
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
@@ -572,20 +628,28 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed= counted=
+staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=
 trap undo EXIT
-staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
-unarmed "$staged"
-reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
-digest="$(sha256sum < "$staged")"
+staged="$(mktemp -u "$kind/measure.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
+test ! -f /dev/fd/7 || made="$(stat -L -c %d:%i /dev/fd/7)"
+fresh "$staged" 7
+cp -- "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7< /dev/fd/7
+unarmed /dev/fd/7
+reads 0 /dev/fd/7 'test result: ok\. 1 passed; 0 failed; .*'
+digest="$(sha256sum < /dev/fd/7)"
 binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
-paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
-second="$(sha256sum < "$paired")"
+paired="$(mktemp -u "$kind/bind.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
+test ! -f /dev/fd/8 || mated="$(stat -L -c %d:%i /dev/fd/8)"
+fresh "$paired" 8
+cp -- "$binder" /dev/fd/8
+chmod 0755 /dev/fd/8
+exec 8< /dev/fd/8
+second="$(sha256sum < /dev/fd/8)"
 clean "$root"
 regular "$kind/start-form.lock" "$kind/closure.txt"
 overlaid
@@ -598,24 +662,38 @@ if regular "$copy" "$kept" "$pair"; then
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
-summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
-counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+summed="$(mktemp -u "$kind/pair.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
+test ! -f /dev/fd/6 || filed="$(stat -L -c %d:%i /dev/fd/6)"
+fresh "$summed" 6
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
+chmod 0644 /dev/fd/6
+exec 6< /dev/fd/6
+counted="$(mktemp -u "$kind/units.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+test ! -f /dev/fd/5 || tallied="$(stat -L -c %d:%i /dev/fd/5)"
+fresh "$counted" 5
+printf '%s  codegen-units=1\n' "${digest%% *}" >&5
+chmod 0644 /dev/fd/5
+exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
-rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$counted" "$copy.units"
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
+if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
+mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
+owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
+  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
+counts="$(sha256sum < /dev/fd/7)" && test "$counts" = "$digest" \
+  || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
+cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
+  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
@@ -639,9 +717,9 @@ stands beside the kind's directory as the first build's checkout does:
 set -e -o pipefail
 hash -r
 shopt -u nocasematch
-set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \
-  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -713,8 +791,8 @@ compiler() {
 }
 bound() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-bind",/ &&
-      match($0, /"executable":"[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
-    END { if (n != 1) print "bound: read " n + 0 " binder paths with no escape, not one" > "/dev/stderr"
+      match($0, /"executable":"\/[^"\\]*"/) { print substr($0, RSTART + 14, RLENGTH - 15); n++ }
+    END { if (n != 1) print "bound: read " n + 0 " absolute binder paths with no escape, not one" > "/dev/stderr"
       exit n != 1 }'
 }
 clean() {
@@ -757,10 +835,35 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
-undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
-    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
+fresh() {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1"):600" = "$(stat -L -c %d:%i:1:0:%a "/dev/fd/$2")" || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
+owned() {
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
   fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
+}
+undo() {
+  local copy_read=0 kept_read=0
+  owned "$copy" "$made" || copy_read=$?
+  owned "$kept" "$mated" || kept_read=$?
+  if test "$copy_read:$kept_read" = 0:1; then
+    if test -z "$aside"; then rm -f -- "$copy" || :
+    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    earlier=
+  fi
+  case "$copy_read:$kept_read" in *2*) earlier= ;; esac
+  owned "$earlier" "$aside" || owned "$earlier" "$blank" || earlier=
+  owned "$staged" "$made" || staged=
+  owned "$paired" "$mated" || paired=
+  owned "$summed" "$filed" || summed=
+  owned "$counted" "$tallied" || counted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 depends() {
@@ -842,20 +945,28 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
-staged= paired= earlier= summed= counted=
+staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=
 trap undo EXIT
-staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
-unarmed "$staged"
-reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
-digest="$(sha256sum < "$staged")"
+staged="$(mktemp -u "$kind/measure.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
+test ! -f /dev/fd/7 || made="$(stat -L -c %d:%i /dev/fd/7)"
+fresh "$staged" 7
+cp -- "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7< /dev/fd/7
+unarmed /dev/fd/7
+reads 0 /dev/fd/7 'test result: ok\. 1 passed; 0 failed; .*'
+digest="$(sha256sum < /dev/fd/7)"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
-paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
-second="$(sha256sum < "$paired")"
+paired="$(mktemp -u "$kind/bind.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
+test ! -f /dev/fd/8 || mated="$(stat -L -c %d:%i /dev/fd/8)"
+fresh "$paired" 8
+cp -- "$binder" /dev/fd/8
+chmod 0755 /dev/fd/8
+exec 8< /dev/fd/8
+second="$(sha256sum < /dev/fd/8)"
 clean "$root"
 locked
 configured "$root" "$head"
@@ -867,24 +978,38 @@ if regular "$copy" "$kept" "$pair"; then
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
-summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
-counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+summed="$(mktemp -u "$kind/pair.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
+test ! -f /dev/fd/6 || filed="$(stat -L -c %d:%i /dev/fd/6)"
+fresh "$summed" 6
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
+chmod 0644 /dev/fd/6
+exec 6< /dev/fd/6
+counted="$(mktemp -u "$kind/units.XXXXXX")"
+set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+test ! -f /dev/fd/5 || tallied="$(stat -L -c %d:%i /dev/fd/5)"
+fresh "$counted" 5
+printf '%s  codegen-units=1\n' "${digest%% *}" >&5
+chmod 0644 /dev/fd/5
+exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
-rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$counted" "$copy.units"
+test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
+if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
+mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-counts="$(sha256sum < "$copy")" && cmp -s -- "$copy.units" - <<<"${counts%% *}  codegen-units=1" \
+owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" \
+  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }
+counts="$(sha256sum < /dev/fd/7)" && test "$counts" = "$digest" \
+  || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+cmp -s -- /dev/fd/5 - <<<"${counts%% *}  codegen-units=1" \
   || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }
-test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }
+test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }
+cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \
+  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }
 printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
@@ -900,13 +1025,25 @@ full id of the commit whose recipe seeded the kind; the SHA-256 of `start-form.l
 name; and the SHA-256 of `closure.txt`, two spaces and that name. The first block ends, ahead of its working
 copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
-the start tree, and the listing's output, hashed from the one stream that it stages. It stages that stream
-through a descriptor: it opens the listing's staging file once, for reading, since an open for reading
-neither creates nor truncates the entry at that name; it ends with a message where the staging name is
-then a symbolic link or names another file than the open one; and it has `tee` write to `/dev/fd/8`,
-which on Linux opens the file of descriptor 8 again, for writing, whatever entry the staging name then
-holds. The listing's bytes therefore go to the file the check passed, and the target of a link put at
-the staging name behind the check keeps its bytes. Behind both renames of
+the start tree, and the listing's output, hashed from the one stream that it stages. It stages both files
+through descriptors: it takes a fresh name for each with `mktemp -u` and creates the lock's staging file on
+descriptor 7 and the listing's on descriptor 8, each once, by the shell's open for writing under `set -C`
+and under the umask 077, which it sets ahead of the open and restores behind it.
+That open creates the file where no entry stands at the name. Where a FIFO or a device stands there, or a
+link to one, it opens that entry; at every other entry, a regular file, a directory or another link, it
+ends the block with the shell's own message, so an entry planted at a staging name ahead of the open
+takes no write. The block then ends with a message where the file open on either
+descriptor is no regular file, where either staging name, read once without following a link, names
+another entry than that file, or where that file has a second name, holds a byte or has another mode
+than 0600, since the open created it empty with one name at that mode; a default access control list on
+`$kind` gives the created file another mode and so ends the block there. The check holds the name to the
+descriptor at the moment of that read.
+Behind both checks it has `cp` write
+the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
+the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
+both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
+The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
+link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
 `bash scripts/tool.sh kind-receipt seed <kind> <commit> <lock's SHA-256> <listing's SHA-256>` of the
 checkout whose recipe runs. The tool writes the three lines into a file with no name in the directory
@@ -993,7 +1130,7 @@ checkout does not read clean, and where `target` in it is a symbolic link:
 trap '' PIPE XFSZ
 set -e -o pipefail
 shopt -u nocasematch
-set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root
+set -- "$kind" "$trees" "$into" "$receipt" IFS kind trees into receipt measure binder pair name rows given held names root made mated mask
 unset -n "${@:5}"
 unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
@@ -1043,18 +1180,39 @@ name="$(printf '%s' "$rows" | wc -c)"
 test "$name" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }
 case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
-name="$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")"
+name="$(sed -e 's/^[0123456789abcdef]\{64\}  //' -e t -e 's/^/!/' <<<"$rows")"
 test "$name" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
   printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }
-cp -- "$held/$measure" "$held/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
-  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
-  rm -f -- "$into/$measure" "$into/$binder"; false; }
+owned() {
+  local found
+  test -n "$2" || return 1
+  if found="$(stat -c %d:%i -- "$1" 2>/dev/null)"; then
+    test "$found" = "$2" || return 1
+    return 0
+  fi
+  found="$(find "${1%/*}/" -mindepth 1 -maxdepth 1 -name "${1##*/}" -printf x)" && test -z "$found" || return 2
+  return 1
+}
+dropped() {
+  if owned "$into/$measure" "$made"; then rm -f -- "$into/$measure"; fi
+  if owned "$into/$binder" "$mated"; then rm -f -- "$into/$binder"; fi
+}
+made= mated= mask="$(umask)"
+set -C; umask 077
+exec 7> "$into/$measure"
+test -f /dev/fd/7 && made="$(stat -L -c %d:%i /dev/fd/7)" || false
+exec 8> "$into/$binder" || { dropped; false; }
+umask "$mask"; set +C
+test -f /dev/fd/8 && mated="$(stat -L -c %d:%i /dev/fd/8)" && test "$(stat -L -c %a /dev/fd/7 /dev/fd/8)" = 600$'\n'600 \
+  && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \
+  && chmod 0755 /dev/fd/7 /dev/fd/8 && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
+  dropped; false; }
 cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
-  rm -f -- "$into/$measure" "$into/$binder"
+  dropped
   printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }
-printf '%s  codegen-units=1\n' "${rows%% *}" || { rm -f -- "$into/$measure" "$into/$binder"; false; }
+printf '%s  codegen-units=1\n' "${rows%% *}" || { dropped; false; }
 )
 ```
 
@@ -1082,15 +1240,31 @@ read's own and the one byte `x` behind it, and the block ends, with a message, w
 the count that `wc` prints, and the names that `sed` leaves of the rows, each into a variable ahead of its
 compare, so it ends where either program exits with another status than 0. It ends
 where the lock file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
-the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
+the binder's, each behind a SHA-256 value and two spaces, so a row that carries no digest keeps a `!` ahead
+of its name in the names `sed` leaves and ends the block there; empty lines behind the second row end nothing
 below that bound. It copies both files into
-`$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
-either digest is not the value the pair file names. Behind that check and under the same lock it compares the
+`$into` and takes the SHA-256 of each copy there. It creates each copy once under its name in `$into`, the
+measure copy on descriptor 7 and then the binder's on descriptor 8, each by the shell's open for writing
+under `set -C` and under the umask 077, which it sets ahead of the first open and restores to the caller's
+value behind the second, which ends the block at an entry put
+at either name behind its check of `into`, a link to a regular file or to a directory included; a FIFO or a
+device there, or one that a link there names, it opens as it finds it, and at a FIFO with no reader it
+waits, with the kind's lock held. It ends where the file open on either descriptor is no regular file.
+Behind each open it records the device and inode of the file on the descriptor where that file is a
+regular file: the open creates a regular file, and an entry it finds there is a FIFO or a device. It ends
+where either file has another mode than 0600, which the open gives a file it creates under that umask and
+which a default access control list on `into` changes, ahead of any write. It writes each copy
+with `cat` through its descriptor and sets both modes through `/dev/fd/7` and `/dev/fd/8`, so the target
+of a link put at a copy's name keeps its bytes and its mode. It ends where an open, a copy or a mode
+change fails or either digest is not the value the pair file names, and as it ends it removes each name
+in `$into` whose entry, read without following a link, is the file it recorded there. An entry that
+another party put at either name stands, and so does a name whose read fails: a second reader with the
+same `into`, whose exclusive create is refused at a name the first reader created, removes nothing. Behind that check and under the same lock it compares the
 count file `$held/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
-`codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
+`codegen-units=1`: it ends, with the copies it created removed and then a message, where the count file's bytes are not
 that line, so a message that cannot be written leaves no copy. A pair beside a count file that a failed
 rename left from another build ends there, and a pair that stands with no count file ends ahead of the copy. On a pass it prints that line, last, and where that
-print fails it removes both copies and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
+print fails it removes the copies it created and ends; it ignores SIGPIPE and SIGXFSZ from its first line, so a print
 to a pipe whose reader has gone, or to a file past a file-size limit, is such a failure. It takes `trees`
 as two object ids, each of 40 or 64 lowercase hexadecimal digits, joined by `-`, and ends with a message,
 ahead of any name it makes from the value, where `trees` has another form, the empty value included. Its
@@ -1100,7 +1274,7 @@ directory under the block's working directory: the block puts `./` ahead of it, 
 It ends where that name is a symbolic link, and then resolves it once, with `cd -P` and `pwd -P`, to its
 physical path. Its checks, its copy, its `cd` for the digests and its cleanup name that one path, so a value
 that holds a link followed by `..` puts the copies and their digests in one directory. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
-that strips execute bits; where that fails it removes both and ends. Behind a pass the reader uses the two
+that strips execute bits; where that fails it removes the copies it created and ends. Behind a pass the reader uses the two
 files in `$into`, and a measured run takes the printed line for its notes.
 
 The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is
@@ -1147,8 +1321,8 @@ copies. It ends, with a message, where `target` in the
 working directory is a symbolic link, since the launcher builds the tools under `target/tools` there.
 It starts the launcher by the working directory's physical path, in a subshell whose umask it first
 sets to keep the owner's read, write and search bits, so a build of the tools under a caller's umask
-that strips them makes directories its Cargo can enter; the copies and every other command of the
-block run under the caller's umask. The block holds its checkout to that checkout's own `HEAD` and
+that strips them makes directories its Cargo can enter; every command of the block but the two creates
+of the copies runs under the caller's umask. The block holds its checkout to that checkout's own `HEAD` and
 reads no commit id of its own: which commit that is stays the caller's.
 
 A pass says that the two files in `$into` hold the bytes whose SHA-256 values the writer recorded in the
@@ -1262,9 +1436,10 @@ as no pair.
   the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
   directory that stands.
 - The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
-  the packages the executable links, but for the named lines: `kept-threads`, `litrs`, `proc-macro2`, `quote`
+  the packages the executable links, but for the named lines: `kept-threads`, `proc-macro2`, `quote`
   and `syn` are libraries that a
-  later tree's test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
+  later tree's test executable links and the start form's does not, and `litrs` is such a library in the
+  later trees whose `crates/kestrike/Cargo.toml` names it. A later build runs every Cargo command with `--locked` under the file
   its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
   filters, is the commit's. The start
@@ -1303,12 +1478,20 @@ as no pair.
   lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
   waiting, and holds it to its end, so one run stages into a kind at a time and a second run ends with a
   message. It stages
-  the adapted file and the listing of the executable's packages under fresh names in `$kind`, then renames
-  the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
+  the adapted file and the listing of the executable's packages under fresh names in `$kind`, creates each
+  exclusively on a descriptor that it checks against the file's name, writes each and sets its mode through the
+  descriptor's name under `/dev/fd`, then renames the entry at the listing's staging name to
+  `$kind/closure.txt` and the one at the lock file's last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
-  holds the whole listing. A block that ends between its staging and the lock file's rename removes what it
-  staged, and the listing where the lock file's rename failed. A block that ends behind both renames
+  holds the whole listing. A block that ends between its staging and the lock file's rename removes each
+  staging name that holds the file it staged there, by the device and inode it recorded from the file's
+  descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
+  name the exclusive create was refused and a name whose read fails included. Where the lock file's rename returns a failure, the block
+  removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
+  holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
+  file it staged, as a rename that took effect and then reported a failure leaves them, or where the read
+  of `$kind/start-form.lock` fails. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -1343,10 +1526,11 @@ as no pair.
   alone in a child process, which the test targets take with the feature `child` alone, and the checks under
   which the binder's tool runner owns a process descriptor, which the library takes with no feature, so the
   listing names the crate once, with that one feature. The third is a parser of Rust literals from
-  crates.io, a dev-dependency of the library's test targets taken with no feature: the
-  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
-  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
-  cell's directory uses it. The sixth is a parser of Rust syntax trees from crates.io, a dev-dependency of the
+  crates.io, a dev-dependency of the library's test targets, taken with no feature, in the trees whose
+  `crates/kestrike/Cargo.toml` names it: in those trees the
+  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it and
+  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind. No file of the
+  cell's directory uses it, and the listing of a tree whose manifest leaves it out holds no such line. The sixth is a parser of Rust syntax trees from crates.io, a dev-dependency of the
   library's test targets taken with the features
   `full` and `visit` beside its defaults: the test modules under `net/world_tests/narrate/rules/tests/syntax/`
   parse the cache crate's sources with it. The fourth, a dev-dependency of the same targets, gives those
@@ -1390,8 +1574,8 @@ as no pair.
   crate's dependencies as Cargo resolves them: Cargo 1.99.0 refuses the function's
   read, a `cargo tree -p litrs` over every feature, for a package outside the workspace
   (`cannot specify features for packages outside of workspace`). The tracked `Cargo.lock` holds that crate:
-  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, the
-  manifest asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
+  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, a
+  manifest that names the crate asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
   that file, which `locked` holds to the commit's blob. At that version the crate takes a dependency through
   a feature alone, and a feature the crate is taken with stands in its line of the listing, so the filter
   leaves such a line to the `cmp`. The block makes no call of `depends` for `proc-macro2`, `quote` and `syn`
@@ -1420,14 +1604,64 @@ as no pair.
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
-  a fresh name and probes that file. A block that ends ahead of the rename removes the file, so a refused
+  a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the file it staged at the staging name, so a refused
   probe puts no file under the final name, and an earlier copy of that name stays as it stood. Behind a pass
-  it takes the file's SHA-256 and, behind the binder's build and the second read, renames the file to
+  it takes the SHA-256 of that file through `/dev/fd/7` and, behind the binder's build and the second read, renames the entry at the staging name to
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
+- Each block writes the files it stages in `$kind` (the measure copy, the binder's copy, the count file and
+  the pair file, and in a first build the lock file and the listing) through a descriptor, and both blocks
+  need `/dev/fd/<N>` to resolve, for the shell and for the commands it starts, as Linux's link to
+  `/proc/self/fd` gives it. It takes each staging name with `mktemp -u` and creates the file once on a
+  descriptor, by the shell's open for writing under `set -C` and under the umask 077, which it sets ahead
+  of the open and restores to the caller's value behind it, so the open creates the file at mode 0600: the open creates the file where no entry
+  stands at the name, opens a FIFO or a device that stands there or that a link there names, and ends the
+  block with the shell's own message at every other entry, a regular file, a directory or another link. The
+  open, each write through `/dev/fd/<N>` and the read-only open of an executable's copy below are opens of
+  their own, each held to the publisher's effective access: an unprivileged publisher whose access to
+  `$kind` or to the created file lacks write or read, as a default ACL on `$kind` can leave it, ends the
+  block at the first open it is refused, ahead of the next write. The open waits where the staging name
+  holds a FIFO with no reader, ahead of `fresh` and with the kind's lock held, until a reader opens it or
+  a signal ends the block's shell, the `bash` process that runs the block's lines. In the run form that
+  shell is the subshell of the block's parentheses, the child of the `bash` that the run form starts, and
+  it alone holds descriptor 9. A `TERM` sent to the subshell's process id interrupts the open with the
+  shell's message `Interrupted system call` for the staging name, and the subshell ends by that signal
+  without running its `EXIT` trap: each file the block staged ahead of that name stands under its staging
+  name in `$kind` beside the FIFO, the end closes descriptor 9 and so releases the kind's lock, the run
+  form's `bash` prints `Terminated` and exits with status 143, and the final names stand as they stood. A
+  `TERM` sent to the run form's `bash` ends that process alone, and the subshell goes on waiting at the
+  open with the kind's lock held. Both were observed in runs of the run form with a FIFO at the binder's
+  staging name, on one aarch64 Linux host under bash 5.2.15. Behind each open and ahead of `fresh`, where
+  the descriptor holds a regular file, which the open under `set -C` gives a file it created and no entry
+  it found, the block records the device and inode of that file from its descriptor, for the rollback and
+  for the trap's removal of the staging names, so a block that `fresh` ends removes the file its open
+  created; a FIFO or a device the open admitted gets no record and stays. The function `fresh` then ends the block with
+  the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
+  which a FIFO or a device the open admitted is, where the staging name, read once without following a
+  link, names another entry than the descriptor's file, or where that file has a second name, a byte or
+  another mode than 0600, since the open created the file empty with one name at that mode; a default
+  ACL on `$kind` gives the created file another mode, so the block ends there. The check holds the name to the descriptor at the
+  moment of that read. The block then writes the file and sets its mode through
+  `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds, or
+  writes through the descriptor itself. The
+  measure copy stays on descriptor 7 and the binder's copy on descriptor 8 to the block's end: behind its
+  mode the block opens each again through `/dev/fd/<N>`, read-only, on the same descriptor, which closes
+  its open for writing; the measure copy needs that close, since Linux refuses to execute a file that a
+  descriptor holds open for writing.
+  It lists and probes the measure copy as
+  `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
+  digests read the files the block wrote whatever entry the staging names then hold. The pair file stays
+  on descriptor 6 and the count file on descriptor 5, each opened again read-only through `/dev/fd/<N>`
+  behind its mode and held to the block's end; a first build checks the lock file and
+  the listing ahead of either write and closes both descriptors together behind both modes, as the
+  section "The kind's receipt" states. A link planted at a staging name therefore takes no byte and no
+  mode change at its target: the open ends the block at a link to a regular file, to a directory or to no
+  entry, and opens the target of a link to a FIFO or a device for writing, which `fresh` then refuses
+  ahead of every write. The renames move the entries at the staging names, and behind them the block holds the four final
+  names to the bytes it wrote, as the bullets below state.
 - Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
-  path its `--no-run` build named, and the measure copy in `$kind` behind its mode change and ahead of its
+  path its `--no-run` build named, and the measure copy as `/dev/fd/7` behind its mode change and ahead of its
   probe. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the
   file, the cell's cases run through a Cargo command of their own, which selects its executable itself, and
   the digest check behind that pass shows that the path holds the bytes it held ahead of the listing.
@@ -1445,29 +1679,72 @@ as no pair.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
-  a link or as anything but a regular file. Where an earlier measure copy stands, the
-  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
+  a link or as anything but a regular file. Where an earlier measure copy stands, the block records its
+  device and inode from its final name and keeps it under a fresh name in `$kind` while it renames, by a
+  hard link, and ends, with a message and ahead of the renames, where that fresh name does not hold the
+  file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
+  holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
+  `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
+  takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
+  frees the empty file's inode, which a file created behind it can carry. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
   alone does not end bash while a child runs. Behind that rename and the
   trap's disarm it restores the twelve, ahead of the lines that print the digests, so a block held at its
-  output ends at a signal. Where the block ends between the two
-  renames by a failed rename, the `EXIT` trap puts that earlier measure copy
+  output ends at a signal. Where the block ends with the measure copy's final name holding the file it
+  wrote, by the device and inode it recorded, and the binder's final name holding another entry or none, as a
+  binder rename that failed ahead of its effect, a measure rename that took effect and then reported a
+  failure, or a
+  binder staging name gone ahead of its rename leaves it, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
-  copies of one build or the entries that stood. Where putting it back
-  fails too, the earlier measure copy stays in `$kind` under its fresh name. Behind both renames the block
+  copies of one build or the entries that stood. The trap puts back only an entry at the fresh name with
+  the device and inode the keep recorded; where another entry stands there, the trap moves nothing and
+  leaves that entry and the new copy as they stand. The trap reads that an earlier copy stood from the
+  device and inode the keep recorded, which the removal of the fresh name behind both renames leaves
+  set, so a failure behind that removal, with the binder's final name then holding another entry or none,
+  leaves the new copy under its final name. Each read of a name that the trap makes has three
+  outcomes: the name holds the file whose device and inode the block recorded, it holds another entry or
+  none, or the read failed. The function `owned` reads absence from a listing of the name's directory by
+  `find` that exits 0 and names no entry of that name, so it reads no message. Where the read of either
+  final name fails, the trap moves nothing and leaves both final names and the earlier measure copy under
+  its fresh name as they stand. Where putting it back
+  fails too, the earlier measure copy stays in `$kind` under its fresh name; where the removal fails, the
+  new copy stays under its final name; in each case the trap goes on to remove the staging files. Behind
+  the put-back, whatever its status, and behind the rename of each staging file but the pair file and the
+  first build's lock file, whose renames the trap's disarm follows, the block clears the variable that
+  holds the name. Ahead of its removal the trap clears each variable whose staging name, or the earlier
+  copy's fresh name, holds another entry than the file whose device and inode the block recorded for it,
+  holds no entry or cannot be read, so the trap removes no
+  entry that another party puts at a name the block has vacated, by a rename that took effect and then
+  reported a failure included, or at a name whose exclusive create was refused. Behind both renames the block
   renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
   `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
-  `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
-  block ends with an error and the earlier pair file stands, whose check the new copy fails unless its bytes
-  equal the earlier copy's; the count file then stands as the earlier run or this one left it, and the block
+  `sha256sum` with the two final names relative to `$kind`. Where either of those two renames returns a
+  failure, the block ends with an error. Where the count file's rename returns one, or the pair file's
+  rename fails ahead of its effect, the earlier pair file stands, whose check the new copy fails unless its
+  bytes equal the earlier copy's; where the pair file's rename took effect and then reported a failure,
+  this run's pair file stands under its final name. The count file then stands as the earlier run or this one left it, and the block
   prints the count only after both renames succeed. The block of "Reading a pair" ends at a count file that
   is not the line of its measure copy's digest, so a count file left from another build's bytes passes no
   reader. Where the two final names and the pair file stand at a block's tail, the block takes the SHA-256
   of the two copies by their own names, compares that text with the pair file, says whether the earlier pair
   passes its check and goes on, since its renames replace the pair. It opens no name that a row of that file
   holds.
+- Behind the pair file's rename and the restore of the twelve signals the block reads each of the four
+  final names once more, without following a link, and ends, with a message and ahead of its digests and
+  its receipt, where one of them holds another entry than the file the block staged for it, by the device
+  and inode it recorded, or where that read fails. It then reads the four files through the descriptors
+  it holds, 7, 8, 6 and 5, and ends, with the message that names the file, where the measure copy holds
+  other bytes than the SHA-256 the block took through descriptor 7, where the count file is not the line of
+  that digest, where the binder holds other bytes than the SHA-256 the block took through descriptor 8, and
+  where the pair file holds other bytes than its two rows, in that order, so a measure copy whose bytes
+  changed behind the block's digest of it ends the block with the message of the probed file, and a link at a final name to a file of the same
+  bytes ends the block as well. A staging name exchanged for a file of other
+  bytes, or for a link, between its write and its rename therefore ends the block with no receipt, though the renames have put
+  that file under its final name; the probes ran the file the block wrote and no other. The compare says
+  what the names held at that read alone: a file put under a final name behind it is a reader's to find,
+  by the receipt's check of the section "Reading a pair".
 - A signal outside that list that ends the shell between the first rename and the pair file's rename can
   leave the final names with copies of two builds, without the earlier measure copy, or beside the pair
   file of an earlier pair. What each signal does was observed in one run a signal, on one aarch64 Linux
@@ -1489,8 +1766,9 @@ as no pair.
   of the cell stack binds with the binder of the same tree as the test executable, since the binding record's
   form differs between the start commit and the head. The block reads the binder's path from that build's own
   artifact record and ends where it reads none or more than one, or a path that the record writes with an
-  escape, and names the count it read. It copies the binder into `$kind` under a fresh name, takes that file's
-  SHA-256 and, behind the second read, renames it to `$kind/bind-<T>-<H>` beside the measure copy of the same
+  escape or that does not begin with `/`, and names the count it read. It copies the binder into `$kind` under a fresh name with
+  `cp --`, as it copies the measure executable, so no path is read as an option, takes the
+  SHA-256 of the file it holds on descriptor 8 through `/dev/fd/8` and, behind the second read, renames the entry at the staging name to `$kind/bind-<T>-<H>` beside the measure copy of the same
   two commits, in place of an earlier copy of that name, and prints that SHA-256 beside the name. That copy is
   the binder the device-tests check binds with, so a later build that writes the target directory leaves it as
   it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory

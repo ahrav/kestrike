@@ -18,11 +18,11 @@ use super::device::{
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
-use super::owner::{Cpus, Shape, cpus, recover_store, startable};
+use super::owner::{Cpus, Shape, cpus, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
-use super::shape::Record;
+use super::shape::{Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -859,6 +859,24 @@ pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) ->
     wrote.map_or(probed, Recorded::serial)
 }
 
+pub(crate) const UNHELD_BIND: &str =
+    "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
+
+pub(crate) fn unwound(
+    device: &Device,
+    standing: Standing,
+    binder: &dyn Steps,
+    limit_us: u64,
+) -> Released {
+    handed_back(standing, |wrote| {
+        let Some(whole) = held_to(device.step, device.bound.as_ref(), wrote) else {
+            return Err(UNHELD_BIND.to_owned());
+        };
+        let serial = handed_serial(&device.serial, wrote);
+        release(serial, Some(whole), binder, || limit_us)
+    })
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -940,6 +958,7 @@ pub(crate) fn mark_written(
         if !std::mem::replace(&mut printed, true) {
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
             super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
+            binding::HeldLog::aside();
         }
         pause();
     }
@@ -1075,7 +1094,6 @@ pub(crate) fn tenures<T>(
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
     };
-    // The stop mark, the store's recovery and the tenure's close act on the directory the tenure's lock holds.
     let of = &Tenures {
         state: &held,
         ..*of
@@ -1109,7 +1127,13 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    if let Err(cut) = recover_store(lock.0.state_dir()) {
+    // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
+    let held = binding::held_state(&lock);
+    let recovered = match held == lock.0.state_dir() {
+        true => recover_store(&held),
+        false => recover_held_store(&held),
+    };
+    if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
@@ -1279,13 +1303,23 @@ pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Opti
 /// The read of one block node that `kernel_node` resolved: `None` where no node opens or the opened node is another than the resolved one, else the label of the read. It owns the host's roots, the serial and the record it reads by, so its caller can run it on a thread of its own while the open or the read waits on the device.
 pub(crate) type NodeRead = Box<dyn FnOnce() -> Option<String> + Send>;
 
-/// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read reads only after verifying that the opened block node matches `whole`.
+/// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read opens the node with [`node_opened`] and reads only after verifying that the opened block node matches `whole`.
 pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {
+    kernel_node_by(host, serial, whole, Box::new(node_opened))
+}
+
+/// `kernel_node_by` resolves `serial` on the caller's thread. The returned [`NodeRead`] invokes `open` on the thread that runs the read.
+pub(crate) fn kernel_node_by(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+    open: Opener,
+) -> Option<NodeRead> {
     let controller = returned(host, serial, whole)?;
     let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());
     let (serial, whole) = (serial.to_owned(), whole.clone());
     Some(Box::new(move || {
-        node_read(&host, &namespace, |rdev| {
+        node_read(&host, &namespace, open, |rdev| {
             same_node(host.sys(), rdev, &serial, &whole)
         })
     }))
@@ -1345,31 +1379,57 @@ pub(crate) fn read_started(
 /// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
 pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
-    node_read(host.host(), controller.namespace(), |rdev| {
+    let open = Box::new(node_opened);
+    node_read(host.host(), controller.namespace(), open, |rdev| {
         let sys = host.host().sys();
         shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
     })
 }
 
-fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
+/// The opener defers content reads to `first_block`. `rdev` and `block` must describe the same open file that `first_block` reads at offset 0. `node_read` passes `first_block` a `BLOCK`-aligned slice of `BLOCK` bytes only after `block` identifies a block device, `rdev` matches the namespace's `dev` entry, and the caller's identity check accepts `rdev`.
+pub(crate) struct OpenedNode {
+    pub(crate) rdev: u64,
+    pub(crate) block: bool,
+    pub(crate) first_block: FirstBlock,
+}
+
+pub(crate) type FirstBlock = Box<dyn FnOnce(&mut [u8]) -> io::Result<usize>>;
+
+pub(crate) type Opener = Box<dyn FnOnce(&Path) -> Option<OpenedNode> + Send>;
+
+fn node_opened(path: &Path) -> Option<OpenedNode> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev().join(namespace))
+        .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
-    let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
+    Some(OpenedNode {
+        rdev: meta.rdev(),
+        block: meta.file_type().is_block_device(),
+        first_block: Box::new(move |block| file.read_at(block, 0)),
+    })
+}
+
+fn node_read(
+    host: &Host,
+    namespace: &str,
+    open: Opener,
+    same: impl FnOnce(u64) -> bool,
+) -> Option<String> {
+    let node = open(&host.dev().join(namespace))?;
+    let number = format!("{}:{}", libc::major(node.rdev), libc::minor(node.rdev));
     let named = (host.sys().join("block")).join(namespace);
-    if !meta.file_type().is_block_device()
+    if !node.block
         || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
-        || !same(meta.rdev())
+        || !same(node.rdev)
     {
         return None;
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
     let at = buffer.as_ptr().align_offset(BLOCK);
     let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
-    Some(read_label(file.read_at(block, 0)))
+    Some(read_label((node.first_block)(block)))
 }
 
 pub(crate) fn released_then<T, R>(
@@ -1618,6 +1678,13 @@ pub(crate) struct Checked {
     limit_us: u64,
 }
 
+impl Checked {
+    /// `targets_sha256` returns the sealed copy's digest where `inputs.targets` names a file and `None` otherwise.
+    pub(crate) fn targets_sha256(&self) -> Option<&str> {
+        self.targets.as_ref().map(Pinned::sha256)
+    }
+}
+
 fn deepest(path: &Path) -> &Path {
     let named = |level: &&Path| match (level.parent(), level.file_name()) {
         (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
@@ -1707,14 +1774,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
-    let targets = match inputs.targets.as_deref() {
-        Some(targets) => {
-            let bytes = regular(targets).map_err(|_| "KESTRIKE_CELL_TARGETS")?;
-            let copied = |error: io::Error| format!("the targets copy: {:?}", error.kind());
-            Some(Pinned::of(&bytes).map_err(copied)?)
-        }
-        None => None,
-    };
+    let targets = (inputs.targets.as_deref())
+        .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
+        .transpose()
+        .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
@@ -1796,7 +1859,6 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
-const HUGEPAGE_BYTES: usize = 2 << 20;
 
 fn free_pages(count: &Path) -> Option<u64> {
     let count = shown_attribute(Path::new("/sys"), count)?;
@@ -1815,7 +1877,7 @@ pub(crate) fn hugepaged(
         return Ok(None);
     };
     let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
-    let arena = pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64;
+    let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(
             "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
@@ -1932,15 +1994,31 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+pub(crate) fn kind_gate(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    host: Host,
+    state: &Path,
+    word: &str,
+    kind: Kind<'_>,
+) -> Result<Box<dyn Steps>, i32> {
+    binding::without_eni(var)
+        .and_then(|()| kind(Binder::new(host, state.to_owned())))
+        .and_then(|binder| binder.attached(word).map(|()| binder))
+        .map_err(|reason| usage(&reason))
+}
+
 /// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
 pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     let _said = super::said::Deferred::begin();
     run()
 }
 
-/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
-    queued(|| measured(var, kind))
+    // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
+    let held = unsafe { binding::HeldLog::begin() };
+    let exit = queued(|| measured(var, kind));
+    drop(held);
+    exit
 }
 
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
@@ -1957,7 +2035,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         cpus,
         mut step,
         hugepages,
-        targets: _targets,
+        targets,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -1969,12 +2047,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let binder = binding::without_eni(var)
-        .and_then(|()| kind(Binder::new(host, inputs.state.clone())))
-        .and_then(|binder| binder.attached(&workload.kind).map(|()| binder));
-    let binder = match binder {
+    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {
         Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
+        Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {
@@ -1998,6 +2073,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         workload_sha256: workload_sha256.clone(),
         wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
+        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),
         load_start: load(),
         load_end: None,
         limit_reached: false,
@@ -2014,11 +2090,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: handed_back(standing, |wrote| {
-            let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            let serial = handed_serial(&device.serial, wrote);
-            release(serial, whole, &*binder, || limit_us)
-        }),
+        released: unwound(&device, standing, &*binder, limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
@@ -2118,6 +2190,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     drop(tools);
+    drop(targets);
     exit
 }
 

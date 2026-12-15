@@ -16,8 +16,10 @@
 //!   write's committed version is the old item's `ver + 1` from
 //!   `ReturnValues = ALL_OLD`, or 1 when the reply is empty. An HTTP 4xx
 //!   whose whole body parses as JSON with a `__type` of at most `CODE_MAX`
-//!   visible ASCII characters is `Fault::Error` with that code. Every other
-//!   reply, a coded 5xx included, and every call fault is
+//!   visible ASCII characters is `Fault::Error` with that code. A call that
+//!   `Client::send` ended at `Stage::Credentials` or `Stage::Connect`, before
+//!   its first request-byte write, is `Fault::Unsent`. Every other reply, a
+//!   coded 5xx included, and a call fault at `Stage::Exchange` are
 //!   `Fault::Transport`, so a write whose reply was lost or unusable reads
 //!   as unknown.
 //! - Before taking a write ID or sending a request, `write` rejects a write
@@ -55,7 +57,7 @@ use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
-use crate::client::{Call, Client, Fault as CallFault};
+use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
 use crate::wire::{Reply, Wire};
 
@@ -139,13 +141,18 @@ enum Failure {
     Unparsed,
 }
 
-/// Store calls keep a 4xx error code and map every other failure to
-/// `Fault::Transport`: a coded 5xx can follow a committed write.
+/// A call that ended at `Stage::Credentials` or `Stage::Connect` wrote no request byte and is `Fault::Unsent`.
+/// A call fault at `Stage::Exchange` may follow a delivered request, and a coded 5xx can follow a committed
+/// write, so both are `Fault::Transport`.
 impl From<Failure> for Fault {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Code(code) => Fault::Error(code),
-            Failure::Call(_) | Failure::Server(_) | Failure::Unparsed => Fault::Transport,
+            Failure::Call(fault) => match fault.stage {
+                Stage::Credentials | Stage::Connect => Fault::Unsent,
+                Stage::Exchange => Fault::Transport,
+            },
+            Failure::Server(_) | Failure::Unparsed => Fault::Transport,
         }
     }
 }
