@@ -757,8 +757,8 @@ fn reader_tree(case: &Path) -> Vec<String> {
         failed.push(format!("the reader of a regular file: {read:?}"));
     }
     let flags = opened(&case.join("a.rs")).map(|file| rustix::fs::fcntl_getfl(&file));
-    let waits = |flags: rustix::fs::OFlags| !flags.contains(rustix::fs::OFlags::NONBLOCK);
-    if !matches!(flags, Ok(Ok(flags)) if !waits(flags)) {
+    let quick = |flags: rustix::fs::OFlags| flags.contains(rustix::fs::OFlags::NONBLOCK);
+    if !matches!(flags, Ok(Ok(flags)) if quick(flags)) {
         failed.push(format!("the open of a regular file: flags {flags:?}"));
     }
     for (named, expected) in planted {
