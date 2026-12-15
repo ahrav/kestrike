@@ -312,8 +312,8 @@ fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 ///
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
 /// returns an error, listing the store directory fails, reading a fixed record's metadata fails with an error other
-/// than `NotFound`, or reading the metadata of a reserved name the state listing returned or of a name the store
-/// listing returned fails, `NotFound` included.
+/// than `NotFound`, or reading the metadata of a fixed record, a staging file or a digested name the state listing
+/// returned, or of a name the store listing returned, fails, `NotFound` included.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
     let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| match directory

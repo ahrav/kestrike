@@ -481,6 +481,82 @@ fn a_store_record_is_refused_where_the_store_leaves_its_name_behind_the_last_sto
     );
 }
 
+/// The reader lets `open_receipt` open the FIFO for writing.
+#[test]
+fn a_fifo_in_the_store_is_refused_by_its_opened_parent_where_the_store_leaves_its_name_behind_the_last_store_check()
+ {
+    let state = state("receipt-store-leaves-fifo");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let fifo = store.join("fifo");
+    make_fifo(&fifo);
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&store).unwrap();
+    let receipt = held.anchored().join("fifo");
+    let aside = state.with_extension("fifo-aside");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (fifo.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let (at, moved) = (fifo.clone(), aside.clone());
+    BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+    let (at, moved) = (store.clone(), away.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = [
+        BEHIND_OPEN.take().is_none(),
+        BEHIND_ALIAS.take().is_none(),
+        BEHIND_STILL_STORE.take().is_none(),
+    ];
+    if ran[2] {
+        fs::rename(&away, &store).unwrap();
+    }
+    drop(reader);
+    drop(held);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        ran, [true; 3],
+        "premise: the FIFO stood aside through the scan, and the store left its name behind still_store"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/fifo record"
+        )),
+        "the opened parent's match against the scanned store refuses the FIFO"
+    );
+}
+
+#[test]
+fn a_dangling_link_at_a_listed_fixed_name_refuses_a_receipt_that_an_absent_fixed_name_lets_open() {
+    let state = state("receipt-fixed-dangling");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let shown = lock.state_dir().join(MAPPINGS_NAME);
+    let absent = open_receipt(&receipt, &lock).map(drop);
+    std::os::unix::fs::symlink(state.join("nowhere"), state.join(MAPPINGS_NAME)).unwrap();
+    let dangling = open_receipt(&receipt, &lock).map(drop);
+    drop(lock);
+    fs::remove_file(&receipt).unwrap();
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    assert_eq!(absent, Ok(()), "an absent fixed record is no match");
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        dangling,
+        Err(format!("receipt: {}: {missing}", shown.display())),
+        "a listed fixed name whose link dangles refuses the receipt"
+    );
+}
+
 /// `BEHIND_OPEN` moves a fixed record or its staging file out of the state directory ahead of the fixed-name
 /// probes, and `BEHIND_FIXED` puts it back between those probes and the state listing. The receipt is a hard link
 /// in another directory, so its parent and its resolved path stand outside the state, and the state listing alone
