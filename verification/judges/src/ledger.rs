@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fmt;
@@ -18,6 +19,14 @@ pub const READ_LIMIT: u64 = 64 << 20;
 
 /// [`json`], [`row`] and [`pins`] accept documents up to this size in bytes.
 pub const DOCUMENT_LIMIT: u64 = 16 << 20;
+
+/// [`json`] and [`row`] decode at most this many JSON values of one document, nested ones
+/// included.
+pub const VALUE_LIMIT: usize = 1 << 20;
+
+thread_local! {
+    static UNSPENT: Cell<usize> = const { Cell::new(0) };
+}
 
 fn bounded(path: &Path, opened: io::Result<File>, limit: u64) -> Judged<Vec<u8>> {
     let shown = path.display();
@@ -91,18 +100,23 @@ fn beneath(root: &Root, relative: &Path) -> io::Result<File> {
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC) as u64;
     how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
-    // SAFETY: `name` is a NUL-terminated path and `how` a live `open_how` of the size passed;
-    // the call passes six words of C's `long`, of which the kernel reads the first four.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            libc::c_long::from(root.dir.as_raw_fd()),
-            name.as_ptr() as libc::c_long,
-            &raw const how as libc::c_long,
-            std::mem::size_of::<libc::open_how>() as libc::c_long,
-            0 as libc::c_long,
-            0 as libc::c_long,
-        )
+    let fd = loop {
+        // SAFETY: `name` is a NUL-terminated path and `how` a live `open_how` of the size
+        // passed; the call passes six words of C's `long`, of which the kernel reads four.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                libc::c_long::from(root.dir.as_raw_fd()),
+                name.as_ptr() as libc::c_long,
+                &raw const how as libc::c_long,
+                std::mem::size_of::<libc::open_how>() as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+            )
+        };
+        if fd >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break fd;
+        }
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -140,6 +154,10 @@ struct Strict(Value);
 
 impl<'de> Deserialize<'de> for Strict {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let unspent = UNSPENT.with(|left| left.replace(left.get().saturating_sub(1)));
+        if unspent == 0 {
+            return Err(de::Error::custom(format!("more than {VALUE_LIMIT} values")));
+        }
         deserializer.deserialize_any(StrictVisitor).map(Strict)
     }
 }
@@ -200,8 +218,10 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-/// Decodes one whole JSON document, refusing a repeated key in any object and trailing text.
+/// Decodes one whole JSON document, refusing a repeated key in any object, trailing text and
+/// more than [`VALUE_LIMIT`] values.
 fn strict(path: &Path, bytes: &[u8]) -> Judged<Value> {
+    UNSPENT.with(|left| left.set(VALUE_LIMIT));
     serde_json::from_slice(bytes)
         .map(|Strict(value)| value)
         .map_err(|error| refuse(format!("{}: {error}", path.display())))
@@ -291,7 +311,9 @@ fn uncommented(line: &str) -> &str {
 }
 
 /// `BREAKS` covers characters that YAML or readers may interpret as line endings.
-const BREAKS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+const BREAKS: [char; 9] = [
+    '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
 fn plain(key: &str) -> bool {
     !key.is_empty()
@@ -335,7 +357,7 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
                 return Err(at("a tools key that is not the block form `tools:`"));
             }
             if tools && lists > 0 {
-                return Err(at("a second tools list, so the file holds 2 tools lists"));
+                return Err(at("a second tools list, so the file holds more than one"));
             }
             inside = tools;
             lists += usize::from(tools);
