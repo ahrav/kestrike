@@ -201,9 +201,6 @@ pub(crate) fn keeps_volume(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Retention {
     pub(crate) shard: Shard,
-    /// The tenures of the shard that activated and owe a sweep: each one that activated, less each one a crash of
-    /// its host dropped while its bring-up ran, before its client session opened. Such a tenure entered no
-    /// activation in the shard's history and reached no sweep.
     pub(crate) activations: usize,
     /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
     /// requested objects and exact-byte matches.

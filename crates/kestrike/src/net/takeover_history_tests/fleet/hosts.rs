@@ -762,14 +762,10 @@ impl Scenario {
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
-            Self::ColdFallback { damaged } => {
-                let unswept = damaged && verdict == "retained set";
-                !unswept
-                    && !matches!(
-                        verdict,
-                        "settle or blocker" | "untouched shards" | "volume kept"
-                    )
-            }
+            Self::ColdFallback { .. } => !matches!(
+                verdict,
+                "settle or blocker" | "untouched shards" | "volume kept"
+            ),
             Self::Successive(cell) if !cell.repairs() => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }

@@ -5882,7 +5882,15 @@ impl<'c> Fleet<'c> {
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
                 activations: (self.activations.iter())
-                    .filter(|(of, tenure, _)| *of == at && !cell.dropped_rising.contains(tenure))
+                    .filter(|(of, tenure, _)| {
+                        let shard = cell.placement.shard;
+                        // A tenure with a recorded checkpoint drop ended at its refused warm load, ahead of its sweep.
+                        let recorded =
+                            |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
+                        *of == at
+                            && !cell.dropped_rising.contains(tenure)
+                            && !self.drops.iter().any(recorded)
+                    })
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
                 // The World's history records each capture, the seeded one and each the serving duties published, and

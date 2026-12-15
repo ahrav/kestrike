@@ -150,6 +150,44 @@ fn an_intact_certified_suffix_block_restores_warm_and_the_record_keeps_its_check
 }
 
 #[test]
+fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
+    let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    assert_eq!(legal.verdicts.retained, Verdict::Pass);
+    assert_eq!(legal.credit(), Verdict::Pass);
+    let faulted = &legal.evidence.retention[FAULTED];
+    assert_eq!(legal.shards[FAULTED].activated.len(), 2);
+    assert_eq!((faulted.activations, faulted.sweeps.len()), (1, 1));
+    let other = (FAULTED + 1) % legal.shards.len();
+    assert_eq!(legal.evidence.retention[other].sweeps.len(), 1);
+    let altered = |edit: &dyn Fn(&mut Report)| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let undecided = altered(&|report| {
+        report.evidence.retention[other].judged = Judged::Undecided;
+    });
+    assert_eq!(hosts::expected(&undecided), Verdict::Pass);
+    assert_eq!(
+        undecided.credit(),
+        Verdict::Inconclusive(oracles::INCONCLUSIVE),
+        "another shard's history is undecided"
+    );
+    let unswept = altered(&|report| {
+        report.shards[other].recoveries.clear();
+        report.evidence.retention[other].sweeps.clear();
+        report.evidence.retention[other].judged = Judged::Unserved(NEVER_SERVED);
+    });
+    assert_eq!(hosts::expected(&unswept), Verdict::Pass);
+    assert_eq!(
+        unswept.credit(),
+        Verdict::Unrun(oracles::UNSWEPT),
+        "another shard's boot tenure never swept and its retained entry went unserved"
+    );
+}
+
+#[test]
 fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses_its_witness() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
