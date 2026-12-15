@@ -14,7 +14,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::ownership::{O3, Step, judge};
 use super::preservation::preserved;
-use super::script::Script;
+use super::script::{Open, Script};
 use super::tenure::Place;
 use super::tenure_golden::{CUT, Retained, T1, retained};
 use super::verdict::{Activations, Inconclusive, Verdict};
@@ -2248,6 +2248,142 @@ fn a_pending_cover_that_lands_only_beside_another_publication_excuses_no_expiry_
     if !matches!(landing, Verdict::Pass(_)) {
         unexpected.push(format!(
             "a cover that may land beside the retry: {landing:?}"
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Covered {
+    PendingAcrossTheRestore,
+    AcknowledgedAcrossTheRestore,
+    PendingAheadOfTheRestore,
+    Never,
+    PendingAcrossARestoreAheadOfTheEnd,
+}
+
+fn retried_beside_a_cover_across_a_restore(covered: Covered) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let close = |s: &mut Script, cover: Option<Open>| match cover {
+        Some(cover) if covered == Covered::AcknowledgedAcrossTheRestore => {
+            s.close(cover, Some(Outcome::Acknowledged));
+        }
+        Some(cover) => {
+            s.close_custody(cover, timed_out);
+        }
+        None => {}
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut cover = (covered != Covered::Never).then(|| {
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 2, hi: 2 });
+        cover
+    });
+    let ahead = covered == Covered::PendingAcrossARestoreAheadOfTheEnd;
+    if ahead {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if covered == Covered::PendingAheadOfTheRestore {
+        close(&mut s, cover.take());
+    }
+    if !ahead {
+        s.restore(K, A, OTHER_CUT);
+    }
+    close(&mut s, cover);
+    (s.finish(), hit)
+}
+
+/// A cover excuses a visibility end by expiry ahead of the retry's deadline only by taking effect before the
+/// end, and a restore selects its label uncovered.
+#[test]
+fn a_cover_open_around_a_restore_behind_the_expiry_end_excuses_no_end() {
+    let beside = |covered: Covered| {
+        let (served, hit) = retried_beside_a_cover_across_a_restore(covered);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(first.pending_effect() && retry.pending_effect());
+        assert_eq!(
+            (log.tag(first), log.tag(retry)),
+            (Tenure::INITIAL, T1_SECOND)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((log.tag(ended), log.tag(restore)), (T1_SECOND, T1_SECOND));
+        assert_eq!((restore.key(), restore.label), (Some(K), Some(A)));
+        assert!(restore.records_event() && restore.cut == Some(OTHER_CUT));
+        assert!(lookup.responded < ended.responded && lookup.responded < restore.responded);
+        assert_eq!(
+            restore.responded < ended.responded,
+            covered == Covered::PendingAcrossARestoreAheadOfTheEnd,
+            "{covered:?}"
+        );
+        let cover = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(cover.is_some(), covered != Covered::Never);
+        if let Some(cover) = cover {
+            assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(!cover.evidence.is_recovery());
+            assert_eq!(log.tag(cover), T1_SECOND);
+            assert!(lookup.responded < cover.invoked && cover.invoked < ended.responded);
+            let acknowledged = covered == Covered::AcknowledgedAcrossTheRestore;
+            assert_eq!(cover.outcome == Some(Outcome::Acknowledged), acknowledged);
+            assert_eq!(cover.pending_effect(), !acknowledged, "{covered:?}");
+            let window = cover.interval().1;
+            assert!(ended.interval().1 < window, "{covered:?}");
+            assert_eq!(
+                restore.interval().1 < window,
+                covered != Covered::PendingAheadOfTheRestore,
+                "{covered:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for covered in [
+        Covered::PendingAcrossTheRestore,
+        Covered::AcknowledgedAcrossTheRestore,
+        Covered::PendingAheadOfTheRestore,
+        Covered::Never,
+    ] {
+        let (served, hit) = beside(covered);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covered:?}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(Covered::PendingAcrossARestoreAheadOfTheEnd).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!(
+            "a cover that may land behind the restore: {landing:?}"
         ));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
