@@ -3733,6 +3733,49 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
 }
 
 #[test]
+fn the_node_timer_ends_the_wait_while_the_read_is_still_blocked() {
+    use super::measure::{NodeRead, ReadDeadline, clock_us};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const WATCHDOG: Duration = Duration::from_secs(5);
+    let (entered, began) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let (returned, done) = mpsc::channel();
+    let read: NodeRead = Box::new(move |_| {
+        entered.send(()).unwrap();
+        let released = held.recv_timeout(WATCHDOG).is_ok();
+        returned.send(released).ok();
+        None
+    });
+    let end = clock_us().unwrap().checked_add(500_000).unwrap();
+    let error = read_within(
+        read,
+        ReadDeadline {
+            end,
+            clock: &clock_us,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.starts_with("the block node's read gave no answer inside the "),
+        "{error}"
+    );
+    assert!(
+        clock_us().unwrap() >= end,
+        "the wait ended ahead of its deadline"
+    );
+    assert_eq!(began.try_recv(), Ok(()), "the worker started its read");
+    assert_eq!(
+        done.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+        "the worker is still blocked"
+    );
+    release.send(()).unwrap();
+    assert_eq!(done.recv_timeout(WATCHDOG), Ok(true));
+}
+
+#[test]
 fn the_owner_wait_uses_the_absolute_end_even_after_a_stalled_start() {
     use super::measure::{ReadDeadline, read_started};
     use super::tools::Reading;

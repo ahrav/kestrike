@@ -3407,6 +3407,50 @@ fn a_release_past_its_caller_s_end_writes_nothing_or_stops_ahead_of_the_saved_ov
     }
 }
 
+#[test]
+fn a_release_whose_end_passes_after_unbind_keeps_the_record_and_names_the_unbind() {
+    use super::super::super::measure::ReadDeadline;
+    use crate::bind::Kernel;
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    handed.on_vfio();
+    let before = handed.cell.record().unwrap();
+    let clock = || Some(u64::from(handed.driver().is_none()));
+    let budget = ReadDeadline {
+        end: 1,
+        clock: &clock,
+    };
+    let guard = super::Restoring::of(
+        &handed.local,
+        &handed.recorded,
+        handed.kernel(true),
+        &budget,
+    );
+    guard.write(&handed.control(UNBIND.0), BDF).unwrap();
+    let refused = guard.write(&handed.attribute, "nvme").unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(forwarded(&guard), written(&[UNBIND]));
+    assert_eq!(handed.driver(), None);
+    assert_eq!(handed.device().2, "vfio-pci");
+    assert_eq!(handed.cell.record().as_ref(), Some(&before));
+    assert!(
+        refused
+            .to_string()
+            .contains("behind the release's own unbind"),
+        "{refused}"
+    );
+
+    let retried = handed.local.released_within(
+        handed.cell.lock(),
+        LOCAL_SERIAL,
+        Some(&handed.recorded),
+        (handed.kernel(true), ONE_SECOND, NO_END),
+    );
+    assert_eq!(retried.as_ref(), Ok(&handed.recorded));
+    assert_eq!(handed.driver().as_deref(), Some("nvme"));
+    assert!(handed.cell.record().is_none());
+}
+
 /// After an override refusal, the restore checks `ahead` whether the guard or the restore bound the function. If `ahead` returns `true`, the restore writes the saved override. Otherwise, the override remains `nvme` and the error includes `ENDED_BOUND`. The record remains unchanged in both cases.
 #[test]
 fn a_restore_past_its_caller_s_end_leaves_the_saved_override_unwritten() {

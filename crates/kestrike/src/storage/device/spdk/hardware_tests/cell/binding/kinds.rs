@@ -267,7 +267,7 @@ impl Local {
         )
     }
 
-    /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial` while no controller holds a serial that cannot be read, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an entry whose own read fails counts as one that holds it.
+    /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial` while no controller holds a serial that cannot be read, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an unreadable entry, function link, or attribute makes the whole scan incomplete.
     fn unlisted(&self, name: &str, bdf: &str, ahead: Ahead<'_>) -> bool {
         unlisted(self.host(), name, bdf, ahead)
     }
@@ -640,6 +640,8 @@ const UNLINKED: &str =
 const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
 const ENDED: &str = "the caller's end has passed or is unread ahead of the release's first write";
+const ENDED_UNBOUND: &str =
+    "the caller's end has passed or is unread behind the release's own unbind";
 const ENDED_BOUND: &str = "the caller's end has passed or is unread behind the release's own bind";
 const LATE_SHOWN: &str =
     "the read that showed the recorded device returned at or past the window's end";
@@ -717,6 +719,8 @@ impl<K: Kernel> Restoring<'_, K> {
             Ok(())
         } else if self.bound.get() {
             Err(ENDED_BOUND.to_owned())
+        } else if self.unbound.get() {
+            Err(ENDED_UNBOUND.to_owned())
         } else {
             Err(ENDED.to_owned())
         }
