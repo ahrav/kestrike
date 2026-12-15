@@ -36,7 +36,7 @@ use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
-use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
+use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
@@ -817,10 +817,7 @@ fn prepared(
     // conditions `Scope::dir` states, whatever its state path names.
     match super::super::cell::owner::condemned_at_draw(&scope.dir) {
         Ok(false) => {}
-        Ok(true) => {
-            let why = "the retirement marker names the soak store".to_owned();
-            return Err(Ending::named("store")(why));
-        }
+        Ok(true) => return Err(Ending::named("store")(MARKED.to_owned())),
         Err(cut) => return Err(Ending::named("store")(cut.what)),
     }
     let (mut client, (shard, host, namespace)) =
