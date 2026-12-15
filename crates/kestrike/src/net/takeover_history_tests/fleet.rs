@@ -1489,7 +1489,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v105-recorded-drops-and-captures-ahead-of-their-publish";
+    b"fleet-v106-a-transfer-s-row-holds-the-directory-state-of-its-target";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3775,6 +3775,9 @@ struct Fleet<'c> {
     /// a checkpoint of its own at its open, a tenure that loaded a named checkpoint included, and its World records
     /// that capture as a cut of its own ([`World::note_capture`]). Empty unless a case sets it.
     capturing: Vec<usize>,
+    /// The hosts the directory lists `Draining` from each loop's first tick ([`Fleet::directory`]), unless the run
+    /// retires one. Empty unless a case names them.
+    draining: Vec<u64>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4023,6 +4026,7 @@ impl<'c> Fleet<'c> {
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
+            draining: Vec::new(),
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,

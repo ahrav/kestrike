@@ -1401,7 +1401,18 @@ impl Fleet<'_> {
         Client::open(store, self.hosts[member].log.clone()).expect("a host's store client")
     }
 
+    /// The fleet's directory of `zone`: each member host with its placement and its state, `Retired` for a host the
+    /// run retired, `Draining` for a host a case names ([`Fleet::draining`]) and `Active` for every other.
     pub(super) fn directory(&self, zone: Zone) -> Directory<ReconcilerProjection> {
+        let state = |host: u64| {
+            if self.recon.retired.contains(&host) {
+                DirectoryState::Retired
+            } else if self.draining.contains(&host) {
+                DirectoryState::Draining
+            } else {
+                DirectoryState::Active
+            }
+        };
         let hosts: Vec<HostEntry> = (self.topology.members.iter())
             .filter(|of| of.zone == zone)
             .map(|of| HostEntry {
@@ -1412,10 +1423,7 @@ impl Fleet<'_> {
                     partition: of.partition,
                     color: Color(of.partition.0 as u16),
                 },
-                state: match self.recon.retired.contains(&of.host.get()) {
-                    true => DirectoryState::Retired,
-                    false => DirectoryState::Active,
-                },
+                state: state(of.host.get()),
             })
             .collect();
         let shards = (self.zone_cells(zone).into_iter())
