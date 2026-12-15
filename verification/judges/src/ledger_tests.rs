@@ -576,4 +576,14 @@ fn a_tools_list_with_crlf_line_ends_reads_as_with_line_feeds() {
     .expect("the pins");
     assert_eq!(found["cargo"], "1.99.0");
     assert_eq!(found["rustc"], "1.99.0");
+    let detail = project(
+        "tools:\r\n  - cargo 1.99.0\r\n  - rustc 1.99.0\r",
+        &["cargo", "rustc"],
+    )
+    .expect_err("a last line that ends in a bare carriage return")
+    .detail;
+    assert!(
+        detail.ends_with(":3: a line break other than a line feed"),
+        "{detail}"
+    );
 }
