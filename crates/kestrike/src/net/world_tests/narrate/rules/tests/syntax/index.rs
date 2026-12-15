@@ -61,6 +61,10 @@ fn pat_attrs(pat: &Pat) -> &[Attribute] {
     )
 }
 
+fn disabled(attrs: &[Attribute]) -> bool {
+    Attributes::read(attrs).is_ok_and(|attrs| !attrs.active)
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -492,7 +496,9 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item(&mut self, item: &'ast Item) {
         if self.active(item_attrs(item)) {
             if let Item::Verbatim(tokens) = item {
-                self.opaque(item.span(), "unparsed item", tokens);
+                if self.verbatim_active(tokens) {
+                    self.opaque(item.span(), "unparsed item", tokens);
+                }
             } else {
                 visit::visit_item(self, item);
             }
@@ -517,7 +523,9 @@ impl<'ast> Visit<'ast> for Index {
                 _ => {}
             }
             if let Expr::Verbatim(tokens) = expr {
-                self.opaque(expr.span(), "unparsed expression", tokens);
+                if self.verbatim_active(tokens) {
+                    self.opaque(expr.span(), "unparsed expression", tokens);
+                }
             } else {
                 visit::visit_expr(self, expr);
             }
@@ -640,7 +648,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
         let previous = self.is_failure_impl;
-        self.is_failure_impl = matches!(&*item.self_ty, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Failure"));
+        self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         visit::visit_item_impl(self, item);
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
@@ -701,6 +709,22 @@ impl<'ast> Visit<'ast> for Index {
             self.type_alias(ty);
         }
         visit::visit_trait_item_type(self, item);
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        // The macro decides what its input expands to, so a trait constant
+        // there counts as a possible declaration of the name.
+        if !self.macro_names.is_empty() {
+            self.quoted(&item.ident);
+        }
+        visit::visit_trait_item_const(self, item);
+    }
+
+    fn visit_foreign_item_macro(&mut self, item: &'ast syn::ForeignItemMacro) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        self.macro_tokens(&item.mac, true);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
@@ -974,7 +998,16 @@ impl<'ast> Visit<'ast> for Index {
         }
     }
 
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if self.active(&field.attrs) {
+            visit::visit_field_pat(self, field);
+        }
+    }
+
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        if !self.verbatim_active(tokens) {
+            return;
+        }
         let description = self.macro_names.last().map_or_else(
             || "unparsed syntax".to_owned(),
             |name| format!("{name} (unparsed syntax)"),
@@ -1036,11 +1069,14 @@ impl Index {
     }
 
     fn failure_path(&self, path: &syn::Path, qself: Option<&syn::QSelf>) -> bool {
+        let owner = |ty: &syn::Type| {
+            type_ends(ty, "Failure") || self.is_failure_impl && type_ends(ty, "Self")
+        };
         ends(path, "Failure", "Violation")
             || self.is_failure_impl && ends(path, "Self", "Violation")
             || path.segments.len() == 1
                 && path.segments[0].ident.unraw() == "Violation"
-                && qself.is_some_and(|q| q.position == 0 && type_ends(&q.ty, "Failure"))
+                && qself.is_some_and(|q| q.position == 0 && owner(&q.ty))
     }
 
     fn type_alias(&mut self, ty: &syn::Type) {
@@ -1090,6 +1126,16 @@ impl Index {
                 _ => None,
             })
             .collect()
+    }
+
+    fn verbatim_active(&mut self, tokens: &TokenStream) -> bool {
+        let attrs = (|input: syn::parse::ParseStream<'_>| {
+            let attrs = input.call(Attribute::parse_outer)?;
+            input.parse::<TokenStream>()?;
+            Ok(attrs)
+        })
+        .parse2(tokens.clone());
+        attrs.map_or(true, |attrs| self.active(&attrs))
     }
 
     fn active_args<'a>(
@@ -1272,6 +1318,14 @@ impl Index {
             }
             if returns && let Stmt::Expr(expr, None) = last {
                 self.return_expr(expr);
+            } else if returns
+                && let Stmt::Macro(node) = last
+                && node.semi_token.is_none()
+            {
+                self.return_expr(&Expr::Macro(syn::ExprMacro {
+                    attrs: node.attrs.clone(),
+                    mac: node.mac.clone(),
+                }));
             } else {
                 self.visit_stmt(last);
             }
@@ -1323,6 +1377,21 @@ impl Index {
         if !self.active(expr_attrs(expr)) {
             return;
         }
+        match expr {
+            Expr::Paren(node) => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                return self.return_expr(&node.expr);
+            }
+            Expr::Group(node) => {
+                for attr in &node.attrs {
+                    self.visit_attribute(attr);
+                }
+                return self.return_expr(&node.expr);
+            }
+            _ => {}
+        }
         let args = match peel(expr) {
             Expr::Block(node) if node.label.is_none() => {
                 for attr in &node.attrs {
@@ -1347,13 +1416,7 @@ impl Index {
             Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
                 self.active_args(&call.args)
             }
-            Expr::Path(path)
-                if path
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident.unraw() == "None") =>
-            {
+            Expr::Path(path) if self.empty_option(path) => {
                 return self.visit_expr(expr);
             }
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
@@ -1370,6 +1433,25 @@ impl Index {
         };
         self.record_return(expr.span(), value);
         self.visit_expr(expr);
+    }
+
+    fn empty_option(&self, path: &syn::ExprPath) -> bool {
+        if path.qself.is_some() {
+            return false;
+        }
+        let parts = path_names(&path.path);
+        match parts
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["None"] => path.path.leading_colon.is_none() && self.lookup("None").is_none(),
+            ["Option", "None"]
+            | ["option", "Option", "None"]
+            | ["std" | "core", "option", "Option", "None"] => true,
+            _ => false,
+        }
     }
 
     fn record_return(&mut self, span: Span, value: Value) {
@@ -1410,17 +1492,23 @@ impl Index {
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {
-                    self.mark_written(part);
+                    if !disabled(expr_attrs(part)) {
+                        self.mark_written(part);
+                    }
                 }
             }
             Expr::Array(array) => {
                 for part in &array.elems {
-                    self.mark_written(part);
+                    if !disabled(expr_attrs(part)) {
+                        self.mark_written(part);
+                    }
                 }
             }
             Expr::Struct(node) => {
                 for field in &node.fields {
-                    self.mark_written(&field.expr);
+                    if !disabled(&field.attrs) && !disabled(expr_attrs(&field.expr)) {
+                        self.mark_written(&field.expr);
+                    }
                 }
             }
             Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {
@@ -1463,7 +1551,12 @@ impl Index {
         let history = matches!(source, OpaqueSource::Macro { .. });
         let mut words = BTreeSet::new();
         let mut constants = BTreeSet::new();
-        let mut groups = vec![(stream.clone(), history && !self.history_ending, false)];
+        let quoting = origin.rsplit("::").next() == Some("stringify");
+        let mut groups = vec![(
+            stream.clone(),
+            history && !self.history_ending && !quoting,
+            false,
+        )];
         let mut sink = false;
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
@@ -1472,27 +1565,29 @@ impl Index {
                 match token {
                     TokenTree::Group(group) => groups.push((
                         group.stream(),
-                        names && !declared_ending_group(&tokens[..index], group.delimiter()),
+                        names
+                            && !declared_ending_group(&tokens[..index], group.delimiter())
+                            && !stringify_group(&tokens[..index]),
                         in_import,
                     )),
                     TokenTree::Ident(ident) => {
                         let word = name(ident);
                         let tail = &tokens[index + 1..];
+                        let metavariable = index > 0
+                            && matches!(&tokens[index - 1], TokenTree::Punct(dollar) if dollar.as_char() == '$');
                         in_import |= ident == "use";
                         if names
+                            && !metavariable
                             && (!in_import
                                 || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
                         {
                             self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
-                        sink |= opaque_sink(
-                            if self.is_failure_impl && word == "Self" {
-                                "Failure"
-                            } else {
-                                &word
-                            },
-                            tail,
-                        );
+                        let owner = self.is_failure_impl && word == "Self";
+                        sink |= opaque_sink(if owner { "Failure" } else { &word }, tail);
+                        if owner {
+                            words.insert("Failure".to_owned());
+                        }
                         self.word(word.clone());
                         words.insert(word);
                     }
@@ -1524,6 +1619,7 @@ impl Index {
                 {
                     continue;
                 }
+                sink |= keyword == "type" && violation_alias(&tokens[index + 1..]);
                 let header = match &tokens[index + 1..] {
                     [TokenTree::Ident(word), rest @ ..] if keyword == "static" && word == "mut" => {
                         rest
@@ -1533,7 +1629,8 @@ impl Index {
                 };
                 if let [TokenTree::Ident(ident), TokenTree::Punct(colon), rest @ ..] = header
                     && colon.as_char() == ':'
-                    && !matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':')
+                    && !(colon.spacing() == proc_macro2::Spacing::Joint
+                        && matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':'))
                 {
                     constants.insert(name(ident));
                 }
@@ -1559,8 +1656,30 @@ fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter
             if owner.unraw() == "Expect" && a.as_char() == ':' && b.as_char() == ':' && item.unraw() == "Violation")
 }
 
+fn stringify_group(header: &[TokenTree]) -> bool {
+    matches!(header, [.., TokenTree::Ident(quote), TokenTree::Punct(bang)]
+        if quote.unraw() == "stringify" && bang.as_char() == '!')
+}
+
+fn violation_alias(tail: &[TokenTree]) -> bool {
+    let [TokenTree::Ident(_), TokenTree::Punct(eq), rest @ ..] = tail else {
+        return false;
+    };
+    eq.as_char() == '='
+        && rest
+            .iter()
+            .position(|token| matches!(token, TokenTree::Punct(semi) if semi.as_char() == ';'))
+            .is_some_and(|end| {
+                end > 0
+                    && matches!(&rest[end - 1], TokenTree::Ident(last) if last.unraw() == "Violation")
+            })
+}
+
 fn opaque_sink(word: &str, tail: &[TokenTree]) -> bool {
     if word == "Violation" {
+        if matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as") {
+            return true;
+        }
         return matches!(tail, [TokenTree::Group(group), ..] if group.delimiter() == proc_macro2::Delimiter::Brace && group.stream().into_iter().any(|token| matches!(token, TokenTree::Ident(ident) if ident.unraw() == "rule")));
     }
     if !matches!(word, "Failure" | "Expect") {

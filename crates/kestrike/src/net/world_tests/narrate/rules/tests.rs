@@ -2492,3 +2492,402 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     assert_eq!(lines.collect::<Vec<_>>(), rules);
     assert!(printed.ends_with('\n'));
 }
+
+fn assert_one_failure(report: &syntax::Report, end: &str) {
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(report.failures[0].ends_with(end), "{report:?}");
+}
+
+#[test]
+fn trait_constants_in_macro_input_block_remote_constant_credit() {
+    let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
+    let sink = "fn caller() { Failure::Violation(0, RULE_TEXT); }";
+    for hidden in [
+        "wrap! { trait Kind { const RULE_TEXT: &str = \"hidden\"; } }",
+        "wrap! { trait Kind { const RULE_TEXT: &str; } }",
+    ] {
+        let together = format!("{hidden}\n{sink}");
+        let report = ast_fixture(&[("fixture.rs", &together), remote], false).scan();
+        assert_one_failure(&report, "opaque wrap can declare rule constant RULE_TEXT");
+        let apart = ast_fixture(&[("fixture.rs", sink), ("third.rs", hidden), remote], false);
+        assert_one_failure(
+            &apart.scan(),
+            "opaque wrap can declare rule constant RULE_TEXT",
+        );
+    }
+    let outside = format!("trait Kind {{ const RULE_TEXT: &str = \"trait\"; }}\n{sink}");
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", &outside), remote], false).scan(),
+        &["remote"],
+    );
+}
+
+#[test]
+fn a_macro_in_an_extern_block_is_an_item_position_obstruction() {
+    let definition = r#"macro_rules! declare { ($name:ident) => { static $name: u8; }; }"#;
+    let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
+    let sink = "fn raise() { Violation { rule: RULE_TEXT }; }";
+    let foreign = format!("{definition}\nunsafe extern \"C\" {{ declare!(RULE_TEXT); }}\n{sink}");
+    assert_one_failure(
+        &ast_fixture(&[("fixture.rs", &foreign), remote], false).scan(),
+        "opaque declare can declare rule constant RULE_TEXT",
+    );
+    let disabled = format!(
+        "{definition}\nunsafe extern \"C\" {{ #[cfg(any())] declare!(RULE_TEXT); }}\n{sink}"
+    );
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", &disabled), remote], false).scan(),
+        &["remote"],
+    );
+    let expression =
+        format!("{definition}\nfn check() {{ assert!(RULE_TEXT.len() > 0); }}\n{sink}");
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", &expression), remote], false).scan(),
+        &["remote"],
+    );
+}
+
+#[test]
+fn a_parenthesized_failure_impl_and_its_qualified_self_constructor_are_sinks() {
+    assert_ast_rules(
+        ast_scan(r#"impl (Failure) { fn own() { Self::Violation(0, "parenthesized"); } }"#),
+        &["parenthesized"],
+    );
+    let hidden =
+        ast_scan(r#"impl (Failure) { fn run() { wrap!(Self::Violation(0, "hidden")); } }"#);
+    assert_one_failure(
+        &hidden,
+        "opaque wrap can hide a rule sink or module declaration",
+    );
+    assert_ast_rules(
+        ast_scan(r#"impl Failure { fn own() { <Self>::Violation(0, "qualified self"); } }"#),
+        &["qualified self"],
+    );
+    let opaque =
+        ast_scan(r#"impl Failure { fn run() { wrap!(<Self>::Violation(0, "hidden")); } }"#);
+    assert_one_failure(
+        &opaque,
+        "opaque wrap can hide a rule sink or module declaration",
+    );
+    let value = ast_scan("impl Failure { fn own() { let make = <Self>::Violation; } }");
+    assert_eq!(value.failures.len(), 1, "{value:?}");
+    assert!(
+        value.failures[0].ends_with("Failure::Violation not called"),
+        "{value:?}"
+    );
+    assert_ast_rules(
+        ast_scan(
+            r#"impl Other { fn run() { wrap!(<Self>::Violation(0, "other")); Self::Violation(0, "other"); } }"#,
+        ),
+        &[],
+    );
+    assert_ast_rules(
+        ast_scan(r#"impl Trait for Failure { fn own() { Self::Violation(0, "trait impl"); } }"#),
+        &["trait impl"],
+    );
+}
+
+#[test]
+fn a_brace_macro_tail_of_a_forwarded_function_is_an_unsupported_return() {
+    let forwarding = |body: &str| {
+        let source = format!(
+            "impl Cluster {{
+            fn binding_rule(&self) -> Option<&str> {{ {body} }}
+            fn check(&self) {{
+                let rule = match self.binding_rule() {{ Some(rule) => rule, None => return }};
+                Failure::Violation(0, rule);
+            }}
+        }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
+    };
+    for tail in [r#"pick! { Some("y") }"#, "next! {}"] {
+        let scanned = forwarding(&format!(r#"if a {{ return Some("x"); }} {tail}"#));
+        assert_eq!(
+            scanned.rules,
+            BTreeSet::from(["x".into()]),
+            "{tail}: {scanned:?}"
+        );
+        assert_eq!(scanned.failures.len(), 1, "{tail}: {scanned:?}");
+        assert!(
+            scanned.failures[0].ends_with("unsupported forwarded return"),
+            "{tail}: {scanned:?}"
+        );
+    }
+    for tail in [
+        "panic! {}",
+        "unreachable! {}",
+        "#[cfg(any())] pick! { Some(\"y\") }",
+    ] {
+        let scanned = forwarding(&format!(r#"if a {{ return Some("x"); }} {tail}"#));
+        assert_ast_rules(scanned, &["x"]);
+    }
+}
+
+#[test]
+fn attributes_on_parentheses_around_a_forwarded_tail_are_read() {
+    let forwarding = |body: &str| {
+        let source = format!(
+            "impl Cluster {{
+            fn binding_rule(&self) -> Option<&str> {{ {body} }}
+            fn check(&self) {{
+                let rule = match self.binding_rule() {{ Some(rule) => rule, None => return }};
+                Failure::Violation(0, rule);
+            }}
+        }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
+    };
+    let marker = r#"#[marker(Failure::Violation(0, "hidden"))]"#;
+    for tail in [
+        r#"({ Some("y") })"#,
+        r#"(if b { Some("y") } else { None })"#,
+        r#"(match m { 0 => Some("y"), _ => None })"#,
+    ] {
+        let scanned = forwarding(&format!(r#"if a {{ return Some("x"); }} {marker} {tail}"#));
+        assert_eq!(
+            scanned.rules,
+            BTreeSet::from(["x".into(), "y".into()]),
+            "{tail}: {scanned:?}"
+        );
+        assert_eq!(scanned.failures.len(), 1, "{tail}: {scanned:?}");
+        assert!(
+            scanned.failures[0]
+                .ends_with("opaque attribute marker can hide a rule sink or module declaration"),
+            "{tail}: {scanned:?}"
+        );
+    }
+}
+
+#[test]
+fn a_forwarded_none_is_the_option_variant_alone() {
+    let forwarding = |items: &str, body: &str| {
+        let source = format!(
+            "{items}
+        impl Cluster {{
+            fn binding_rule(&self) -> Option<&str> {{ {body} }}
+            fn check(&self) {{
+                let rule = match self.binding_rule() {{ Some(rule) => rule, None => return }};
+                Failure::Violation(0, rule);
+            }}
+        }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
+    };
+    let namesake =
+        r#"struct Rules; impl Rules { const None: Option<&'static str> = Some("namesake"); }"#;
+    for body in [
+        r#"if flag { return Some("cataloged"); } Rules::None"#,
+        r#"const None: Option<&str> = Some("shadow"); if flag { return Some("cataloged"); } None"#,
+    ] {
+        let scanned = forwarding(namesake, body);
+        assert_eq!(
+            scanned.rules,
+            BTreeSet::from(["cataloged".into()]),
+            "{body}: {scanned:?}"
+        );
+        assert_eq!(scanned.failures.len(), 1, "{body}: {scanned:?}");
+        assert!(
+            scanned.failures[0].ends_with("unsupported forwarded return"),
+            "{body}: {scanned:?}"
+        );
+    }
+    for tail in [
+        "None",
+        "Option::None",
+        "std::option::Option::None",
+        "::core::option::Option::None",
+    ] {
+        let body = format!(r#"if flag {{ return Some("cataloged"); }} {tail}"#);
+        assert_ast_rules(forwarding(namesake, &body), &["cataloged"]);
+    }
+}
+
+#[test]
+fn a_disabled_destination_of_a_destructuring_assignment_writes_nothing() {
+    for write in [
+        "(#[cfg(any())] rule, _) = pair();",
+        "Pair { #[cfg(any())] first: rule, .. } = pick();",
+        "[#[cfg(any())] rule, _] = pair();",
+    ] {
+        let source = format!("fn run() {{ let rule = \"live\"; {write} Violation {{ rule }}; }}");
+        assert_ast_rules(ast_scan(&source), &["live"]);
+        let active = source.replace("#[cfg(any())] ", "");
+        assert_one_failure(&ast_scan(&active), "rule binding can be changed");
+    }
+}
+
+#[test]
+fn quoted_and_metavariable_names_are_no_history_evidence() {
+    let constants = [("SAVED".into(), "actual rule".into())];
+    for (source, writes) in [
+        ("fn run() { stringify!(SAVED); }", false),
+        ("fn run() { core::stringify!(SAVED); }", false),
+        ("fn run() { r#stringify!(SAVED); }", false),
+        (
+            "fn run() { assert_eq!(observed, stringify!(SAVED)); }",
+            false,
+        ),
+        (
+            "fn run() { assert_eq!(observed, ::core::stringify!(SAVED)); }",
+            false,
+        ),
+        (
+            "macro_rules! pass { ($SAVED:ident) => { $SAVED }; } fn run() { pass!(other); }",
+            false,
+        ),
+        ("fn run() { assert_eq!(observed, r#SAVED); }", true),
+        (
+            "fn run() { assert_eq!(observed, SAVED, \"{}\", stringify!(x)); }",
+            true,
+        ),
+    ] {
+        let corpus = ast_fixture(&[("net/world_tests/histories/check.rs", source)], false);
+        assert_eq!(
+            corpus.writes(
+                |path| path == "net/world_tests/histories/check.rs",
+                "actual rule",
+                &constants
+            ),
+            writes,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn opaque_violation_aliases_are_marked_as_sinks() {
+    for payload in [
+        "tag, use crate::oracle::Violation as Hidden;",
+        "tag, type Hidden = crate::oracle::Violation;",
+    ] {
+        let source = format!("fn run() {{ wrap!({payload}); Hidden {{ rule: \"x\" }}; }}");
+        assert_one_failure(
+            &ast_scan(&source),
+            "opaque wrap can hide a rule sink or module declaration",
+        );
+    }
+    for payload in [
+        "tag, type Hidden = crate::oracle::Verdict;",
+        "tag, matches!(verdict, Verdict::Violation)",
+        "tag, use crate::oracle::Violation;",
+    ] {
+        let source = format!("fn run() {{ wrap!({payload}); }}");
+        assert_ast_rules(ast_scan(&source), &[]);
+    }
+}
+
+#[test]
+fn an_opaque_header_with_an_absolute_type_path_is_a_possible_declaration() {
+    let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
+    let sink = (
+        "fixture.rs",
+        "fn caller() { Failure::Violation(0, RULE_TEXT); }",
+    );
+    for (hidden, origin) in [
+        (
+            "fn hide() { wrap! { tag, const RULE_TEXT: ::fixture::Rule = \"hidden\"; } }",
+            "wrap",
+        ),
+        (
+            "fn hide() { wrap! { tag, static RULE_TEXT: ::fixture::Rule = \"hidden\"; } }",
+            "wrap",
+        ),
+        (
+            "#[marker(tag, const RULE_TEXT: ::fixture::Rule = \"hidden\")] fn hide() {}",
+            "attribute marker",
+        ),
+    ] {
+        let report = ast_fixture(&[sink, ("third.rs", hidden), remote], false).scan();
+        assert_one_failure(
+            &report,
+            &format!("opaque {origin} can declare rule constant RULE_TEXT"),
+        );
+    }
+    for path in ["static RULE_TEXT::Type", "&'static RULE_TEXT::Type"] {
+        let hidden = format!("fn hide() {{ wrap! {{ tag, {path} }} }}");
+        assert_ast_rules(
+            ast_fixture(&[sink, ("third.rs", &hidden), remote], false).scan(),
+            &["remote"],
+        );
+    }
+}
+
+#[test]
+fn a_disabled_struct_pattern_field_binds_nothing() {
+    for (body, credited) in [
+        (
+            "let Pair { #[cfg(any())] first: rule, .. } = pick(); Violation { rule };",
+            true,
+        ),
+        (
+            "match pick() { Pair { #[cfg(any())] first: rule, .. } => { Violation { rule }; } }",
+            true,
+        ),
+        (
+            "let Pair { first: rule, .. } = pick(); Violation { rule };",
+            false,
+        ),
+    ] {
+        let source = format!("fn run() {{ let rule = \"outer\"; {body} }}");
+        let report = ast_scan(&source);
+        if credited {
+            assert_ast_rules(report, &["outer"]);
+        } else {
+            assert!(report.rules.is_empty(), "{body}: {report:?}");
+            assert_eq!(report.failures.len(), 1, "{body}: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn a_macro_pattern_hides_every_outer_binding_it_names() {
+    for body in [
+        "let value = { let same!(rule) = \"inner\"; rule }; Violation { rule: value };",
+        "let value = { let (same!(rule), _) = (\"inner\", 0); rule }; Violation { rule: value };",
+        "let value = { let Some(same!(rule)) = pick() else { return }; rule }; Violation { rule: value };",
+        "let same!(rule) = \"inner\"; Violation { rule };",
+        "let (same!(rule), _) = (\"inner\", 0); Violation { rule };",
+    ] {
+        let source = format!("fn run() {{ let rule = \"outer\"; {body} }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{body}: {report:?}");
+    }
+}
+
+#[test]
+fn disabled_syntax_in_a_rule_block_leaves_its_tail() {
+    let source = r#"fn run() {
+        let value = {
+            #[cfg(any())] ping!();
+            #[cfg(any())] const UNUSED: u8 = compute();
+            Failure::Violation(0, "prefix", #[cfg(any())] compute());
+            let (tail,) = ("tail", #[cfg(any())] compute());
+            tail
+        };
+        Violation { rule: value };
+    }"#;
+    assert_ast_rules(ast_scan(source), &["prefix", "tail"]);
+}
+
+#[test]
+fn a_disabled_unparsed_member_supplies_no_evidence() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"kept\";");
+    let sink = "fn caller() { Failure::Violation(0, RULE_TEXT); }";
+    let disabled =
+        format!("unsafe extern \"C\" {{ #[cfg(any())] safe static RULE_TEXT: u8; }}\n{sink}");
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", &disabled), remote], false).scan(),
+        &["kept"],
+    );
+    let active = disabled.replace("#[cfg(any())] ", "");
+    let report = ast_fixture(&[("fixture.rs", &active), remote], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(!report.failures.is_empty(), "{report:?}");
+    let unknown = disabled.replace("cfg(any())", "cfg(feature = \"x\")");
+    let report = ast_fixture(&[("fixture.rs", &unknown), remote], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(!report.failures.is_empty(), "{report:?}");
+}

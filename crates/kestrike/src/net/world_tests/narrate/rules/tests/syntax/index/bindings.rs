@@ -68,11 +68,38 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
             }
             Pat::Paren(pat) => self.visit_pat(&pat.pat),
             Pat::Type(pat) => self.visit_pat(&pat.pat),
+            Pat::Macro(pat) => {
+                let mut groups = vec![pat.mac.tokens.clone()];
+                while let Some(group) = groups.pop() {
+                    for token in group {
+                        match token {
+                            TokenTree::Group(group) => groups.push(group.stream()),
+                            TokenTree::Ident(ident) => (self.bind)(
+                                &syn::PatIdent {
+                                    attrs: Vec::new(),
+                                    by_ref: None,
+                                    mutability: None,
+                                    ident,
+                                    subpat: None,
+                                },
+                                None,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             pat => {
                 let saved = self.projection.take();
                 visit::visit_pat(self, pat);
                 self.projection = saved;
             }
+        }
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if !disabled(&field.attrs) {
+            visit::visit_field_pat(self, field);
         }
     }
 }
@@ -265,7 +292,7 @@ impl Index {
                     self.mask(&local.pat);
                     return true;
                 };
-                if init.diverge.is_some() || !pure_operand(&init.expr) {
+                if init.diverge.is_some() || !self.pure_operand(&init.expr) {
                     return false;
                 }
                 if attrs.conditional {
@@ -278,12 +305,31 @@ impl Index {
                 true
             }
             Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
+            Stmt::Item(item) if !self.active(item_attrs(item)) => true,
+            Stmt::Macro(node) if !self.active(&node.attrs) => true,
             Stmt::Expr(Expr::Call(call), _) => {
                 matches!(peel(&call.func), Expr::Path(path) if self.failure_path(&path.path, path.qself.as_ref()))
-                    && call.args.iter().all(pure_operand)
+                    && self.pure_operands(&call.args)
             }
             _ => false,
         }
+    }
+
+    fn pure_operand(&mut self, expr: &Expr) -> bool {
+        match peel(expr) {
+            Expr::Lit(_) | Expr::Path(_) => true,
+            Expr::Tuple(tuple) => self.pure_operands(&tuple.elems),
+            _ => false,
+        }
+    }
+
+    fn pure_operands(&mut self, args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>) -> bool {
+        for arg in self.active_args(args) {
+            if !self.pure_operand(arg) {
+                return false;
+            }
+        }
+        true
     }
 
     fn mask_condition(&mut self, expr: &Expr) {
@@ -295,13 +341,5 @@ impl Index {
             }
             _ => {}
         }
-    }
-}
-
-fn pure_operand(expr: &Expr) -> bool {
-    match peel(expr) {
-        Expr::Lit(_) | Expr::Path(_) => true,
-        Expr::Tuple(tuple) => tuple.elems.iter().all(pure_operand),
-        _ => false,
     }
 }
