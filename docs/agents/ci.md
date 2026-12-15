@@ -4929,6 +4929,36 @@ pull request that cites a mutation report, follow
   use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
+- A `workspace` record of the catalog cites tests of the kernel crate and
+  tests that a `required` list of another crate's entry of
+  `scripts/test-inventory.json` names. A test of the second kind belongs to
+  the crate and target that list it, and the kernel crate's library stays
+  the one holder of the `workspace` job. The declared inventory keeps the
+  test out of the library's list, and the workspace lane's listing judgment
+  requires it in the listing of its own target. `verify-receipts admit`
+  attributes it to the one pair of crate and target whose list holds it,
+  resolves it there and reads its control's violation text there: in
+  `tests/<target>.rs` and the modules below it for an integration target, and
+  in the crate's own roots for its library and for a `[[test]]` target of
+  the library's sources. `admit` refuses, as `nonexistent-test`, a cited
+  name with no `#[test]` function in that target and a name that no required
+  list holds, and as `missing-violation` a control whose violation text that
+  function's attributes and body do not hold. A cited id that such a target
+  lists beside a second required target, of any crate, is refused by the
+  declaration, so by `select-tests check` and by `admit`. The attribution
+  takes an explicit list alone: no prefix of a name and no search of the
+  crates places a test, the registry's ignores and the `unbuilt`
+  declarations judge it as they judge a test of the kernel crate, and a
+  cited test that another target of the kernel crate lists is placed as
+  before, by no rule. For the tools crate, a unit test of its library
+  `kestrike_tools` and a case of its test executable `tools` are such tests
+  once a list names them; the readers of sources find a tool's module and a
+  case by the build script's rule, which
+  [Rules held twice](tools.md#rules-held-twice) states. The inventory's
+  entry of the tools crate holds no `required` list: the pull request that
+  adds a record over a check of that crate adds the list's line with the
+  record and its control. The entry of 2026-12-15 under "Judges and
+  receipts" of `docs/DECISIONS.md` states the rule with its reason.
 - The selection judge asks a host of either architecture for the same rows:
   x86-64, the architecture of the workflow's runners, and aarch64, which
   the production build targets. A control the ordinary cfg requires, one that
@@ -4977,7 +5007,13 @@ pull request that cites a mutation report, follow
   custom-harness target such as `sim_worker`, an ignored test of a target
   that declares no witnesses, such as `campaign_supervisor`, a `cfg` a
   macro applies, or a test a macro declares, as `include!` does; for those
-  the lane's listing judgment on each host is the check. The values it
+  the lane's listing judgment on each host is the check. It does read the
+  two module lists that the tools crate's build script generates and
+  `src/tools/mod.rs` and `tests/tools.rs` of that crate include, by the
+  script's own rule, and the case
+  `each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target`
+  beside the first holds a required list on each of the tools crate's two
+  targets, built in the case, to the checkout's sources. The values it
   holds for `target_os`, `target_pointer_width` and `target_has_atomic` on
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by

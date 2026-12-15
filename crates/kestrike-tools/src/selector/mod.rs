@@ -71,3 +71,6 @@ pub use summaries::{
 #[cfg(test)]
 #[path = "lane_build_tests.rs"]
 mod lane_build_tests;
+#[cfg(test)]
+#[path = "other_crate_tests.rs"]
+pub(crate) mod other_crate_tests;

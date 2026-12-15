@@ -16,7 +16,9 @@
 //! member: [`declare`] appends a missing `ignored` member and replaces an existing one in place. In
 //! the copy each required target that names a catalog job lists, behind its own tests, the tests that
 //! job's records cite, each once in the order the records cite them, without those another required
-//! target of its scope lists and those the registry ignores for it. A document of another shape is a
+//! target lists, of its scope or of another crate, and those the registry ignores for it. A cited
+//! test that a required target of another crate lists belongs to that crate and target; [`declare`]
+//! refuses one that a second required target lists as well. A document of another shape is a
 //! fault that names the member and the value's type. [`declare`] reads the catalog when a required
 //! target names a job. In that case, [`declare`] reports a fault if the catalog is not a map or its
 //! `records` value is a number, a boolean or null.
@@ -744,24 +746,115 @@ struct Witnessed<'a> {
     derived: bool,
 }
 
+/// `Lister` is one `required` target of another crate than the one a derivation reads: the tests
+/// the committed inventory lists for it and the ignores the registry holds for it. A test such a
+/// target lists belongs to that target of that crate.
+struct Lister<'a> {
+    krate: &'a Text,
+    target: &'a Text,
+    witnesses: &'a Value,
+    tests: HashSet<&'a Text>,
+    ignored: &'a [Text],
+}
+
+impl Lister<'_> {
+    /// Whether a build for `arch` runs `test`, by this target's own ignores and `unbuilt` list.
+    fn runs(&self, test: &Text, arch: &str) -> Result<bool, Error> {
+        let prefixes = unbuilt(self.witnesses, Some(arch))?;
+        let built = !prefixes.iter().any(|prefix| test.starts_with(prefix));
+        Ok(built && !self.ignored.contains(test))
+    }
+}
+
+/// `listers` returns each `required` target of `crates` whose witnesses hold `tests` as a list,
+/// with the strings of that list. A crate's own derivation reports a target of another shape.
+fn listers<'a>(crates: &'a [Crate<'a>]) -> Vec<Lister<'a>> {
+    let mut listers = Vec::new();
+    for held in crates {
+        let Some(Value::Object(required)) = held.object.get("required") else {
+            continue;
+        };
+        for (target, witnesses) in required.iter() {
+            let Value::Object(object) = witnesses else {
+                continue;
+            };
+            let Some(Value::Array(tests)) = object.get("tests") else {
+                continue;
+            };
+            let tests = tests.iter().filter_map(|test| match test {
+                Value::String(test) => Some(test),
+                _ => None,
+            });
+            listers.push(Lister {
+                krate: held.name,
+                target,
+                witnesses,
+                tests: tests.collect(),
+                ignored: held.ignored.of(target),
+            });
+        }
+    }
+    listers
+}
+
+/// `abroad` returns each test of `named`, the tests a job's records cite, that one target of
+/// `outside` and no second required target lists, with that target. `local` names the target of the
+/// job's own crate that lists a test.
+///
+/// # Errors
+///
+/// `abroad` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for the first test of `named` that
+/// a target of `outside` lists beside a second target of `outside` or a target `local` names: such a
+/// test belongs to no one target.
+fn abroad<'t, 'l>(
+    job: &Text,
+    named: &[&'t Text],
+    outside: &[&'l Lister<'l>],
+    local: impl Fn(&Text) -> Option<Text>,
+) -> Result<HashMap<&'t Text, &'l Lister<'l>>, Error> {
+    let shown = |lister: &Lister| text!(lister.target, " of crate ", lister.krate);
+    let mut abroad = HashMap::new();
+    for &test in named {
+        let mut by = outside.iter().filter(|lister| lister.tests.contains(test));
+        let Some(&first) = by.next() else {
+            continue;
+        };
+        let second = by.next().map(|second| shown(second));
+        let Some(second) = second.or_else(|| local(test)) else {
+            abroad.insert(test, first);
+            continue;
+        };
+        let targets = text!(shown(first), " and ", second);
+        let words = text!("the required targets ", targets, " both list ", test);
+        let cited = text!(", which a catalog ", job, " record cites");
+        return Err(refused(INVENTORY_MISMATCH, text!(words, cited)));
+    }
+    Ok(abroad)
+}
+
 /// `derived` returns the tests that catalog records contribute to `held[at]` for its job, or `None`
 /// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. A
-/// cited test is runnable on an architecture unless `ignored.of(held[at].target)` includes the test
-/// or its module is unbuilt there. For the module check, `derived` uses another target in `held` that
-/// lists the test, or falls back to `held[at]`.
+/// cited test that a target of `outside`, the required targets of the other crates, lists is that
+/// target's test: `derived` leaves it out, and it is runnable on an architecture by that target's own
+/// ignores and `unbuilt` list. Every other cited test is runnable on an architecture unless
+/// `ignored.of(held[at].target)` includes the test or its module is unbuilt there. For the module
+/// check, `derived` uses another target in `held` that lists the test, or falls back to `held[at]`.
 ///
 /// # Errors
 ///
 /// `derived` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for a test the target lists that
-/// the job's records cite, and for an architecture listed in any target's `unbuilt` map on which a job
-/// record that cites a test has no runnable test. `derived` returns [`Error::Fault`] when
-/// [`records_of`] rejects the catalog.
+/// the job's records cite, for the first cited test that a target of `outside` and a second required
+/// target both list, and for an architecture on which a job record that cites a test has no runnable
+/// test: an architecture listed in the `unbuilt` map of a target of `held` or of a target of
+/// `outside` that lists a cited test. `derived` returns [`Error::Fault`] when [`records_of`] rejects
+/// the catalog.
 fn derived(
     scope: &Text,
     held: &[Witnessed],
     at: usize,
     ignored: &Ignores,
     catalog: &Value,
+    outside: &[&Lister],
 ) -> Result<Option<Vec<Text>>, Error> {
     let own = &held[at];
     let job = match own.object.get("catalog") {
@@ -799,6 +892,11 @@ fn derived(
     for (other, witnessed) in held.iter().enumerate().filter(|(other, _)| *other != at) {
         others.extend(witnessed.tests.iter().map(|name| (name, other)));
     }
+    let local = |test: &Text| {
+        let other = others.get(test)?;
+        Some(text!(held[*other].target, " of ", scope))
+    };
+    let abroad = abroad(job, &named, outside, local)?;
     let ignores: HashSet<&Text> = ignored.of(own.target).iter().collect();
     let mut arches = BTreeSet::new();
     for witnessed in held {
@@ -811,6 +909,13 @@ fn derived(
             }
         }
     }
+    for lister in abroad.values() {
+        if let Value::Object(witnesses) = lister.witnesses
+            && let Some(Value::Object(unbuilt)) = witnesses.get("unbuilt")
+        {
+            arches.extend(unbuilt.iter().map(|(arch, _)| arch));
+        }
+    }
     for arch in arches {
         let Some(name) = arch.to_str() else {
             let words = text!(scope, " declares unbuilt modules for ", arch);
@@ -820,17 +925,22 @@ fn derived(
             .iter()
             .map(|witnessed| unbuilt(witnessed.witnesses, Some(name)))
             .collect::<Result<Vec<_>, _>>()?;
-        let runnable: HashSet<&Text> = named
-            .iter()
-            .copied()
-            .filter(|test| {
-                let holder = others.get(test).copied().unwrap_or(at);
-                let built = !prefixes[holder]
-                    .iter()
-                    .any(|prefix| test.starts_with(prefix));
-                built && !ignores.contains(test)
-            })
-            .collect();
+        let mut runnable: HashSet<&Text> = HashSet::new();
+        for &test in &named {
+            let runs = match abroad.get(test) {
+                Some(lister) => lister.runs(test, name)?,
+                None => {
+                    let holder = others.get(test).copied().unwrap_or(at);
+                    let built = !prefixes[holder]
+                        .iter()
+                        .any(|prefix| test.starts_with(prefix));
+                    built && !ignores.contains(test)
+                }
+            };
+            if runs {
+                runnable.insert(test);
+            }
+        }
         let mut bare: Vec<Text> = records
             .iter()
             .filter(|(_, tests)| {
@@ -861,7 +971,9 @@ fn derived(
             return Err(refused(INVENTORY_MISMATCH, text!(words, records)));
         }
     }
-    let added = |name: &&Text| !others.contains_key(name) && !ignores.contains(name);
+    let added = |name: &&Text| {
+        !others.contains_key(name) && !ignores.contains(name) && !abroad.contains_key(name)
+    };
     Ok(Some(named.into_iter().filter(added).cloned().collect()))
 }
 
@@ -870,6 +982,7 @@ fn derive_witnesses(
     required: &Object,
     ignored: &Ignores,
     catalog: &Value,
+    outside: &[&Lister],
 ) -> Result<Object, Error> {
     let mut held = Vec::with_capacity(required.len());
     for (target, witnesses) in required.iter() {
@@ -903,7 +1016,7 @@ fn derive_witnesses(
         }
     }
     for at in 0..held.len() {
-        if let Some(added) = derived(scope, &held, at, ignored, catalog)? {
+        if let Some(added) = derived(scope, &held, at, ignored, catalog, outside)? {
             held[at].tests.extend(added);
             held[at].derived = true;
         }
@@ -1063,13 +1176,18 @@ pub fn declare(inventory: &Value, registry: &Registry, catalog: &Value) -> Resul
     copied.insert("ignored", names_value(&miri_ignored));
     declared.insert("miri", Value::Object(copied));
     let mut copied = ordinary.clone();
+    let listers = listers(&crates);
     for held in &crates {
         let scope = text!("crate ", held.name);
         let mut declaration = held.object.clone();
         declaration.insert("ignored", held.ignored.value());
         if let Some(required) = held.object.get("required") {
             let required = map(Some(required), text!("the required map of ", scope))?;
-            let required = derive_witnesses(&scope, required, &held.ignored, catalog)?;
+            let outside: Vec<&Lister> = listers
+                .iter()
+                .filter(|lister| lister.krate != held.name)
+                .collect();
+            let required = derive_witnesses(&scope, required, &held.ignored, catalog, &outside)?;
             declaration.insert("required", Value::Object(required));
         }
         copied.insert(held.name.clone(), Value::Object(declaration));
@@ -1119,7 +1237,7 @@ fn sanitized_and_lanes(
     }
     let scope = Text::from("the asan entry");
     let required = map(asan.get("required"), "the asan entry's required map")?;
-    let required = derive_witnesses(&scope, required, &asan_ignored, catalog)?;
+    let required = derive_witnesses(&scope, required, &asan_ignored, catalog, &[])?;
     let mut copied = asan.clone();
     copied.insert("ignored", asan_ignored.value());
     copied.insert("required", Value::Object(required));

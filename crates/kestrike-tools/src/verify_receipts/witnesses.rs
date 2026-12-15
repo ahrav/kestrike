@@ -18,7 +18,7 @@ use super::lane::{Arch, LaneRoot};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::{WORD, compiled, is_word};
-use crate::control_text::{crate_roots, module_scopes};
+use crate::control_text::{crate_roots, module_scopes, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -142,10 +142,27 @@ impl LibtestRoot {
     }
 }
 
+/// `rooted_in_tests` returns whether `target` of the crate `krate` is an integration target, whose
+/// root is `crates/<crate>/tests/<target>.rs`: every target but the library target, the crate's
+/// name with `_` for each `-`, and the targets of [`tree_targets`], which root in the crate's
+/// own roots.
+///
+/// # Errors
+///
+/// `rooted_in_tests` propagates manifest read faults and returns a `ValueError` if `krate` or
+/// `target` is empty, equals `.` or `..`, or contains `/` or NUL.
+pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fault> {
+    let target = component(target, "target")?;
+    let library = target == component(krate, "crate")?.replace('-', "_");
+    Ok(!library && !tree_targets(top, krate)?.contains(target))
+}
+
 /// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
 /// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
 /// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`.
+/// Either root holds the declarations of [`spliced`] where it includes a module list of the tools
+/// crate's build script.
 ///
 /// # Errors
 ///
@@ -156,8 +173,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
     let library = target == krate.replace('-', "_");
-    let tree = !library && tree_targets(top, krate)?.contains(target);
-    let (text, directory, source, listed) = if library || tree {
+    let (text, directory, source, listed) = if !rooted_in_tests(top, krate, target)? {
         let (name, text) = crate_roots(&package)?
             .into_iter()
             .next()
@@ -173,7 +189,8 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         let directory = package.join("tests");
         let source = directory.join(format!("{target}.rs"));
         let listed = format!("tests/{target}.rs");
-        (source_text(&source)?, directory, source, listed)
+        let text = spliced(source_text(&source)?, &source)?;
+        (text, directory, source, listed)
     };
     Ok(LibtestRoot {
         text,

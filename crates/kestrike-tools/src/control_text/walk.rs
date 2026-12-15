@@ -12,9 +12,10 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::declarations::{Declaration, Scan, declarations};
-use super::roots::{crate_roots, read_source};
+use super::roots::{crate_roots, read_source, target_root};
 
-/// The root distinguishes scopes from a package's library and binary even when their text agrees.
+/// The root distinguishes scopes from a package's library and binary even when their text agrees;
+/// a scope reached from an integration target's root names `tests`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Scope {
     /// The directory name under `crates`, including its original OS bytes.
@@ -160,6 +161,51 @@ pub(super) fn scopes_with(
                     text,
                 });
             }
+        }
+    }
+    Ok(scopes)
+}
+
+/// The scopes `test`'s module path reaches from the root of the integration target `target` of
+/// the one package `crate_name`: the file `tests/<target>.rs`, whose modules resolve under
+/// `tests` and whose scopes name `tests` as their root. A package or a root that is absent gives
+/// no scope.
+///
+/// # Errors
+///
+/// `InvalidInput` for a `crate_name` or a `target` that is no one name of a directory entry, and
+/// the errors of [`module_scopes`].
+pub(super) fn target_scopes(
+    top: &Path,
+    test: &str,
+    crate_name: &OsStr,
+    target: &str,
+    declared: &mut Declared,
+) -> Result<Vec<Scope>, PathError> {
+    let named = |name: &OsStr| Path::new(name).file_name().is_some_and(|n| n == name);
+    if crate_name == "*" || !named(crate_name) || !named(OsStr::new(target)) {
+        return Err(PathError::new(
+            &top.join("crates"),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected one crate directory name and one target name",
+            ),
+        ));
+    }
+    let mut names: Vec<_> = test.split("::").collect();
+    names.pop();
+    let mut scopes = Vec::new();
+    for package in packages(top, crate_name)? {
+        let Some((source, body)) = target_root(&package, target)? else {
+            continue;
+        };
+        let first = Input::Body(body, package.join("tests"), source);
+        for text in walk(first, &names, declared)? {
+            scopes.push(Scope {
+                crate_name: crate_name.to_owned(),
+                root: "tests",
+                text,
+            });
         }
     }
     Ok(scopes)

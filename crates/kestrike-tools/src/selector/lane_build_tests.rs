@@ -12,12 +12,13 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::{cfg_formula, cfg_truth, module_scopes};
+use crate::control_text::{cfg_formula, cfg_truth, module_scopes, spliced};
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::selector::command::load_declared;
-use crate::selector::{custom_harnesses, serve};
+use crate::selector::other_crate_tests::{TOOL_TEST, WORD_CHECK, checkout_with_tools_lists};
+use crate::selector::{custom_harnesses, judge_ordinary, parse_listing, serve};
 use crate::text::Text;
 
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
@@ -267,13 +268,15 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
     found
 }
 
+/// The text of the Rust file at `path`, with the declarations of [`spliced`] where the file
+/// includes a module list of the tools crate's build script.
 fn read_rust(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path).ok()?;
-    Some(
-        text.strip_prefix('\u{feff}')
-            .unwrap_or(&text)
-            .replace("\r\n", "\n"),
-    )
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n");
+    Some(spliced(text, path).expect("the build script's rule lists the file's modules"))
 }
 
 fn module_texts(
@@ -805,6 +808,69 @@ fn each_lane_architecture_lists_every_required_control() {
                     reason(&report)
                 );
             }
+        }
+    }
+}
+
+/// With a required list on the tools crate's library and on its test executable `tools`, this
+/// file's reader resolves each target's modules by the build script's rule and compiles its listing
+/// on both lane architectures: the required tests, a witness of each required module and each test
+/// the registry ignores for the target. The judge credits each listing under the inventory that
+/// requires them, and refuses one that lacks its target's control.
+#[test]
+fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target() {
+    let (declared, _) = checkout_with_tools_lists();
+    let roots: Vec<Root> = libtest_roots(&declared)
+        .into_iter()
+        .filter(|root| root.krate == "kestrike-tools")
+        .collect();
+    let targets: Vec<&str> = roots.iter().map(|root| root.target.as_str()).collect();
+    assert_eq!(targets, ["kestrike_tools", "tools"]);
+    let entry = at(&declared, &["ordinary", "kestrike-tools"]).expect("the crate");
+    for arch in ARCHES {
+        for (root, control) in roots.iter().zip([TOOL_TEST, WORD_CHECK]) {
+            let required = at(entry, &["required", &root.target]).expect("the witnesses");
+            let ignored = listed_names(entry, &["ignored", &root.target]);
+            let names = lane_listing(&root.text, &root.directory, required, arch)
+                .expect("the listing reads");
+            let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
+                .expect("the ignores read");
+            assert!(names.contains(&control.to_owned()), "{names:?}");
+            assert_eq!(ignores, ignored, "{} on {arch}", root.target);
+            let judged = |names: &[String]| {
+                let all: Vec<String> = names.iter().chain(&ignores).cloned().collect();
+                let text = |names: &[String]| Text::from(listing(names, &root.header));
+                let list = parse_listing(&text(&all), "--list").expect("the listing parses");
+                let ignored = parse_listing(&text(&ignores), "--ignored").expect("it parses");
+                let (crates, targets) = (
+                    [Text::from(root.krate.as_str())],
+                    [Text::from(root.target.as_str())],
+                );
+                judge_ordinary(
+                    &declared,
+                    &crates,
+                    &targets,
+                    &list,
+                    &ignored,
+                    None,
+                    Some(arch),
+                )
+                .map(|_| ())
+                .map_err(|reported| reported.error.to_string())
+            };
+            assert_eq!(judged(&names), Ok(()), "{} on {arch}", root.target);
+            let renamed: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    if name == control {
+                        format!("{name}_renamed")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
+            let wanted = format!("{} omits required controls ['{control}']", root.target);
+            assert_eq!(judged(&renamed), Err(wanted));
         }
     }
 }

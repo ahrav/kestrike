@@ -11,7 +11,7 @@ use crate::ownership::PathError;
 use super::declarations::inline_spans;
 use super::items::{coded_items, direct_items, headers};
 use super::module_scopes;
-use super::walk::{Declared, scopes_with};
+use super::walk::{Declared, scopes_with, target_scopes};
 use crate::rust_text;
 
 struct Prepared {
@@ -32,10 +32,13 @@ impl Prepared {
 /// it reads them, with each scope's masked code and inline module spans, so the ids of one
 /// module share one walk. The module path of an id is its text before the last `::`, and an id
 /// with no `::` has none, which differs from the empty path of an id that opens with `::`.
+///
+/// A lookup starts at a package's `lib.rs` and `main.rs`, or with a target at the root of that
+/// integration target, `tests/<target>.rs` of the one package named.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
-    scopes: HashMap<(Option<String>, OsString), Rc<[Prepared]>>,
+    scopes: HashMap<(Option<String>, OsString, Option<String>), Rc<[Prepared]>>,
 }
 
 impl<'a> Reader<'a> {
@@ -47,13 +50,30 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The scopes of a lookup from the roots of `crate_name`, which the reader's cases compare.
+    #[cfg(test)]
     fn scopes(&mut self, test: &str, crate_name: &OsStr) -> Result<Rc<[Prepared]>, PathError> {
+        self.rooted(test, crate_name, None)
+    }
+
+    /// The scopes of `test`'s module path from the roots of `crate_name`, or with a `target`
+    /// from the root of that integration target of it.
+    fn rooted(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        target: Option<&str>,
+    ) -> Result<Rc<[Prepared]>, PathError> {
         let path = test.rsplit_once("::").map(|(path, _)| path.to_owned());
-        let key = (path, crate_name.to_owned());
+        let key = (path, crate_name.to_owned(), target.map(str::to_owned));
         if let Some(scopes) = self.scopes.get(&key) {
             return Ok(Rc::clone(scopes));
         }
-        let found: Rc<[Prepared]> = scopes_with(self.top, test, crate_name, &mut self.declared)?
+        let found = match target {
+            None => scopes_with(self.top, test, crate_name, &mut self.declared)?,
+            Some(target) => target_scopes(self.top, test, crate_name, target, &mut self.declared)?,
+        };
+        let found: Rc<[Prepared]> = found
             .into_iter()
             .map(|scope| {
                 let code = rust_text::code(&scope.text);
@@ -76,7 +96,25 @@ impl<'a> Reader<'a> {
     ///
     /// Propagates the path and error of a failed [module lookup](module_scopes).
     pub fn control_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
-        let scopes = self.scopes(test, crate_name)?;
+        self.control_text_from(test, crate_name, None)
+    }
+
+    /// `control_text_from` gives [`control_text`]'s answer for `test` over the scopes its module
+    /// path reaches from the roots of `crate_name` or, with a `target`, from the root of that
+    /// integration target of `crate_name`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a `target` beside a `crate_name` that is no one name of a directory
+    /// entry, or that is itself no such name, and the path and error of a failed
+    /// [module lookup](module_scopes).
+    pub fn control_text_from(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        target: Option<&str>,
+    ) -> Result<String, PathError> {
+        let scopes = self.rooted(test, crate_name, target)?;
         let name = test.rsplit("::").next().unwrap_or(test);
         let mut selected = None;
         for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
@@ -108,7 +146,22 @@ impl<'a> Reader<'a> {
     ///
     /// Propagates the path and error of a failed [module lookup](module_scopes).
     pub fn declares_test(&mut self, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
-        let scopes = self.scopes(test, crate_name)?;
+        self.declares_test_from(test, crate_name, None)
+    }
+
+    /// `declares_test_from` gives [`declares_test`]'s answer for `test` over the scopes that
+    /// [`Self::control_text_from`] reads for `crate_name` and `target`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_from`].
+    pub fn declares_test_from(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        target: Option<&str>,
+    ) -> Result<bool, PathError> {
+        let scopes = self.rooted(test, crate_name, target)?;
         let name = test.rsplit("::").next().unwrap_or(test);
         Ok(scopes
             .iter()

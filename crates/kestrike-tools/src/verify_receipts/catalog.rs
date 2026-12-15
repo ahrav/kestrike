@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -19,6 +20,7 @@ use super::shapes::check_shape;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
+use super::witnesses::rooted_in_tests;
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::Reader;
@@ -440,6 +442,155 @@ impl<'a> Catalog<'a> {
         self.tests.insert(key, declared);
         Ok(declared)
     }
+
+    /// `rooted` names `test` and `place` for the reader: the test, the crate and, for a target
+    /// that roots in the crate's `tests` directory, the target, so the lookup starts at
+    /// `tests/<target>.rs` for an integration target and at the crate's own roots for every
+    /// other. `None` for a name that holds a lone surrogate, which names no item.
+    fn rooted<'t>(
+        &self,
+        test: &'t Text,
+        place: &'t Place,
+    ) -> Result<Option<(&'t str, &'t OsStr, Option<&'t str>)>, Fault> {
+        let (test, krate, target) = (test.to_str(), place.krate.to_str(), place.target.to_str());
+        let (Some(test), Some(krate), Some(target)) = (test, krate, target) else {
+            return Ok(None);
+        };
+        let target = rooted_in_tests(self.top, krate, target)?.then_some(target);
+        Ok(Some((test, OsStr::new(krate), target)))
+    }
+
+    /// `target_text` returns the text a control's violation is judged against for a test that
+    /// `place` holds: the attributes, signature and body of the one `fn` the test's module path
+    /// reaches where [`Self::rooted`] starts the lookup.
+    fn target_text(&mut self, test: &Text, place: &Place) -> Result<Text, Fault> {
+        let Some((test, krate, target)) = self.rooted(test, place)? else {
+            return Ok(Text::default());
+        };
+        let text = self.reader.control_text_from(test, krate, target)?;
+        Ok(Text::from(text))
+    }
+
+    /// `target_declares_test` returns whether `test` names a `#[test]` function where
+    /// [`Self::target_text`] reads its text.
+    fn target_declares_test(&mut self, test: &Text, place: &Place) -> Result<bool, Fault> {
+        let Some((test, krate, target)) = self.rooted(test, place)? else {
+            return Ok(false);
+        };
+        Ok(self.reader.declares_test_from(test, krate, target)?)
+    }
+}
+
+/// The crate and the target whose required list holds a test.
+struct Place {
+    krate: Text,
+    target: Text,
+}
+
+impl Place {
+    fn shown(&self) -> Text {
+        text!(self.target, " of crate ", self.krate)
+    }
+}
+
+/// Where a record of one job resolves a test it cites.
+enum Resolved<'r> {
+    /// No rule places the test, so its control's text is searched in every crate and no test
+    /// function is asked of it.
+    Unplaced,
+    /// A target that holds a catalog job lists the test, and the roots of that target's crate,
+    /// named here, resolve it.
+    Holder(&'r Text),
+    /// One required target lists the test, a target of another crate than the ones that hold
+    /// the record's job.
+    Target(&'r Place),
+    /// Two required targets list the test, one of them in another crate than the ones that hold
+    /// the record's job, so the test belongs to neither.
+    Shared(&'r Place, &'r Place),
+}
+
+/// The required lists of the inventory's ordinary crates, by the tests they hold.
+#[derive(Default)]
+struct Required {
+    /// Each test of a target with a `catalog` member, with that target.
+    derived: HashMap<Text, Rc<Place>>,
+    /// Each catalog job a target names, with the crates of the targets that name it.
+    homes: HashMap<Text, HashSet<Text>>,
+    /// Each test of a target without a `catalog` member, with each such target that lists it.
+    listed: HashMap<Text, Vec<Rc<Place>>>,
+}
+
+impl Required {
+    /// `read` reads the `required` map of each crate under the inventory's `ordinary`. A list of
+    /// a target without a `catalog` member is read where it is a list, and its strings alone.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns a `TypeError` fault for an inventory that is no object and a `KeyError`
+    /// fault for one without `ordinary` or with a `catalog` target without `tests`, an
+    /// `AttributeError` fault for an `ordinary`, a crate, a `required` map or a target's
+    /// witnesses that are no object, and a `TypeError` fault for a test of a `catalog` target
+    /// that Python cannot hash.
+    fn read(inventory: &Value) -> Result<Self, Fault> {
+        let mut lists = Self::default();
+        for (krate, declaration) in members(member(inventory, "ordinary")?)?.iter() {
+            let Some(required) = members(declaration)?.get("required") else {
+                continue;
+            };
+            for (target, witnesses) in members(required)?.iter() {
+                let place = Rc::new(Place {
+                    krate: krate.clone(),
+                    target: target.clone(),
+                });
+                let witnesses = members(witnesses)?;
+                let Some(job) = witnesses.get("catalog") else {
+                    let Some(Value::Array(tests)) = witnesses.get("tests") else {
+                        continue;
+                    };
+                    for name in tests.iter().filter_map(|test| text_of(Some(test))) {
+                        let by = lists.listed.entry(name.clone()).or_default();
+                        by.push(Rc::clone(&place));
+                    }
+                    continue;
+                };
+                if let Value::String(job) = job {
+                    let home = lists.homes.entry(job.clone()).or_default();
+                    home.insert(krate.clone());
+                }
+                let tests = witnesses
+                    .get("tests")
+                    .ok_or_else(|| Fault::new("KeyError", "'tests'"))?;
+                for name in python::iterated(tests).unwrap_or_default().iter() {
+                    if let Value::String(name) = super::values::key(name)? {
+                        lists.derived.insert(name.clone(), Rc::clone(&place));
+                    }
+                }
+            }
+        }
+        Ok(lists)
+    }
+
+    /// `resolved` places `test` for a record of `job`. A test that a target of another crate
+    /// than the ones holding `job` lists belongs to that target where no second required target
+    /// lists it, and to no target where one does. Every other test is placed as it was before a
+    /// record could cite another crate's test: by the `catalog` target that lists it, or by no
+    /// rule. A job that no target names has no other crate.
+    fn resolved(&self, test: &Text, job: &Text) -> Resolved<'_> {
+        let holder = self.derived.get(test);
+        let listed = self.listed.get(test).map_or(&[][..], Vec::as_slice);
+        let abroad = self
+            .homes
+            .get(job)
+            .and_then(|home| listed.iter().position(|place| !home.contains(&place.krate)));
+        let Some(abroad) = abroad else {
+            return holder.map_or(Resolved::Unplaced, |place| Resolved::Holder(&place.krate));
+        };
+        let second = (0..listed.len()).find(|&at| at != abroad);
+        match holder.or(second.map(|at| &listed[at])) {
+            None => Resolved::Target(&listed[abroad]),
+            Some(other) => Resolved::Shared(&listed[abroad], other),
+        }
+    }
 }
 
 fn refusal(code: &'static str, record: Value, reason: impl Into<Text>) -> Refusal {
@@ -489,24 +640,7 @@ impl Catalog<'_> {
                 .map(|(_, job)| job)
         };
         let needs = job(GATE).map_or(&[][..], |gate| &gate.needs[..]);
-        let mut derived: HashMap<Text, Text> = HashMap::new();
-        for (krate, declaration) in members(member(inventory, "ordinary")?)?.iter() {
-            let Some(required) = members(declaration)?.get("required") else {
-                continue;
-            };
-            for (_, witnesses) in members(required)?.iter() {
-                if members(witnesses)?.get("catalog").is_some() {
-                    for name in python::iterated(member(witnesses, "tests")?)
-                        .unwrap_or_default()
-                        .iter()
-                    {
-                        if let Value::String(name) = super::values::key(name)? {
-                            derived.insert(name.clone(), krate.clone());
-                        }
-                    }
-                }
-            }
-        }
+        let required = Required::read(inventory)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
         if let Some(problem) = check_shape(&Value::String(Text::default()), self.fuzz) {
@@ -524,7 +658,7 @@ impl Catalog<'_> {
                 refusals.push(refusal("malformed-record", named, problem));
                 continue;
             }
-            self.record(record, (needs, &job), &derived, &mut marks, &mut refusals)?;
+            self.record(record, (needs, &job), &required, &mut marks, &mut refusals)?;
         }
         for (name, workflow) in jobs {
             if !workflow.credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
@@ -569,11 +703,32 @@ struct Marks {
 type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 
 impl Catalog<'_> {
+    /// `unresolved` returns why the cited `test` names no one test function where `resolved`
+    /// places it, or `None` for a test that does and for one no rule places.
+    fn unresolved(&mut self, test: &Text, resolved: Resolved<'_>) -> Result<Option<Text>, Fault> {
+        let head = " is no #[test] fn under its module path in the ";
+        Ok(match resolved {
+            Resolved::Unplaced => None,
+            Resolved::Holder(krate) => {
+                (!self.declares_test(test, krate)?).then(|| text!(*test, head, *krate, " sources"))
+            }
+            Resolved::Target(place) => (!self.target_declares_test(test, place)?).then(|| {
+                let target = text!("target ", place.target, " of the ", place.krate);
+                text!(*test, head, target, " sources")
+            }),
+            Resolved::Shared(first, second) => {
+                let targets = text!(first.shown(), " and ", second.shown());
+                let listed = text!(*test, " is listed by the required targets ", targets);
+                Some(text!(listed, ", and a cited test belongs to one target"))
+            }
+        })
+    }
+
     fn record(
         &mut self,
         record: &Value,
         (needs, job_of): Jobs<'_>,
-        derived: &HashMap<Text, Text>,
+        required: &Required,
         marks: &mut Marks,
         refusals: &mut Vec<Refusal>,
     ) -> Result<(), Fault> {
@@ -640,15 +795,7 @@ impl Catalog<'_> {
             } else if !declared.contains(test) {
                 let reason = text!(*test, " is not in the inventory for job ", *job);
                 refusals.push(refusal("nonexistent-test", named(), reason));
-            } else if let Some(krate) = derived.get(test)
-                && !self.declares_test(test, krate)?
-            {
-                let reason = text!(
-                    *test,
-                    " is no #[test] fn under its module path in the ",
-                    *krate,
-                    " sources"
-                );
+            } else if let Some(reason) = self.unresolved(test, required.resolved(test, job))? {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
@@ -670,8 +817,12 @@ impl Catalog<'_> {
             if !declared.contains(&test) {
                 continue;
             }
+            let resolved = required.resolved(&test, job);
+            if matches!(resolved, Resolved::Shared(..)) {
+                // The cited name is refused above, and no one test's text stands for it.
+                continue;
+            }
             let any = Text::from("*");
-            let krate = derived.get(&test).unwrap_or(&any);
             let reason = if word == "quint" {
                 (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
@@ -679,7 +830,12 @@ impl Catalog<'_> {
                 let stands = if TAG_COMPARE.contains(&word) {
                     holds(&self.flags(&test, word)?, written)?
                 } else {
-                    self.control_text(&test, word, krate)?.contains(written)
+                    let text = match resolved {
+                        Resolved::Target(place) => self.target_text(&test, place)?,
+                        Resolved::Holder(krate) => self.control_text(&test, word, krate)?,
+                        _ => self.control_text(&test, word, &any)?,
+                    };
+                    text.contains(written)
                 };
                 (!stands).then(|| {
                     text!(

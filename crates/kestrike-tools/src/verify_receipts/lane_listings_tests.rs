@@ -12,6 +12,7 @@ use super::lane_listings::{LaneJudge, libtest_roots};
 use super::witnesses::{libtest_root, witness_sources};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::other_crate_tests::{TOOL_TEST, WORD_CHECK, checkout_with_tools_lists};
 use crate::selector::{CATALOG, Day, INVENTORY, REGISTRY, Registry, load_inventory, load_registry};
 
 fn top() -> PathBuf {
@@ -202,4 +203,62 @@ fn a_declaration_the_sources_contradict_is_refused_by_the_listing_they_compile()
         .compiled_listing(&agreed.0, "bare", "bare", Arch::X86_64)
         .unwrap_err();
     assert_eq!(fault.class(), "IndexError", "{fault}");
+}
+
+/// With a required list on the tools crate's library and on its test executable `tools`, the
+/// lane's reader compiles each target's listing from the checkout's sources on both lane
+/// architectures, the registry's ignores of both targets among them, and the judge credits it.
+/// The cited tests are controls of their own targets: the kernel library's list holds neither,
+/// and a listing of `tools` without the word check is refused.
+#[test]
+fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_target() {
+    let top = top();
+    let (inventory, registry) = checkout_with_tools_lists();
+    let judge = LaneJudge::new(&inventory, &registry, day());
+    let targets: Vec<(String, String)> = libtest_roots(&top, &inventory)
+        .unwrap()
+        .into_iter()
+        .map(|(krate, target, _)| (krate, target))
+        .filter(|(krate, _)| krate == "kestrike-tools")
+        .collect();
+    let names: Vec<&str> = targets.iter().map(|(_, target)| target.as_str()).collect();
+    assert_eq!(names, ["kestrike_tools", "tools"]);
+    for arch in Arch::LANE {
+        for target in &names {
+            let problem = judge.compiled_listing(&top, "kestrike-tools", target, arch);
+            assert_eq!(problem.unwrap(), None, "{target} on {}", arch.name());
+        }
+    }
+    let kernel = strings(at(
+        &inventory,
+        &["ordinary", "kestrike", "required", "kestrike", "tests"],
+    ));
+    assert!(!kernel.contains(&TOOL_TEST) && !kernel.contains(&WORD_CHECK));
+    let entry = at(&inventory, &["ordinary", "kestrike-tools"]);
+    let ignores = strings(at(entry, &["ignored", "tools"]));
+    assert_eq!(ignores.len(), 57);
+    let root = libtest_root(&top, "kestrike-tools", "tools").unwrap();
+    let lane = root.lane();
+    let modules = ["readiness_words"];
+    let listing = lane.lane_listing(&[WORD_CHECK], &modules, &[], Arch::Aarch64);
+    let listing = listing.unwrap();
+    assert!(listing.contains(&WORD_CHECK.to_owned()), "{listing:?}");
+    let ignored = lane.lane_ignores(&ignores, Arch::Aarch64).unwrap();
+    let judged = |names: &[String]| {
+        let arch = Some(Arch::Aarch64);
+        let reason = judge.lane_judgment("kestrike-tools", &root, names, &ignored, arch);
+        reason.unwrap().map(|reason| reason.to_string())
+    };
+    assert_eq!(judged(&listing), None);
+    let renamed: Vec<String> = listing
+        .iter()
+        .map(|name| match name.as_str() {
+            WORD_CHECK => format!("{name}_renamed"),
+            name => name.to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        judged(&renamed),
+        Some(format!("tools omits required controls ['{WORD_CHECK}']"))
+    );
 }
