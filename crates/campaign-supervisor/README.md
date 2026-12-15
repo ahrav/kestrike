@@ -1472,7 +1472,9 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    longer, and exits 3, and the remedy is to restore the tracked
    `Cargo.lock` where the tree's commit tracks it, as commits from
    `c60699f84` on do, or otherwise to put in place the lockfile of the build
-   this archive is compared with.
+   this archive is compared with. A nonzero Cargo exit returns
+   `Error::Build`, exit 3, unless the closing signal check ends the build
+   first.
 
    ```sh
    campaign sim archive --output "$ARCHIVE"
