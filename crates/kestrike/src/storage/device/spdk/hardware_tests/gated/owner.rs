@@ -116,8 +116,8 @@ thread_local! {
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
-    /// this thread.
+    /// `HANDED` holds the status the gated owner last took from its link's cell on this thread, at the end of a
+    /// tenure whose bring-up stopped before serving. A tenure whose cell holds no status leaves `HANDED` unchanged.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
     /// `UNBROUGHT_EXIT` holds the exit the gated owner last gave a tenure whose bring-up ended short of serving on
     /// this thread, after its fallback ran.
@@ -1325,10 +1325,12 @@ where
             } = *unbrought;
             UNBROUGHT_EXIT.set(Some(exit.clone()));
             let last = unpublished.map(|last| *last);
-            let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
-            // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
-            // returns the handed status counts as published.
-            let taken = handed.and_then(|_| link.status.take());
+            if let Some(last) = last {
+                let _ = hand_over(&link.status, last, 1);
+            }
+            // `take()` can return a status published during bring-up. Only a return value of `Some(last)` confirms
+            // publication of `last`.
+            let taken = link.status.take();
             if taken.is_some() {
                 HANDED.set(taken);
             }

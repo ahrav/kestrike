@@ -10,12 +10,8 @@ use crate::storage::{
 
 const BLOCK: u32 = 4096;
 
-fn relayed() -> (Relayed<SimDisk>, SimControl) {
-    relayed_in(Mode::Direct)
-}
-
-fn relayed_in(mode: Mode) -> (Relayed<SimDisk>, SimControl) {
-    let config = SimConfig {
+fn config(mode: Mode) -> SimConfig {
+    SimConfig {
         seed: 7,
         capacity: 64 * u64::from(BLOCK),
         queue_depth: 4,
@@ -23,8 +19,11 @@ fn relayed_in(mode: Mode) -> (Relayed<SimDisk>, SimControl) {
         form: StatusForm::Kernel,
         mode,
         script: SCRIPT,
-    };
-    let (disk, control) = sim(config);
+    }
+}
+
+fn relayed() -> (Relayed<SimDisk>, SimControl) {
+    let (disk, control) = sim(config(Mode::Direct));
     let capped = Capped::new(disk, 32 * u64::from(BLOCK))
         .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
     (Relayed::over(capped), control)
@@ -142,16 +141,7 @@ fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
         Call::Quiesce,
     ] {
         for unwinds in [true, false] {
-            let config = SimConfig {
-                seed: 7,
-                capacity: 64 * u64::from(BLOCK),
-                queue_depth: 4,
-                max_transfer: BLOCK,
-                form: StatusForm::Kernel,
-                mode: modeled,
-                script: SCRIPT,
-            };
-            let (disk, control) = sim(config);
+            let (disk, control) = sim(config(modeled));
             let (disk, registry) = gate_fixture::reserving(disk);
             let capped = Capped::new(disk, 32 * u64::from(BLOCK))
                 .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
