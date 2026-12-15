@@ -147,12 +147,15 @@ mod on_files {
     use std::path::{Path, PathBuf};
 
     use super::words;
+    use crate::measure::sha256;
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::printed;
     use crate::tools::measure_raw_pair::raw::Which;
-    use crate::tools::measure_raw_pair::raw::tests::{COMMIT, WORKLOAD, samples, workload};
+    use crate::tools::measure_raw_pair::raw::tests::{
+        COMMIT, WORKLOAD, plan_text, samples, workload,
+    };
 
     /// A scratch directory with the fixture workload and both fixture files of seed 3.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
@@ -524,5 +527,47 @@ mod on_files {
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
         assert_eq!(judge(&flush), refused(&flush[1], 1, reason));
+    }
+
+    /// Two files that were run by the plan the workload prints give the seven lines and the record. A file
+    /// that was run by another plan, here the fixture workload's plan with a span of two seconds, ends the
+    /// command at status 1 at its header, for the volume's file and for the wire's with the other file in
+    /// order: no line stands on standard output and no record is created. The other plan gives the same tape,
+    /// datagrams and commands, so its digest alone tells the file.
+    #[test]
+    fn lines_ends_at_a_file_that_was_run_by_another_plan() {
+        let (scratch, paths) = planted("raw-pair-plans");
+        let digest = |saturation_s: u64| sha256::hex(plan_text(4, saturation_s).as_bytes());
+        let (planned, other) = (digest(1), digest(2));
+        let record = scratch.0.join("record.json");
+        let run = |paths: &[PathBuf; 3]| {
+            let (mut out, mut err) = (String::new(), Vec::new());
+            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
+            let written = |text: &str| {
+                out.push_str(text);
+                Ok(())
+            };
+            let status = ran(outcome, written, &mut err);
+            (status, out, String::from_utf8(err).expect("UTF-8"))
+        };
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            let text = samples(which, 3);
+            let header = text.lines().next().expect("the header");
+            assert!(header.contains(&planned), "the workload's plan");
+            let mut stale = paths.clone();
+            stale[at] = scratch.0.join(format!("stale-{at}.samples"));
+            fs::write(&stale[at], text.replacen(&planned, &other, 1)).unwrap();
+            let (status, out, err) = run(&stale);
+            assert_eq!((status, out.as_str()), (1, ""), "{which:?}");
+            let sentence = "line 1: was run by another plan than the workload's";
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: {:?}: {sentence}\n", stale[at])
+            );
+            assert!(!record.exists(), "no record for a refused file");
+        }
+        let (status, out, _) = run(&paths);
+        assert_eq!((status, out), (0, printed()));
+        assert!(record.exists(), "the record of the pair that is taken");
     }
 }

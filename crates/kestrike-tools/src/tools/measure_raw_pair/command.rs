@@ -34,13 +34,15 @@ lines reads the raw samples file of the volume and of the wire, builds the tape 
 workload file, in memory, and refuses a file unless: each of its lines is one value of the form, with its
 members in the form's order and no white space around it; its header names the workload's kind, its digest,
 one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
-its facts follow the derivation; the workload asks for no flush, which the raw volume case refuses; its open
-part holds the open section's first rate * steady_s rows with their offsets, operations and classes; its
-rate parts hold the depths 1 and concurrency, span saturation_s or longer, hold their section's classes in
-order and hold no more rows in flight than their depth; the rows of a part stand in the order they started;
-a row of the volume ends at most 4294967295 microseconds behind its start; and a row of the wire is ok where
-it ends less than a second behind its start and lost from a second on. A line of a file holds at most 4096
-bytes and a part at most 33554432 rows, and the rows of both files are kept in memory, 24 bytes a row.
+its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload, so a
+file that a raw case ran by another plan is refused; the workload asks for no flush, which the raw volume
+case refuses; its open part holds the open section's first rate * steady_s rows with their offsets,
+operations and classes; its rate parts hold the depths 1 and concurrency, span saturation_s or longer, hold
+their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
+in the order they started; a row of the volume ends at most 4294967295 microseconds behind its start; and a
+row of the wire is ok where it ends less than a second behind its start and lost from a second on. A line
+of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files are kept in
+memory, 24 bytes a row.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a
 nearest-rank quantile of sums: each counting row of the volume's open part that the line counts gives its
 latency plus the wire's median over the counting rows of the wire's open part with the same operation, a
