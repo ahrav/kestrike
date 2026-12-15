@@ -1087,3 +1087,23 @@ fn each_condition_of_the_sigkill_reading_holds_on_its_own() {
     let verdict = libtest(&open, &later, 101, "kestrike", PATH);
     assert_ne!(verdict.outcome, Outcome::Incomplete, "{}", verdict.detail);
 }
+
+#[test]
+fn a_lone_foreign_panic_and_a_header_without_its_thread_id_name_the_failure() {
+    let bare = PANIC.replace(" (101308) panicked at", " panicked at");
+    expect(
+        &judged(&out(&block_failed(&bare)), 101),
+        Outcome::Mismatch,
+        "panicked at crates/kestrike/src/index/geometry.rs:621:25: assertion",
+        "a header without a thread id",
+    );
+    let foreign = PANIC
+        .replace(&format!("thread '{PATH}'"), "thread 'helper'")
+        .replace("assertion `left == right` failed", "a helper's check");
+    expect(
+        &judged(&out(&block_failed(&foreign)), 101),
+        Outcome::Mismatch,
+        "a helper's check",
+        "a lone foreign panic",
+    );
+}
