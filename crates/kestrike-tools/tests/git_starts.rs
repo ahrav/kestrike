@@ -74,7 +74,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/weaken_orderings/runner.rs", "git"),
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
-    // own, or a fixed one.
+    // own, a fixed path, or the absolute path that `fio-run` receives as `--fio`.
     (
         "src/heap.rs",
         "a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood",

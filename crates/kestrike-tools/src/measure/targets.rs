@@ -1,6 +1,7 @@
-//! [`Targets::read`] reads a kind's targets file, `{"kind": K, "targets": [ROW, ...]}`. Each row's
-//! `id` identifies the target, and rows may include additional members. [`Targets::read`] rejects
-//! rows containing the retired member `target`, regardless of whether `id` is present.
+//! [`Targets::read`] reads a kind's targets file, `{"kind": K, "targets": [ROW, ...]}`. Each row
+//! is an object whose string `id` names a measure of the file's kind. Rows may include additional
+//! members, and [`Targets::read`] uses `id` alone. It refuses the whole file where a row holds the
+//! retired member `target`, with or without `id`.
 
 use std::collections::HashSet;
 use std::fmt;
