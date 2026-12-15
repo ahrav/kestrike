@@ -6543,13 +6543,14 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
 {
     let mut pair = Pair::rows();
     let root = pair.units[1].path().to_owned();
-    let [substitute, held] = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
+    let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
         let (dir, record) = pair.unit(1);
+        for name in [RECORD, CELL_SAMPLES] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
         rewritten(dir, record);
         resampled(dir, record, SAMPLES);
     });
-    let sentinel = [std::ffi::OsString::from("sentinel")];
-    assert_eq!(substitute, sentinel, "the directory at the unit's name");
     for name in [RECORD, CELL_SAMPLES] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }

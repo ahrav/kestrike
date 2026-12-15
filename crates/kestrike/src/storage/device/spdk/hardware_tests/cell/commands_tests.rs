@@ -348,7 +348,7 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
         super::exercise::last_start_of_all(dir).unwrap(),
     );
     assert_eq!(last, (0, 0), "an empty directory");
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(still_last(dir, 1, &lock).is_ok());
     std::fs::create_dir(dir.join("cell-start.3")).unwrap();
@@ -357,7 +357,7 @@ fn an_owner_whose_start_is_no_longer_the_last_is_refused_under_its_lock() {
     assert_eq!(unread, invalid, "an entry's error beside a start record");
     assert_eq!(still_last(dir, 1, &lock).unwrap_err().code, "history");
     std::fs::remove_dir(dir.join("cell-start.3")).unwrap();
-    started(&scratch.held_at(dir), 2);
+    started(&scratch.anchored(), 2);
     let refused = still_last(dir, 1, &lock).unwrap_err();
     assert_eq!(refused.code, "superseded");
     assert!(still_last(dir, 2, &lock).is_ok());
@@ -368,7 +368,7 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let acts = std::cell::Cell::new((0, 0));
     let held = || {
         assert!(OwnerLock::acquire(dir).is_err(), "the lock is held");
@@ -392,7 +392,7 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
         OwnerLock::acquire(dir).is_ok(),
         "the release freed the lock"
     );
-    started(&scratch.held_at(dir), 2);
+    started(&scratch.anchored(), 2);
     let lock = OwnerLock::acquire(dir).unwrap();
     assert!(!returned(dir, 1, lock, held, release));
     assert_eq!(acts.get(), (1, 1), "a superseded start");
@@ -430,11 +430,11 @@ fn a_superseded_owner_keeps_its_custody_mark_and_took_record_behind_a_proven_sto
     for (early, stopped, unread) in cases {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        started(&scratch.held_at(dir), 1);
+        started(&scratch.anchored(), 1);
         taken(dir, 1, BOOT, early).unwrap();
         match unread {
             true => std::fs::write(dir.join("cell-start.x"), b"").unwrap(),
-            false => started(&scratch.held_at(dir), 2),
+            false => started(&scratch.anchored(), 2),
         }
         let lock = OwnerLock::acquire(dir).unwrap();
         let mut released = false;
@@ -1088,7 +1088,7 @@ fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = super::exercise::start_record(&base, 1, BOOT, (1, None, None), true);
     let name = super::exercise::record_name("start", 1);
-    super::state::publish(&scratch.held_at(dir), &name, start.as_bytes()).unwrap();
+    super::state::publish(&scratch.anchored(), &name, start.as_bytes()).unwrap();
     let exit = super::units::stop_exit(dir, &base, false).unwrap();
     assert_eq!(
         exit, 0,
@@ -1124,7 +1124,7 @@ fn an_owner_killed_ahead_of_its_open_record_on_a_host_with_an_iommu_reads_stop_0
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = super::exercise::start_record(&base, 1, "b1", (1, None, None), true);
     let name = super::exercise::record_name("start", 1);
-    super::state::publish(&scratch.held_at(dir), &name, start.as_bytes()).unwrap();
+    super::state::publish(&scratch.anchored(), &name, start.as_bytes()).unwrap();
     super::measure::custody_begun(dir, "b1", false).unwrap();
     assert!(super::measure::marked(dir, "b1").is_ok(), "no mark stands");
     let exit = super::units::stop_exit(dir, &base, false).unwrap();
@@ -1159,7 +1159,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     for boot in [Some(BOOT.to_owned()), None] {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        started(&scratch.held_at(dir), 1);
+        started(&scratch.anchored(), 1);
         taken(dir, 1, BOOT, false).unwrap();
         assert!(dir.join(&took).is_file());
         assert!(!custody_held(dir, BOOT), "the mark stays unwritten");
@@ -1178,7 +1178,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let other = record_name("took", 7);
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     taken(dir, 1, BOOT, false).unwrap();
     std::fs::write(dir.join(&other), b"{}\n").unwrap();
     let lock = OwnerLock::acquire(dir).unwrap();
@@ -1189,7 +1189,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     assert!(dir.join(&other).is_file(), "another ordinal's took record");
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     std::fs::create_dir(dir.join(&took)).unwrap();
     let lock = OwnerLock::acquire(dir).unwrap();
     let (clean, mut released) = (super::measure::Stopped::Clean, false);
@@ -1211,7 +1211,7 @@ fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_ten
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let other = Scratch::new();
     let elsewhere = OwnerLock::acquire(other.path()).unwrap();
     let refused = super::commands::entered(&base, 1, elsewhere).map(drop);
@@ -2472,7 +2472,7 @@ fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic()
 fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let took = record_name("took", 1);
     std::fs::create_dir(dir.join(&took)).unwrap();
     let refused = taken(dir, 1, BOOT, true).unwrap_err();
@@ -2493,7 +2493,7 @@ fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
     let dir = scratch.path();
     super::measure::mark(dir, BOOT).unwrap();
     state::publish(
-        &scratch.held_at(dir),
+        &scratch.anchored(),
         &took,
         super::commands::took_record(1, BOOT).as_bytes(),
     )
@@ -2516,7 +2516,7 @@ fn a_failed_took_publication_clears_the_mark_its_own_call_wrote() {
 fn a_refusal_ahead_of_the_attach_removes_the_took_record_on_a_host_with_an_iommu() {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     taken(dir, 1, BOOT, false).unwrap();
     let took = record_name("took", 1);
     assert!(dir.join(&took).is_file());
@@ -3291,7 +3291,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     {
         for (live, lingering, exit) in [(true, 0, 1), (false, 3, 2), (true, u32::MAX, 1)] {
             let scratch = Scratch::new();
-            let (dir, base) = (scratch.path(), base(scratch.path()));
+            let base = base(scratch.path());
             let written = match fault {
                 "truncated" => Some("{".to_owned()),
                 "foreign" => Some(super::record::identity(&base, "vol-held", "nvme2n1")),
@@ -3299,7 +3299,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             };
             if let Some(written) = written {
                 state::publish(
-                    &scratch.held_at(dir),
+                    &scratch.anchored(),
                     super::record::IDENTITY,
                     written.as_bytes(),
                 )
@@ -3382,7 +3382,7 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing()
     for live in [false, true] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        identified(&scratch.held_at(dir));
+        identified(&scratch.anchored());
         let _start = lifecycle(dir).unwrap();
         let mut units = Fake {
             live: Vec::from_iter(live.then(|| UNIT.to_owned())),
@@ -3450,23 +3450,18 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
     for (starting, appears, clean, exit) in rows {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        identified(&scratch.held_at(dir));
+        identified(&scratch.anchored());
         if clean {
-            started(&scratch.held_at(dir), 1);
+            started(&scratch.anchored(), 1);
             let open = open_record(&base, 1, &opened(Opened::Warm));
             state::publish(
-                &scratch.held_at(dir),
+                &scratch.anchored(),
                 &record_name("open", 1),
                 open.as_bytes(),
             )
             .unwrap();
             let end = end_record(&base, 1, Ended::Clean);
-            state::publish(
-                &scratch.held_at(dir),
-                &record_name("end", 1),
-                end.as_bytes(),
-            )
-            .unwrap();
+            state::publish(&scratch.anchored(), &record_name("end", 1), end.as_bytes()).unwrap();
         }
         let mut units = Starting {
             held: starting.then(|| lifecycle(dir).unwrap()),
@@ -3597,7 +3592,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    identified(&scratch.held_at(dir));
+    identified(&scratch.anchored());
     let held = std::fs::read_dir(dir).unwrap().count();
     for entry in held..=super::exercise::SCAN_ENTRIES {
         std::fs::File::create_new(dir.join(format!("foreign-{entry}"))).unwrap();
@@ -3649,7 +3644,7 @@ fn a_stop_at_the_scan_budget_ends_as_one_under_it_and_its_lock_files_refuse_no_l
     let run = |entries: usize, locked: bool| {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        identified(&scratch.held_at(dir));
+        identified(&scratch.anchored());
         if locked {
             drop(lifecycle(dir).unwrap());
         }
@@ -3766,7 +3761,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    identified(&scratch.held_at(dir));
+    identified(&scratch.anchored());
     let held = std::cell::Cell::new(Some(lifecycle(dir).unwrap()));
     let mut calls = 0_u64;
     let mut clock = || {
@@ -3971,7 +3966,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     let base = base(dir);
-    state::publish(&scratch.held_at(dir), &record_name("start", 1), b"{}\n").unwrap();
+    state::publish(&scratch.anchored(), &record_name("start", 1), b"{}\n").unwrap();
     let stood = held_tree(dir);
     let live = |lingering| Fake {
         live: vec![UNIT.to_owned()],
@@ -4806,8 +4801,8 @@ fn the_owner_of_the_last_start_enters_once() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    started(&scratch.held_at(dir), 1);
-    started(&scratch.held_at(dir), 2);
+    started(&scratch.anchored(), 1);
+    started(&scratch.anchored(), 2);
     let code = |ordinal| {
         let lock = OwnerLock::acquire(dir).unwrap();
         let entry = entered(&base, ordinal, lock);
@@ -4908,7 +4903,7 @@ fn starts_admission_refuses_a_broken_history_before_its_claim_and_keeps_measures
     drop(held);
     assert_eq!(exit, 2, "a held owner lock");
     assert!(refused.contains("the owner lock"), "{refused}");
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     for name in ["cell-record", "cell-samples"] {
         std::fs::write(dir.join(name), b"an earlier measure's file\n").unwrap();
     }
@@ -5047,26 +5042,21 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
         let (dir, base) = (scratch.path(), base(scratch.path()));
         let line = super::record::identity(&base, "vol-held", "nvme1n1");
         state::publish(
-            &scratch.held_at(dir),
+            &scratch.anchored(),
             super::record::IDENTITY,
             line.as_bytes(),
         )
         .unwrap();
-        started(&scratch.held_at(dir), 1);
+        started(&scratch.anchored(), 1);
         let open = open_record(&base, 1, &opened(Opened::Warm));
         state::publish(
-            &scratch.held_at(dir),
+            &scratch.anchored(),
             &record_name("open", 1),
             open.as_bytes(),
         )
         .unwrap();
         let end = end_record(&base, 1, Ended::Clean);
-        state::publish(
-            &scratch.held_at(dir),
-            &record_name("end", 1),
-            end.as_bytes(),
-        )
-        .unwrap();
+        state::publish(&scratch.anchored(), &record_name("end", 1), end.as_bytes()).unwrap();
         if ["cell-end.2", "cell-tenure.1"].contains(&name) {
             std::fs::create_dir(dir.join(name)).unwrap();
         } else if !name.is_empty() {
@@ -5222,7 +5212,7 @@ fn stop_refuses_a_mappings_record_of_another_volume_whatever_its_boot() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
-    Record::sample().write(&scratch.held_at(dir));
+    Record::sample().write(&scratch.anchored());
     let sample = Record::sample();
     let (instance, boot) = sample.pair();
     let current = || Some((instance.to_owned(), boot.to_owned()));
@@ -5573,7 +5563,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         .to_owned();
     let line = super::record::identity(&base, "vol-held", &namespace);
     state::publish(
-        &scratch.held_at(dir),
+        &scratch.anchored(),
         super::record::IDENTITY,
         line.as_bytes(),
     )
@@ -5722,7 +5712,7 @@ fn a_start_input_through_a_link_that_crosses_an_owned_entry_is_refused_and_stand
 fn marked_by_start(took: bool) -> Scratch {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     match took {
         true => taken(dir, 1, BOOT, true).unwrap(),
         false => super::measure::custody_begun(dir, BOOT, true).unwrap(),
@@ -6653,7 +6643,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     assert!(custody_held(dir, BOOT), "an unknown boot id");
     let scratch = Scratch::new();
     let dir = scratch.path();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     let mut released = None;
     let release = |held: OwnerLock| {
@@ -6682,7 +6672,7 @@ fn a_measures_mark_behind_a_failed_start_stays() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     super::measure::mark(dir, BOOT).unwrap();
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let refused = taken(dir, 1, BOOT, true).unwrap_err();
     assert!(
         refused.is_marked() && refused.why().contains("reboot the host"),
@@ -7626,7 +7616,7 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    started(&scratch.held_at(dir), 1);
+    started(&scratch.anchored(), 1);
     let lock = OwnerLock::acquire(dir).unwrap();
     let tenure = dir.join(record_name("tenure", 1));
     filled_to(dir, SCAN_ENTRIES - OWNER_RESERVE + 1);
@@ -7658,7 +7648,7 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
         let scratch = Scratch::new();
         let dir = scratch.path();
         let base = super::exercise_tests::base(dir);
-        started(&scratch.held_at(dir), 1);
+        started(&scratch.anchored(), 1);
         let lock = OwnerLock::acquire(dir).unwrap();
         let lock = entered(&base, 1, lock).unwrap();
         filled_to(dir, entries);
@@ -10146,22 +10136,17 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    identified(&scratch.held_at(dir));
-    started(&scratch.held_at(dir), 1);
+    identified(&scratch.anchored());
+    started(&scratch.anchored(), 1);
     let open = open_record(&base, 1, &opened(Opened::Warm));
     state::publish(
-        &scratch.held_at(dir),
+        &scratch.anchored(),
         &record_name("open", 1),
         open.as_bytes(),
     )
     .unwrap();
     let end = end_record(&base, 1, Ended::Clean);
-    state::publish(
-        &scratch.held_at(dir),
-        &record_name("end", 1),
-        end.as_bytes(),
-    )
-    .unwrap();
+    state::publish(&scratch.anchored(), &record_name("end", 1), end.as_bytes()).unwrap();
     for (text, refused, exit) in [("1\n", true, 1), ("", true, 1)] {
         std::fs::write(dir.join(record_name("tenure", 1)), text).unwrap();
         let mut units = Fake {
@@ -10187,7 +10172,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
     }
     let refused_open = open_record(&base, 1, &opened(Opened::Refused));
     state::publish(
-        &scratch.held_at(dir),
+        &scratch.anchored(),
         &record_name("open", 1),
         refused_open.as_bytes(),
     )
@@ -10625,13 +10610,13 @@ fn submit_open_for_case(
     let vars = vars(state);
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let digest = loaded_digest();
-    started(&scratch.held_at(state), 1);
+    started(&scratch.anchored(), 1);
     if open != Opened::Refused {
         readied(&base, 1, &digest).unwrap();
     }
     let line = open_record(&base, 1, &opened(open));
     state::publish(
-        &scratch.held_at(state),
+        &scratch.anchored(),
         &record_name("open", 1),
         line.as_bytes(),
     )
@@ -10692,7 +10677,7 @@ fn failed_open_write_child(root: &Path) {
 fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    tenured(&scratch.held_at(dir), &base, 1);
+    tenured(&scratch.anchored(), &base, 1);
     assert_eq!(end_published(&base, 1, Ended::Clean), 0);
     assert_eq!(end_status(dir, 1, &base), Ok(Some(0)));
     assert_eq!(end_published(&base, 2, Ended::Failed), 1);
@@ -10702,7 +10687,7 @@ fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_p
         assert_eq!(held, end_record(&base, ordinal, ended), "{ended:?}");
     }
     std::fs::create_dir(dir.join(record_name("end", 3))).unwrap();
-    tenured(&scratch.held_at(dir), &base, 3);
+    tenured(&scratch.anchored(), &base, 3);
     assert_eq!(
         end_published(&base, 3, Ended::Clean),
         1,
@@ -11044,14 +11029,14 @@ fn starts_admission_refuses_a_record_above_its_last_start_and_a_start_of_another
             other.run = "other-run".to_owned();
             let start = start_record(&other, 1, BOOT, (1, None, None), true);
             state::publish(
-                &scratch.held_at(dir),
+                &scratch.anchored(),
                 &record_name("start", 1),
                 start.as_bytes(),
             )
             .unwrap();
         } else {
-            started(&scratch.held_at(dir), 1);
-            state::publish(&scratch.held_at(dir), &record_name(kind, 2), b"{}\n").unwrap();
+            started(&scratch.anchored(), 1);
+            state::publish(&scratch.anchored(), &record_name(kind, 2), b"{}\n").unwrap();
         }
         drop(OwnerLock::acquire(dir).unwrap());
         let stood = held_tree(dir);
@@ -11112,23 +11097,18 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
     for clean in [false, true] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        identified(&scratch.held_at(dir));
-        started(&scratch.held_at(dir), 1);
+        identified(&scratch.anchored());
+        started(&scratch.anchored(), 1);
         if clean {
             let open = open_record(&base, 1, &opened(Opened::Warm));
             state::publish(
-                &scratch.held_at(dir),
+                &scratch.anchored(),
                 &record_name("open", 1),
                 open.as_bytes(),
             )
             .unwrap();
             let end = end_record(&base, 1, Ended::Clean);
-            state::publish(
-                &scratch.held_at(dir),
-                &record_name("end", 1),
-                end.as_bytes(),
-            )
-            .unwrap();
+            state::publish(&scratch.anchored(), &record_name("end", 1), end.as_bytes()).unwrap();
         }
         let stop = || {
             let mut units = Fake {
@@ -15884,7 +15864,7 @@ fn a_took_record_s_removal_leaves_another_file_that_took_its_name_behind_the_rea
     let took = record_name("took", 1);
     let line = super::commands::took_record(1, BOOT);
     super::measure::mark(dir, BOOT).unwrap();
-    state::publish(&scratch.held_at(dir), &took, line.as_bytes()).unwrap();
+    state::publish(&scratch.anchored(), &took, line.as_bytes()).unwrap();
     let (at, aside, text) = (dir.join(&took), dir.join("the-attempt-s-own"), line.clone());
     state::TAKING.with_borrow_mut(|hook| {
         *hook = Some(Box::new(move || {
@@ -15917,8 +15897,8 @@ fn a_took_record_whose_unlink_fails_stays_at_its_removal_name_and_the_scans_read
     use super::binding::{RecordStep, Scripted};
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    started(&scratch.held_at(dir), 1);
-    tenured(&scratch.held_at(dir), &base, 1);
+    started(&scratch.anchored(), 1);
+    tenured(&scratch.anchored(), &base, 1);
     let (took, line) = (
         record_name("took", 1),
         super::commands::took_record(1, BOOT),
@@ -15937,7 +15917,12 @@ fn a_took_record_whose_unlink_fails_stays_at_its_removal_name_and_the_scans_read
     let held = state::read(dir, &took).unwrap();
     assert_eq!(held.as_deref(), Some(line.as_str()), "the record stands");
     let open = open_record(&base, 1, &opened(Opened::Refused));
-    state::publish(&scratch.held_at(dir), &record_name("open", 1), open.as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        &record_name("open", 1),
+        open.as_bytes(),
+    )
+    .unwrap();
 
     let kept = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
     let part = || relinquished(dir, (1, BOOT, true), &refused, Ok(()));
@@ -15960,9 +15945,14 @@ fn a_took_record_whose_unlink_fails_stays_at_its_removal_name_and_the_scans_read
     let listed = super::exercise::ordinals(dir, "took").map_err(|error| error.kind());
     assert_eq!(listed, Ok(Vec::new()));
     assert_eq!(super::units::stop_exit(dir, &base, false), Ok(1));
-    started(&scratch.held_at(dir), 2);
+    started(&scratch.anchored(), 2);
     let open = open_record(&base, 2, &opened(Opened::Cold));
-    state::publish(&scratch.held_at(dir), &record_name("open", 2), open.as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        &record_name("open", 2),
+        open.as_bytes(),
+    )
+    .unwrap();
     let (second, _) = super::exercise::opening(dir, 2, &base).unwrap().unwrap();
     assert_eq!(super::exercise::clean(dir, 2, &second, &base), Ok(false));
 }

@@ -4418,11 +4418,9 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
 fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_directory_it_holds() {
     let cycle = Cycle::beside();
     let root = cycle.dir().to_owned();
-    let [substitute, held] = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
+    let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
         cycle.publish("open", 1, "{}\n");
     });
-    let sentinel = [std::ffi::OsString::from("sentinel")];
-    assert_eq!(substitute, sentinel, "the directory at the fixture's name");
     for name in [record_name("open", 1), record_name("tenure", 1)] {
         assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
     }

@@ -77,20 +77,11 @@ fn named(inputs: &Inputs, namespace: &str) -> Inputs {
     }
 }
 
-fn renew(scratch: &Scratch, dir: &std::path::Path) {
-    let left = scratch.renewed(dir, true);
+fn renew(scratch: &Scratch, dir: &std::path::Path, made: bool) {
+    let left = scratch.renewed(dir, made);
     assert!(
         left.is_empty(),
         "the reset of {} left {left:?}",
-        dir.display()
-    );
-}
-
-fn cleared(scratch: &Scratch, dir: &std::path::Path) {
-    let left = scratch.renewed(dir, false);
-    assert!(
-        left.is_empty(),
-        "the removal of {} left {left:?}",
         dir.display()
     );
 }
@@ -5823,15 +5814,15 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     ]
     .concat();
     let fresh = || {
-        cleared(&scratch, &renames);
+        renew(&scratch, &renames, false);
         std::fs::create_dir_all(scratch.held_at(&renames.join("tree"))).unwrap();
-        std::fs::create_dir(&kind).unwrap();
+        std::fs::create_dir(scratch.held_at(&kind)).unwrap();
         for file in [
             "kind/start-form.lock",
             "kind/closure.txt",
             "tree/Cargo.lock",
         ] {
-            std::fs::write(renames.join(file), "kept\n").unwrap();
+            std::fs::write(scratch.held_at(&renames.join(file)), "kept\n").unwrap();
         }
         launched(&renames);
     };
@@ -5872,7 +5863,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let keep = |build: &str| std::fs::write(&kept, receipt_of(build)).unwrap();
     let quiet = |output: &str| !output.contains("  codegen-units=1\n");
     let read = || {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let set = [
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
@@ -6064,7 +6055,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
     let within = "timeout -k 5 20 bash -c \"$READER\"\n";
     let bounded = |row: &str| {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let text = [reader(), "\n"].concat();
         let set = [
             ("kind", kind.as_os_str()),
@@ -6204,7 +6195,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("the standard error full", "2> /dev/full"),
         ("the standard error closed", "2>&-"),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let text = [reader(), "\n"].concat();
         let set = [
             ("kind", kind.as_os_str()),
@@ -6246,7 +6237,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             taken("twelfth"),
         ),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let text = [checked, reader(), "\n"].concat();
         let set = [
             ("kind", kind.as_os_str()),
@@ -6261,7 +6252,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         let verified = output.contains(concat!("measure-", trees!(), ": OK"));
         assert!(verified && quiet(&output), "{row}: {output}");
     }
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     let text = [checked, reader(), "\n"].concat();
     let set = [
         ("kind", kind.as_os_str()),
@@ -6280,7 +6271,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     );
     let verified = output.contains(concat!("measure-", trees!(), ": OK"));
     assert!(verified && quiet(&output), "{row}: {output}");
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     let filled = dir.join("filled");
     let mut set = set.to_vec();
     set.push(("OUT", filled.as_os_str()));
@@ -6308,7 +6299,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert!(quiet(&output), "a count line behind a refusal: {output}");
     let standing = std::fs::read_to_string(into.join(MEASURE)).unwrap();
     assert_eq!(standing, "the reader's own\n");
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     let victims = [dir.join("victim-measure"), dir.join("victim-binder")];
     for victim in &victims {
         std::fs::write(victim, "victim\n").unwrap();
@@ -6326,7 +6317,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         (MEASURE, &victims[0], "$measure"),
         (BINDER, &victims[1], "$binder"),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let behind = planted(&format!("ln -s \"$VICTIM\" \"$into/{at}\""));
         let set = [
             ("kind", kind.as_os_str()),
@@ -6356,7 +6347,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert!(quiet(&output), "a count line behind a refusal: {output}");
     }
     for (name, at) in [(MEASURE, "$measure"), (BINDER, "$binder")] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let behind = planted(&format!("echo the other reader copy > \"$into/{at}\""));
         let set = [
             ("kind", kind.as_os_str()),
@@ -6393,7 +6384,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "",
         ),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let _ = std::fs::remove_file(&modes);
         let set = [
             ("kind", kind.as_os_str()),
@@ -6423,7 +6414,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let tracing = "cat() {\n  printf 'cat %s\\n' \"$*\" >> \"$TRACE\"\n  test ! -p /dev/stdout || return 1\n  \
                    command cat \"$@\"\n}\n";
     for (name, at) in [(MEASURE, "$measure"), (BINDER, "$binder")] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let _ = std::fs::remove_file(&traced);
         let drained = format!(
             "mkfifo -m 600 \"$into/{at}\"\n  timeout --foreground 30 cat -- \"$into/{at}\" > /dev/null 2>&1 < /dev/null &"
@@ -6454,7 +6445,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
         assert!(quiet(&output), "a count line behind a refusal: {output}");
     }
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     let swapped = concat!(
         "stat() {\n  if test \"$3\" = %a; then\n",
         "    command mv -T -- \"$into/$measure\" \"$into/aside-measure\"\n",
@@ -6513,7 +6504,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         format!("trees {TREES}\n{bare_rows}\n{head_of}  codegen-units=1\n"),
     )
     .unwrap();
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     let set = [
         ("kind", kind.as_os_str()),
         ("trees", os(TREES)),
@@ -6536,7 +6527,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("the pair's copies", false),
     ] {
         for place in [local.join("into"), decoy.join("into")] {
-            renew(&scratch, &place);
+            renew(&scratch, &place, true);
         }
         for name in [MEASURE, BINDER] {
             std::fs::copy(kind.join(name), decoy.join("into").join(name)).unwrap();
@@ -6627,7 +6618,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ("pair", "into"),
         ("pair", "kind"),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let set = [
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
@@ -6645,7 +6636,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert!(output.ends_with(&count_line("twelfth")), "{row}: {output}");
         assert_eq!(decoys(), stood, "{row}: an entry of a decoy directory");
     }
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     std::fs::write(kind.join(PAIR), rows.to_uppercase()).unwrap();
     let set = [
         ("kind", kind.as_os_str()),
@@ -6678,7 +6669,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         (Some(0), 2),
         "{row}, the check taken out: {output}"
     );
-    renew(&scratch, &into);
+    renew(&scratch, &into, true);
     std::fs::write(kind.join(PAIR), &rows).unwrap();
 
     let stored = |build: &str| {
@@ -6692,7 +6683,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     };
     let traced = "cat() { echo a copy starts >&2; command cat \"$@\"; }\n";
     let asked = |receipt: &std::path::Path, script: &str| {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let text = [traced, script, "\n"].concat();
         let set = [
             ("kind", kind.as_os_str()),
@@ -6936,7 +6927,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ),
         ("a line behind the ids", format!("{TREES}\nx")),
     ] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let set = set.map(|(name, value)| match name == "trees" {
             true => (name, os(&trees)),
             false => (name, value),
@@ -6949,7 +6940,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let ranged = ["en_US.utf8", "en_GB.utf8", "de_DE.utf8", "fr_FR.utf8"];
     let other = (ranged.into_iter()).find(|name| listed.lines().any(|line| line == *name));
     if let Some(locale) = other {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let accented = format!("\u{e9}{}", &TREES[1..]);
         let mut set = set.to_vec();
         set.retain(|(name, _)| *name != "trees");
@@ -6963,7 +6954,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         );
     }
     for unset in ["kind", "trees", "into", "receipt"] {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let set = set.map(|(name, value)| match name == unset {
             true => (name, os("")),
             false => (name, value),
@@ -9595,7 +9586,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let state = scratch.path();
     let read = || super::binding::recorded_serial(state);
     assert_eq!(read(), Ok(None));
-    Record::sample().write(&scratch.held_at(state));
+    Record::sample().write(&scratch.anchored());
     assert_eq!(read(), Ok(Some(SERIAL.to_owned())));
     let format_3 = [
         "format=3",
@@ -9637,7 +9628,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
     let base = super::exercise_tests::base(state);
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
     super::state::publish(
-        &scratch.held_at(state),
+        &scratch.anchored(),
         super::record::IDENTITY,
         identity.as_bytes(),
     )
@@ -9691,25 +9682,25 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         std::fs::write(&path, &text).unwrap();
         assert!(read().is_err(), "{text}");
     }
-    Record::sample().with_eni().write(&scratch.held_at(state));
+    Record::sample().with_eni().write(&scratch.anchored());
     assert!(read().is_err(), "a record with a volume and an ENI");
     Record::sample()
         .with_eni()
         .without_volume()
-        .write(&scratch.held_at(state));
+        .write(&scratch.anchored());
     assert!(read().is_err(), "a record with no volume");
     let refusal = |why: &str| Err(format!("the mappings file records {why}"));
     if let Some(forged) = Record::sample().restated(OTHER_SERIAL) {
-        forged.write(&scratch.held_at(state));
+        forged.write(&scratch.anchored());
         assert_eq!(read(), refusal("a serial of another volume ID"));
     }
     if let Some(local) = Record::sample().of_another_kind() {
-        local.write(&scratch.held_at(state));
+        local.write(&scratch.anchored());
         assert_eq!(read(), refusal("a device of another kind"));
     }
     Record::sample()
         .restored_to("vfio-pci")
-        .write(&scratch.held_at(state));
+        .write(&scratch.anchored());
     assert_eq!(read(), refusal("another original driver than nvme"));
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -9727,7 +9718,7 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
     let base = super::exercise_tests::base(state);
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
     super::state::publish(
-        &scratch.held_at(state),
+        &scratch.anchored(),
         super::record::IDENTITY,
         identity.as_bytes(),
     )
@@ -9741,8 +9732,8 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
         "6f2a9a1c000040008000000000000009",
     ];
     for boot in damaged {
-        Record::sample().write(&scratch.held_at(state));
-        rebooted(&scratch.held_at(state), boot);
+        Record::sample().write(&scratch.anchored());
+        rebooted(&scratch.anchored(), boot);
         let before = std::fs::read(&path).unwrap();
         assert_eq!(super::binding::recorded_serial(state), refused, "{boot:?}");
         assert_eq!(binder.recorded_serial(), refused, "{boot:?}");
@@ -9750,18 +9741,15 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
         assert_eq!(held.as_ref().map_err(String::as_str), Err(why), "{boot:?}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "{boot:?}");
     }
-    Record::sample().write(&scratch.held_at(state));
-    rebooted(
-        &scratch.held_at(state),
-        "6f2a9a1c-0000-4000-8000-000000000009",
-    );
+    Record::sample().write(&scratch.anchored());
+    rebooted(&scratch.anchored(), "6f2a9a1c-0000-4000-8000-000000000009");
     let read = super::binding::recorded_serial(state);
     assert_eq!(read, Ok(Some(SERIAL.to_owned())), "an earlier boot");
 
     let why = "the mappings record: a stored instance ID that is empty or malformed";
     let refused = Err(why.to_owned());
     for instance in ["", "i-xyz", "i-0123456789ABCDEF0", "0123456789abcdef0"] {
-        Record::sample().write(&scratch.held_at(state));
+        Record::sample().write(&scratch.anchored());
         restated(&path, "instance", instance);
         let before = std::fs::read(&path).unwrap();
         assert_eq!(
@@ -9778,7 +9766,7 @@ fn recorded_serial_refuses_a_record_whose_stored_boot_id_is_empty_or_malformed()
         );
         assert_eq!(std::fs::read(&path).unwrap(), before, "{instance:?}");
     }
-    Record::sample().write(&scratch.held_at(state));
+    Record::sample().write(&scratch.anchored());
     restated(&path, "instance", "i-0123456789abcdef1");
     let read = super::binding::recorded_serial(state);
     assert_eq!(read, Ok(Some(SERIAL.to_owned())), "another host's instance");
@@ -12702,7 +12690,7 @@ fn the_pairs_reader_ends_at_a_link_named_behind_a_dot_and_at_a_count_or_a_row_pa
         (MEASURE.to_owned(), "measure".to_owned()),
     ];
     let read = |kind: &str, named: &str, receipt: &str, ahead: &str| {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let set = [
             ("kind", os(kind)),
             ("trees", os(TREES)),
@@ -12873,7 +12861,7 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
         (MEASURE.to_owned(), "#!/bin/sh".to_owned()),
     ];
     let read_under = |from: &std::path::Path, ahead: &str, more: &[(&str, &std::ffi::OsStr)]| {
-        renew(&scratch, &into);
+        renew(&scratch, &into, true);
         let mut set = vec![
             ("kind", kind.as_os_str()),
             ("trees", os(TREES)),
@@ -12967,7 +12955,7 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
     let built = dir.join("scripts/tool.sh.built");
     let said = "cat() { umask >&2; command cat \"$@\"; }\n";
     for (mask, mode, copying) in [("0022", 0o755, "0022\n"), ("0133", 0o744, "0133\n")] {
-        cleared(&scratch, &built);
+        renew(&scratch, &built, false);
         let masked = format!("umask {mask}\n{said}");
         let (code, copies, started, output) = read_under(dir, &masked, &[]);
         assert_eq!(
@@ -13118,13 +13106,8 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
     let bound = Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     let below = std::path::Path::new("state");
-    let [substitute, held] = super::device_tests::beside_a_substitute(&root, below, || {
+    let held = super::device_tests::beside_a_substitute(&root, below, || {
         bound.other_at(&bound.state.join("aside"));
     });
-    let sentinel = [std::ffi::OsString::from("sentinel")];
-    assert_eq!(
-        substitute, sentinel,
-        "the state directory at the fixture's name"
-    );
     assert!(held.contains(&"aside".into()), "{held:?}");
 }

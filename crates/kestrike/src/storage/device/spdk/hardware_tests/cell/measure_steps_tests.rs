@@ -686,7 +686,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
         ] {
             let typed = Scratch::new();
             let dir = typed.path();
-            state::publish(dir, "record", b"one\n").unwrap();
+            state::publish(&typed.anchored(), "record", b"one\n").unwrap();
             let staging = dir.join("record.tmp");
             let (calls, name) = (Cell::new(0), staging.clone());
             let planting = |line: &[u8]| {
@@ -1186,7 +1186,7 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     let scratch = Scratch::new();
     let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
     std::fs::rename(&state, &aside).unwrap();
@@ -2846,7 +2846,7 @@ fn a_stale_record_is_removed_by_the_named_controllers_driver_and_serial_alone() 
         if let Some(name) = driver_name {
             symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
         }
-        record.write(&state);
+        record.write(&scratch.held_at(&state));
         probed(&inputs.base(), &host, &lock).map(|device| (device.step, device.bound))
     };
     let stale = Some(recorded.clone());
@@ -3178,7 +3178,7 @@ fn a_bind_is_refused_where_the_state_path_was_re_pointed_behind_the_stale_record
     std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
     let driver = host.sys().join("bus/pci/devices").join(renumbered);
     symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::RemoveThenBind);

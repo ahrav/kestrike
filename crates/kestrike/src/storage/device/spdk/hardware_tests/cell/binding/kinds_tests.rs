@@ -4582,7 +4582,7 @@ fn the_ebs_owner_s_preflight_refuses_a_record_of_kind_nvme_and_of_kind_hdd() {
     for (kind, record, serial) in kind_rows() {
         let scratch = Scratch::new();
         let state = scratch.path();
-        record.write(&scratch.held_at(state));
+        record.write(&scratch.anchored());
         let expected = match kind {
             "ebs" => Ok(Some(serial.to_owned())),
             _ => refused.clone(),
