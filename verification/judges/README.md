@@ -77,8 +77,9 @@ A live or a mutant run:
 2. writes `record.json` into the new directory `FILE.evidence/`;
 3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
    copy's `mutant.path`, where `old` occurs exactly once;
-4. for `tlc`, writes the rewritten configuration `tla/<Model>.judge.cfg`
-   into the copy, from the copy's own configuration;
+4. for `tlc`, writes the rewritten configuration
+   `tla/<Model>.<NAME>.judge.cfg`, which names the row's conjunct, into the
+   copy, from the copy's own configuration;
 5. makes the copy a Git work tree with an index of its files, which the
    workspace's build script that judges the index reads;
 6. runs the version probes, the build phase where the lane has one, and the
@@ -213,8 +214,10 @@ of Rust's `Instant` on Linux, which stops while the host is suspended:
 | the run phase | 1200 | 3600 | 3600 (TLC) | 1800 (`quint run`) |
 | grace from SIGTERM to SIGKILL | 10 | 10 | 10 | 10 |
 
-A phase's deadline runs from its spawn to its exit and the end of both its
-output streams, and each phase of each run starts its own. On expiry, on the
+A phase's deadline runs from its spawn to its exit and, for a phase whose
+streams the judge copies through pipes (`Sink::Pipe`), the end of both its
+output streams; a Quint phase writes its own files and ends at its exit.
+Each phase of each run starts its own deadline. On expiry, on the
 judge's SIGINT and on its SIGTERM, the judge sends SIGTERM to the process
 group it made for the phase, SIGKILL to that group 10 seconds after that
 send on the same clock, records 124, 130 or 143, and exits 3. The judge sets
@@ -232,7 +235,7 @@ left the group by their own ids.
   "key": {
     "row": "<row id>",
     "mode": "live | mutant | replay",
-    "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}},
+    "command": {"env": {"<lane variable>": "<value>"}, "phases": {"<phase>": ["cargo", "+1.99.0", "..."]}, "dir": "<the copy's directory of the build and run phases, tla for tlc, absent where it is the copy's top>"},
     "inputs": {"<path>": "<sha256>"},
     "judge": "<sha256 over the judge's compiled sources>",
     "tool": {"cargo": {"pin": "1.99.0", "line": "<probe line>", "sha256": "<sha256>"}},

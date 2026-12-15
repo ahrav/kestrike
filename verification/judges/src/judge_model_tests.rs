@@ -204,6 +204,11 @@ impl Fixture {
         assert_eq!(key["row"], id);
         assert_eq!(key["mode"], "replay");
         assert_eq!(key["inputs"], Fixture::inputs(lane));
+        let outcome = ["credited", "mismatch", "tool-failure", "incomplete"];
+        let named = usize::try_from(code)
+            .ok()
+            .and_then(|code| outcome.get(code));
+        assert_eq!(key["outcome"].as_str(), named.copied(), "exit {code}");
         (code, key)
     }
 }
