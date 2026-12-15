@@ -1,6 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -9,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stopped,
-    supervised,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, reporting, run,
+    settled, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -42,6 +43,12 @@ fn ended(pid: u32) -> Held {
         assert!(began.elapsed() < HANG, "the child {pid} runs on");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// `left` reads the state of the child at `id`. An `id` of 0 stands for a run in which the tool
+/// signalled no group and reads as `None`: `waitid` answers `EINVAL` for the process ID 0.
+fn left(id: u32) -> Option<Held> {
+    (id != 0).then(|| process::held(id).expect("the child's state reads"))
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {
@@ -189,7 +196,9 @@ fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
             ..requested(Duration::from_secs(limit), "0", &command)
         };
         let code = supervised(&request, &kernel, &interrupt);
-        if unread {
+        // The row knows the command by the group the tool signalled, so it reaps one only behind
+        // a signal.
+        if unread && group.get() != 0 {
             assert!(matches!(ended(group.get().unsigned_abs()), Held::Ended(_)));
             // SAFETY: a null status pointer makes `waitpid` store nothing, and `group` holds the
             // ID of the command, which the row leaves unreaped.
@@ -260,14 +269,14 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
-    let left = process::held(group.get().unsigned_abs()).expect("the command's state reads");
+    let reaped = left(group.get().unsigned_abs()) == Some(Held::Gone);
     let named = format!("({})", group.get());
     let lines = lines.into_inner();
     let lines = lines
         .iter()
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
-    (code, sends.into_inner(), lines, took, left == Held::Gone)
+    (code, sends.into_inner(), lines, took, reaped)
 }
 
 /// A stop and a drain return `UNREAD` where each pass behind the SIGKILL, up to `REAP`, reads a
@@ -739,7 +748,7 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             ..requested(Duration::from_secs(limit), "0", &command)
         };
         let code = supervised(&request, &kernel, &interrupt);
-        let left = process::held(group.get().unsigned_abs()).expect("the command's state reads");
+        let reaped = left(group.get().unsigned_abs()) == Some(Held::Gone);
         let named = format!("({})", group.get());
         let lines: Vec<String> = lines
             .into_inner()
@@ -747,7 +756,7 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             .map(|line| line.replace(&named, "(ID)"))
             .collect();
         let passed = passed_behind_the_kill.get();
-        (code, sends.into_inner(), lines, passed, left == Held::Gone)
+        (code, sends.into_inner(), lines, passed, reaped)
     });
     let unread = |name: &str| {
         format!(
@@ -804,7 +813,7 @@ fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
-    let left = process::held(group.get().unsigned_abs()).expect("the command's state reads");
+    let left = left(group.get().unsigned_abs());
     let named = format!("({})", group.get());
     let lines: Vec<String> = lines
         .into_inner()
@@ -815,7 +824,7 @@ fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_
                 failed: Operation not permitted (os error 1); stopping it";
     assert_eq!((code, lines), (UNREAD, vec![said.to_owned()]));
     assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
-    assert_eq!(left, Held::Gone, "the command stays unreaped");
+    assert_eq!(left, Some(Held::Gone), "the command stays unreaped");
     assert!(took < super::GRACE, "{took:?}");
 }
 
@@ -894,14 +903,44 @@ fn stalled(command: &mut Command) {
     }
 }
 
-/// What a cut launch left: the tool's code, the signals to the child's group, the lines with the
-/// child's ID replaced, the time it took, whether the child is reaped and whether the command's
-/// program ran.
-type Cut = (u8, Vec<libc::c_int>, Vec<String>, Duration, bool, bool);
+/// `reported` reads the process ID that a child wrote from the hook of [`reporting`], and `None`
+/// where the pipe holds none.
+fn reported(mut report: &File) -> Option<u32> {
+    let mut id = [0; size_of::<libc::pid_t>()];
+    let whole = report.read(&mut id).ok()? == id.len();
+    whole.then(|| libc::pid_t::from_ne_bytes(id).unsigned_abs())
+}
 
-/// `cut` runs a command whose child stalls ahead of its `execve` under a launch bound of
-/// `launch`, and records SIGTERM `stop` behind the call where `stop` is given.
-fn cut(launch: Duration, stop: Option<Duration>) -> Cut {
+/// Where [`cut`] records its SIGTERM. `cut` makes the record inside a call of the tool, so the
+/// record's place in the tool's run follows the run's own events.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Inside each state reading, the first of which is the reading of the probe's child. The
+    /// record stands when the tool reads it ahead of the command's start.
+    AheadOfTheStart,
+    /// Inside the first pause of the tool that finds the ID the child reported to the case. The
+    /// child reports from the hook ahead of the one that stalls, so from then on it stays ahead
+    /// of its `execve` and the tool waits for the start's return.
+    AtTheStall,
+}
+
+/// What a run of [`cut`] left: the tool's code, the signals the tool sent, the lines with the
+/// child's ID replaced, the time it took, whether the child is reaped, with `None` for a run that
+/// showed no child, and whether the command's program ran.
+type Cut = (
+    u8,
+    Vec<libc::c_int>,
+    Vec<String>,
+    Duration,
+    Option<bool>,
+    bool,
+);
+
+/// `cut` runs a command under a launch bound of `launch` and records SIGTERM at `stop` where one
+/// is given. A child of the command reports its ID to the case and then stalls ahead of its
+/// `execve`. The child of a run is the one that reported, or the leader of the group the tool
+/// signalled where no report arrived, and a run with neither showed no child.
+fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
     let scratch = Scratch::new("lane-supervise");
     let mark = scratch.0.join("ran");
     let command = words(&[
@@ -913,15 +952,37 @@ fn cut(launch: Duration, stop: Option<Duration>) -> Cut {
     ]);
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let group = Cell::new(0);
+    let (group, report, child) = (Cell::new(0), OnceCell::new(), Cell::new(None));
+    let held = |pid: u32| {
+        if stop == Some(Stop::AheadOfTheStart) {
+            interrupt.record(libc::SIGTERM);
+        }
+        (Kernel::REAL.held)(pid)
+    };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
         sends.borrow_mut().push(signal);
         (Kernel::REAL.signal)(to, signal)
     };
+    let pause = |time: Duration| {
+        if child.get().is_none() {
+            child.set(report.get().and_then(reported));
+            if stop == Some(Stop::AtTheStall) && child.get().is_some() {
+                interrupt.record(libc::SIGTERM);
+            }
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let prepare = |command: &mut Command| {
+        let read = reporting(command).expect("the pipe of the child's report opens");
+        report.set(read).expect("the tool prepares one command");
+        stalled(command);
+    };
     let kernel = Kernel {
+        held: &held,
         signal: &signal,
-        prepare: &stalled,
+        pause: &pause,
+        prepare: &prepare,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
     };
@@ -930,46 +991,44 @@ fn cut(launch: Duration, stop: Option<Duration>) -> Cut {
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let began = Instant::now();
-    let code = thread::scope(|scope| {
-        if let Some(stop) = stop {
-            let interrupt = &interrupt;
-            scope.spawn(move || {
-                thread::sleep(stop);
-                interrupt.record(libc::SIGTERM);
-            });
-        }
-        supervised(&request, &kernel, &interrupt)
-    });
+    let code = supervised(&request, &kernel, &interrupt);
     let took = began.elapsed();
-    let left = process::held(group.get().unsigned_abs()).expect("the child's state reads");
-    let named = format!("({})", group.get());
+    // A report that arrived behind the tool's last pause is read here.
+    let arrived = child.get().or_else(|| report.get().and_then(reported));
+    let child = arrived.unwrap_or(group.get().unsigned_abs());
+    let reaped = left(child).map(|left| left == Held::Gone);
+    let named = format!("({child})");
     let lines = lines
         .into_inner()
         .iter()
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
     let ran = mark.exists();
-    (
-        code,
-        sends.into_inner(),
-        lines,
-        took,
-        left == Held::Gone,
-        ran,
-    )
+    (code, sends.into_inner(), lines, took, reaped, ran)
 }
 
 /// The child stalls ahead of its `execve`, so the start of the command does not return. A SIGTERM
-/// recorded 300 milliseconds on cuts the launch: the child gets its KILL, the tool reaps it and
-/// returns 143 inside the reap's bound, and the command's program never ran.
+/// recorded once the child has reported from its hook cuts the launch: the child gets its KILL,
+/// the tool reaps it and returns 143 inside the reap's bound, and the command's program never ran.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
-    let stop = Duration::from_millis(300);
-    let (code, sends, lines, took, reaped, ran) = cut(HANG, Some(stop));
+    let (code, sends, lines, took, reaped, ran) = cut(HANG, Some(Stop::AtTheStall));
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
-    assert!(took >= stop && took < REAP, "{took:?}");
-    assert!(reaped, "the child stays unreaped");
+    assert!(took < REAP, "{took:?}");
+    assert_eq!(reaped, Some(true), "the child stays unreaped");
+    assert!(!ran, "the command's program ran");
+}
+
+/// A SIGTERM recorded inside the probe's state reading stands when the tool reads the record
+/// ahead of the start. The tool returns 143 with no line and prepares no command: no child
+/// reports to the case, and no group gets a signal.
+#[test]
+fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
+    let (code, sends, lines, _, reaped, ran) = cut(HANG, Some(Stop::AheadOfTheStart));
+    assert_eq!((code, lines), (143, Vec::new()));
+    assert_eq!(sends, [] as [libc::c_int; 0]);
+    assert_eq!(reaped, None, "the tool forked a child for the command");
     assert!(!ran, "the command's program ran");
 }
 
@@ -984,6 +1043,6 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
     assert_eq!((code, lines), (UNREAD, vec![said]));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(took >= launch && took < REAP, "{took:?}");
-    assert!(reaped, "the child stays unreaped");
+    assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
 }

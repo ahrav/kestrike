@@ -7,8 +7,13 @@
 //! Replies map to outcomes by the classification the store qualification recorded for this class with one attempt
 //! per request: `ConditionalCheckFailedException`, `ValidationException` and `AccessDeniedException` in a 4xx reply
 //! never accompany a commit, so they are "not committed"; every other error code, throttling included, and every
-//! timeout or transport failure are unknown. The exchange makes at most one attempt per call, because a retried
-//! conditional write whose first attempt committed reports `ConditionalCheckFailedException`.
+//! timeout or transport failure of a call that may have written a request byte are unknown. The exchange makes at
+//! most one attempt per call, because a retried conditional write whose first attempt committed reports
+//! `ConditionalCheckFailedException`.
+//!
+//! The exchange reports [`Fault::Unsent`] when it can establish that the call ended before it sent the first
+//! request byte. [`Outcome::Unknown`] applies only when the write request may have reached the service
+//! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
 use super::{Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
 use crate::failover::records::Namespace;
@@ -20,9 +25,13 @@ pub enum Fault {
     /// or a refusal code for a write the exchange refused before sending. `classify` reads the code alone, so an
     /// exchange returns `Transport` for a coded reply that can follow a commit, such as a 5xx.
     Error(String),
-    /// A connect or read timeout, a transport failure, or a reply the exchange could not use. A write that ends here
-    /// may have committed.
+    /// A timeout or a transport failure of a call that may have written a request byte, or a reply the exchange
+    /// could not use. A write that ends here may have committed.
     Transport,
+    /// The call ended before its first request byte: its credential refresh or its connection setup failed. An
+    /// exchange returns `Unsent` on evidence that it wrote no request byte, and `Transport` for every other call
+    /// fault.
+    Unsent,
 }
 
 /// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec. An item holds
@@ -57,6 +66,7 @@ impl<X: Exchange> Store for Dynamo<X> {
         match self.0.write(&text(key), write) {
             Ok(version) => Outcome::Committed(version),
             Err(Fault::Error(code)) => classify(&code),
+            Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
             Err(Fault::Transport) => Outcome::Unknown,
         }
     }

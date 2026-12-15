@@ -1482,6 +1482,11 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     let mut dev = Device { volume, control };
     let unspent = dev.volume.recovery_io_peak();
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::Open,
+        "premise: the metadata is open before the block seals"
+    );
     for _ in 0..16 {
         tick(&mut dev.volume, &dev.control);
     }
@@ -1615,6 +1620,8 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             .into_iter()
             .flat_map(|pair| [(pair, false), (pair, true)])
         {
+            let pair = (log_shard, log_session);
+            let arm = format!("{area:?}: the log of {pair:?}, presealed {sealed}");
             let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
@@ -1632,49 +1639,54 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let identity = (Crc32c::detect(), log_shard);
             let opened = storage
                 .with_suffix(|log| log.open(identity, (SUFFIX_LIMITS, &layout()), suffix, 0));
-            assert_eq!(opened, Ok(true), "premise: the log opens");
+            assert_eq!(opened, Ok(true), "{arm}: premise: the log opens");
             let mut dev = Device { volume, control };
             let unspent = dev.volume.recovery_io_peak();
             drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+            assert_eq!(
+                dev.volume.metadata_outcome(),
+                MetadataOutcome::Open,
+                "{arm}: premise: the metadata is open before the seal"
+            );
             if sealed {
                 storage.with_suffix(|log| log.seal_cut()).unwrap();
                 assert_eq!(
                     storage.with_suffix(|log| log.pending()),
                     Ok(true),
-                    "premise: a block is pending before the first drain"
+                    "{arm}: premise: a block is pending before the first drain"
                 );
                 let mut budget = WorkBudget::new(1 << 20);
                 let removed = storage.invalidate(&key(1), 4, &mut budget);
                 assert!(
                     removed.is_ok_and(|invalidated| invalidated.removed.is_some()),
-                    "premise: the removal's record enters the open block behind the sealed one"
+                    "{arm}: premise: the removal's record enters the open block behind the sealed one"
                 );
             }
             let before = storage.with_suffix(|log| (log.pending(), log.queued(), log.head()));
             for _ in 0..16 {
                 tick(&mut dev.volume, &dev.control);
             }
-            let pair = (log_shard, log_session);
             let peak = dev.volume.recovery_io_peak();
             if pair == own {
-                assert!(
-                    peak.0 > unspent.0,
-                    "{area:?} {sealed}: the control takes its block"
-                );
+                assert!(peak.0 > unspent.0, "{arm}: the control takes its block");
             } else {
-                assert_eq!(peak, unspent, "{area:?} {pair:?}: no block is taken");
+                assert_eq!(peak, unspent, "{arm}: no block is taken");
             }
             let (outcome, blocks) = (dev.volume.metadata_outcome(), delta_writes(&dev.control));
             if pair == own {
-                assert_ne!(outcome, MetadataOutcome::MetadataFailed, "{area:?}");
-                assert!(!blocks.is_empty(), "{area:?}: the control writes its block");
+                assert_ne!(
+                    outcome,
+                    MetadataOutcome::MetadataFailed,
+                    "{arm}: the control keeps the metadata"
+                );
+                assert!(!blocks.is_empty(), "{arm}: the control writes its block");
             } else {
                 assert_eq!(
                     outcome,
                     MetadataOutcome::MetadataFailed,
-                    "{area:?} {pair:?}"
+                    "{arm}: the metadata fails"
                 );
-                assert!(blocks.is_empty(), "{area:?} {pair:?}: no block is written");
+                assert!(blocks.is_empty(), "{arm}: no block is written");
                 let kept =
                     storage.with_suffix(|log| (log.pending(), log.queued().0, log.queued().1 > 0));
                 if sealed {
@@ -1682,21 +1694,21 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
                         before
                             .as_ref()
                             .is_ok_and(|&(_, (blocks, open), _)| blocks == 2 && open > 0),
-                        "premise: a sealed block and an open block with bytes, {before:?}"
+                        "{arm}: premise: a sealed block and an open block with bytes, {before:?}"
                     );
                     assert_eq!(
                         storage.with_suffix(|log| (log.pending(), log.queued(), log.head())),
                         before,
-                        "{area:?} {pair:?}: the sealed block stays pending and the open block stays unsealed"
+                        "{arm}: the sealed block stays pending and the open block stays unsealed"
                     );
                 } else {
                     assert_eq!(
                         kept,
                         Ok((false, 1, true)),
-                        "{area:?} {pair:?}: the record stays in the log's open block, unsealed"
+                        "{arm}: the record stays in the log's open block, unsealed"
                     );
                 }
-                assert!(storage.is_closed(), "{area:?} {pair:?}: admission closes");
+                assert!(storage.is_closed(), "{arm}: admission closes");
             }
         }
     }
