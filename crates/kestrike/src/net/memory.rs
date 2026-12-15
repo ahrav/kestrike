@@ -5,9 +5,10 @@
 //! Invariants owned by this module:
 //!
 //! - The arena already maps and charges the packet backing, its alignment
-//!   padding, the pool records and the device reference counts; the endpoint
-//!   charges only what it allocates itself, its request tables and the
-//!   source slots of [`sources`]. The
+//!   padding, the pool records and the device reference counts; this
+//!   module's constructors charge only what they allocate themselves, the
+//!   request tables and the source slots of [`sources`], and a client's or
+//!   an owner's initialization charges its own state. The
 //!   transport's constructors charge their own state, the payload
 //!   descriptor pool its descriptor memory, so each byte is charged by the
 //!   one that allocates it.
@@ -192,8 +193,8 @@ impl<T> ValidEndpointConfig<T> {
     ///
     /// A table is one part of a client's memory. A client built again over the arena of an earlier [`initialize`](Self::initialize) also takes:
     ///
-    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together.
-    /// - a release board ([`Releases`](super::Releases)). A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped. On the earlier client's board, the fragment leases the application still holds from it stay counted against the successor's fetch boxes until they drop; for a client on another board, the caller leaves room for them in the view's data cap.
+    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together. A transport that a closed client handed back can still hold receive buffers it posted; a successor over another transport leaves room for them in the control reserve until they return.
+    /// - a release board ([`Releases`](super::Releases)) of at least the table's slots. A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped. On the earlier client's board, the fragment leases the application still holds from it stay counted against the successor's fetch boxes until they drop; for a client on another board, the caller leaves room for them in the view's data cap.
     /// - source slots of its own for the PUT data it streams, from [`sources`], which charges them to the budget it is given; a client that streams none takes an empty slice.
     /// - the application's one [`ShardRoutes`](super::ShardRoutes) table, which all its clients share.
     ///
@@ -235,9 +236,10 @@ impl<T> ValidEndpointConfig<T> {
     ///
     /// The charge is checked ahead of the view, so a budget that cannot hold
     /// it is refused first. The receive view is the arena's one view of its
-    /// kind: a call while an earlier call's view lives panics on the refusal
-    /// `InUse`, with `budget` unchanged and no table built. A later build
-    /// shares the view and takes its table from
+    /// kind: a call while any view of that kind lives, an earlier call's or
+    /// one taken with [`PacketPool::new`], panics on the refusal `InUse`,
+    /// with `budget` unchanged and no table built. A later build shares the
+    /// view and takes its table from
     /// [`request_table`](Self::request_table).
     ///
     /// # Errors
@@ -284,7 +286,7 @@ pub enum SourcesError {
     Budget(EngineBudgetExceeded),
 }
 
-/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots, held until the slots drop, after charging `count * size_of::<SourceSlot>()` bytes to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned when the slots drop.
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
 ///
 /// # Errors
 ///
