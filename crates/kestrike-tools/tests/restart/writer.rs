@@ -3,13 +3,13 @@
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::beside::install_beside_with;
+    use super::super::beside::{install_beside_with, stopped_at_its_open};
     use super::super::{Holder, Start, bounded, install_beside, started_again};
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
@@ -180,6 +180,44 @@ mod cases {
         assert!(began.elapsed() >= limit);
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
         assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
+
+        let copies = "set -C; umask 077; exec /bin/cat > executable";
+        let copied = format!("the writer ended ahead of its stop: code {exited}, status 0");
+        assert_eq!(refused(copies, LIMIT).to_string(), copied);
+        let kept = place.join("kept");
+        fs::write(&kept, b"kept").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = fs::metadata(&kept).unwrap();
+        let over = install_beside_with(&kept, TEXT.as_bytes(), 0o755, copies, LIMIT, unstepped);
+        assert_eq!(
+            over.expect_err("the writer never stops").to_string(),
+            copied
+        );
+        let after = fs::metadata(&kept).unwrap();
+        assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+        assert_eq!(fs::read(&kept).unwrap(), b"kept");
+        fs::remove_file(&kept).unwrap();
+        assert!(childless(), "the writer over a kept file is reaped");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut reaped = None;
+        let lost = install_with(&file, b"", 0o755, "exit 0", LIMIT, |child| {
+            let writer = rustix::process::Pid::from_child(child);
+            let waited =
+                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
+            reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
+            stopped_at_its_open(child, LIMIT)
+        })
+        .expect_err("the look at a reaped writer fails");
+        assert_eq!(
+            reaped,
+            Some(true),
+            "the case reaped the writer ahead of the look"
+        );
+        assert_eq!(lost.raw_os_error(), Some(libc::ECHILD), "{lost}");
+        assert!(childless());
+        assert!(absent(&file), "a lost writer publishes no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
     }
 
     const AWAY: &str = "restart::writer::cases::a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it";
@@ -342,7 +380,7 @@ mod cases {
             0o755,
             STOPS_WHEN_EMPTY,
             limit,
-            |_| {},
+            |_| Ok(()),
         )
         .expect_err("the stopped writer needs to be killed");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
@@ -390,6 +428,7 @@ mod cases {
             let mut holder = None;
             let error = install_with(&leaf, b"", 0o755, script, LIMIT, |_| {
                 holder = Some(Holder::forked());
+                Ok(())
             })
             .expect_err("the writer exits with status 7");
             holder.expect("the inheriting fork ran").released();
@@ -415,6 +454,7 @@ mod cases {
             LIMIT,
             |_| {
                 File::create_new(place.join("started")).expect("the marker is made");
+                Ok(())
             },
         )
         .expect("the writer returns");

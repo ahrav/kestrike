@@ -46,7 +46,10 @@ pub(crate) fn install(
     mode: u32,
     started: impl FnOnce(&Child),
 ) -> io::Result<()> {
-    install_with(path, bytes, mode, COPY, LIMIT, started)
+    install_with(path, bytes, mode, COPY, LIMIT, |child| {
+        started(child);
+        Ok(())
+    })
 }
 
 pub(crate) fn install_with(
@@ -55,7 +58,7 @@ pub(crate) fn install_with(
     mode: u32,
     script: &str,
     limit: Duration,
-    started: impl FnOnce(&Child),
+    started: impl FnOnce(&Child) -> io::Result<()>,
 ) -> io::Result<()> {
     waitable().map_err(io::Error::other)?;
     let leaf = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -95,7 +98,7 @@ pub(crate) fn install_with(
     }
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
-    started(child.running());
+    started(child.running())?;
     let status = child.finish(cutoff, limit)?;
     if !status.success() {
         let mut bytes = Vec::new();

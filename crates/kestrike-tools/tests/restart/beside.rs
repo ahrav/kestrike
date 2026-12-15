@@ -27,9 +27,9 @@ const PAUSE: Duration = Duration::from_millis(2);
 ///
 /// # Errors
 ///
-/// If [`stopped_at_its_open`] fails, `install_beside` attempts to send `SIGKILL`, skips `beside`
-/// and returns that error. It returns the error of a failed `SIGCONT`. Otherwise it returns the
-/// result of [`install_with`].
+/// If [`stopped_at_its_open`] fails, `install_beside` skips `beside` and returns that error, and
+/// [`install_with`] ends before publication. If `SIGCONT` fails, `install_beside` returns the
+/// signal error. Otherwise `install_beside` returns the result of [`install_with`].
 pub(crate) fn install_beside(
     path: &Path,
     bytes: &[u8],
@@ -39,8 +39,10 @@ pub(crate) fn install_beside(
     install_beside_with(path, bytes, mode, STOPS_AT_ITS_OPEN, LIMIT, beside)
 }
 
-/// `install_beside_with` is [`install_beside`] with `script` as the writer's command and `limit`
-/// as the bound of the writer's run and of the wait for its stop.
+/// `install_beside_with` is [`install_beside`] with `script` as the writer's command. `limit`
+/// bounds both the wait for the writer to stop and [`install_with`]'s wait for the writer's
+/// exit. `beside` itself runs unbounded. The calling thread must be the writer's only waiter,
+/// because `SIGCONT` names the writer by process id.
 pub(super) fn install_beside_with(
     path: &Path,
     bytes: &[u8],
@@ -50,24 +52,11 @@ pub(super) fn install_beside_with(
     beside: impl FnOnce(),
 ) -> io::Result<()> {
     own_proc();
-    let mut held = None;
-    let installed = install_with(path, bytes, mode, script, limit, |child| {
-        let writer = Pid::from_child(child);
-        held = Some(match stopped_at_its_open(child, limit) {
-            Ok(()) => {
-                beside();
-                kill_process(writer, Signal::CONT).map_err(io::Error::from)
-            }
-            Err(error) => {
-                let _the_writer_may_have_ended = kill_process(writer, Signal::KILL);
-                Err(error)
-            }
-        });
-    });
-    match held {
-        Some(Err(error)) => Err(error),
-        Some(Ok(())) | None => installed,
-    }
+    install_with(path, bytes, mode, script, limit, |child| {
+        stopped_at_its_open(child, limit)?;
+        beside();
+        kill_process(Pid::from_child(child), Signal::CONT).map_err(io::Error::from)
+    })
 }
 
 /// `WNOWAIT` leaves each report for the writer's next waiter.
@@ -79,7 +68,7 @@ pub(super) fn install_beside_with(
 /// function returns `TimedOut`. The function requires descriptor 1 of the stopped writer to
 /// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
 /// produces an error.
-fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
+pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
     let asked = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT;
     let begun = Instant::now();
     loop {
