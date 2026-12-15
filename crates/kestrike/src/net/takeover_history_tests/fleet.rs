@@ -2289,12 +2289,16 @@ fn judge(
         let Some(shard) = placed(row.shard) else {
             return false;
         };
-        let activated = |recovered: &Recovered| {
-            let entry = (row.shard, recovered.tenure, recovered.host);
-            evidence.activations.contains(&entry)
+        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
+        let mut open: Vec<(Tenure, Host)> =
+            logged.map(|&(_, tenure, host)| (tenure, host)).collect();
+        let takes = |recovered: &Recovered| {
+            let entry = (recovered.tenure, recovered.host);
+            let at = open.iter().position(|logged| *logged == entry);
+            at.map(|at| open.swap_remove(at)).is_some()
         };
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        shard.recoveries.iter().all(activated) && sweeps.eq(row.sweeps.iter().copied())
+        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied())
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,

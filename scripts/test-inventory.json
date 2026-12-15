@@ -3010,6 +3010,7 @@
             "net::takeover_history_tests::fleet::tests::a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery",
             "net::takeover_history_tests::fleet::tests::a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep",
             "net::takeover_history_tests::fleet::tests::a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold",
+            "net::takeover_history_tests::fleet::tests::a_second_recovery_on_the_tenure_and_host_of_the_first_backs_no_retention_row",
             "net::takeover_history_tests::fleet::tests::a_shard_record_committed_at_the_next_generation_counts_one_flip",
             "net::takeover_history_tests::fleet::tests::a_shards_request_count_covers_its_receipt_and_every_page_and_no_other_shard",
             "net::takeover_history_tests::fleet::tests::a_skipped_sweep_leaves_one_tenure_unswept_and_every_other_sweep_whole",

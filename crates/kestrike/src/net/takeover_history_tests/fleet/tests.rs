@@ -986,6 +986,54 @@ fn a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a
     );
 }
 
+#[test]
+fn a_second_recovery_on_the_tenure_and_host_of_the_first_backs_no_retention_row() {
+    let restarts = passing(&Config::six(1));
+    let hosted = passing(&Config::host_loss(1));
+    let reports = [
+        (
+            "a restart's second recovery on the tenure and host of its shard's boot recovery",
+            &restarts,
+            2,
+        ),
+        (
+            "a host loss's takeover recovery on the tenure and host of its shard's boot recovery",
+            &hosted,
+            0,
+        ),
+    ];
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let mut credited = Vec::new();
+    for (name, legal, at) in reports {
+        assert_eq!(legal.verdicts.retained, Verdict::Pass, "{name}");
+        let row = &legal.shards[at];
+        let [first, second] = row.recoveries[..] else {
+            panic!("{name}: two recoveries: {:?}", row.recoveries);
+        };
+        let recovered = [(first.tenure, first.host), (second.tenure, second.host)];
+        assert_eq!(
+            row.activated, recovered,
+            "{name}: each activated tenure recovered once"
+        );
+        assert_ne!(first.tenure, second.tenure, "{name}");
+        let owed = &legal.evidence.retention[at];
+        assert_eq!(
+            (owed.shard, owed.activations, owed.sweeps.len()),
+            (row.placement.shard, 2, 2),
+            "{name}"
+        );
+        let mut report = legal.clone();
+        let again = &mut report.shards[at].recoveries[1];
+        (again.tenure, again.host) = (first.tenure, first.host);
+        report.verdicts = report.judged();
+        assert_eq!(report.evidence, legal.evidence, "{name}");
+        let judged = (report.verdicts.retained.clone(), report.credit());
+        let required = (unswept.clone(), unswept.clone());
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
+}
+
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
 /// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
 /// summary name it.
