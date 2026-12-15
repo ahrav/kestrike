@@ -5052,9 +5052,9 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
 
 /// The roots that the tests of the lying-read history pin. Between them the unit arm lies about either data unit,
 /// the second one also where it holds one row, and the block arm about either certified block. Each draws a byte of
-/// a row's deadline, cache version or session, and under each a unit decode without its chunk check, the stored
-/// plant `i4-unit-chunk-crc`, fails the unit arm by its loss.
-const LYING_ROOTS: [u64; 3] = [4, 16, 17];
+/// a row's cache version or deadline, which the row's own checks pass, so under each a unit decode without its
+/// chunk check, the stored plant `i4-unit-chunk-crc`, installs the lied row and fails the unit arm by its loss.
+const LYING_ROOTS: [u64; 3] = [9, 16, 73];
 
 /// A recovery read that the device answers with success and other bytes loses within its damage set or refuses the
 /// load, and no read returns a byte of the lie: the arms of [`lying_read`] under the pinned roots. The sibling and
