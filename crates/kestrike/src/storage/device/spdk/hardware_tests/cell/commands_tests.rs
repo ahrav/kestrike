@@ -483,8 +483,10 @@ fn whole_node(
     _: &dyn super::measure::Reads,
     _: &str,
     _: &Recorded,
-) -> Option<super::measure::NodeRead> {
-    Some(Box::new(|| Some(super::measure::WHOLE_READ.to_owned())))
+) -> super::measure::NodeResolved {
+    Ok(Some(Box::new(|| {
+        Some(super::measure::WHOLE_READ.to_owned())
+    })))
 }
 
 pub(crate) const REPLACED_AT: &str = "0000:00:1d.0";
@@ -761,9 +763,9 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
     let source = include_str!("commands.rs");
     let back = &source[source.find("    pub(crate) fn back(").unwrap()..];
     let back = &back[..back.find("\n    }\n").unwrap()];
-    let read =
-        "|admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),";
+    let read = "|admitted| match (self.read)(self.binder, self.serial, admitted) {";
     assert_eq!(back.matches(read).count(), 1, "{back}");
+    assert_eq!(back.matches("(self.read)(").count(), 1, "{back}");
     assert!(!back.contains("unrecorded_read"), "{back}");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
@@ -774,13 +776,12 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
-    const WINDOW_END: u64 = 9_000_000;
     const BEHIND_THE_READ: i32 = 5;
-    const UNRETURNED: &str = "the volume's block node did not return by the end of its limit";
-    const UNREAD: &str = "the block node is unread: the clock is unread behind the release";
+    const UNRETURNED: &str = "the volume's block node did not return by the parting's end";
+    const PASSED: &str = "the block node is unread: the parting's end has passed or is unread";
     const UNTIMED: &str = "the clock is unread behind the block node's read";
     const SHORT: &str = "the block node's read answered Short 512";
-    const LATE: &str = "the block node's read returned at or past the end of its limit";
+    const LATE: &str = "the block node's read returned at or past the parting's end";
     let _quiet = super::binding::spawn_quiet();
     let rows = [
         (
@@ -815,8 +816,8 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             None,
             Some(WHOLE_READ),
             None,
-            None,
-            Some((1, 5)),
+            Some(PASSED),
+            Some((0, 1)),
             None,
         ),
         (
@@ -824,8 +825,8 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(0),
             Some(WHOLE_READ),
             None,
-            None,
-            Some((1, 5)),
+            Some(PASSED),
+            Some((0, 1)),
             None,
         ),
         (
@@ -833,8 +834,8 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(1_000_000),
             Some(WHOLE_READ),
             None,
-            None,
-            Some((1, 5)),
+            Some(PASSED),
+            Some((0, 1)),
             None,
         ),
         (
@@ -842,7 +843,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(END),
             Some(WHOLE_READ),
             Some(1),
-            Some(UNREAD),
+            Some(PASSED),
             Some((0, 1)),
             None,
         ),
@@ -869,18 +870,18 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             Some(END),
             Some(WHOLE_READ),
             None,
-            None,
-            Some((1, 5)),
+            Some(PASSED),
+            Some((0, 1)),
             Some(("release", 20_000_000)),
         ),
         (
-            "a whole read at its window's end",
+            "a whole read at the parting's end",
             Some(END),
             Some(WHOLE_READ),
             None,
             Some(LATE),
             Some((1, 5)),
-            Some(("read", WINDOW_END - 1_000_000)),
+            Some(("read", END - 1_000_000)),
         ),
     ];
     for (row, until, answer, unread_at, said, figures, moves) in rows {
@@ -911,7 +912,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     false => stepped(&now),
                 }
             };
-            let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
+            let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| {
                 binder.2.borrow_mut().push("read");
                 let read = (serial, whole);
                 assert_eq!(
@@ -920,7 +921,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                     "{row}: the read's serial and record"
                 );
                 let node: NodeRead = Box::new(move || answer.map(str::to_owned));
-                answer.is_some().then_some(node)
+                Ok(answer.is_some().then_some(node))
             };
             let hand = Hand {
                 base: &base,
@@ -969,8 +970,8 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 let resolved = behind.iter().all(|step| *step == "resolved");
                 assert!(resolved, "{row}: {steps:?}");
                 assert!(
-                    now.get() >= WINDOW_END,
-                    "{row}: the polls ran to the end of the read's limit"
+                    now.get() >= END,
+                    "{row}: the polls ran to the parting's end"
                 );
                 continue;
             };
@@ -985,9 +986,125 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
     let source = include_str!("commands.rs");
     let released = &source[source.find("    pub(crate) fn released(").unwrap()..];
     let released = &released[..released.find("\n    }\n").unwrap()];
-    let read = "let node = (self.read)(self.binder, self.serial, &admitted)?;";
+    let read = "let node = match (self.read)(self.binder, self.serial, &admitted) {";
     assert_eq!(released.matches(read).count(), 1, "{released}");
     assert_eq!(released.matches("(self.read)(").count(), 1, "{released}");
+}
+
+#[test]
+fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parting_s_end_and_a_failed_one_with_no_read_behind_an_end_that_has_passed()
+ {
+    use super::measure::{Reads, Stopped::Clean};
+    const END: u64 = 10_000_000;
+    let _quiet = super::binding::spawn_quiet();
+    let rows = [
+        ("a read inside the end", Some(END), Ended::Clean, 1),
+        ("an end already passed", Some(1), Ended::Failed, 0),
+        ("a zero end", Some(0), Ended::Failed, 0),
+        ("an unread end", None, Ended::Failed, 0),
+    ];
+    for (row, until, ended, reads) in rows {
+        let bound = Bound::on("nvme");
+        let (base, binding) = parting_on(&bound);
+        let state = bound.state.as_path();
+        let (_, boot) = bound.mappings.pair();
+        let binder = bound.binder();
+        assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        let (now, read) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let counted = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+            read.set(read.get() + 1);
+            whole_node(host, serial, whole)
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &counted,
+            stop_asked: &|| false,
+            pause: &|_| {},
+        };
+        let exit = owned(&base, 1, |lock| {
+            taken(state, 1, boot, false).unwrap();
+            hand.parted(boot.to_owned(), &binding, Clean, (lock, until))
+        });
+        assert_eq!(exit, i32::from(ended == Ended::Failed), "{row}");
+        let end = state::read(state, &record_name("end", 1)).unwrap();
+        assert_eq!(
+            end,
+            Some(end_record(&base, 1, ended)),
+            "{row}: the end record"
+        );
+        assert_eq!(read.get(), reads, "{row}: the reads of the block node");
+        assert_eq!(bound.record(), None, "{row}: the release ran");
+    }
+}
+
+#[test]
+fn a_resolution_answer_that_stays_ends_the_read_behind_the_parting_s_release_and_the_hand_back_s() {
+    use super::measure::{Unlocated, kernel_node};
+    const UNREAD: &str = "the block node is unread: the serial's resolution answered Duplicate";
+    let _quiet = super::binding::spawn_quiet();
+    let rows = [("Duplicate", true), ("NotFound", false)];
+    for (answer, stays) in rows {
+        for hand_back in [false, true] {
+            let row = format!("{answer}, hand-back {hand_back}");
+            let bound = Bound::on("nvme");
+            let (base, binding) = parting_on(&bound);
+            let state = bound.state.as_path();
+            let (_, boot) = bound.mappings.pair();
+            let answers = std::cell::Cell::new(0);
+            let once = || {
+                answers.set(answers.get() + 1);
+                (answers.get() == 1).then(|| Unlocated::told(answer.to_owned()))
+            };
+            let seams = Seams {
+                located: Some(&once),
+                ..Seams::default()
+            };
+            let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
+            let (now, readings) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let clock = || {
+                readings.set(readings.get() + 1);
+                stepped(&now)
+            };
+            let hand = Hand {
+                base: &base,
+                ordinal: 1,
+                serial: SERIAL,
+                binder: &binder,
+                early: false,
+                clock: &clock,
+                read: &kernel_node,
+                stop_asked: &|| false,
+                pause: &|_| {},
+            };
+            taken(state, 1, boot, false).unwrap();
+            let lock = locked(state);
+            match hand_back {
+                true => hand.back(lock, Some(&binding), false),
+                false => {
+                    let released = hand.released(lock, &binding, Some(10_000_000)).unwrap_err();
+                    assert_eq!(released == UNREAD, stays, "{row}: {released}");
+                }
+            }
+            assert_eq!(bound.record(), None, "{row}: the release ran");
+            let steps = binder.2.take();
+            let resolved = steps.iter().filter(|step| **step == "resolved").count();
+            match stays {
+                true => {
+                    assert_eq!(steps, ["release_under", "resolved"], "{row}");
+                    assert_eq!(readings.get(), 2, "{row}: the end's and the wait's");
+                }
+                false => {
+                    assert!(resolved > 1, "{row}: {steps:?}");
+                    assert!(readings.get() > 2, "{row}: the polls ran on");
+                }
+            }
+        }
+    }
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -4858,7 +4975,7 @@ fn stop_refuses_a_mappings_record_of_another_volume_whatever_its_boot() {
 
 #[test]
 fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_serial() {
-    use super::measure::{node_serial, shown_attribute};
+    use super::measure::{node_serial, shown_identity};
     let source = include_str!("measure.rs");
     let read = concat!(
         "pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {\n",
@@ -4866,7 +4983,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
         "    let open = Box::new(node_opened);\n",
         "    node_read(host.host(), controller.namespace(), open, |rdev| {\n",
         "        let sys = host.host().sys();\n",
-        "        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
+        "        shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
         "    })\n",
         "}\n",
     );
@@ -4888,11 +5005,23 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     std::fs::create_dir_all(shown.parent().unwrap()).unwrap();
     std::fs::write(&shown, format!("{:<20}\n", "vol-held")).unwrap();
     let same = |rdev: u64, serial: &str| {
-        shown_attribute(&sys, &node_serial(&sys, rdev)).as_deref() == Some(serial)
+        shown_identity(&sys, &node_serial(&sys, rdev)).as_deref() == Some(serial)
     };
     assert!(same(rdev, "vol-held"));
     assert!(!same(rdev, "vol-other"), "another volume's node");
     assert!(!same(libc::makedev(259, 4), "vol-held"), "another node");
+    let forms = [
+        ("vol-held\n", true),
+        ("vol-held", true),
+        (" vol-held\n", false),
+        ("\tvol-held\n", false),
+        ("vol-held\t\n", false),
+        ("vol-held\n\n", false),
+    ];
+    for (form, held) in forms {
+        std::fs::write(&shown, form).unwrap();
+        assert_eq!(same(rdev, "vol-held"), held, "{form:?}");
+    }
 }
 
 /// With no current record under the lock, `settled_on` compares the node with the record its caller holds. It
@@ -4944,7 +5073,9 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
                 first_block,
             })
         };
-        kernel_node_by(host, serial, whole, Box::new(open))?()
+        kernel_node_by(host, serial, whole, Box::new(open))
+            .ok()
+            .flatten()?()
     };
     let unrecorded = |host: &dyn Reads, serial: &str| {
         let sys = host.host().sys();
@@ -5130,7 +5261,9 @@ fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_ch
                     first_block,
                 })
             };
-            kernel_node_by(host, serial, whole, Box::new(open))?()
+            kernel_node_by(host, serial, whole, Box::new(open))
+                .ok()
+                .flatten()?()
         };
         let unread = |_: &dyn Reads, _: &str| -> Option<String> { panic!("a release answers") };
         let mut clock = counting();
@@ -12943,6 +13076,7 @@ struct Seams<'h> {
     passed: &'h [(&'h str, &'h str)],
     case: Option<&'static str>,
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
+    located: Option<&'h dyn Fn() -> Option<super::measure::Unlocated>>,
 }
 
 impl super::measure::Reads for Told<'_> {
@@ -12963,9 +13097,12 @@ impl super::measure::Reads for Told<'_> {
         held
     }
 
-    fn resolved(&self, serial: &str) -> Result<super::binding::Resolved, String> {
+    fn located(&self, serial: &str) -> Result<super::binding::Resolved, super::measure::Unlocated> {
         self.2.borrow_mut().push("resolved");
-        super::measure::Reads::resolved(&self.0, serial)
+        if let Some(answer) = self.3.located.and_then(|located| located()) {
+            return Err(answer);
+        }
+        super::measure::Reads::located(&self.0, serial)
     }
 }
 

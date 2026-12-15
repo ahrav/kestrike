@@ -386,11 +386,11 @@ fn a_changed_serial_address_namespace_boot_or_driver_reuses_and_restores_no_reco
     let elsewhere = moved(&bound, OTHER_BDF);
     let mut renumbered = bound.clone();
     renumbered.0.nsid = 2;
-    assert!(returned(&local, LOCAL_SERIAL, &bound).is_some());
+    assert!(returned(&local, LOCAL_SERIAL, &bound).is_ok_and(|at| at.is_some()));
     for whole in [&elsewhere, &renumbered] {
         let admitted = local.admitted(&lock, pair, LOCAL_SERIAL, Some(whole));
         assert_eq!(admitted, Err(Refused::new("mappings-volume")));
-        assert_eq!(returned(&local, LOCAL_SERIAL, whole), None);
+        assert_eq!(returned(&local, LOCAL_SERIAL, whole), Ok(None));
     }
     let unstated = local.admitted(&lock, pair, SPARE_SERIAL, None);
     assert_eq!(unstated, Err(Refused::new("mappings-volume")));
@@ -2723,7 +2723,7 @@ fn a_parting_hand_waits_on_its_node_read_for_what_the_clock_leaves_behind_the_re
             let _ = returned.send(());
             Some("ok".to_owned())
         });
-        Some(read)
+        Ok(Some(read))
     };
     let hand = Hand {
         base: &base,
@@ -2795,7 +2795,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
         let asked = std::cell::RefCell::new(Vec::new());
         let scripted = |_: &dyn Reads, serial: &str, whole: &Recorded| {
             asked.borrow_mut().push((serial.to_owned(), whole.clone()));
-            (Some(asked.borrow().len()) == answers_at).then(|| answering("ok"))
+            Ok((Some(asked.borrow().len()) == answers_at).then(|| answering("ok")))
         };
         let hand = Hand {
             base: &base,
@@ -2874,7 +2874,7 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
                 now.store(returns_at, Ordering::SeqCst);
                 Some("ok".to_owned())
             });
-            Some(read)
+            Ok(Some(read))
         };
         let hand = Hand {
             base: &base,
@@ -2930,7 +2930,7 @@ fn a_parting_whose_end_passes_during_its_release_reads_no_node_behind_it() {
         let reads = std::cell::Cell::new(0);
         let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
             reads.set(reads.get() + 1);
-            Some(answering("ok"))
+            Ok(Some(answering("ok")))
         };
         let hand = Hand {
             base: &base,
@@ -2974,28 +2974,29 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let own = "The owner's release of the device behind its stop has no deadline of its own";
     assert!(shared.contains(own), "{shared}");
     let read = [
-        "Behind its release the owner reads the returned block node inside one whole limit from its first clock reading behind the release, and exits 1 where that reading cannot be made or the read gives no answer inside that limit, returns fewer than 4096 bytes or fails.",
-        "Behind a stop request that limit outlasts the unit's stop timeout: where the read has given no answer by that timeout, the service manager ends the owner and the owner writes no end record.",
+        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
+        "Behind its release the owner reads the returned block node until that end.",
+        "It writes an end record of status 1 and exits 1 where that end has passed or is unread behind the release, with the block node unread, and where the read gives no answer ahead of that end, returns fewer than 4096 bytes or fails.",
+        "An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the owner stops waiting for it and writes an end record of status 1, and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the service manager can list the unit as failed.",
     ];
     for sentence in read {
         assert!(shared.contains(sentence), "{sentence}: {shared}");
         assert!(!exercised.contains(sentence), "{sentence}: {exercised}");
     }
     let parting = [
-        "Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
-        "The owner's release behind its stop also waits for the device, until 100 ms ahead of that end, and the owner reads the returned block node until that end in place of the shared text's whole limit.",
-        "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
-        "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
-        "Where that end has passed or is unread at the owner's check ahead of its release, the owner makes no device step, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.",
-        "Where the end passes during a release that returns its record, the record is gone and the owner exits 1 with the block node unread.",
-        "An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the service manager can list the unit as failed.",
+        "Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text states: it waits for the device until 100 ms ahead of that end.",
+        "The owner admits its release ahead of that end alone and refuses an answer of the release that comes at or behind it.",
+        "A write of the release in flight at that end returns when the kernel returns it, which can be behind the end: the owner then writes an end record of status 1 where the write returns ahead of the unit's stop timeout, and none where the service manager ends the owner at that timeout first.",
+        "Where that end has passed or is unread at the owner's check ahead of its release, the owner makes no device step, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, writes an end record of status 1 and exits 1.",
+        "Where the end passes during a release that returns its record, the record is gone and the owner writes an end record of status 1 and exits 1 with the block node unread.",
         "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit.",
     ];
     for sentence in parting {
         assert!(exercised.contains(sentence), "{sentence}: {exercised}");
         assert!(!shared.contains(sentence), "{sentence}: {shared}");
     }
-    assert!(!shared.contains("one sixteenth"), "{shared}");
+    assert!(!exercised.contains("one sixteenth"), "{exercised}");
     for word in ["parting", "100 ms", "sixteenth"] {
         assert!(!measured.contains(word), "{word}: {measured}");
     }
@@ -3195,7 +3196,7 @@ fn a_parting_whose_end_passes_during_the_release_s_preparation_writes_nothing() 
     let read = std::cell::Cell::new(0);
     let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
         read.set(read.get() + 1);
-        None
+        Ok(None)
     };
     let hand = Hand {
         base: &base,
@@ -3408,7 +3409,7 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
         binder: &handed.local,
         early: false,
         clock: &clock,
-        read: &|_: &dyn Reads, _: &str, _: &Recorded| None,
+        read: &|_: &dyn Reads, _: &str, _: &Recorded| Ok(None),
         stop_asked: &|| false,
         pause: &pause,
     };
@@ -3469,7 +3470,7 @@ fn a_parting_hand_reports_a_failed_end_behind_a_short_or_failed_read_of_the_bloc
             reads.set(reads.get() + 1);
             let label = label.clone();
             let read: NodeRead = Box::new(move || Some(label));
-            Some(read)
+            Ok(Some(read))
         };
         let hand = Hand {
             base: &base,
@@ -3544,7 +3545,7 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
             let _ = returned.send(());
             Some("ok".to_owned())
         });
-        Some(read)
+        Ok(Some(read))
     };
     let hand = Hand {
         base: &base,
@@ -3624,7 +3625,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             binder: &told,
             early: false,
             clock: &clock,
-            read: &|_: &dyn Reads, _: &str, _: &Recorded| Some(answering("ok")),
+            read: &|_: &dyn Reads, _: &str, _: &Recorded| Ok(Some(answering("ok"))),
             stop_asked: &|| asked,
             pause: &std::thread::sleep,
         };
@@ -3684,7 +3685,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         let read = std::cell::Cell::new(0);
         let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
             read.set(read.get() + 1);
-            Some(answering("ok"))
+            Ok(Some(answering("ok")))
         };
         let hand = Hand {
             base: &base,
@@ -3754,7 +3755,7 @@ fn a_stop_seen_under_an_unread_clock_keeps_its_unread_end_at_the_parting() {
         binder: &handed.local,
         early: false,
         clock: &clock,
-        read: &|_: &dyn Reads, _: &str, _: &Recorded| None,
+        read: &|_: &dyn Reads, _: &str, _: &Recorded| Ok(None),
         stop_asked: &|| stop.get(),
         pause: &std::thread::sleep,
     };
@@ -4501,8 +4502,11 @@ impl Reads for Unbinding<'_> {
         self.kind.held(lock, pair)
     }
 
-    fn resolved(&self, serial: &str) -> Result<super::super::Resolved, String> {
-        self.kind.resolved(serial)
+    fn located(
+        &self,
+        serial: &str,
+    ) -> Result<super::super::Resolved, super::super::super::measure::Unlocated> {
+        self.kind.located(serial)
     }
 }
 

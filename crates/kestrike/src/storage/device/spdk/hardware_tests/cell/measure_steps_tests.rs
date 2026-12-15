@@ -3607,7 +3607,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
 /// `read_within` hands back each answer of a read that returns inside the time and runs the read on another thread than its caller's. With no time left, behind a start that is refused, and on a thread that first runs behind the wait's end, it runs no read. A read with no answer when the wait ends is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own. The wait behind the thread's start takes what the caller has left then: a start that spends the caller's time leaves the wait none, or the rest.
 #[test]
 fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end() {
-    use super::measure::read_started;
+    use super::measure::{clock_us, read_started};
     use super::tools::Reading;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -3635,7 +3635,7 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
     let (ran, unrun) = mpsc::channel::<()>();
     let read = move || ran.send(()).ok().map(|()| String::new());
     let refusing = |_: Reading| Err(io::Error::from(io::ErrorKind::WouldBlock));
-    let refused = read_started(Box::new(read), &ample, refusing);
+    let refused = read_started(Box::new(read), &ample, refusing, clock_us);
     let no_thread = "the block node's read: its thread: WouldBlock";
     assert_eq!(refused, Err(no_thread.to_owned()));
     assert!(unrun.recv().is_err(), "a read behind a refused start ran");
@@ -3652,7 +3652,7 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
         0 => AMPLE,
         _ => Duration::ZERO,
     };
-    let unscheduled = read_started(Box::new(read), &spent, late_start);
+    let unscheduled = read_started(Box::new(read), &spent, late_start, clock_us);
     let named = "the block node's read gave no answer inside the 10000 ms its caller had left";
     assert_eq!(unscheduled, Err(named.to_owned()));
     (kept.take().expect("the start was asked"))();
@@ -3661,9 +3661,9 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
     let rows = [
         (
             "a wait of its whole time",
-            Duration::from_millis(50),
-            50,
-            50,
+            Duration::from_millis(250),
+            250,
+            250,
         ),
         ("a start that spends all the time", AMPLE, 0, 10_000),
         ("a start that spends a part", AMPLE, 50, 10_000),
@@ -3911,8 +3911,9 @@ impl super::measure::Reads for Told<'_> {
         self.held.clone()
     }
 
-    fn resolved(&self, _: &str) -> Result<super::binding::Resolved, String> {
-        Err("a told controller".to_owned())
+    fn located(&self, _: &str) -> Result<super::binding::Resolved, super::measure::Unlocated> {
+        let told = "a told controller".to_owned();
+        Err(super::measure::Unlocated::stated(told))
     }
 }
 

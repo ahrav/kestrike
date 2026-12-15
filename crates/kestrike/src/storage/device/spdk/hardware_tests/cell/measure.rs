@@ -142,6 +142,16 @@ pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
 }
 
+pub(crate) fn shown_identity(sys: &Path, path: &Path) -> Option<String> {
+    let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
+    let mut field = String::from_utf8(bytes).ok()?;
+    if field.ends_with('\n') {
+        field.pop();
+    }
+    field.truncate(field.trim_end_matches(' ').len());
+    Some(field)
+}
+
 pub(crate) fn load_of(proc: &Path, source: &Path) -> Option<String> {
     let bytes = shown(proc, libc::PROC_SUPER_MAGIC, source, LOAD_BYTES)?;
     load_figures(std::str::from_utf8(&bytes).ok()?)
@@ -285,7 +295,121 @@ pub(crate) trait Reads {
         pair: (&str, &str),
     ) -> Result<Option<(Recorded, bool)>, String>;
 
-    fn resolved(&self, serial: &str) -> Result<Resolved, String>;
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated>;
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        (self.located(serial)).map_err(|unlocated| unlocated.answer)
+    }
+}
+
+/// `Unlocated` carries the resolver's failure text and the fields [`located_by`] uses to classify the failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unlocated {
+    pub(crate) answer: String,
+    /// `NotFound` and `Namespaces(0)` set `absent`: either answer can occur while the kernel driver lists a controller.
+    pub(crate) absent: bool,
+    pub(crate) unread: Option<String>,
+}
+
+impl Unlocated {
+    pub(crate) fn stated(answer: String) -> Self {
+        Self {
+            answer,
+            absent: false,
+            unread: None,
+        }
+    }
+
+    pub(crate) fn told(answer: String) -> Self {
+        let absent = matches!(answer.as_str(), "NotFound" | "Namespaces(0)");
+        let named = answer.strip_prefix("Attribute(\"");
+        let unread = named.and_then(|name| name.strip_suffix("\")"));
+        let unread = unread.map(str::to_owned);
+        Self {
+            answer,
+            absent,
+            unread,
+        }
+    }
+}
+
+/// `Unlocated::unread` holds `MODEL` when the resolver could not read a controller's model.
+pub(crate) const MODEL: &str = "model";
+pub(crate) const PAIR: &str = "vendor and device";
+
+pub(crate) fn unlisted(host: &Host, name: &str, bdf: &str) -> bool {
+    let sys = host.sys();
+    let without = |entry: &Path, attribute: &str| {
+        let dir = fs::canonicalize(entry);
+        let on_sys = dir.is_ok_and(|dir| shown_directory(sys, &dir).is_ok());
+        let read = fs::symlink_metadata(entry.join(attribute));
+        on_sys && read.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    let listed = |dir: &Path| -> Vec<PathBuf> {
+        let entries = fs::read_dir(dir).into_iter().flatten();
+        entries.flatten().map(|entry| entry.path()).collect()
+    };
+    let at_record = |controller: &PathBuf| {
+        let function = fs::canonicalize(controller.join("device")).ok();
+        function.as_deref().and_then(Path::file_name) == Some(bdf.as_ref())
+    };
+    let text = |entry: &Path| Some(entry.file_name()?.to_str()?.to_owned());
+    let namespaces = |controller: PathBuf| {
+        let prefix = text(&controller).map(|name| format!("{name}n"));
+        let named = move |entry: &PathBuf| {
+            let id = text(entry)
+                .zip(prefix.as_ref())
+                .and_then(|(name, prefix)| name.strip_prefix(prefix.as_str()).map(str::to_owned));
+            id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        };
+        listed(&controller).into_iter().filter(named)
+    };
+    let controllers = listed(&sys.join("class/nvme")).into_iter();
+    match name {
+        "serial" => {
+            let controllers: Vec<PathBuf> = controllers.collect();
+            let unreadable = |entry: &PathBuf| {
+                !without(entry, name) && shown_attribute(sys, &entry.join(name)).is_none()
+            };
+            controllers.iter().any(|entry| without(entry, name))
+                && !controllers.iter().any(unreadable)
+        }
+        MODEL => controllers
+            .filter(at_record)
+            .any(|entry| without(&entry, name)),
+        "nsid" | "size" | "queue/logical_block_size" => controllers
+            .filter(at_record)
+            .flat_map(namespaces)
+            .any(|entry| without(&entry, name)),
+        PAIR => {
+            let function = sys.join("bus/pci/devices").join(bdf);
+            without(&function, "vendor") || without(&function, "device")
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn located_by(
+    located: impl Fn() -> Result<Resolved, Unlocated>,
+    unlisted: impl Fn(&str) -> bool,
+) -> Result<Resolved, (String, bool)> {
+    let held = |unlocated: &Unlocated| {
+        let unread = unlocated.unread.as_deref();
+        unread.is_some_and(|name| !unlisted(name))
+    };
+    let mut read = located();
+    let mut stays = false;
+    if let Err(first) = &read
+        && held(first)
+    {
+        let again = located();
+        stays = matches!(&again, Err(same) if same == first && held(same));
+        read = again;
+    }
+    read.map_err(|unlocated| {
+        let listing = unlocated.absent || (unlocated.unread.is_some() && !stays);
+        (unlocated.answer, listing)
+    })
 }
 
 pub(crate) trait Steps: Reads {
@@ -353,8 +477,8 @@ impl Reads for Host {
         binding::held(lock, pair)
     }
 
-    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        Host::resolved(self, serial)
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Host::resolved(self, serial).map_err(Unlocated::told)
     }
 }
 
@@ -371,8 +495,8 @@ impl Reads for Binder {
         binding::held(lock, pair)
     }
 
-    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        Binder::host(self).resolved(serial)
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Binder::host(self).located(serial)
     }
 }
 
@@ -1253,7 +1377,7 @@ pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded
     let entry = node_entry(sys, rdev);
     let read = |name: &str| shown_attribute(sys, &entry.join(name));
     let sectors = read("size").and_then(|sectors| sectors.parse::<u64>().ok());
-    shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+    shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
         && read("nsid") == Some(expected.nsid().to_string())
         && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
         && node_function(sys, rdev).as_deref() == Some(expected.bdf())
@@ -1268,19 +1392,29 @@ pub(crate) fn node_function(sys: &Path, rdev: u64) -> Option<String> {
     stated.next().is_none().then(|| function.to_owned())
 }
 
-pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<Resolved> {
+pub(crate) fn returned(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+) -> Result<Option<Resolved>, String> {
     if serial != whole.serial() {
-        return None;
+        return Ok(None);
     }
-    let controller = host.resolved(serial).ok()?;
-    controller.sits_at(whole).then_some(controller)
+    let missing = |name: &str| unlisted(host.host(), name, whole.bdf());
+    match located_by(|| host.located(serial), missing) {
+        Ok(controller) => Ok(controller.sits_at(whole).then_some(controller)),
+        Err((_, true)) => Ok(None),
+        Err((answer, false)) => Err(format!("the serial's resolution answered {answer}")),
+    }
 }
 
 /// The read of one block node that `kernel_node` resolved: `None` where no node opens or the opened node is another than the resolved one, else the label of the read. It owns the host's roots, the serial and the record it reads by, so its caller can run it on a thread of its own while the open or the read waits on the device.
 pub(crate) type NodeRead = Box<dyn FnOnce() -> Option<String> + Send>;
 
+pub(crate) type NodeResolved = Result<Option<NodeRead>, String>;
+
 /// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read opens the node with [`node_opened`] and reads only after verifying that the opened block node matches `whole`.
-pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {
+pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> NodeResolved {
     kernel_node_by(host, serial, whole, Box::new(node_opened))
 }
 
@@ -1290,20 +1424,22 @@ pub(crate) fn kernel_node_by(
     serial: &str,
     whole: &Recorded,
     open: Opener,
-) -> Option<NodeRead> {
-    let controller = returned(host, serial, whole)?;
+) -> NodeResolved {
+    let Some(controller) = returned(host, serial, whole)? else {
+        return Ok(None);
+    };
     let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());
     let (serial, whole) = (serial.to_owned(), whole.clone());
-    Some(Box::new(move || {
+    Ok(Some(Box::new(move || {
         node_read(&host, &namespace, open, |rdev| {
             same_node(host.sys(), rdev, &serial, &whole)
         })
-    }))
+    })))
 }
 
 /// `kernel_read` runs the read of `kernel_node` on the caller's thread.
 pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
-    kernel_node(host, serial, whole)?()
+    kernel_node(host, serial, whole).ok().flatten()?()
 }
 
 /// `read_within` runs `read` on a thread of its own and waits for its answer what `left` gives, so that a read the device holds leaves the caller's thread free when that time has passed. It asks `left` twice: ahead of the thread's start, where no time left starts no read, and behind it, for the wait itself, so the start is counted against the caller's time.
@@ -1315,7 +1451,7 @@ pub(crate) fn read_within(
     read: NodeRead,
     left: &dyn Fn() -> Duration,
 ) -> Result<Option<String>, String> {
-    read_started(read, left, threaded)
+    read_started(read, left, threaded, clock_us)
 }
 
 /// `read_started` is `read_within` over the start of its thread: `threaded` there.
@@ -1323,16 +1459,21 @@ pub(crate) fn read_started(
     read: NodeRead,
     left: &dyn Fn() -> Duration,
     start: impl FnOnce(Reading) -> io::Result<()>,
+    clock: impl Fn() -> Option<u64> + Send + 'static,
 ) -> Result<Option<String>, String> {
+    let opened = clock();
     let offered = left();
     if offered.is_zero() {
         return Err("the block node's read has no time left and is not started".to_owned());
     }
+    let span_us = u64::try_from(offered.as_micros()).ok();
+    let end_us = (opened.zip(span_us)).and_then(|(opened, span_us)| opened.checked_add(span_us));
     let (answers, answer) = mpsc::sync_channel(1);
     let over = Arc::new(AtomicBool::new(false));
     let passed = over.clone();
     let reading = move || {
-        if !passed.load(Ordering::Acquire) {
+        let ahead = end_us.is_some_and(|end_us| inside(clock(), end_us));
+        if ahead && !passed.load(Ordering::Acquire) {
             drop(answers.send(read()));
         }
     };
@@ -1358,7 +1499,7 @@ pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> 
     let open = Box::new(node_opened);
     node_read(host.host(), controller.namespace(), open, |rdev| {
         let sys = host.host().sys();
-        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+        shown_identity(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
     })
 }
 

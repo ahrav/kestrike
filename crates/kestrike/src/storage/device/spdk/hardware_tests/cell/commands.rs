@@ -21,7 +21,7 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NODE_POLL, NodeRead, Reads,
+    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NODE_POLL, NodeResolved, Reads,
     Standing, Steps, Stopped, Untenured, WHOLE_READ, bind, clock_us, collides, custody_begun,
     custody_ended, handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of,
     mark_written, marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
@@ -881,13 +881,17 @@ pub(crate) struct Hand<'a> {
     pub(crate) early: bool,
     pub(crate) clock: &'a dyn Fn() -> Option<u64>,
     /// The read of a released record's block node: `kernel_node` in the owner. The call resolves the record's controller on the owner's thread, and the read it returns opens and reads the node.
-    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<NodeRead>,
+    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> NodeResolved,
     /// Whether the unit's stop was requested: `Serving::requested` in the owner.
     pub(crate) stop_asked: &'a dyn Fn() -> bool,
     pub(crate) pause: &'a dyn Fn(Duration),
 }
 
 pub(crate) type Parting = std::cell::Cell<Option<Option<u64>>>;
+
+fn node_unread(why: &str) -> String {
+    format!("the block node is unread: {why}")
+}
 
 impl Hand<'_> {
     /// When `stop_asked` reports a stop whose arrival time is unknown, `Some(0)` gives the parting zero remaining
@@ -940,11 +944,14 @@ impl Hand<'_> {
             let released = released_then(
                 || (self.binder).release_under(lock, self.serial, whole, &span),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
-                |admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),
+                |admitted| match (self.read)(self.binder, self.serial, admitted) {
+                    Ok(node) => node.and_then(|read| read()).map(Ok),
+                    Err(why) => Some(Err(node_unread(&why))),
+                },
                 &mut now,
                 || (self.pause)(NODE_POLL),
             );
-            if let Err(error) = released {
+            if let Err(error) = released.and_then(|read| read.map(drop)) {
                 told(format_args!("{error}"));
             }
         });
@@ -1042,29 +1049,29 @@ impl Hand<'_> {
         let left = || left_of((self.clock)(), until_us);
         let admitted =
             (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended)?;
-        let unread = |why: &str| format!("the block node is unread: {why}");
-        let (end_us, bound) = match waits {
-            true if unended() => (until_us, "the parting's end"),
-            true => return Err(unread(passed)),
-            false => match window(&mut || (self.clock)(), self.base.limit_s) {
-                Some(end_us) => (end_us, "the end of its limit"),
-                None => return Err(unread("the clock is unread behind the release")),
-            },
-        };
-        let to_end = || super::tools::until((self.clock)(), end_us);
+        if !unended() {
+            return Err(node_unread(passed));
+        }
+        let to_end = || super::tools::until((self.clock)(), until_us);
         let read = || {
-            let node = (self.read)(self.binder, self.serial, &admitted)?;
+            let node = match (self.read)(self.binder, self.serial, &admitted) {
+                Ok(node) => node?,
+                Err(why) => return Some(Err(node_unread(&why))),
+            };
             read_within(node, &to_end).transpose()
         };
         let pause = || (self.pause)(NODE_POLL.min(to_end()));
-        let label = super::measure::awaited(read, &mut || (self.clock)(), end_us, pause)
-            .ok_or_else(|| format!("the volume's block node did not return by {bound}"))??;
+        let unreturned = "the volume's block node did not return by the parting's end";
+        let label = super::measure::awaited(read, &mut || (self.clock)(), until_us, pause)
+            .ok_or_else(|| unreturned.to_owned())??;
         if label != WHOLE_READ {
             return Err(format!("the block node's read answered {label}"));
         }
         match (self.clock)() {
-            Some(now) if now < end_us => Ok(()),
-            Some(_) => Err(format!("the block node's read returned at or past {bound}")),
+            Some(now) if now < until_us => Ok(()),
+            Some(_) => {
+                Err("the block node's read returned at or past the parting's end".to_owned())
+            }
             None => Err("the clock is unread behind the block node's read".to_owned()),
         }
     }

@@ -30,11 +30,16 @@ replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. Behind its release the owner reads the
-returned block node inside one whole limit from its first clock reading behind the release, and exits 1 where
-that reading cannot be made or the read gives no answer inside that limit, returns fewer than 4096 bytes or
-fails. Behind a stop request that limit outlasts the unit's stop timeout: where the read has given no answer
-by that timeout, the service manager ends the owner and the owner writes no end record. An owner that fails ahead of its serve
+starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
+end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
+its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
+returned block node until that end. It writes an end record of status 1 and exits 1 where that end has passed
+or is unread behind the release, with the block node unread, and where the read gives no answer ahead of that
+end, returns fewer than 4096 bytes or fails. An open or read of the block node that the kernel still holds at
+that end stays on a thread of its own: the owner stops waiting for it and writes an end record of status 1,
+and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the
+service manager can list the unit as failed. An owner that fails ahead of its serve
 hands the device back by the same release. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:

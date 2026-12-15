@@ -9209,39 +9209,44 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 #[test]
 fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespace_alone() {
     let bound = Bound::on("nvme");
-    let at = returned(&bound.host, SERIAL, &bound.recorded).unwrap();
+    let at = returned(&bound.host, SERIAL, &bound.recorded);
+    let at = at.unwrap().unwrap();
     assert_eq!(
         (at.bdf(), at.namespace()),
         (bound.recorded.bdf(), "nvme1n1")
     );
     let elsewhere = moved(&bound.recorded, OTHER_BDF);
-    assert_eq!(returned(&bound.host, SERIAL, &elsewhere), None);
-    assert_eq!(returned(&bound.host, OTHER_SERIAL, &bound.recorded), None);
-    assert_eq!(returned(&bound.host, THIRD_SERIAL, &bound.recorded), None);
+    assert_eq!(returned(&bound.host, SERIAL, &elsewhere), Ok(None));
+    let other = returned(&bound.host, OTHER_SERIAL, &bound.recorded);
+    assert_eq!(other, Ok(None));
+    let third = returned(&bound.host, THIRD_SERIAL, &bound.recorded);
+    assert_eq!(third, Ok(None));
     let size = bound.host.sys().join("class/nvme/nvme1/nvme1n1/size");
     std::fs::write(size, "8\n").unwrap();
-    assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), None);
+    assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), Ok(None));
     let source = include_str!("measure.rs");
     let read = concat!(
-        "    let controller = returned(host, serial, whole)?;\n",
+        "    let Some(controller) = returned(host, serial, whole)? else {\n",
+        "        return Ok(None);\n",
+        "    };\n",
         "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
         "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
-        "    Some(Box::new(move || {\n",
+        "    Ok(Some(Box::new(move || {\n",
         "        node_read(&host, &namespace, open, |rdev| {\n",
         "            same_node(host.sys(), rdev, &serial, &whole)\n",
         "        })\n",
-        "    }))\n",
+        "    })))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
     let opener = concat!(
-        "pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {\n",
+        "pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> NodeResolved {\n",
         "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n",
         "}\n",
     );
     assert_eq!(source.matches(opener).count(), 1);
     let whole = concat!(
         "pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {\n",
-        "    kernel_node(host, serial, whole)?()\n",
+        "    kernel_node(host, serial, whole).ok().flatten()?()\n",
         "}\n",
     );
     assert_eq!(source.matches(whole).count(), 1);
@@ -9288,6 +9293,19 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     };
     assert!(shows(SERIAL), "the opened node shows the released serial");
     assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
+    let forms = [
+        (format!("{SERIAL}\n"), true),
+        (SERIAL.to_owned(), true),
+        (format!(" {SERIAL}\n"), false),
+        (format!("\t{SERIAL}\n"), false),
+        (format!("{SERIAL}\t\n"), false),
+        (format!("{SERIAL}\n\n"), false),
+    ];
+    for (form, same) in forms {
+        written(entry.join("device/serial"), &form);
+        let shown = super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded);
+        assert_eq!(shown, same, "{form:?}");
+    }
 }
 
 /// The recorded read opens the resolved namespace's name in the `dev` directory under the root that `Host::rooted` was given.
@@ -9300,10 +9318,119 @@ fn the_recorded_read_opens_the_namespace_in_the_planted_root_s_dev_directory() {
         opens.send(path.to_owned()).unwrap();
         None
     });
-    let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open).unwrap();
+    let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open);
+    let read = read.unwrap().unwrap();
     assert_eq!(read(), None, "a path where no node opens");
     let dev = bound.scratch.path().join("dev");
     assert_eq!(opened.try_iter().collect::<Vec<_>>(), [dev.join("nvme1n1")]);
+}
+
+#[test]
+fn a_node_read_whose_thread_first_runs_at_or_past_its_window_s_end_opens_no_node() {
+    use super::measure::{Opener, kernel_node_by, read_started};
+    use super::tools::Reading;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+    const WINDOW: Duration = Duration::from_millis(10);
+    const UNREAD: u64 = u64::MAX;
+    let unanswered = "the block node's read ended with no answer";
+    let rows = [
+        ("one microsecond ahead of the end", 9_999, 1, Ok(None)),
+        ("at the end", 10_000, 0, Err(unanswered.to_owned())),
+        ("past the end", 20_000, 0, Err(unanswered.to_owned())),
+        ("an unread clock", UNREAD, 0, Err(unanswered.to_owned())),
+    ];
+    for (row, first_runs_at, opens, answer) in rows {
+        let bound = Bound::on("nvme");
+        let opened = Arc::new(AtomicUsize::new(0));
+        let counted = opened.clone();
+        let open: Opener = Box::new(move |_: &std::path::Path| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open);
+        let read = read.unwrap().unwrap();
+        let now = Arc::new(AtomicU64::new(0));
+        let reading = now.clone();
+        let clock = move || match reading.load(Ordering::SeqCst) {
+            UNREAD => None,
+            at => Some(at),
+        };
+        let kept = std::cell::RefCell::new(None);
+        let late_start = |reading: Reading| {
+            kept.replace(Some(reading));
+            Ok(())
+        };
+        let asked = std::cell::Cell::new(0);
+        let left = || {
+            if asked.replace(asked.get() + 1) == 1 {
+                now.store(first_runs_at, Ordering::SeqCst);
+                (kept.take().expect("the start was asked"))();
+            }
+            WINDOW
+        };
+        let answered = read_started(read, &left, late_start, clock);
+        assert_eq!(opened.load(Ordering::SeqCst), opens, "{row}: the opens");
+        assert_eq!(answered, answer, "{row}");
+        assert_eq!(asked.get(), 2, "{row}: ahead of the start and behind it");
+    }
+}
+
+#[test]
+fn the_kernel_read_polls_a_listing_answer_of_the_resolution_and_ends_at_one_that_stays() {
+    type Change = fn(&Bound);
+    fn class(bound: &Bound) -> PathBuf {
+        bound.host.sys().join("class/nvme")
+    }
+    fn aside(bound: &Bound, entry: &str) {
+        let kept = bound.host.sys().join("kept");
+        std::fs::rename(class(bound).join(entry), kept).unwrap();
+    }
+    let both: &[(&str, Option<&str>, Change)] = &[
+        ("the recorded device", None, |_| ()),
+        ("no controller of the serial", None, |bound| {
+            aside(bound, "nvme1");
+        }),
+        ("a controller with no namespace", None, |bound| {
+            aside(bound, "nvme1/nvme1n1");
+        }),
+        (
+            "a second controller of the serial",
+            Some("Duplicate"),
+            |bound| planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS),
+        ),
+    ];
+    let head: &[(&str, Option<&str>, Change)] = &[
+        ("a namespace entry without its nsid", None, |bound| {
+            std::fs::remove_file(class(bound).join("nvme1/nvme1n1/nsid")).unwrap();
+        }),
+        (
+            "an nsid that its entry holds and that is malformed",
+            Some("Attribute(\"nsid\")"),
+            |bound| std::fs::write(class(bound).join("nvme1/nvme1n1/nsid"), "one\n").unwrap(),
+        ),
+        (
+            "a listing that cannot be read",
+            Some("Unverifiable(\"controllers\")"),
+            |bound| {
+                let class = class(bound);
+                std::fs::rename(&class, class.with_file_name("aside")).unwrap();
+                std::fs::write(&class, "").unwrap();
+            },
+        ),
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let rows = both.iter().chain(head.iter().filter(|_| head_form));
+    for &(row, stays, change) in rows {
+        let bound = Bound::on("nvme");
+        change(&bound);
+        let read = returned(&bound.host, SERIAL, &bound.recorded);
+        let read = read.map(|at| at.is_some());
+        let ended = stays.map(|answer| format!("the serial's resolution answered {answer}"));
+        let polled = row != "the recorded device";
+        assert_eq!(read, ended.map_or(Ok(!polled), Err), "{row}");
+    }
 }
 
 fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
