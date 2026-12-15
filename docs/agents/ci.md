@@ -474,7 +474,13 @@ Pull requests and pushes to `main` run, in dependency order:
    at two Cargo jobs, in a cgroup with a runner service's four-CPU
    quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
    CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 2
-   and 3 minutes.
+   and 3 minutes. Those two figures and the figures of `fmt`, `check`
+   and `tool`, whose deadlines gave the step its five minutes, are an
+   aarch64 host's, and neither x64 runner class of the lane is
+   measured. The `took` lines of the first `workspace` job on each
+   class are the figures these five deadlines are judged by: a step
+   whose run there stands under the multiple its deadline is stated
+   to hold is rebalanced inside the lane's sum of 298 minutes.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.

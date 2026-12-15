@@ -914,6 +914,10 @@ workspace() {
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
   # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
+  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # is stated to hold is rebalanced inside the lane's sum.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
