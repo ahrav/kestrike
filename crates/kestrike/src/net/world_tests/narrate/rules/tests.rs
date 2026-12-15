@@ -1687,6 +1687,7 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
     for local in [
         "fn run() { wrap!([tag] static RULE_TEXT: &str = \"local\";); Failure::Violation(0, RULE_TEXT); }",
         "wrap!([tag] static mut RULE_TEXT: &str = \"local\";);\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] static RULE_TEXT:&str = \"local\";); Failure::Violation(0, RULE_TEXT); }",
     ] {
         let report = ast_fixture(&[("fixture.rs", local), ("remote.rs", remote)], false).scan();
         assert!(report.rules.is_empty(), "{local}: {report:?}");
@@ -1724,15 +1725,18 @@ fn an_alias_of_a_module_keyword_binds_no_rule_constant() {
         format!(
             "fn run() {{ const RULE_TEXT: &str = \"actual\"; use super as RULE_TEXT; {sink} }}"
         ),
-        format!(
-            "mod provider {{}}\nfn run() {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {{ use crate::provider::{{self as SEND}}; send(RULE_TEXT); }} {sink} }}\nconst RULE_TEXT: &str = \"actual\";"
-        ),
     ] {
         assert_ast_rules(
             ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
             &["actual"],
         );
     }
+    assert_ast_rules(
+        ast_scan(
+            "mod provider {}\nfn run() { fn SEND(rule: &str) { Violation { rule }; } { use crate::provider::{self as SEND}; SEND(\"kept\"); } }",
+        ),
+        &["kept"],
+    );
 }
 
 #[test]

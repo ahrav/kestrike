@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering::Relaxed;
 
-use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -1162,9 +1162,9 @@ impl Index {
                     rest if keyword == "const" || keyword == "static" => rest,
                     _ => continue,
                 };
-                if let [TokenTree::Ident(ident), TokenTree::Punct(colon), ..] = header
+                if let [TokenTree::Ident(ident), TokenTree::Punct(colon), rest @ ..] = header
                     && colon.as_char() == ':'
-                    && colon.spacing() == Spacing::Alone
+                    && !matches!(rest.first(), Some(TokenTree::Punct(next)) if next.as_char() == ':')
                 {
                     constants.insert(name(ident));
                 }
