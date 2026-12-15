@@ -1588,6 +1588,9 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let binder = new_binder(&fixture);
     let other = fixture.root.join("owner-2");
     fs::create_dir_all(&other).unwrap();
+    let quiet = fixture.root.join("owner-3");
+    fs::create_dir_all(&quiet).unwrap();
+    let listed = [fixture.state_dir(), other.clone(), quiet];
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let moved = fixture.root.join("owner-2-moved");
@@ -1620,13 +1623,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
             }
         });
         let writes = binder.kernel.writes.borrow().len();
-        let result = binder.bind(&request(
-            false,
-            true,
-            &metadata,
-            &manifest,
-            std::slice::from_ref(&other),
-        ));
+        let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
         drop(ahead);
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let recorded = mappings_path(&fixture.state_dir()).exists();
@@ -1670,7 +1667,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     .map(|(act, (refusal, wrote, recorded, driver))| (act, 1, refusal, wrote, recorded, driver));
     assert_eq!(
         seen, expected,
-        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name refuses with RecordChanged printing the other owner's directory, and a failed lookup or the directory replaced or moved away refuses, each before any driver write or record"
+        "(act after the reader's NotFound, act runs, result, driver written, recorded, ENI driver): an absent record in the directory that was checked reads as one that records nothing; an entry or a link standing at the name refuses with RecordChanged printing the other owner's directory, listed between the binder's own directory and a quiet owner, and a failed lookup or the directory replaced or moved away refuses, each before any driver write or record"
     );
 
     fs::create_dir(&other).unwrap();
@@ -1682,7 +1679,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
         fs::write(mappings_path(&dir), "format=4\n").unwrap();
     });
-    let released = binder.release(std::slice::from_ref(&other));
+    let released = binder.release(&listed);
     drop(ahead);
     let observed_release = (
         refusal_of(&released),
@@ -1702,6 +1699,33 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
 
 fn record_changed(state_dir: &Path) -> String {
     format!("RecordChanged {{ state_dir: {state_dir:?} }}")
+}
+
+/// The bind runbook's Deviation and rollback routes each quote the `kestrike-bind` diagnostic for
+/// `RecordChanged` once, using `<directory>` for `state_dir`.
+#[test]
+fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
+    let runbook = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/runbooks/failover/RB-bind-volume.md");
+    let text = fs::read_to_string(&runbook)
+        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let refusal = BindError::RecordChanged {
+        state_dir: "<directory>".into(),
+    };
+    let printed = format!("`kestrike-bind: {refusal}`");
+    let routes = [
+        format!("{printed}: the mappings record of the other owner whose"),
+        format!("A release that prints {printed} refused before any restore"),
+    ];
+    assert_eq!(
+        routes
+            .each_ref()
+            .map(|route| words.matches(route.as_str()).count()),
+        [1, 1],
+        "(the Deviation's route, the rollback's route) each quote {printed} once in {}",
+        runbook.display()
+    );
 }
 
 fn refusal_of<T: std::fmt::Debug>(result: &Result<T, BindError>) -> String {
@@ -1735,6 +1759,13 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
         fs::create_dir_all(&other).unwrap();
+        let (alias, quiet) = (
+            fixture.root.join("owner-2-alias"),
+            fixture.root.join("owner-3"),
+        );
+        symlink(&other, &alias).unwrap();
+        fs::create_dir_all(&quiet).unwrap();
+        let listed = [fixture.state_dir(), alias.clone(), quiet];
         let record = mappings_path(&other);
         let planted = match entry {
             "a regular file" => fs::write(&record, "format=4\n").is_ok(),
@@ -1758,7 +1789,7 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
             }),
             posture: ALLOWLISTED,
             wc: &manifest,
-            others: std::slice::from_ref(&other),
+            others: &listed,
         });
         drop(ahead);
         let refusal = refusal_of(&result);
@@ -1777,12 +1808,12 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         wanted.push((
             entry,
             premise,
-            (record_changed(&other), false, false, Some("ena".to_owned())),
+            (record_changed(&alias), false, false, Some("ena".to_owned())),
         ));
     }
     assert_eq!(
         seen, wanted,
-        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with RecordChanged printing the other owner's directory, ahead of any second lookup"
+        "(entry at the first lookup, premise (planted, a link, act runs, gone behind the act), (result, driver written, recorded, ENI driver)): an entry that the first lookup finds without following it, a dangling link included, and whose read answers NotFound refuses with RecordChanged printing the other owner's directory as listed, through a link, between the binder's own directory and a quiet owner, ahead of any second lookup"
     );
 }
 
@@ -4492,7 +4523,7 @@ fn one_test_child_polled(
     reap: std::time::Duration,
 ) -> Result<(), String> {
     let started = start_one_test_polled(id, base, base, deadline, poll, reap)?;
-    if started.passed_one_test() && started.entered_by_its_base(id) {
+    if started.credited(id) {
         return Ok(());
     }
     Err(started.text())
@@ -4517,20 +4548,14 @@ impl Started {
         self.stdout.lines().any(|line| line.ends_with(&entered))
     }
 
+    fn credited(&self, id: &str) -> bool {
+        self.passed_one_test() && self.entered_by_its_base(id)
+    }
+
     fn text(&self) -> String {
         let end = (self.ended.as_ref()).map_or_else(Clone::clone, ToString::to_string);
         format!("{end}\nstdout:\n{}\nstderr:\n{}", self.stdout, self.stderr)
     }
-}
-
-fn start_one_test(
-    id: &str,
-    base: &Path,
-    outputs: &Path,
-    deadline: std::time::Duration,
-) -> Result<Started, String> {
-    let poll = std::process::Child::try_wait;
-    start_one_test_polled(id, base, outputs, deadline, poll, REAP)
 }
 
 fn start_one_test_polled(
@@ -4766,11 +4791,13 @@ fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_it
     let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
     let stale = outputs.join("absent-base");
     let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
-    let started = start_one_test(
+    let started = start_one_test_polled(
         TEARDOWN_CASE,
         &stale,
         &outputs,
         std::time::Duration::from_secs(120),
+        std::process::Child::try_wait,
+        REAP,
     );
     let still_absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
     let removed = fs::remove_dir_all(&outputs);
@@ -4780,14 +4807,15 @@ fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_it
     let observed = (
         absent && still_absent,
         started.passed_one_test(),
+        started.credited(TEARDOWN_CASE),
         own_lines(&|line| line.ends_with(&entry) && !line.ends_with(&format!(": {entry}"))),
         own_lines(&|line| line.ends_with(&format!(": {entry}"))),
         own_lines(&|line| line.contains(TEARDOWN_BODY)),
     );
     assert_eq!(
         observed,
-        (true, true, false, false, false),
-        "(the exported scratch base names no entry, the started run passed one test, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines; removed {removed:?}\n{}",
+        (true, true, false, false, false, false),
+        "(the exported scratch base names no entry, the started run passed one test, the supervisor's credit of that run, its own output holds an unprefixed entry line, a prefixed entry line, the body's line): the run's pass rests on its exact child, whose output goes to the pipe its supervisor reads, so the started process's own output holds none of the three lines and the credit one_test_child gives refuses the pass; removed {removed:?}\n{}",
         started.text()
     );
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", outputs.display()));
