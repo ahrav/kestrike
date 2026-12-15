@@ -4729,8 +4729,8 @@ fn held_invalidate_cell(
         (Exit::Stopped, left.record.checkpoint, 0, 0),
     )?;
     // With the replay's exclusion off the fenced coverage is the one excluder left, in the committed arm alone;
-    // under production's replay the count is free, since either excluder may leave the invalidated object's stored
-    // entry out first.
+    // under production's replay the count is free, so the cell passes whichever excluder leaves the invalidated
+    // object's stored entry out first.
     let by_coverage = |omitted: u64| (!excluding).then_some(omitted);
     premise(
         "the load installed the expected set and, with the replay's exclusion off, the fenced coverage omitted",
