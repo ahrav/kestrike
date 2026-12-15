@@ -31,26 +31,16 @@ fn component(name: &OsStr) -> io::Result<CString> {
 }
 
 impl HeldDirectory {
-    /// `open` follows a final symbolic link and holds the resulting directory.
+    /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
+    /// mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
     ///
     /// # Errors
     ///
     /// `open` propagates the open error, including `ENOTDIR` when `path` resolves to a non-directory.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        Self::opened(path, 0)
-    }
-
-    /// `open_nofollow` fails with `ENOTDIR` or `ELOOP` for a symbolic link as the final component of `path`.
-    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
-        Self::opened(path, libc::O_NOFOLLOW)
-    }
-
-    /// `read(true)` meets the access mode `OpenOptions` requires; the kernel ignores the access mode under
-    /// `O_PATH`.
-    fn opened(path: &Path, flags: libc::c_int) -> io::Result<Self> {
         OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
             .open(path)
             .map(Self)
     }
@@ -78,6 +68,8 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    /// The path names the held directory while `self` lives when the resolving thread can follow the link under
+    /// `/proc/thread-self/fd` and holds the descriptor at the same number.
     #[cfg(test)]
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())

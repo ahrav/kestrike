@@ -2,6 +2,18 @@
 //! owner's binding, release and run share. Owners on one host use distinct
 //! directories, so distinct locks.
 //!
+//! - OWNER-DIRECTORY: an owner lock opens its state path once and keeps that
+//!   descriptor. Its lock entry and every record it reads, writes or removes
+//!   resolve in the descriptor's directory. Its `state_dir` is the canonical
+//!   path of the supplied `state_dir`, which [`OwnerLock::acquire`] resolves
+//!   after taking the lock, and `acquire` returns the lock when that path and
+//!   the supplied path each name the held directory by device and inode at
+//!   their respective lookups. The lock excludes another holder while the
+//!   directory's `bind.lock` entry stays bound to one file: the caller keeps
+//!   it so from an acquisition's open until no guard is held, including under
+//!   maintenance that runs as the directory's owner. `acquire` compares the
+//!   entry with the file it locked once, as its last lookup.
+//!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
 //! device lock, an owner's bind or release or a running SPDK driver, must use
@@ -114,42 +126,100 @@ const _: () = {
 };
 
 impl OwnerLock {
-    /// Takes the lock in `state_dir` without waiting.
+    /// `acquire` attempts the lock immediately. It opens `state_dir` once, following a final symbolic link,
+    /// and keeps that descriptor: it opens `bind.lock` in the descriptor's directory. Once it holds the lock
+    /// it resolves the canonical path of `state_dir` and stores that path in the lock.
     ///
     /// # Errors
     ///
-    /// `acquire` returns `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and the open error otherwise; a FIFO without a reader fails the open with `ENXIO`.
+    /// `acquire` returns the first applicable error:
+    ///
+    /// - The error of `std::path::absolute` on `state_dir`.
+    /// - The open error of `state_dir`, such as `NotFound` for an absent path and `ENOTDIR` for a path that
+    ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
+    ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
+    ///   link on a `nosymfollow` mount.
+    /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
+    ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
+    ///   fails the open with `ENXIO`.
+    /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
+    ///   `state_dir`, each `NotFound` for a path that names no entry by then.
+    /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
+    ///   from the held directory, as after a rename of the state directory during the call.
+    /// - The lookup error of the `bind.lock` entry itself, `NotFound` for an entry removed by then.
+    /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
+    ///   took, as after a replacement of the entry during the call.
+    ///
+    /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
+    /// check's error. A successful unlock ends the lock for each process that inherited the open file.
+    /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
+    /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
-        // `Path::parent` of a bare file name is the empty path, which
-        // `canonicalize` refuses; the current directory holds the file then.
-        let state_dir = if state_dir.as_os_str().is_empty() {
+        // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
+        // the current directory in that case.
+        let given = if state_dir.as_os_str().is_empty() {
             Path::new(".")
         } else {
             state_dir
         };
-        let named = std::path::absolute(state_dir)?;
-        let state_dir = fs::canonicalize(state_dir)?;
-        let directory = HeldDirectory::open_nofollow(&state_dir)?;
+        let named = std::path::absolute(given)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockOpen");
+        let directory = HeldDirectory::open(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("ownerLockLook");
-        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
-            return Err(io::Error::other(
-                "the lock entry was replaced while its lock was taken",
-            ));
-        }
+        let canonical = match Self::checked(given, &directory, &file) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                // A successful `unlock` releases the lock for all descriptors that share the open file
+                // description.
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
         Ok(Self {
             _file: file,
             directory,
-            state_dir,
+            state_dir: canonical,
             named,
             _one_thread: std::marker::PhantomData,
         })
     }
 
+    /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
+    /// when that path and `given` each name `directory` and the `bind.lock` entry of `directory` is `file`.
+    fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockHeld");
+        let canonical = fs::canonicalize(given)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockNames");
+        let labelled = fs::symlink_metadata(&canonical).and_then(|entry| directory.is(&entry))?;
+        let reached = fs::metadata(given).and_then(|entry| directory.is(&entry))?;
+        if !(labelled && reached) {
+            return Err(io::Error::other(
+                "the state path names another directory than the one its lock holds",
+            ));
+        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        if !directory.links(OsStr::new(LOCK_NAME), file)? {
+            return Err(io::Error::other(
+                "the lock entry was replaced while its lock was taken",
+            ));
+        }
+        Ok(canonical)
+    }
+
+    /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
+    /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
+    /// same text while the directory and its ancestors keep their names and each link of the path keeps its
+    /// target, so the text comparisons in `held_dir_with`, `release_under` and `released_within` of the test
+    /// build's measurement cell hold.
+    /// After a rename, the saved path can resolve to a different entry or fail to resolve; the lock's own
+    /// lookups go through [`directory`](Self::directory).
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
     }

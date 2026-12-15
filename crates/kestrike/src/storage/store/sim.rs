@@ -830,6 +830,7 @@ impl<S: Store> Store for Counting<S> {
 pub(crate) struct MemLog {
     mark: Rc<RefCell<Watermark>>,
     pub(crate) fail: Rc<Cell<bool>>,
+    pub(crate) unwind: Rc<Cell<bool>>,
 }
 
 impl MemLog {
@@ -844,6 +845,7 @@ impl WatermarkLog for MemLog {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        assert!(!self.unwind.get(), "the log's write unwinds");
         if self.fail.get() {
             return Err(io::ErrorKind::Other.into());
         }

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::serving::Serving;
+use crate::exact_child::on_standard_error;
 
 /// The libtest ID of `a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was`, under which a child process runs that test's body.
 const ID: &str =
@@ -119,34 +120,6 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .map(String::as_str)
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or_default()
-}
-
-/// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
-/// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
-/// swap or restore makes `on_standard_error` panic.
-fn on_standard_error<R>(
-    target: std::os::fd::BorrowedFd<'_>,
-    body: impl FnOnce() -> R,
-) -> std::thread::Result<R> {
-    use std::os::fd::{AsFd, AsRawFd};
-    let saved = std::io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .expect("descriptor 2 is saved");
-    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
-    assert_eq!(
-        unsafe { libc::dup2(target.as_raw_fd(), 2) },
-        2,
-        "descriptor 2 points at the target"
-    );
-    let result = catch_unwind(std::panic::AssertUnwindSafe(body));
-    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
-    assert_eq!(
-        unsafe { libc::dup2(saved.as_raw_fd(), 2) },
-        2,
-        "descriptor 2 is restored"
-    );
-    result
 }
 
 /// The first SIGPIPE handler invocation to replace `UNSET` in `AT_SIGPIPE` records its SIGTERM query result until reset. `QUERY_FAILED` marks a failed query.

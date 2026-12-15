@@ -97,6 +97,21 @@ pub(crate) fn seeded() -> Shared {
     store
 }
 
+pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
+    if shard.names_own_session() {
+        client(store).create_shard(shard).unwrap();
+        return;
+    }
+    let mut raw = store.clone();
+    for page in 0..shard.pages.get() {
+        let empty = Write::Create(CoveragePage::default().encode());
+        let created = raw.write(&Key::Page(shard.shard, page), &empty);
+        assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    }
+    let created = raw.write(&Key::Shard(shard.shard), &Write::Create(shard.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+}
+
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
         generation: session.generation(),
@@ -464,9 +479,11 @@ fn watermark_regression_refuses() {
         ..*retained.value()
     };
     store.schedule(Arm::LostWrite);
-    owner.replace(&retained, publish(5, 1)).unwrap();
+    owner.replace(&retained, publish((3 << 32) | 5, 1)).unwrap();
     assert_eq!(
-        owner.replace(&retained, publish(4, 9)).map(|_| ()),
+        owner
+            .replace(&retained, publish((3 << 32) | 4, 9))
+            .map(|_| ()),
         Err(StoreError::Regression(Regression::Value(key)))
     );
     withdrawn(&mut owner);
@@ -487,7 +504,7 @@ fn watermark_regression_refuses() {
     // its session, or the same capture with another slot or unit count.
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 5,
         capture,
         units: 1,
     };
@@ -793,7 +810,7 @@ fn create_adopts_the_named_checkpoint() {
     let key = Key::Shard(shard());
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 2,
         capture,
         units: 1,
     };
@@ -809,6 +826,7 @@ fn create_adopts_the_named_checkpoint() {
         let mut creator = client(&store);
         let created = creator
             .create_shard(ShardRecord {
+                attempts: 1,
                 checkpoint: Some(named(2)),
                 ..record()
             })
@@ -842,17 +860,16 @@ fn bump_adopts_the_named_checkpoint() {
     let key = Key::Shard(shard());
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 2,
         capture,
         units: 1,
     };
-    let store = Shared::new();
-    client(&store)
-        .create_shard(ShardRecord {
-            checkpoint: Some(named(1)),
-            ..record()
-        })
-        .unwrap();
+    let store = seeded();
+    crate::failover::takeover::tests::rewrite(&store, |seeded| ShardRecord {
+        attempts: 1,
+        checkpoint: Some(named(1)),
+        ..seeded
+    });
     let mut stale = client(&store);
     let old = stale.read::<ShardRecord>(key).unwrap();
     let mut publisher = client(&store);
@@ -1187,7 +1204,7 @@ fn client_guards_refuse_before_any_request() {
     let mut owner = client(&store);
     let named = NamedCheckpoint {
         slot: 0,
-        session: 1,
+        session: (3 << 32) | 1,
         capture: 1,
         units: 1,
     };
@@ -1367,7 +1384,7 @@ fn log_failure_withdraws_and_adopts_nothing() {
         ("publish", |owner, read| {
             let named = NamedCheckpoint {
                 slot: 0,
-                session: 1,
+                session: (3 << 32) | 1,
                 capture: 1,
                 units: 1,
             };
