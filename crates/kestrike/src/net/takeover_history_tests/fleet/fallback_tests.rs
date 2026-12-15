@@ -269,6 +269,23 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         Verdict::Pass,
         "one row a shard in another order"
     );
+    let undecided_unlisted = altered(&|report| {
+        report.evidence.retention[third].judged = Judged::Undecided;
+        report.evidence.retention.remove(other);
+    });
+    assert_eq!(
+        oracles::retained(&undecided_unlisted.evidence.retention),
+        Verdict::Inconclusive(oracles::INCONCLUSIVE)
+    );
+    assert_eq!(hosts::expected(&undecided_unlisted), Verdict::Pass);
+    assert_eq!(
+        (
+            undecided_unlisted.verdicts.retained.clone(),
+            undecided_unlisted.credit()
+        ),
+        (unswept.clone(), unswept),
+        "no retention row of another shard beside a third shard's undecided history"
+    );
 }
 
 #[test]
