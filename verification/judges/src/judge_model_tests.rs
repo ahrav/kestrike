@@ -894,3 +894,115 @@ fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
         "the rewrite stands in the copy alone"
     );
 }
+
+#[test]
+fn a_jar_path_java_splits_is_refused_before_any_phase_runs() {
+    let fixture = Fixture::new();
+    let tla = fixture.root.join("tla");
+    fs::create_dir(&tla).expect("the models' directory");
+    fs::write(tla.join("Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
+    fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
+    fs::write(
+        tla.join("DeviceMC.tla"),
+        "---- MODULE DeviceMC ----\n====\n",
+    )
+    .expect("a model");
+    git(&fixture.root, &["init", "--quiet"]);
+    git(&fixture.root, &["add", "--all"]);
+    let bin = fixture.scratch.path().join("bin");
+    let split = bin.join("a:b");
+    fs::create_dir_all(&split).expect("a tool directory");
+    fs::write(bin.join("java"), JAVA_STAND_IN).expect("a stand-in");
+    fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
+    fs::write(split.join("tla2tools.jar"), "jar").expect("a jar");
+    let jar = split.join("tla2tools.jar").into_os_string();
+    let path = bin.clone().into_os_string();
+    let env = |asked: &str| match asked {
+        "PATH" => Some(path.clone()),
+        "JUDGE_TLA_TOOLS_JAR" => Some(jar.clone()),
+        _ => None,
+    };
+    let selectors = device("ServedWhereWritten");
+    let shown = jar.to_str().expect("a UTF-8 path");
+    let planned = fixture.plan(&TLC, DEVICE_ROW, &selectors, &env);
+    let refused = planned
+        .err()
+        .map(|verdict| verdict.detail)
+        .unwrap_or_default();
+    assert_eq!(
+        refused,
+        format!("{shown} is no single Java class path entry")
+    );
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
+    let code = judge(
+        &TLC,
+        &fixture.root,
+        fixture.words(DEVICE_ROW, &selectors, &tail),
+        &AtomicI32::new(0),
+        &env,
+    );
+    assert_eq!(code, 2);
+    assert!(
+        fs::symlink_metadata(&receipt).is_err(),
+        "no receipt is written"
+    );
+    let evidence = fixture.scratch.path().join("receipt.json.evidence");
+    assert!(
+        fs::symlink_metadata(&evidence).is_err(),
+        "no phase's evidence directory or file is written"
+    );
+}
+
+#[test]
+fn a_quint_plan_reads_the_invariants_declaration_and_binds_each_model_it_read() {
+    let fixture = Fixture::new();
+    let case = fixture.root.join(quint::tests::CASE);
+    let plan = |text: &str| {
+        fs::write(&case, text).expect("a case");
+        fixture.plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &unset)
+    };
+    let refused = |planned: Judged<Plan>| {
+        planned
+            .err()
+            .map(|verdict| verdict.detail)
+            .unwrap_or_default()
+    };
+    let action = "module keyopsSafety {\n  var x: int\n  action safety = x' = 1\n}\n";
+    assert_eq!(
+        refused(plan(action)),
+        "--invariant safety is declared by action in verification/statements/keyops-safety.qnt, \
+         not by val or def alone"
+    );
+    let sibling =
+        "module keyopsSafety {\n  import helper.* from \"./helper\"\n  val safety = true\n}\n";
+    assert_eq!(
+        refused(plan(sibling)),
+        "verification/statements/keyops-safety.qnt imports \"./helper\", which resolves to \
+         verification/statements/helper.qnt, not a file quint/<name>.qnt"
+    );
+    fs::create_dir(fixture.root.join(quint::MODELS)).expect("the models' directory");
+    let model = fixture.root.join("quint/keyops.qnt");
+    fs::write(&model, "module keyops {}\n").expect("a model");
+    let importing = "module keyopsSafety {\n  import keyops.* from \"../../quint/keyops\"\n  val safety = true\n}\n";
+    let planned = plan(importing).expect("a plan");
+    let digest = |text: &str| tree::sha256(text.as_bytes());
+    let read = [
+        (quint::tests::CASE.to_owned(), digest(importing)),
+        ("quint/keyops.qnt".to_owned(), digest("module keyops {}\n")),
+    ];
+    assert_eq!(planned.read, read);
+    let held = json!({
+        quint::tests::CASE: digest(importing),
+        "quint/keyops.qnt": digest("module keyops {}\n"),
+        quint::LOCK: digest("lock"),
+    });
+    bound(&planned, &held).expect("the copy holds each file the plan read");
+    fs::write(&model, "module keyops {\n  val other = true\n}\n").expect("a changed model");
+    let planned = plan(importing).expect("a plan");
+    let detail = bound(&planned, &held).expect_err("a changed model").detail;
+    assert!(
+        detail.starts_with("the plan read quint/keyops.qnt at sha256"),
+        "{detail}"
+    );
+}
