@@ -2800,8 +2800,9 @@ from `exact_child` by its path, rename that module (`exact_child as ec`,
 `exact_child::self::*`); a parsed `use` item reads a brace group after
 `exact_child` or `exact_child::self` as its members. Where the tail of a block
 (its last expression, or a macro, with no semicolon, or such a statement that
-statements under a `cfg` or `cfg_attr` attribute alone follow, since a false
-`cfg` removes them) names one of the block's
+only statements the compiler may remove follow: a statement under a `cfg` or
+`cfg_attr` attribute, since a false `cfg` removes it, and a braced macro with
+no semicolon, since it may expand to no statement) names one of the block's
 own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
 to its end, and a later drop of the binding that takes the block's value

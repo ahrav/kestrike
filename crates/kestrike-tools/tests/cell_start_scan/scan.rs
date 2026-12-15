@@ -338,10 +338,15 @@ macro_rules! attributes {
 /// for such a statement. The parser keeps the outer attributes of an `Expr::Verbatim` or an
 /// `Item::Verbatim` among its tokens; `removable` parses those leading `#[...]` tokens and holds
 /// where they fail to parse.
+///
+/// The parser represents a standalone braced macro as `Stmt::Macro` with `semi_token` set to
+/// `None`. The expansion of such a macro can be an empty statement list, so `removable` holds for
+/// it as for a statement that a false `cfg` removes.
 fn removable(stmt: &Stmt) -> bool {
     use syn::Item;
     let attrs: &[syn::Attribute] = match stmt {
         Stmt::Local(local) => &local.attrs,
+        Stmt::Macro(mac) if mac.semi_token.is_none() => return true,
         Stmt::Macro(mac) => &mac.attrs,
         Stmt::Item(Item::Verbatim(tokens)) | Stmt::Expr(Expr::Verbatim(tokens), _) => {
             let leading = |input: syn::parse::ParseStream| {
