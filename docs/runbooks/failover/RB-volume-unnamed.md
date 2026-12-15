@@ -188,7 +188,7 @@ production command calls, so the operator retires a stranded volume by the steps
   receipt of a later generation than its shard record of shared reach names it created, is step 1's scan, on the
   same pass.
 - **Action:** read the shard from the volume record step 1 read (`volume#<volume id>`). A record names its shard
-  where the create under that shard's receipt or the flip that activated or displaced the volume wrote it (a
+  where the create under that shard's receipt or the flip that displaced the volume wrote it (a
   record in format 4), and step 3's act writes only under that shard. A record that names no shard (format 2 or
   3) has no retire act: `retire` refuses it `ForeignVolume` under every shard, so stop for that volume and
   escalate to `{escalation_owner}` with the volume record. A volume that a replacement created carries the tag `kestrike:create-token`
