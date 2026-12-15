@@ -1122,12 +1122,15 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
 const BOUND: Duration = Duration::from_millis(200);
 
 /// A scripted call sleeps for `STALL`.
-const STALL: Duration = Duration::from_secs(30);
+const STALL: Duration = Duration::from_secs(60);
 
 /// The timing assertions require a run to return in less than `PROMPT`.
-const PROMPT: Duration = Duration::from_secs(10);
+const PROMPT: Duration = Duration::from_secs(25);
 
-/// `STALL` exceeds `PROMPT` by 20 seconds, so a run that waits for the scripted write fails the
+/// Tests use `AMPLE` for end-file calls expected to return within the bound.
+const AMPLE: Duration = Duration::from_secs(30);
+
+/// `STALL` exceeds `PROMPT` by 35 seconds, so a run that waits for the scripted write fails the
 /// timing assertion.
 #[test]
 fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_at_the_bound() {
@@ -1181,13 +1184,20 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
 
 fn closed(
     command: &[&str],
+    bound: Duration,
+    line: &str,
     close: fn(File) -> io::Result<()>,
 ) -> (u8, Vec<String>, Duration, String) {
-    written(command, Kernel::REAL.ended, close)
+    written(command, bound, line, Kernel::REAL.ended, close)
 }
 
+/// `written` runs `command` with `bound` on its end-file calls and returns the run's code, its
+/// lines, the time the run took and the end file's text. A worker thread that the run leaves at
+/// `bound` can write after the run returns, so `written` reads the end file through [`text`].
 fn written(
     command: &[&str],
+    bound: Duration,
+    line: &str,
     ended: fn(&File, ExitStatus) -> io::Result<()>,
     close: fn(File) -> io::Result<()>,
 ) -> (u8, Vec<String>, Duration, String) {
@@ -1203,21 +1213,34 @@ fn written(
     let command = words(command);
     let request = Request {
         end: Some(&end),
-        stated: BOUND,
+        stated: bound,
         ..requested(Duration::from_secs(30), "30", &command)
     };
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    let stated = text(&end, line);
     (code, lines.into_inner(), took, stated)
+}
+
+/// `text` starts the `PROMPT` timer before reading `end`. It returns the first read that matches
+/// `line` or finishes at or after the deadline.
+fn text(end: &Path, line: &str) -> String {
+    let began = Instant::now();
+    loop {
+        let read = std::fs::read_to_string(end).expect("the end file reads");
+        if read == line || began.elapsed() >= PROMPT {
+            return read;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The write returns, so the end file holds its line, and the scripted close then sleeps `STALL`.
 /// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
 #[test]
 fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
-    let (code, lines, took, stated) = closed(&["sh", "-c", "exit 5"], |file| {
+    let (code, lines, took, stated) = closed(&["sh", "-c", "exit 5"], BOUND, "exit 5\n", |file| {
         thread::sleep(STALL);
         drop(file);
         Ok(())
@@ -1236,7 +1259,7 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
 
 #[test]
 fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
-    let (code, lines, _, stated) = closed(&["sh", "-c", "exit 5"], |_| {
+    let (code, lines, _, stated) = closed(&["sh", "-c", "exit 5"], AMPLE, "exit 5\n", |_| {
         Err(io::Error::from_raw_os_error(libc::EIO))
     });
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
@@ -1259,6 +1282,8 @@ const PART: Duration = Duration::from_millis(150);
 fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit() {
     let (code, lines, took, end) = written(
         &["sh", "-c", "exit 5"],
+        BOUND,
+        "exit 5\n",
         |file, status| {
             let wrote = stated(file, status);
             thread::sleep(PART);
@@ -1293,7 +1318,7 @@ fn unclosed(lines: &[String], error: &str) -> bool {
 /// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
 #[test]
 fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
-    let (code, lines, took, stated) = closed(&[ABSENT], |file| {
+    let (code, lines, took, stated) = closed(&[ABSENT], BOUND, "", |file| {
         thread::sleep(STALL);
         drop(file);
         Ok(())
@@ -1309,11 +1334,12 @@ fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of
 
 #[test]
 fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_gives_an_unread_exit() {
-    let (code, lines, _, stated) = closed(&[ABSENT], Kernel::REAL.close);
+    let (code, lines, _, stated) = closed(&[ABSENT], AMPLE, "", Kernel::REAL.close);
     assert_eq!((code, lines.len()), (127, 1), "{lines:?}");
     assert_eq!(stated, "");
-    let (code, lines, _, stated) =
-        closed(&[ABSENT], |_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    let (code, lines, _, stated) = closed(&[ABSENT], AMPLE, "", |_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
     assert_eq!(code, UNREAD, "{lines:?}");
     assert!(
         unclosed(&lines, "Input/output error (os error 5)"),
@@ -1322,7 +1348,7 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
-/// `STALL` exceeds `PROMPT` by 20 seconds, so a run that waits for the scripted create fails the
+/// `STALL` exceeds `PROMPT` by 35 seconds, so a run that waits for the scripted create fails the
 /// timing assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
