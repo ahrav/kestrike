@@ -909,7 +909,7 @@ fn the_run_prints_one_complete_line_for_the_batch_count() {
 #[test]
 fn a_nonzero_exit_of_a_run_whose_harnesses_credit_is_refused() {
     let trailing = format!("{}stray\n", credited_run());
-    for code in [1, 101, 124] {
+    for code in [1, 101, 124, 129, 137] {
         assert_eq!(
             batch_refusal(&trailing, code),
             tool_failure(&format!("the run exited {code}"))

@@ -17,11 +17,7 @@ fn checkout() -> PathBuf {
 fn inventories() -> (Vec<Text>, Value) {
     let top = checkout();
     let committed = read_json(&top.join(selector::INVENTORY)).unwrap();
-    let committed: Vec<Text> = declared_lanes(&committed, true)
-        .unwrap()
-        .into_iter()
-        .cloned()
-        .collect();
+    let committed: Vec<Text> = declared_lanes(&committed, true).unwrap();
     let declared = selector::load_inventory(
         &top.join(selector::INVENTORY),
         &top.join(selector::REGISTRY),
