@@ -20,9 +20,9 @@ quiet host.
 | Guardrail `verified_hits`, higher is better | may fall by at most 1 percent | the same | Its `sd` is 0.001370, so the allowance is 7.3 times the noise of one run. |
 | `max_block_regression` | 0.05 | the same | It is 38 times the survey's noise of one block (0.0513 on the contrast scale against 0.001347); the widest of the twenty runs stands 0.23 percent from their mean. |
 | Correctness command | `target/campaign-perf/check verify --bytes 68719476736 --seed 1 --limit-s 5400` | the same | With the byte-shift mutant in place it exits 101, with 231,127 of the saturation's 916,796 get rows reading `error`; on the unchanged tree each of the twenty runs exits 0 with every saturation get a hit. |
-| Surface | `storage/volume/read.rs`, `storage/volume/tick.rs`, `storage/record/crc32c.rs` | the same | The stacks through `Volume::work` of `tick.rs`, with the checksum fold of `crc32c.rs` inside them, are the surface's share. The four other files outside the harness with an entry hold 4.26 percent between them, 2.60 of it in passes the harness calls each turn of its loop. |
-| `share.value` | 0.043, with `campaign-perf/survey/profile.md` as its evidence | pending | 4.32 percent of the saturation slice's cycles stand in stacks through the surface, over all samples of the slice. The value stands above `min_effect`. |
-| Mechanism families | `verification`, `read-issue`, `completion` | those three with `copy` and `allocation` | The slice's entries of the surface are the checksum fold (3.96 percent) and the tick's work on reads and completions around it. No copy routine and no allocator has an entry of 0.2 percent or more. |
+| Surface | `storage/volume/read.rs`, `storage/volume/tick.rs`, `storage/record/crc32c.rs` | the same | The 779 samples through the surface all pass through `Volume::work` of `tick.rs`, 720 of them through `crc32c.rs`. The other files outside the harness add 821 samples (4.56 percent), 468 of them in passes the harness starts each turn of its loop. |
+| `share.value` | 0.043, with `campaign-perf/survey/profile.md` as its evidence | pending | 779 of the saturation slice's 18,002 samples have a stack through a function of the surface. The value stands above `min_effect`. |
+| Mechanism families | `verification`, `read-issue`, `completion` | those three with `copy` and `allocation` | The surface's samples stand in the checksum fold (720) and in the tick's work on reads and completions around it. A copy routine stands in 10 of the 18,002 stacks and no allocator function in any. |
 | `max_blocks` | 60 | the same | The value already ruled for this key. `c` is 12 at each `min_effect` of `noise.md`, and four times 60 is passed only at 13.7 times the survey's `s` for 0.01. |
 | `spread_hours` | 8.0 | the same | The survey's 54 minutes hold no drift of hours. Eight null sessions of 12 blocks take about 14 hours, so a spread of 8 hours adds no wait. |
 | `load_wait_seconds` | 21,600 | 345,600 | The value already ruled for this key. The longest session of the row, 60 blocks, takes 20,589 seconds, which is under it. |
@@ -50,11 +50,11 @@ quiet host.
   6.9 times.
 - **`s` is the survey's approximation.** The calibration measures it over two builds and
   a spread of hours, and each block count above follows that figure.
-- **The share is a share of cycles.** The surface holds 4.32 percent of the profiled
-  command's cycles in the saturation, 2.8 microseconds of processor a hit, and the
-  measure's own comparison holds 87.88 percent. `profile.md` states what that leaves
-  unestablished, the inlined code of `read.rs` among it.
-- **Widening the surface.** The seven files outside the harness with an entry hold 8.58
-  percent together. The table proposes no wider surface: the bound of 2.1 percent stays
-  where it is, and 2.60 of the 4.26 percent the four further files add stand in the
-  owner's passes that the harness starts, apart from a hit's reads.
+- **The share is a share of a processor's samples.** The surface holds 4.33 percent of
+  the profiled command's samples in the saturation, 2.8 microseconds of processor a hit,
+  and the measure's own comparison holds 87.88 percent. `profile.md` states what that
+  leaves unestablished, the inlined code of `read.rs` among it.
+- **Widening the surface.** The files outside the harness hold 1,604 samples together,
+  8.91 percent. The table proposes no wider surface: the bound of 2.1 percent stays
+  where it is, and 468 of the 821 samples the further files add stand in the owner's
+  passes that the harness starts, apart from a hit's reads.
