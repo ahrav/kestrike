@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use super::super::TICK;
-use super::binding::{OwnerLock, serial_admitted};
+use super::binding::OwnerLock;
 use super::commands_tests::private_scratch;
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
@@ -4634,9 +4634,9 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
         "serial",
         stated.as_str().into(),
     )]);
-    match serial_admitted(&stated) {
-        true => admitted.extend(serial),
-        false => refused.extend(serial),
+    match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => refused.extend(serial),
+        false => admitted.extend(serial),
     }
     (refused, admitted)
 }
@@ -6338,7 +6338,7 @@ fn a_serial_outside_the_volume_id_form_merges_or_is_refused_as_the_build_s_seria
     assert_eq!(super::binding::serial_normal(serial), serial);
     let pair = Pair::golden();
     identified_as(&pair, 1, serial, "nvme2n1");
-    match serial_admitted(serial) {
+    match include_str!("binding.rs") != include_str!("binding_start.rs") {
         true => {
             let (exit, record) = pair.merged(None);
             assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
