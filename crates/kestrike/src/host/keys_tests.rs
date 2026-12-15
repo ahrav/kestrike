@@ -12,7 +12,8 @@ use crate::host::config::tests::Scratch;
 use crate::net::{KEY_LEN, KeyError, KeyRing};
 use crate::storage::EngineBudget;
 
-/// A refusal is `Copy` and `'static`: it owns no buffer, so it carries no copy of a key file's text.
+/// A refusal is `Copy` and `'static`: it owns no heap buffer and borrows nothing of a key file. The table's
+/// check of each loaded refusal's `Debug` text is what shows the keys absent.
 const _: fn() = || {
     fn owns_no_buffer<T: Copy + 'static>() {}
     owns_no_buffer::<KeysError>();
@@ -207,8 +208,9 @@ fn negative_control_a_loader_that_reads_a_key_file_with_group_access_fails_the_t
 #[test]
 fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     let scratch = Scratch::new("owner-keys");
-    // Lines in another order than the peers', one key in capitals, and no line feed behind the last.
-    let text = format!("12={}\n11={}", digits(12).to_uppercase(), digits(11));
+    // Lines in another order than the peers', one key in capitals, one principal spelled with a leading zero,
+    // and no line feed behind the last.
+    let text = format!("012={}\n11={}", digits(12).to_uppercase(), digits(11));
     let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
     let keys = PrincipalKeys::load(&path, &PEERS, &PUT).unwrap();
     keys.with_view(|view| {

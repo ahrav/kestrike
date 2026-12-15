@@ -66,8 +66,8 @@ impl Drop for Scratch {
     }
 }
 
-/// A refusal is `Copy` and `'static`: it owns no buffer, so it carries no copy of a file's text, and every name
-/// in it is one of the format's own.
+/// A refusal is `Copy` and `'static`: it owns no heap buffer and borrows nothing of a file. The table's check
+/// of each loaded refusal's `Debug` text is what shows the file's text absent.
 const _: fn() = || {
     fn owns_no_buffer<T: Copy + 'static>() {}
     owns_no_buffer::<ConfigError>();
@@ -435,9 +435,10 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // The file's last line needs no line feed.
     assert_eq!(Config::parse(VALID.trim_end()), Config::parse(VALID));
     // A number is read by the language's integer grammar, as the device inventory's are: a sign and leading
-    // zeros name the same number, in a value and in a client's key.
+    // zeros name the same number, in a value, in a client's key, in a client's principal and in the grant.
     let spelled = edited(&with("port", "+4000"), "endpoint", Some("007"));
-    let spelled = edited(&spelled, "client.1", None) + "client.01=12@10.0.0.12:4101\n";
+    let spelled = edited(&spelled, "put", Some("+11;012"));
+    let spelled = edited(&spelled, "client.1", None) + "client.01=012@10.0.0.12:4101\n";
     assert_eq!(Config::parse(&spelled), Config::parse(VALID));
 }
 
