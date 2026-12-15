@@ -2721,8 +2721,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             && !volumes.lost.contains(shard)
             && !host_lost.contains(shard)
     };
-    let unmoved = |&shard: &u32| moved(shard) != Some(0);
-    if stall_only && let Some(shard) = shards.filter(healthy).find(unmoved) {
+    let moved_or_unfiled = |&shard: &u32| moved(shard) != Some(0);
+    if stall_only && let Some(shard) = shards.filter(healthy).find(moved_or_unfiled) {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
     }
     if stall_only && let Some((shard, _)) = unrowed {
