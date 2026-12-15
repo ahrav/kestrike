@@ -205,6 +205,48 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         Verdict::Unrun(oracles::UNSWEPT),
         "another shard's boot tenure never swept and its retained entry went unserved"
     );
+    let third = (FAULTED + 2) % legal.shards.len();
+    assert!(
+        other != FAULTED && third != FAULTED && third != other,
+        "three shards"
+    );
+    let rows = legal.evidence.retention.len();
+    let unlisted = altered(&|report| {
+        report.evidence.retention.remove(other);
+    });
+    let copied = altered(&|report| {
+        report.evidence.retention[other] = report.evidence.retention[third].clone();
+    });
+    assert_eq!(copied.evidence.retention.len(), rows);
+    let unrostered = [
+        ("no retention row of another shard", &unlisted),
+        (
+            "a copy of a third shard's passing row in another shard's place",
+            &copied,
+        ),
+    ];
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let mut credited = Vec::new();
+    for (name, report) in unrostered {
+        assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
+        credited.extend(Some((name, report.credit())).filter(|(_, credit)| *credit != unswept));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
+    let violated = altered(&|report| {
+        report.evidence.retention.remove(other);
+        report.evidence.retention[FAULTED].judged = Judged::Violated(NEVER_SERVED);
+    });
+    assert_eq!(
+        violated.credit().rule(),
+        Some(NEVER_SERVED),
+        "a present row's violated history beside a missing row"
+    );
+    let reordered = altered(&|report| report.evidence.retention.reverse());
+    assert_eq!(
+        reordered.credit(),
+        Verdict::Pass,
+        "one row a shard in another order"
+    );
 }
 
 #[test]

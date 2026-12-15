@@ -2266,6 +2266,15 @@ fn judge(
 ) -> Verdicts {
     let repairs = !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
+    let mut rostered: Vec<u32> = (evidence.retention.iter())
+        .map(|row| row.shard.get())
+        .collect();
+    rostered.sort_unstable();
+    let retained = match oracles::retained(&evidence.retention) {
+        failed @ Verdict::Fail(..) => failed,
+        _ if !rostered.into_iter().eq(1..=config.shape.shards) => Verdict::Unrun(oracles::UNSWEPT),
+        judged => judged,
+    };
     Verdicts {
         one_owner: oracles::one_owner(&evidence.histories, &evidence.activations),
         keeps_volume: oracles::keeps_volume(
@@ -2274,7 +2283,7 @@ fn judge(
             crashes,
             &evidence.losses,
         ),
-        retained: oracles::retained(&evidence.retention),
+        retained,
         settles: match (config.scenario.hosted(), repairs) {
             (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => oracles::unsettled(&evidence.settle),
