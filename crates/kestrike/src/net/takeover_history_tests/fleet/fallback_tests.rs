@@ -964,8 +964,14 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         replaced_twice(report);
         report.evidence.drops.pop();
     };
+    let renamed_twice = |report: &mut Report| {
+        replaced_twice(report);
+        let records = &report.evidence.histories[FAULTED].1;
+        let named = records[records.len() - 3];
+        append(report, &[named]);
+    };
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 11] = [
+    let edits: [(&str, Edit<'_>); 12] = [
         (
             "a clear in a run behind a higher generation, its checkpoint published",
             &returned,
@@ -997,6 +1003,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         (
             "a replacement's second clear with no recorded drop",
             &second_unrecorded,
+        ),
+        (
+            "a version behind the second clear that names, under its publisher's tenure, the checkpoint that clear removed",
+            &renamed_twice,
         ),
     ];
     let mut passed = Vec::new();
