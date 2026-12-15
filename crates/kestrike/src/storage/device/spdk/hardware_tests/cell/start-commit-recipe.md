@@ -124,23 +124,27 @@ The binding file also holds the function `filtered`, which installs a seccomp fi
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
 process or on a probe's own thread; one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
-test process, for a targets copy whose `memfd_create` is refused; and two cases of `cell/measure_tests.rs` and one
-of `cell/commands_tests.rs`, each on a scoped worker thread of the test process, for a read of the thread's
-affinity mask that returns `EINVAL`. In
+test process, for a targets copy whose `memfd_create` is refused; and the cases of `cell/measure_tests.rs`,
+`cell/exercise_tests.rs` and `cell/commands_tests.rs` for a read of the thread's affinity mask, which returns
+`EINVAL` on a scoped worker thread of the test process or of a one-case child process, or ends a one-case child
+process with `SIGSYS`. In
 `cell/binding.rs` it forwards to the crate's
 `seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
 start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
 of it.
 
-The binding file also holds the function `volume_on`, through which `Shape::plan` of `cell/owner.rs` builds the
-volume of a shape that holds a CPU pair, with the recovery placed on the pair's recovery CPUs. In `cell/binding.rs`
-it forwards to the fixture's `test_volume_on`, which builds the volume on the CPUs it is given. In
-`cell/binding_start.rs` it takes the volume of the start commit's `test_volume_with`, which reads the calling
-thread's affinity mask itself and panics where that read fails, and then sets the recovery's CPUs to the ones it is
-given, since the fixture of the start commit takes no CPU set. Both forms plan on the same recovery CPUs. The
-measure command's input check reads the thread's CPUs as its first step in both forms, and the exercise's `owner`
-command reads them ahead of its plan in both, so a failed read is refused ahead of the plan in both; the start
-form's plan then reads the mask a second time, behind a read that succeeded.
+The binding file also holds the function `volume_on`, through which `Shape::fixture` of `cell/owner.rs` builds the
+volume of a shape that holds a CPU pair, with the recovery placed on the pair's recovery CPUs; `Shape::plan` takes
+its volume from `Shape::fixture`. In `cell/binding.rs` it forwards to the fixture's `test_volume_on`, which builds
+the volume on the CPUs it is given. In `cell/binding_start.rs` it writes the fields of the start commit's
+`test_volume_with` out with the recovery on the CPUs it is given, since the fixture of the start commit takes no
+CPU set and reads the calling thread's affinity mask itself. The case
+`binding_tests::the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume` holds each form's volume, on a thread
+whose mask reads, to the volume of `test_volume_with` in the tree it is built in. Neither form reads the mask, so
+the plan of a shape that holds a pair makes the same calls in both forms, and a baseline and a run differ by no
+read of the mask there. The measure command's input check reads the thread's CPUs as its first step in both forms,
+and the exercise's `owner` command reads them ahead of its plan in both, so a failed read is refused ahead of the
+plan in both.
 
 The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
 `cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the
