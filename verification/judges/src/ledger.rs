@@ -85,10 +85,6 @@ impl Root {
         let path = path.to_path_buf();
         Ok(Root { dir, path })
     }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 /// Opens `relative` beneath `root`. Resolution fails with `EXDEV` where an absolute path, a
