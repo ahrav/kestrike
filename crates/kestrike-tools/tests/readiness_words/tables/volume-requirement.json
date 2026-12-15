@@ -1,0 +1,23 @@
+{"rows": [
+  {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
+   "document": "crates/kestrike/src/lib.rs",
+   "region": [{"after": "//! Each owner serves one volume from its own process"}, {"before": "\n//!\n"}],
+   "in": ["kind `ebs`",
+          "is a Multi-Attach io2 volume",
+          "NVMe reservations",
+          "bit 0 of CTRATT",
+          "ExtendedReportUnsupported",
+          "refuses a gp3 volume and an io2 volume without Multi-Attach",
+          "which the requirement takes to report that bit clear"]},
+  {"case": "the_committed_host_requirement_names_a_multi_attach_io2_volume_under_kind_ebs_and_the_attach_that_refuses_the_others",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"row": "Entry conditions"}],
+   "in": ["kind `ebs`",
+          "is a Multi-Attach io2 volume",
+          "The bind does not judge the volume type",
+          "NVMe reservations",
+          "bit 0 of CTRATT",
+          "ExtendedReportUnsupported",
+          "refuses a gp3 volume and an io2 volume without Multi-Attach",
+          "which the requirement takes to report that bit clear"]}
+]}
