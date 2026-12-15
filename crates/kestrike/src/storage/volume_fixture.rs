@@ -768,6 +768,44 @@ pub(crate) enum RootProbe {
     Unread,
 }
 
+impl RootProbe {
+    fn of(probed: &super::recovery::Probed) -> Self {
+        match probed {
+            Some(Ok(_)) => Self::Root,
+            Some(Err(refusal)) => Self::Refused(*refusal),
+            None => Self::Unread,
+        }
+    }
+}
+
+/// The verdict `volume`'s bootstrap took for root slot `slot` from the slot's one probe; `None` while the slot is
+/// unprobed and once a second probe of the slot forwarded a verdict.
+pub(crate) fn forwarded_root<P: super::os::Platform, D: super::device::Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    slot: super::recovery::Slot,
+) -> Option<RootProbe> {
+    use super::volume::Forwarded;
+    match volume.forwarded(slot) {
+        Forwarded::Once(probed) => Some(RootProbe::of(probed)),
+        Forwarded::Unprobed | Forwarded::Repeated => None,
+    }
+}
+
+pub(crate) use super::volume::Plant as BootstrapPlant;
+
+/// Runs `body` with `plant` armed on the calling thread, and restores the thread's prior plant when `body` returns or
+/// unwinds.
+pub(crate) fn planted<R>(plant: BootstrapPlant, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<BootstrapPlant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            super::volume::PLANT.set(self.0);
+        }
+    }
+    let _restore = Restore(super::volume::PLANT.replace(Some(plant)));
+    body()
+}
+
 pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
     use super::recovery::{Area, Probe, Slot, probe};
     let facts = facts(BUFFER);
@@ -789,8 +827,7 @@ pub(crate) fn probed_root(store: &Media, slot: usize) -> RootProbe {
         return RootProbe::Unread;
     };
     match probe(Crc32c::detect(), area, block, slot, false) {
-        Probe::Decoded(Ok(_)) => RootProbe::Root,
-        Probe::Decoded(Err(refusal)) => RootProbe::Refused(refusal),
+        Probe::Decoded(decoded) => RootProbe::of(&Some(decoded)),
         Probe::Read(_) => RootProbe::Unread,
     }
 }

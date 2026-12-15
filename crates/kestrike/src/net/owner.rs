@@ -1716,6 +1716,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.bound_tokens()
     }
 
+    /// See `volume_fixture::forwarded_root`.
+    #[cfg(test)]
+    pub(crate) fn forwarded_root(
+        &self,
+        slot: crate::storage::Slot,
+    ) -> Option<crate::storage::volume_fixture::RootProbe> {
+        crate::storage::volume_fixture::forwarded_root(&self.volume, slot)
+    }
+
     /// See `PutCore::track_validated`.
     #[cfg(test)]
     pub(crate) fn track_put_validation(&mut self) {

@@ -2311,6 +2311,73 @@ fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load()
     }
 }
 
+/// `forwarded_root` reads the verdict each root slot's one gate probe forwarded. Slot A's damaged block yields
+/// `Refused(Invalid)` beside slot B's `Root`. A slot A read failure yields `Unread` and increments `metadata_failed`
+/// by one. Each forwarding plant replaces slot A's `Invalid` verdict and leaves `metadata_failed` at zero. Each load
+/// opens.
+#[test]
+fn the_root_gate_forwards_one_verdict_for_each_slot_and_a_plant_replaces_an_invalid_one() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::recovery::{Slot, Undecodable};
+    use super::super::super::volume_fixture::{BootstrapPlant, RootProbe, forwarded_root, planted};
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    store.borrow_mut()[200] ^= 0x01;
+    let invalid = RootProbe::Refused(Undecodable::Invalid);
+    let other_layout = RootProbe::Refused(Undecodable::ForeignLayout);
+    let (unread, layout_plant) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    for (case, plant, fault, slot_a, failed) in [
+        ("as decoded", None, false, invalid, 0),
+        ("a failed read", None, true, RootProbe::Unread, 1),
+        ("planted unread", Some(unread), false, RootProbe::Unread, 0),
+        ("planted layout", Some(layout_plant), false, other_layout, 0),
+    ] {
+        let forwarded = |volume: &TestVolume<'_, '_>| {
+            [Slot::A, Slot::B].map(|slot| forwarded_root(volume, slot))
+        };
+        let attach = || {
+            relaunched(
+                sourced(),
+                (&store, 1, false),
+                naming(named, layout, Vec::new()),
+                |storage, volume, control| {
+                    assert_eq!(forwarded(volume), [None, None], "{case}: ahead of the gate");
+                    let mut faulted = !fault;
+                    for _ in 0..64 {
+                        if faulted {
+                            break;
+                        }
+                        if let Some(&(token, 0)) = submitted(control, Operation::Read).first() {
+                            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                            faulted = true;
+                        } else {
+                            let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                        }
+                    }
+                    assert!(faulted, "{case}: root A's probe read was faulted");
+                    load(volume, control);
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
+                    assert_eq!(resident(storage), entries.len(), "{case}");
+                    assert_eq!(
+                        forwarded(volume),
+                        [Some(slot_a), Some(RootProbe::Root)],
+                        "{case}"
+                    );
+                    assert_eq!(volume.report().metadata_failed, failed, "{case}");
+                    assert_eq!(volume.report().metadata_refused, 0, "{case}");
+                },
+            );
+        };
+        match plant {
+            Some(plant) => planted(plant, attach),
+            None => attach(),
+        }
+    }
+}
+
 /// ROOT-GATE: a whole root of another version beside a slot whose probe read failed leaves the pair undecided, so the
 /// warm attach holds `SlotUnreadable` at the failed slot with no request: on media an earlier build formatted, under
 /// a record naming a checkpoint with a data unit and under one naming an empty capture, and on this build's media

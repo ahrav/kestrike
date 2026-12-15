@@ -1256,6 +1256,30 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
     }
 }
 
+/// A sealed cold attach over a blank device probes slot A once and slot B at its own block and at each longer
+/// layout's position.
+#[test]
+fn a_root_slot_probed_more_than_once_yields_no_single_forwarded_verdict() {
+    use super::super::volume_fixture::{RootProbe, forwarded_root};
+    use super::metadata::Forwarded;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let store = media(MEDIA);
+    let (storage, arena) = (plain(2), root_arena());
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let unprobed = [Slot::A, Slot::B].map(|slot| volume.forwarded(slot) == &Forwarded::Unprobed);
+    assert_eq!(unprobed, [true, true], "ahead of the first probe");
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
+    assert_eq!(read_starts(&control), blank);
+    let invalid: Probed = Some(Err(Undecodable::Invalid));
+    assert_eq!(volume.forwarded(Slot::A), &Forwarded::Once(invalid));
+    assert_eq!(volume.forwarded(Slot::B), &Forwarded::Repeated);
+    let single = [Slot::A, Slot::B].map(|slot| forwarded_root(&volume, slot));
+    let invalid = RootProbe::Refused(Undecodable::Invalid);
+    assert_eq!(single, [Some(invalid), None]);
+}
+
 const ARBITRARY: u64 = 0x0725_B1A4_C0DE_5EED;
 
 #[test]
