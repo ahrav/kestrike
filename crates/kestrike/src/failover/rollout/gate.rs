@@ -20,11 +20,15 @@
 //!   any wave and through a latched halt. The gate clears a kept baseline when a tick's halt inputs compare the
 //!   listed shard's read record with it ([`Gate::latch`]), when a transfer of the gate verifies on the shard, and
 //!   when the gate accepts the shard's removal (REMOVED). A successor gate takes the record from the controller
-//!   ([`Gate::rebuild`]), as it takes the standing moves. The gate holds the baselines of at most [`MAX_SLOTS`]
-//!   omitted shards. If the view omits more than [`MAX_SLOTS`] shards with baselines, the gate refuses the tick
-//!   and reports [`State::Held`] with [`Reason::Inventory`]. A refused tick decides a `Removed` as any tick does,
-//!   refuses every other command with [`Reason::Inventory`], and preserves all remaining state, including every
-//!   kept baseline.
+//!   ([`Gate::rebuild`]), as it takes the standing moves. The rows seed a gate's first successful rebuild, where a
+//!   kept row takes precedence over an unverified action row for the same shard. A gate that has rebuilt keeps
+//!   its own record through each later rebuild. The gate holds the baselines of at most [`MAX_SLOTS`] omitted
+//!   shards and at most [`MAX_KEPT`] baselines in all. If the view omits more than [`MAX_SLOTS`] shards with
+//!   baselines, or its records would take the gate past [`MAX_KEPT`] baselines, the gate refuses the tick and
+//!   reports [`State::Held`] with [`Reason::Inventory`], or the latched halt, or the rebuild wait. A refused tick
+//!   decides a `Removed` as any tick does, answers a copy of a command the gate already holds with that
+//!   command's first decision, refuses every other command with [`Reason::Inventory`], delivers no request
+//!   ([`Gate::deliverable`]), marks each baseline the view omits as kept, and preserves all remaining state.
 //! - COMPLETE: a wave's install fixes the wave's membership ([`Gate::known`]). A shard is a member when its
 //!   owner is a listed host of the wave's color. The install reads the owner from the tick's record of the shard,
 //!   or from the shard's baseline when the tick holds no record of the shard. A renewed authorization of the
