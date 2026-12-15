@@ -72,14 +72,17 @@ module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that 
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 each of those two files and none in any other file of this directory. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, whose bodies and cases stand in the binding file, as the next paragraph states.
+and the loss word, whose bodies stand in the binding file and whose cases stand in
+`cell/binding/forward_tests.rs`, as the next paragraph states.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
-answer unchanged, with their cases: `single_reach`, the single-reach statement; `drained`, the drain word of the
-latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the driver's loss flag. In
-`cell/binding_start.rs` it expands to an empty item list, since the `Disk` trait of the start commit holds none
-of the four. The head's command table reads `drained` behind each pick of a poll, and `lost` behind each pick
+answer unchanged: `single_reach`, the single-reach statement; `drained`, the drain word of the
+latest pick; `lost`, the latched device loss; and `loss_word`, the handle on the driver's loss flag. Their cases
+stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;` of `cell/binding.rs` names. In
+`cell/binding_start.rs` the macro expands to an empty item list, since the `Disk` trait of the start commit holds
+none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
+text. The head's command table reads `drained` behind each pick of a poll, and `lost` behind each pick
 and each accepted submit while it has recorded no loss, a timed span's polls and submits included. A run on the
 head form therefore makes those reads of the inner driver, and the table of the start commit makes neither
 read.

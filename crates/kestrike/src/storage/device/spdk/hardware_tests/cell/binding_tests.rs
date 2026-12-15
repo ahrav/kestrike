@@ -499,32 +499,39 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
+/// The arm of `forward_single_reach!` in the head form.
+const FORWARD_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
+    "            self.disk.single_reach()\n",
+    "        }\n",
+    "\n",
+    "        fn drained(&self) -> bool {\n",
+    "            self.disk.drained()\n",
+    "        }\n",
+    "\n",
+    "        fn lost(&self) -> bool {\n",
+    "            self.disk.lost()\n",
+    "        }\n",
+    "\n",
+    "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
+    "            self.disk.loss_word()\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_single_reach!` in the start form.
+const FORWARD_START: &str = "    () => {};\n";
+
 /// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let stated = concat!(
-        "macro_rules! forward_single_reach {\n",
-        "    () => {\n",
-        "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
-        "            self.disk.single_reach()\n",
-        "        }\n",
-        "\n",
-        "        fn drained(&self) -> bool {\n",
-        "            self.disk.drained()\n",
-        "        }\n",
-        "\n",
-        "        fn lost(&self) -> bool {\n",
-        "            self.disk.lost()\n",
-        "        }\n",
-        "\n",
-        "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
-        "            self.disk.loss_word()\n",
-        "        }\n",
-        "    };\n",
-        "}\n",
-        "pub(crate) use forward_single_reach;\n",
-    );
-    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+    let form = |arm: &str| {
+        format!(
+            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
+        )
+    };
+    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
     let forward_of = |source: &'static str| {
         let from = source.find("macro_rules! forward_single_reach {").unwrap();
         let end = "pub(crate) use forward_single_reach;\n";
@@ -532,8 +539,8 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         &source[from..from + to]
     };
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => absent,
-        false => stated,
+        true => &absent,
+        false => &stated,
     };
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
@@ -649,7 +656,7 @@ const INSTALL_START: &str = concat!(
     "    );\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and their tests; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
 const REPLACEMENTS: [(&str, &str, &str); 46] = [
     (
         ADAPTER,
@@ -811,153 +818,8 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
         "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.\n",
         "",
     ),
-    (
-        FORWARD,
-        concat!(
-            "    () => {\n",
-            "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
-            "            self.disk.single_reach()\n",
-            "        }\n",
-            "\n",
-            "        fn drained(&self) -> bool {\n",
-            "            self.disk.drained()\n",
-            "        }\n",
-            "\n",
-            "        fn lost(&self) -> bool {\n",
-            "            self.disk.lost()\n",
-            "        }\n",
-            "\n",
-            "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
-            "            self.disk.loss_word()\n",
-            "        }\n",
-            "    };\n",
-        ),
-        "    () => {};\n",
-    ),
-    (
-        FORWARD,
-        concat!(
-            "\n",
-            "mod forward_tests {\n",
-            "    use super::super::cap::Capped;\n",
-            "    use crate::storage::volume_fixture::{arena, attached, config_for};\n",
-            "    use crate::storage::{\n",
-            "        CommandTable, CompletionSink, DeviceRange, Disk, EngineBudget, IO_UNIT, LossWord,\n",
-            "        PollReport, PoolKind, gate_fixture,\n",
-            "    };\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        assert!(capped.single_reach().is_none());\n",
-            "        control.state_single_reach(\n",
-            "            gate_fixture::own(),\n",
-            "            crate::failover::records::Reach::Instance,\n",
-            "        );\n",
-            "        let reach = capped.single_reach().map(|reach| reach.own());\n",
-            "        assert_eq!(reach, Some(gate_fixture::own()));\n",
-            "    }\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        let held = |word: &Option<LossWord>| word.as_ref().map(LossWord::is_lost);\n",
-            "        let word = capped.loss_word();\n",
-            "        assert_eq!(\n",
-            "            (capped.lost(), held(&word)),\n",
-            "            (false, Some(false)),\n",
-            "            \"the capped driver over a present device\"\n",
-            "        );\n",
-            "        let arena = arena();\n",
-            "        let mut table = CommandTable::new(capped, &arena, 4, &mut EngineBudget::new(usize::MAX))\n",
-            "            .map_err(|(error, _)| error)\n",
-            "            .unwrap();\n",
-            "        let relayed = table.loss_word();\n",
-            "        assert_eq!(\n",
-            "            (table.lost(), held(&relayed), table.recorded_loss()),\n",
-            "            (false, Some(false), false),\n",
-            "            \"the table over a present device\"\n",
-            "        );\n",
-            "        control.set_gone();\n",
-            "        let saved = (held(&word), held(&relayed));\n",
-            "        let fresh = held(&table.loss_word());\n",
-            "        assert_eq!(\n",
-            "            (saved, fresh, table.lost()),\n",
-            "            ((Some(true), Some(true)), Some(true), true),\n",
-            "            \"both saved words, a fresh word and the table behind the latch\"\n",
-            "        );\n",
-            "        assert!(\n",
-            "            !table.recorded_loss(),\n",
-            "            \"premise: no call of the table has recorded the loss yet\"\n",
-            "        );\n",
-            "        let mut out = Vec::with_capacity(1);\n",
-            "        let report = table.poll(&mut out);\n",
-            "        assert_eq!(\n",
-            "            (report.limit, report.delivered, out.len()),\n",
-            "            (1, 0, 0),\n",
-            "            \"premise: the poll ran its pick and delivered nothing\"\n",
-            "        );\n",
-            "        assert!(\n",
-            "            table.recorded_loss(),\n",
-            "            \"the poll's query of the driver's loss\"\n",
-            "        );\n",
-            "        let lent = table.disk_mut().map(|capped| capped.lost());\n",
-            "        assert_eq!(lent, Some(true), \"the capped driver behind the latch\");\n",
-            "    }\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_and_its_table_read_the_drain_word_of_the_inner_driver_s_latest_pick() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        let unpicked = capped.drained();\n",
-            "        let mut picked = Vec::with_capacity(1);\n",
-            "        capped.pick_completions(&mut CompletionSink::new(&mut picked, 1));\n",
-            "        assert_eq!(\n",
-            "            (unpicked, picked.len(), capped.drained()),\n",
-            "            (false, 0, true),\n",
-            "            \"the capped driver ahead of a pick and behind an empty one\"\n",
-            "        );\n",
-            "        let arena = arena();\n",
-            "        let mut table = CommandTable::new(capped, &arena, 4, &mut EngineBudget::new(usize::MAX))\n",
-            "            .map_err(|(error, _)| error)\n",
-            "            .unwrap();\n",
-            "        for block in 0..2 {\n",
-            "            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();\n",
-            "            let device = DeviceRange::new(block * IO_UNIT as u64, IO_UNIT as u32).unwrap();\n",
-            "            let accepted = table.submit_write(buffer, device);\n",
-            "            assert!(accepted.is_ok(), \"premise: the table accepts write {block}\");\n",
-            "        }\n",
-            "        control.tick(64);\n",
-            "        assert_eq!(\n",
-            "            control.deliverable(),\n",
-            "            2,\n",
-            "            \"premise: both completions are open\"\n",
-            "        );\n",
-            "        let report = |delivered, drained| PollReport {\n",
-            "            delivered,\n",
-            "            stale: 0,\n",
-            "            limit: 1,\n",
-            "            drained,\n",
-            "        };\n",
-            "        let mut out = Vec::with_capacity(1);\n",
-            "        let full = table.poll(&mut out);\n",
-            "        assert_eq!(full, report(1, false), \"one open completion stays behind\");\n",
-            "        out.clear();\n",
-            "        let last = table.poll(&mut out);\n",
-            "        assert_eq!(last, report(1, true), \"the pick takes the last one\");\n",
-            "        out.clear();\n",
-            "        let empty = table.poll(&mut out);\n",
-            "        assert_eq!(empty, report(0, true), \"an empty pick of an idle device\");\n",
-            "    }\n",
-            "}\n",
-        ),
-        "",
-    ),
+    (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, "\nmod forward_tests;\n", ""),
     (
         REFUSAL,
         concat!(
