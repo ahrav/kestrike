@@ -362,11 +362,16 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
         let _ = std::fs::remove_dir_all(&state);
     }
     // A state directory that is absent takes no ready record: the start reports no ready and releases.
-    let absent = scratch("serve-absent").join("absent");
+    let state = scratch("serve-absent");
+    let absent = state.join("absent");
     let counts = [free(10), free(6), free(10)];
     let shown = run_start("serve", &absent, ROUTED, (None, None), &counts, true);
     assert!(!shown.ok && !shown.reported);
     assert_eq!(shown.reads, [(0, 0), (UPS, 0), (UPS, DOWNS)]);
+    // A failed start that met its rule and could not publish its end record ends otherwise than at 0.
+    let shown = run_start("start-fail", &absent, UNROUTED, (None, None), &counts, true);
+    assert!(!shown.ok && !shown.reported);
+    let _ = std::fs::remove_dir_all(&state);
 }
 
 /// A `start-fail`, a start whose peer has no recorded next hop, fails at
@@ -437,6 +442,14 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
             &[free(10), None, free(10)],
             "Stations",
             "unread",
+        ),
+        // A second count that is read and no lower.
+        (
+            UNROUTED,
+            None,
+            &[free(10), free(10), free(10)],
+            "Stations",
+            "2048kB:10,1048576kB:0",
         ),
     ];
     for (peer, fail, counts, failed, second) in rows {
@@ -684,8 +697,8 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
         let state = scratch("early");
         let mut counts = VecDeque::from([free(10), free(6), free(10)]);
         let mut read = || {
-            if counts.len() == 3 {
-                // The first read stands under the guard, ahead of the first stage.
+            // The first read stands under the guard, ahead of the first stage; the third stands behind the release, where the guard still holds the signal.
+            if counts.len() != 2 {
                 stop_the_unit();
             }
             counts.pop_front().expect("a count the case scripted")

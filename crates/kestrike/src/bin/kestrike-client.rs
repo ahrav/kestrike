@@ -15,7 +15,9 @@
 //! absolute path: a unit runs in another working directory than the steps
 //! beside it. The mappings file is the `mappings` entry of the state
 //! directory `kestrike-bind` wrote for the client's ENI, whose lock the
-//! start holds.
+//! start holds. One `<dir>` serves the starts of one mappings directory:
+//! that lock is what keeps a second start from the records of a unit that
+//! is up.
 //!
 //! The size words, each required, give every field of the dataplane's
 //! configuration:
@@ -38,7 +40,8 @@
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
-//! `serve` removes the state directory's `ready` and `end` records, reads
+//! `serve` takes the lock, removes the state directory's `ready` and `end`
+//! records, reads
 //! the free hugepages of each page size, brings the dataplane up, reads
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
@@ -73,6 +76,18 @@
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
+//!
+//! The records and the lines hold the same pairs, `key=value` with no
+//! space in a value, one to a line in a record and space-separated behind
+//! `READY` or `END` on a line. A count reads `<size>kB:<pages>` for each
+//! page size, joined by commas, `unread` where the host showed none, and,
+//! for a second count, `unasked` where the start was refused ahead of its
+//! first device. The `ready` record holds `format`, `word`, `first`,
+//! `second`, `start_us` and `us.<Stage>` for each stage, in microseconds.
+//! The `end` record holds `format`, `word`, `ready` (whether ready was
+//! reported), `failed` (the stage that refused, `none`, or `unstarted`),
+//! `held` (the release stage that held, or `none`), `first`, `second`,
+//! `third`, `ok` and the stages' times again.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
 //! by a watchdog whose deadline passed, the program parks with its memory

@@ -700,8 +700,9 @@ impl<P: Platform> Stages<P> for Native {
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
-/// as a held release leaves them, and the environment stays started, so a
-/// later start in the process returns [`StartError::Second`]. A caller's
+/// as a held release leaves them, and an environment that had started
+/// stays started, so a later start in the process then returns
+/// [`StartError::Second`]. A caller's
 /// stop or detach that unwinds ends the release there: the stages ahead of
 /// it ran, and no later stage runs. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the

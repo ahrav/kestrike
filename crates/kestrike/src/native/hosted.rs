@@ -12,9 +12,9 @@
 //!   files.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
-//!   (second: at ready for a start that came up, where the release begins
-//!   for one that failed behind the caller's attach), and behind the
-//!   release (third). A start refused ahead of the caller's attach holds no
+//!   (second: at ready for a `serve` that came up, where the release
+//!   begins for every other start that got behind the caller's attach), and
+//!   behind the release (third). A start refused ahead of the caller's attach holds no
 //!   device and asks for no second count.
 //! - STATUS: `serve` ends at 0 only where it reported ready, the release
 //!   ran to its end, the third count equals the first and the second is
@@ -28,7 +28,9 @@
 //! - RECORDS: a start that holds its mappings' lock removes the state
 //!   directory's `ready` and `end` records ahead of its first count, so a
 //!   record a later step reads is that start's; a start refused by a lock
-//!   another start holds leaves that start's records. A record is written
+//!   another holder has, or that it cannot take, leaves the records as
+//!   they are. The lock is the mappings directory's, so one state directory
+//!   serves the starts of one mappings directory. A record is written
 //!   through the crate's record writer: staged, synced and renamed.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
 //!   first count until its release ended, so the service manager's stop
@@ -69,7 +71,7 @@ use crate::storage::{
 };
 
 /// The usage line of every refused command line.
-pub const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <state dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       <dir> and the mappings file are absolute paths; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation";
+pub const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <state dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation";
 
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
@@ -394,7 +396,8 @@ fn lower(second: &Free, first: &Free) -> bool {
 }
 
 /// A count as one record value: `<size>kB:<pages>` for each page size,
-/// joined by commas, or `unread`.
+/// joined by commas, or `unread`. An end record writes `unasked` for a
+/// second count its start never asked for.
 fn counted(free: Option<&Free>) -> String {
     let Some(free) = free else {
         return "unread".to_owned();
@@ -750,8 +753,8 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 }
 
 /// A start over the process's native stages: the state directory, the lock
-/// of the mappings' directory, RECORDS, the mappings, then the guarded
-/// start with the parking supervisor.
+/// of the mappings' directory, RECORDS under that lock, the mappings, then
+/// the guarded start with the parking supervisor.
 fn native(
     kind: Kind,
     words: &Start,
@@ -766,12 +769,14 @@ fn native(
         ));
     }
     let directory = words.mappings.parent().unwrap_or(Path::new("/"));
-    let lock = OwnerLock::acquire(directory);
-    if let Err(held) = &lock
-        && held.kind() == std::io::ErrorKind::WouldBlock
-    {
-        return failed("another start holds the lock of the mappings' directory");
-    }
+    // The lock stays with the process to its exit, whatever ends the start: behind a held release the port keeps its device.
+    let lock = match OwnerLock::acquire(directory) {
+        Ok(lock) => std::mem::ManuallyDrop::new(lock),
+        Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => {
+            return failed("another holder has the lock of the mappings' directory");
+        }
+        Err(error) => return failed(format_args!("the mappings' directory: {error}")),
+    };
     for name in [READY, END] {
         match std::fs::remove_file(words.state.join(name)) {
             Ok(()) => {}
@@ -779,16 +784,12 @@ fn native(
             Err(error) => return failed(format_args!("the {name} record: {error}")),
         }
     }
-    let lock = match lock {
-        Ok(lock) => lock,
-        Err(error) => return failed(format_args!("the mappings' directory: {error}")),
-    };
     let mappings = match lock.mappings() {
         Ok(mappings) => mappings,
         Err(error) => return failed(format_args!("the mappings: {error:?}")),
     };
     let supervisor = Arc::new(Parked);
-    let status = guarded(
+    guarded(
         kind,
         words,
         &mappings,
@@ -798,10 +799,7 @@ fn native(
         counts,
         notify,
         out,
-    );
-    // The lock stays with the process to its exit: behind a held release the port keeps its device.
-    std::mem::forget(lock);
-    status
+    )
 }
 
 /// `stop`: where a served start is up, with its ready record and no end
@@ -874,10 +872,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let mut counts = || free_hugepages(Path::new(HUGEPAGES));
     let out = &mut std::io::stdout().lock();
     match step {
-        Step::Start(Kind::Serve, words) => {
-            native(Kind::Serve, &words, notify.as_deref(), &mut counts, out)
-        }
-        Step::Start(kind, words) => native(kind, &words, None, &mut counts, out),
+        Step::Start(kind, words) => native(kind, &words, notify.as_deref(), &mut counts, out),
         Step::Stop {
             state,
             program,

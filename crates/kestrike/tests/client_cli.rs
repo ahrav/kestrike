@@ -280,7 +280,19 @@ fn stop_runs_its_words_for_a_served_start_and_reads_the_end_record_behind_them()
         "an end record stands ahead of the words"
     );
     fs::remove_file(&end).unwrap();
-    assert_eq!(stop(&["false".as_ref()]), Some(1), "the words ended at 1");
+    // Words that leave the same end record and end at 1.
+    let failing = "cp \"$1\" \"$2\"; exit 1";
+    let failed: [&OsStr; 5] = [
+        "sh".as_ref(),
+        "-c".as_ref(),
+        failing.as_ref(),
+        "sh".as_ref(),
+        planted.as_os_str(),
+    ];
+    let failed: Vec<&OsStr> = failed.into_iter().chain([end.as_os_str()]).collect();
+    assert_eq!(stop(&failed), Some(1), "the words ended at 1");
+    assert!(end.exists(), "the failing words left the record");
+    fs::remove_file(&end).unwrap();
     let absent = dir.join("no-such-program");
     assert_eq!(stop(&[absent.as_os_str()]), Some(1), "the words cannot run");
     assert_eq!(
@@ -311,10 +323,12 @@ fn stop_runs_its_words_for_a_served_start_and_reads_the_end_record_behind_them()
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
 /// on standard output, for `serve` and for `start-fail` alike. One whose
-/// mappings' directory is absent or holds no `mappings` file removes the
-/// records an earlier start left and publishes none, with or without such
-/// records. One whose state directory is absent says so. One refused by
-/// the lock another start holds leaves that start's records as they are.
+/// mappings' directory holds no `mappings` file removes, under the lock it
+/// took, the records an earlier start left, and publishes none, with or
+/// without such records. One whose mappings' directory is absent takes no
+/// lock and leaves the records. One whose state directory is absent says
+/// so. One refused by the lock another holder has leaves the records as
+/// they are.
 #[test]
 fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     let dir = scratch("unbound");
@@ -339,12 +353,22 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             (bound.join("mappings"), "the mappings: "),
             (dir.join("absent/mappings"), "the mappings' directory: "),
         ] {
+            // A start removes the records under the lock alone: one that cannot take the lock leaves them.
+            let locked = mappings.parent().unwrap().is_dir();
             for planted in [true, false] {
                 if planted {
                     plant();
                 }
                 refused(step, &state, &mappings, reason);
-                assert_eq!(entries(&state), Vec::<String>::new(), "{step}");
+                let left: &[&str] = if planted && !locked {
+                    &["end", "ready"]
+                } else {
+                    &[]
+                };
+                assert_eq!(entries(&state), left, "{step} {reason}");
+                for name in left {
+                    fs::remove_file(state.join(name)).unwrap();
+                }
             }
         }
         let absent = dir.join("no-state");
@@ -362,7 +386,7 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             step,
             &state,
             &bound.join("mappings"),
-            "another start holds the lock",
+            "another holder has the lock",
         );
         assert_eq!(entries(&state), ["end", "ready"], "{step}");
         drop(held);
