@@ -241,7 +241,7 @@ impl Wide {
     ///
     /// # Panics
     ///
-    /// When a candidate's first block differs in length from `area.layout().unit`.
+    /// `feed` panics if a candidate's first block has a length other than `area.layout().unit`. [`Fold::piece`] panics if a later block differs in length from the first.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match self.fold {
             Some(fold) => fold.piece(bytes),
@@ -249,7 +249,8 @@ impl Wide {
                 assert_eq!(
                     bytes.len(),
                     area.layout().unit as usize,
-                    "a first block is one area unit"
+                    "a first block is one area unit: candidate block {}",
+                    self.next
                 );
                 let unit = (self.next.checked_mul(u64::from(area.layout().unit)))
                     .and_then(|offset| u32::try_from(offset).ok());

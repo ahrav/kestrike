@@ -937,6 +937,15 @@ pub(crate) fn restart_over(
     store: &Shared,
     media: &Media,
 ) -> (Exit, Target, Option<MetadataOutcome>, usize) {
+    let (exit, target, outcome, (_, writes)) = restart_counting(store, media);
+    (exit, target, outcome, writes)
+}
+
+/// Like [`restart_over`], `restart_counting` reports accepted device operations, but its final field is a `(reads, writes)` count pair.
+fn restart_counting(
+    store: &Shared,
+    media: &Media,
+) -> (Exit, Target, Option<MetadataOutcome>, (usize, usize)) {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (acquired, control) = restarted((store, &registry, media), &arena, &clock);
@@ -948,7 +957,26 @@ pub(crate) fn restart_over(
         (OWNER, DEPTH),
         (&control, turns(&control)),
     );
-    (exit, target, outcome, control.accepted(Operation::Write))
+    let accepted = (
+        control.accepted(Operation::Read),
+        control.accepted(Operation::Write),
+    );
+    (exit, target, outcome, accepted)
+}
+
+fn cold_store() -> Shared {
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::takeover::tests::{c_host, with_c};
+    let record = crate::failover::records::ShardRecord {
+        standby: Some(c_host()),
+        ..crate::failover::restart::tests::shard_record(4)
+    };
+    assert_eq!(record.checkpoint, None, "the attach starts cold");
+    let volume = VolumeRecord {
+        layout: crate::storage::warm_sim::layout(),
+        ..with_c()
+    };
+    crate::failover::restart::tests::store(record, volume)
 }
 
 /// A warm restart over a volume an earlier build formatted, whose record names a checkpoint with a data unit, reads
@@ -978,18 +1006,7 @@ fn a_warm_restart_over_a_volume_an_earlier_build_formatted_requests_its_retireme
 /// `0x8003` root, refuses `ForeignFormat` and parks as `Retire` at the tenure's `(g, owner, E)`, with no write.
 #[test]
 fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement() {
-    use crate::failover::records::VolumeRecord;
-    use crate::failover::takeover::tests::{c_host, with_c};
-    let record = crate::failover::records::ShardRecord {
-        standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
-    };
-    assert_eq!(record.checkpoint, None, "the attach starts cold");
-    let volume = VolumeRecord {
-        layout: crate::storage::warm_sim::layout(),
-        ..with_c()
-    };
-    let store = crate::failover::restart::tests::store(record, volume);
+    let store = cold_store();
     let (_, media) = warm_volume();
     earlier_format(&media);
     let before = media.borrow().clone();
@@ -1010,8 +1027,6 @@ fn a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retireme
 
 #[test]
 fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_and_writes_nothing() {
-    use crate::failover::records::VolumeRecord;
-    use crate::failover::takeover::tests::{c_host, with_c};
     use crate::storage::device::BlockWrite;
     use crate::storage::volume_fixture::{OneBlock, root_formats};
     let media = {
@@ -1037,22 +1052,13 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
         "premise: slot B's root records the sealed version"
     );
     assert_eq!(
-        facts(BUFFER as u32).block_write,
+        facts(BUFFER).block_write,
         BlockWrite::Atomic,
         "premise: the restart reads the media under the atomic verdict"
     );
-    let record = crate::failover::records::ShardRecord {
-        standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
-    };
-    assert_eq!(record.checkpoint, None, "the attach starts cold");
-    let volume = VolumeRecord {
-        layout: crate::storage::warm_sim::layout(),
-        ..with_c()
-    };
-    let store = crate::failover::restart::tests::store(record, volume);
+    let store = cold_store();
     let before = media.borrow().clone();
-    let (exit, target, outcome, writes) = restart_over(&store, &media);
+    let (exit, target, outcome, (reads, writes)) = restart_counting(&store, &media);
     assert_eq!(
         outcome,
         Some(MetadataOutcome::ForeignFormat {
@@ -1067,6 +1073,7 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
         "a stored-format refusal requests the retirement"
     );
     assert_eq!(writes, 0, "the device accepts no write");
+    assert_eq!(reads, 2, "the two root probes are the attach's reads");
     assert!(*media.borrow() == before, "the media is unchanged");
 }
 
@@ -1075,17 +1082,7 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
 /// with no retirement request and no write.
 #[test]
 fn a_cold_restart_over_a_damaged_root_version_holds_with_no_retirement_request() {
-    use crate::failover::records::VolumeRecord;
-    use crate::failover::takeover::tests::{c_host, with_c};
-    let record = crate::failover::records::ShardRecord {
-        standby: Some(c_host()),
-        ..crate::failover::restart::tests::shard_record(4)
-    };
-    let volume = VolumeRecord {
-        layout: crate::storage::warm_sim::layout(),
-        ..with_c()
-    };
-    let store = crate::failover::restart::tests::store(record, volume);
+    let store = cold_store();
     let (_, media) = warm_volume();
     for slot in [0, IO_UNIT] {
         media.borrow_mut()[slot + 8] ^= 0x07;

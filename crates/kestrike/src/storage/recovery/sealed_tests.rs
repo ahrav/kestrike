@@ -631,24 +631,6 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
     };
     let wide = begun();
     assert_eq!((wide.unit(), wide.block()), (Some(16_384), 3));
-    let fed = begun().feed(crc, &wider, &[0; 8192]);
-    assert!(
-        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-        "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
-    );
-    for len in [4096, 8191, 8193, 16_384] {
-        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            begun().feed(crc, &sealed, &vec![0; len])
-        }));
-        let message = match fed {
-            Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
-            Ok(fed) => panic!("a continuation of {len} bytes returned {fed:?}"),
-        };
-        assert!(
-            message.contains("a piece is one unit"),
-            "a continuation of {len} bytes panicked with {message:?}"
-        );
-    }
     let fed = Wide::candidate(2).feed(crc, &sealed, &first(4096, 8192));
     let Probe::Read(wide) = fed else {
         panic!(
@@ -656,36 +638,64 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         );
     };
     assert_eq!((wide.unit(), wide.block()), (Some(8192), 3));
+    let mut other_magic = first(4096, 8192);
+    other_magic[0] ^= 0xff;
     let refused = [
         (
             "byte 8,192 of the 4,096-byte area under a header of 16,384",
             &sealed,
-            2,
-            16_384,
+            (2, 8192),
+            first(4096, 16_384),
         ),
         (
-            "byte 2^31 of the 4,096-byte area, above the bytes a fold admits",
+            "byte 8,192 of the 4,096-byte area over a zeroed block",
             &sealed,
-            1 << 19,
-            1 << 31,
+            (2, 8192),
+            vec![0; 4096],
         ),
         (
-            "byte 2^32 of the 8,192-byte area, past 32 bits",
+            "byte 8,192 of the 4,096-byte area under another magic",
+            &sealed,
+            (2, 8192),
+            other_magic,
+        ),
+        (
+            "byte 2^31 of the 4,096-byte area, above the bytes a fold admits, under a header of 2^31",
+            &sealed,
+            (1 << 19, 1 << 31),
+            first(4096, 1 << 31),
+        ),
+        (
+            "byte 2^32 of the 8,192-byte area, past 32 bits, under a header of 2^31",
             &wider,
-            1 << 19,
-            1 << 31,
+            (1 << 19, 1 << 32),
+            first(8192, 1 << 31),
         ),
     ];
-    assert!(
-        (1u32 << 31) > super::block::WIDER_READ && (1u64 << 19) * 8192 > u64::from(u32::MAX),
-        "premise: byte 2^31 lies above the bytes a fold admits and byte 2^32 past 32 bits"
-    );
-    for (case, under, block, recorded) in refused {
-        let fed =
-            Wide::candidate(block).feed(crc, under, &first(under.layout().unit as usize, recorded));
+    const { assert!((1u32 << 31) > super::block::WIDER_READ) };
+    for (case, under, (block, offset), bytes) in refused {
+        assert_eq!(
+            block * u64::from(under.layout().unit),
+            offset,
+            "premise: {case}"
+        );
+        let fed = Wide::candidate(block).feed(crc, under, &bytes);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "{case}: {fed:?}"
+        );
+    }
+    let fed = begun().feed(crc, &wider, &[0; 8192]);
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+        "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
+    );
+    for len in [4096, 8191, 8193, 16_384] {
+        let case = format!("a continuation of {len} bytes");
+        let message = panic_message(&case, || begun().feed(crc, &sealed, &vec![0; len]));
+        assert!(
+            message.contains("a piece is one unit"),
+            "{case} panicked with {message:?}"
         );
     }
     for under in [&sealed, &wider] {
@@ -810,19 +820,29 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
     longer.push(0);
     let mut double = first.clone();
     double.resize(8192, 0);
-    for other in [&first[..4095], &longer[..], &double[..]] {
-        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Wide::candidate(2).feed(crc, &sealed, other)
-        }));
-        let message = match fed {
-            Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
-            Ok(fed) => panic!("a first block of {} bytes returned {fed:?}", other.len()),
-        };
+    let zeros = [0u8; 4095];
+    let rows = [
+        (2, &first[..4095]),
+        (2, &longer[..]),
+        (2, &double[..]),
+        (2, &zeros[..]),
+        (1 << 20, &first[..4095]),
+    ];
+    for (block, other) in rows {
+        let case = format!("a first block of {} bytes at block {block}", other.len());
+        let message = panic_message(&case, || Wide::candidate(block).feed(crc, &sealed, other));
         assert!(
             message.contains("a first block is one area unit"),
-            "a first block of {} bytes panicked with {message:?}",
-            other.len()
+            "{case} panicked with {message:?}"
         );
+    }
+}
+
+/// The helper returns a `String` panic payload verbatim and an empty string for other payloads. If `feed` returns, the helper panics with `case` and the returned `Probe`.
+fn panic_message(case: &str, feed: impl FnOnce() -> Probe) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(feed)) {
+        Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
+        Ok(fed) => panic!("{case} returned {fed:?}"),
     }
 }
 
