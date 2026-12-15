@@ -1,3 +1,6 @@
+use std::fs;
+use std::io;
+
 use serde_json::json;
 
 use super::*;
@@ -140,7 +143,7 @@ fn a_receipt_is_published_beside_stale_or_long_names() {
 }
 
 #[test]
-fn a_directory_the_receipt_cannot_sync_leaves_no_receipt() {
+fn a_directory_the_judge_cannot_open_is_refused_before_any_name_stands() {
     use std::os::unix::fs::PermissionsExt;
     // SAFETY: `geteuid` reads the process's effective user id.
     if unsafe { libc::geteuid() } == 0 {
@@ -152,11 +155,113 @@ fn a_directory_the_receipt_cannot_sync_leaves_no_receipt() {
     let shut = scratch.path().join("shut");
     fs::create_dir(&shut).expect("a directory");
     let file = shut.join("receipt.json");
-    let stood = target(&root, &file).expect("a target");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o300)).expect("write and search");
-    let published = publish(&stood, &json!({"key": 1}));
+    let targeted = target(&root, &file).err().map(|verdict| verdict.detail);
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).expect("the mode again");
-    assert!(published.is_err());
-    assert!(!file.exists(), "no receipt stands");
+    let detail = targeted.expect("a directory the judge cannot open");
+    assert!(detail.contains("the receipt's directory"), "{detail}");
     assert_eq!(fs::read_dir(&shut).expect("the directory").count(), 0);
+}
+
+fn failing(_: &File) -> io::Result<()> {
+    Err(io::Error::other("a failed sync"))
+}
+
+#[test]
+fn an_evidence_directory_that_cannot_sync_or_was_replaced_leaves_no_receipt() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("unsynced.json");
+    let stood = target(&root, &file).expect("a target");
+    reserve(&stood).expect("the evidence directory");
+    let syncs = Syncs {
+        evidence: failing,
+        ..SYNCS
+    };
+    let detail = published(&stood, &json!({"key": 1}), syncs)
+        .expect_err("an unsynced evidence directory")
+        .detail;
+    assert!(
+        detail.contains("the evidence directory: a failed sync"),
+        "{detail}"
+    );
+    assert!(!file.exists(), "no receipt stands");
+    let file = scratch.path().join("replaced.json");
+    let stood = target(&root, &file).expect("a target");
+    reserve(&stood).expect("the evidence directory");
+    fs::rename(stood.evidence(), scratch.path().join("moved")).expect("the directory moves");
+    fs::write(stood.evidence(), "a file").expect("a file in its place");
+    let detail = publish(&stood, &json!({"key": 1}))
+        .expect_err("a replaced evidence directory")
+        .detail;
+    assert!(
+        detail.contains("is another than the judge made"),
+        "{detail}"
+    );
+    assert!(!file.exists(), "no receipt stands");
+}
+
+#[test]
+fn a_directory_sync_that_fails_after_the_link_says_the_receipt_stands() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("linked.json");
+    let stood = target(&root, &file).expect("a target");
+    let syncs = Syncs {
+        dir: failing,
+        ..SYNCS
+    };
+    let detail = published(&stood, &json!({"key": 1}), syncs)
+        .expect_err("an unsynced directory")
+        .detail;
+    assert!(
+        detail.contains("stands, and its directory did not sync"),
+        "{detail}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).expect("the receipt"),
+        "{\n  \"key\": 1\n}\n"
+    );
+}
+
+#[test]
+fn a_receipt_is_linked_into_the_directory_its_target_opened() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let first = scratch.path().join("first");
+    fs::create_dir(&first).expect("a directory");
+    let stood = target(&root, &first.join("receipt.json")).expect("a target");
+    let moved = scratch.path().join("moved");
+    fs::rename(&first, &moved).expect("the directory moves");
+    fs::create_dir(&first).expect("another directory at its old name");
+    publish(&stood, &json!({"key": 1})).expect("the receipt");
+    assert!(
+        moved.join("receipt.json").is_file(),
+        "the receipt stands in the opened directory"
+    );
+    assert!(
+        !first.join("receipt.json").exists(),
+        "the new directory holds no receipt"
+    );
+}
+
+#[test]
+fn a_relative_root_is_resolved_before_it_holds_a_receipt() {
+    for (root, file) in [
+        (".", "src/absent-receipt.json"),
+        ("src/..", "absent-receipt.json"),
+        ("src", "src/../src/absent-receipt.json"),
+    ] {
+        let detail = target(Path::new(root), Path::new(file))
+            .err()
+            .map(|verdict| verdict.detail)
+            .unwrap_or_default();
+        assert!(
+            detail.contains("lies in the root"),
+            "{root} {file}: {detail}"
+        );
+    }
 }

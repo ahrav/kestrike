@@ -12,27 +12,30 @@ reads of the ledger and the project file, and the receipt's paths.
 | Exit | Outcome | When |
 | --- | --- | --- |
 | 0 | `credited` | `test PATH ... ok` as the one row of the head of P's binary's block, `running 1 test` and `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured` there, each other binary's block of ignored rows of PATH alone with `0 passed; 0 failed`, no line that starts `not run:` or `skipped:` in the output P's binary captured or on cargo's standard error under P's `Running` line, and cargo's exit 0 |
-| 1 | `mismatch` | `test PATH ... FAILED`, named by its one panic's `panicked at` place and message, by libtest's note for a `#[should_panic]` test, or as a count where it recorded several panics; an unmet witness: no binary of P ran, P's binary ran no test `PATH`, `test PATH ... ignored`, or a `not run:` or `skipped:` line; a test of another binary passed or failed |
-| 2 | `tool-failure` | a refusal; a version that differs from its pin; a failed probe or build; output outside libtest's forms; a skip line under another binary's `Running` line or ahead of the first; a child ended by a signal the judge did not send, other than SIGKILL; a fault of the judge |
-| 3 | `incomplete` | a deadline (124), the judge's SIGINT (130) or SIGTERM (143), a child ended by a SIGKILL the judge did not send (137), or cargo's exit 101 with its report that SIGKILL ended P's binary, the last binary it ran |
+| 1 | `mismatch` | `test PATH ... FAILED`, named by the last panic of the test's own thread, else by its one panic, by libtest's note for a `#[should_panic]` test, or as a count where only other threads panicked; an unmet witness: no binary of P ran, P's binary ran no test `PATH`, `test PATH ... ignored`, or a `not run:` or `skipped:` line; a test of another binary passed or failed |
+| 2 | `tool-failure` | a refusal; a version that differs from its pin; a failed probe or build; output outside libtest's forms, output that ends inside a line, and blocks that do not pair one to one with cargo's `Running` lines; a binary that failed PATH ahead of a later binary's run of it; a skip line under another binary's `Running` line or ahead of the first; a child ended by a signal the judge did not send, other than SIGKILL; a fault of the judge |
+| 3 | `incomplete` | a deadline (124), the judge's SIGINT (130) or SIGTERM (143), a child ended by a SIGKILL the judge did not send (137), or cargo's exit 101 with its last report, after P's `Running` line, that SIGKILL ended P's binary, the last binary it ran, every earlier block being whole and inert |
 
 `verdict::libtest` takes libtest's standard output, cargo's standard error,
 cargo's exit, the file stem of P's binary (the target's name with `-` as
 `_`) and the test path. The caller binds the stem to the row's package: the
 library takes the one `Running` line whose file is `<stem>-<16 hex digits>`
-as P's binary. It pairs the k-th `Running` line with the k-th block of
-libtest's output. A block is its `running N tests` line, its head of rows up
-to the first blank line, the output its tests captured, and its
-`test result:` line, read whole with each count in canonical digits and its
-`finished in` time. A block whose rows are all `ignored` has libtest's fixed
-form; the block of the binary that ran PATH is read from both ends, from its
-head and from its result line, so what a test prints is read as captured
-output and never as libtest's framing. A head row may carry the label
-` - should panic`, and a slow test's notice
-`test PATH has been running for over 60 seconds` stands in the head beside
-its row. A skip line is a line that starts `not run:` or `skipped:` after
-its indentation; a test that prints one for any part of its body reads as an
-unmet witness.
+as P's binary. It reads libtest's output forward, block by block, and pairs
+the k-th `Running` line with the k-th block. A block is its `running N tests`
+line, its head of rows up to the first blank line, the output its test
+printed, and its `test result:` line, read whole with each count in
+canonical digits and its `finished in` time. A block whose rows are all
+`ignored` has libtest's fixed form. The block of a binary that ran PATH ends
+at the first `test result:` line that parses and follows its closing lines
+(an empty line, `successes:` or `failures:`, `    PATH` and an empty line);
+the lines between its `---- PATH stdout ----` banner and those closing lines
+are what the test printed, so a test's output is read as payload and never
+as libtest's framing. A head row may carry the label ` - should panic`, and
+a slow test's notice `test PATH has been running for over 60 seconds` stands
+in the head beside its row. A skip line is a line that starts `not run:` or
+`skipped:` after its indentation; a test that prints one for any part of its
+body reads as an unmet witness. A detail quotes at most 16 lines of a
+panic's message.
 
 ## Phases
 
@@ -104,14 +107,17 @@ tool, another item form and a wanted tool with no pin. A `#` opens a comment
 at a line's start or after a space or a tab. A read refuses what is no
 regular file, a FIFO included, and a file of more than 64 MiB.
 
+`receipt::target` takes a receipt path `FILE` whose last component names a
 file, at which no entry stands, and whose directory resolves outside the
-resolved root; `receipt::reserve` makes `FILE.evidence/` at mode 0700, which
-fails where any entry stands at that name. `receipt::publish` opens the
-receipt's directory first, syncs a reserved evidence directory and its
-entry, writes the receipt into an unnamed file of that directory, syncs it,
-then links it at `FILE`, which fails where `FILE` exists. A directory sync
-that fails after the link is refused with a detail that says the receipt
-stands.
+resolved root, and opens that directory. `receipt::reserve` makes
+`FILE.evidence/` at mode 0700 in the opened directory, which fails where any
+entry stands at that name, and holds it open. `receipt::publish` syncs a
+reserved evidence directory, which must still be the directory `reserve`
+made, and its entry; it writes the receipt into an unnamed file
+(`O_TMPFILE`) of the opened directory, syncs it, then links it at its name
+in that directory through `/proc/self/fd`, which fails where an entry
+stands at that name. A directory sync that fails after the link is refused
+with a detail that says the receipt stands.
 
 ## Checks
 

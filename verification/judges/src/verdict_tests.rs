@@ -314,11 +314,40 @@ fn should_panic_cases_and_slow_notices_read_as_their_test() {
 }
 
 #[test]
-fn a_failure_with_several_panics_names_none_of_them() {
+fn a_failure_with_several_panics_names_the_last_of_its_own_thread() {
     let caught = PANIC.replace("assertion `left == right` failed", "a caught panic");
     let verdict = judged(&out(&block_failed(&format!("{caught}{PANIC}"))), 101);
-    expect(&verdict, Outcome::Mismatch, "2 panics recorded", "two");
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "assertion `left == right` failed",
+        "two",
+    );
     assert!(!verdict.detail.contains("caught"), "{}", verdict.detail);
+    let helper = PANIC.replace(&format!("thread '{PATH}'"), "thread 'helper'");
+    let verdict = judged(&out(&block_failed(&format!("{PANIC}{helper}"))), 101);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "geometry.rs:621:25: assertion",
+        "helper after",
+    );
+    let other = helper.replace("assertion `left == right` failed", "a second helper");
+    let verdict = judged(&out(&block_failed(&format!("{helper}{other}"))), 101);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "2 panics recorded, none by the test's own thread",
+        "helpers alone",
+    );
+    let noted = format!("note: test did not panic as expected at src/lib.rs:15:8\n{PANIC}");
+    let verdict = judged(&out(&block_failed(&noted)), 101);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "geometry.rs:621:25: assertion",
+        "printed note",
+    );
     let printed = "the run panicked at the wrong place";
     let verdict = judged(&out(&block_failed(&format!("{printed}\n{PANIC}"))), 101);
     expect(&verdict, Outcome::Mismatch, "geometry.rs:621:25", "printed");
@@ -608,4 +637,140 @@ fn each_stop_is_incomplete_and_each_unsent_signal_but_sigkill_a_tool_failure() {
         );
     }
     assert_eq!(ended("run", Status::Exited(101)), Ok(101));
+}
+
+fn refused(out: &str, err: &str, code: i32, case: &str) {
+    let verdict = libtest(out, err, code, "kestrike", PATH);
+    assert_eq!(
+        verdict.outcome,
+        Outcome::ToolFailure,
+        "{case}: {}",
+        verdict.detail
+    );
+}
+
+#[test]
+fn blocks_pair_one_to_one_with_the_running_lines() {
+    let one = format!("{FINISHED}{KESTRIKE}");
+    let twice = format!("{}{}", block_passed("body ran"), block_passed("body ran"));
+    refused(&twice, &one, 0, "two passing blocks for one launch");
+    let failing = format!("{}{}", block_passed("body ran"), block_failed(PANIC));
+    refused(
+        &failing,
+        &one,
+        101,
+        "a passing and a failing block for one launch",
+    );
+    let later = format!(
+        "{RAN}     Running unittests src/lib.rs (target/debug/deps/sim_host-b91011a35e1d713b)\n"
+    );
+    refused(
+        &passed("body ran"),
+        &later,
+        0,
+        "a later launch with no block",
+    );
+    let verdict = libtest(&block_passed("body ran"), &one, 0, "kestrike", PATH);
+    assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
+}
+
+#[test]
+fn a_block_cut_inside_its_last_line_is_refused() {
+    let whole = passed("body ran");
+    let cut = whole.trim_end_matches('\n');
+    refused(cut, RAN, 0, "the last footer without its newline");
+    let mine = block_passed("body ran");
+    let cut = format!("{EMPTY}{}", mine.trim_end_matches('\n'));
+    let two = format!("{FINISHED}{CAMPAIGN}{KESTRIKE}");
+    refused(&cut, &two, 0, "P's footer without its newline");
+}
+
+#[test]
+fn a_sibling_that_ran_the_test_is_read_whole_before_its_mismatch() {
+    let sibling = block_passed("body ran").replace(
+        "test result: ok. 1 passed; 0 failed",
+        "test result: ok. 0 passed; 0 failed",
+    );
+    refused(
+        &format!("{sibling}{}{EMPTY}", block_passed("x")),
+        RAN,
+        0,
+        "a zero footer",
+    );
+    let contradicts = block_passed("body ran").replace(
+        "test result: ok. 1 passed; 0 failed",
+        "test result: FAILED. 0 passed; 0 failed",
+    );
+    refused(
+        &format!("{contradicts}{}{EMPTY}", block_passed("x")),
+        RAN,
+        0,
+        "FAILED with none",
+    );
+    let open = format!("\nrunning 1 test\ntest {PATH} ... FAILED\n\nsuccesses:\n");
+    let two = format!("{FINISHED}{CAMPAIGN}{SPDK}");
+    refused(&open, &two, 101, "an unfinished sibling with P absent");
+    let failed_first = format!("{}{}{EMPTY}", block_failed(PANIC), block_passed("x"));
+    refused(&failed_first, RAN, 101, "a run after a failed binary");
+    let whole = format!("{}{}{EMPTY}", block_passed("body ran"), block_passed("x"));
+    expect(
+        &judged(&whole, 0),
+        Outcome::Mismatch,
+        "the test binary campaign_monitor ran",
+        "a whole sibling",
+    );
+}
+
+#[test]
+fn a_sigkill_reads_only_cargos_last_report_after_ps_running_line() {
+    let two = format!("{FINISHED}{CAMPAIGN}{KESTRIKE}");
+    let mine = killed("kestrike-3c361fa4b6fa55d7");
+    let header = format!("{EMPTY}\nrunn");
+    let verdict = libtest(&header, &format!("{two}{mine}"), 101, "kestrike", PATH);
+    expect(
+        &verdict,
+        Outcome::Incomplete,
+        "(137)",
+        "cut inside its header",
+    );
+    let open = format!("{EMPTY}\nrunning 1 test\ntest {PATH} ... ");
+    let early = format!("{FINISHED}{CAMPAIGN}{mine}{KESTRIKE}");
+    refused(&open, &early, 101, "a report ahead of P's Running line");
+    let segv = mine.replace(
+        "signal: 9, SIGKILL: kill",
+        "signal: 11, SIGSEGV: invalid memory reference",
+    );
+    refused(
+        &open,
+        &format!("{two}{mine}{segv}"),
+        101,
+        "a later report of another signal",
+    );
+    let spaced = mine.replace("/work/tree/", "/work/a tree/");
+    let verdict = libtest(&open, &format!("{two}{spaced}"), 101, "kestrike", PATH);
+    expect(
+        &verdict,
+        Outcome::Incomplete,
+        "(137)",
+        "a path with a space",
+    );
+}
+
+#[test]
+fn a_long_capture_or_panic_message_is_read_without_an_entry_for_each_line() {
+    let lines = "x\n".repeat(1 << 20);
+    let long = passed(&lines);
+    let (verdict, bytes) = crate::tests::allocated(|| judged(&long, 0));
+    assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
+    assert!(bytes < long.len(), "{bytes} bytes for {} bytes", long.len());
+    let message = PANIC.replace("  left: 28\n", &lines);
+    let failing = out(&block_failed(&message));
+    let (verdict, bytes) = crate::tests::allocated(|| judged(&failing, 101));
+    assert_eq!(verdict.outcome, Outcome::Mismatch, "{}", verdict.detail);
+    assert!(
+        bytes < failing.len(),
+        "{bytes} bytes for {} bytes",
+        failing.len()
+    );
+    assert!(verdict.detail.len() < 512, "{}", verdict.detail.len());
 }

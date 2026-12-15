@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::str::Lines;
 
 use crate::phase::Status;
@@ -33,9 +34,13 @@ pub fn first_error(err: &str) -> String {
 
 const RUNNING: &str = "     Running ";
 
+const REPORT: &str = "process didn't exit successfully: `";
+
 const KILLED: &str = "` (signal: 9, SIGKILL: kill)";
 
 const TAIL: [&str; 4] = ["successes:", "", "successes:", ""];
+
+const QUOTED: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Totals {
@@ -94,7 +99,7 @@ fn running(line: &str) -> Option<u64> {
 }
 
 enum Row<'a> {
-    Ran(&'a str),
+    Ran(&'a str, bool),
     Ignored(&'a str),
     Slow,
 }
@@ -104,9 +109,12 @@ fn row<'a>(line: &'a str, path: &str) -> Option<Row<'a>> {
     if let Some(notice) = rest.strip_prefix(" has been running for over ") {
         return count(notice.strip_suffix(" seconds")?).map(|_| Row::Slow);
     }
-    let rest = rest.strip_prefix(" - should panic").unwrap_or(rest);
+    let (rest, should) = match rest.strip_prefix(" - should panic") {
+        Some(rest) => (rest, true),
+        None => (rest, false),
+    };
     match rest.strip_prefix(" ... ")? {
-        word @ ("ok" | "FAILED") => Some(Row::Ran(word)),
+        word @ ("ok" | "FAILED") => Some(Row::Ran(word, should)),
         word if word == "ignored" || word.starts_with("ignored, ") => Some(Row::Ignored(word)),
         _ => None,
     }
@@ -116,7 +124,7 @@ fn row<'a>(line: &'a str, path: &str) -> Option<Row<'a>> {
 struct Head<'a> {
     tests: u64,
     runs: u64,
-    ran: Option<&'a str>,
+    ran: Option<(&'a str, bool)>,
     ignores: u64,
     ignored: Option<&'a str>,
     stray: Option<&'a str>,
@@ -137,9 +145,9 @@ fn head<'a>(lines: &mut Lines<'a>, path: &str, tests: u64) -> Head<'a> {
             return head;
         }
         match row(line, path) {
-            Some(Row::Ran(word)) => {
+            Some(Row::Ran(word, should)) => {
                 head.runs = head.runs.saturating_add(1);
-                head.ran.get_or_insert(word);
+                head.ran.get_or_insert((word, should));
             }
             Some(Row::Ignored(word)) => {
                 head.ignores = head.ignores.saturating_add(1);
@@ -168,78 +176,6 @@ fn nonblank<'a>(next: impl FnMut() -> Option<&'a str>) -> Option<&'a str> {
     std::iter::from_fn(next).find(|line| !line.is_empty())
 }
 
-struct Front<'a> {
-    inert: Vec<Option<&'a str>>,
-    first: Option<Head<'a>>,
-}
-
-fn forward<'a>(lines: &mut Lines<'a>, path: &str) -> Result<Front<'a>, String> {
-    let mut front = Front {
-        inert: Vec::new(),
-        first: None,
-    };
-    while let Some(line) = nonblank(|| lines.next()) {
-        let outside = || format!("a line stands outside a test binary's block: {line}");
-        let head = head(lines, path, running(line).ok_or_else(outside)?);
-        if head.runs > 0 || head.stray.is_some() || head.cut {
-            front.first = Some(head);
-            return Ok(front);
-        }
-        let at = front.inert.len() + 1;
-        let form = || format!("the block of test binary {at} is not libtest's form");
-        if !TAIL.iter().all(|want| lines.next() == Some(*want)) {
-            return Err(form());
-        }
-        let totals = lines.next().and_then(totals).ok_or_else(form)?;
-        if !inert(totals, head.tests, head.ignores) {
-            return Err(form());
-        }
-        front.inert.push(head.ignored);
-    }
-    Ok(front)
-}
-
-fn backward(lines: &mut Lines, path: &str) -> Result<(usize, Option<Totals>), String> {
-    let mut after = 0;
-    while let Some(line) = nonblank(|| lines.next_back()) {
-        let Some(totals) = totals(line) else {
-            if line.starts_with("test result: ") {
-                return Err(format!("an unparsed result line: {line}"));
-            }
-            return Ok((after, None));
-        };
-        if totals.passed.saturating_add(totals.failed) > 0 {
-            return Ok((after, Some(totals)));
-        }
-        let form =
-            || format!("the block of test binary {after} from the end is not libtest's form");
-        if !TAIL
-            .iter()
-            .rev()
-            .all(|want| lines.next_back() == Some(*want))
-            || lines.next_back() != Some("")
-        {
-            return Err(form());
-        }
-        let mut ignores: u64 = 0;
-        let tests = loop {
-            let line = lines.next_back().ok_or_else(form)?;
-            if let Some(tests) = running(line) {
-                break tests;
-            }
-            match row(line, path) {
-                Some(Row::Ignored(_)) => ignores = ignores.saturating_add(1),
-                _ => return Err(form()),
-            }
-        };
-        if !inert(totals, tests, ignores) {
-            return Err(form());
-        }
-        after += 1;
-    }
-    Ok((after, None))
-}
-
 fn stem_of(path: &str) -> Option<&str> {
     let file = path.rsplit('/').next()?;
     let (stem, hash) = file.rsplit_once('-')?;
@@ -254,22 +190,13 @@ fn launch(line: &str) -> Option<&str> {
     stem_of(path).map(|_| path)
 }
 
-fn killed(line: &str) -> Option<&str> {
-    let report = line.trim_start();
-    let command = report
-        .strip_prefix("process didn't exit successfully: `")?
-        .strip_suffix(KILLED)?;
-    command
-        .split(' ')
-        .next()
-        .filter(|exe| !exe.starts_with('\''))
-}
-
-fn same(exe: &str, path: &str) -> bool {
-    exe == path
-        || exe
-            .strip_suffix(path)
-            .is_some_and(|front| front.ends_with('/'))
+/// `names` matches a `Running` path within cargo's report text: at the start or after a `/`,
+/// and before a space or the text's end.
+fn names(command: &str, path: &str) -> bool {
+    command.match_indices(path).any(|(at, _)| {
+        let (before, after) = (&command[..at], &command[at + path.len()..]);
+        (before.is_empty() || before.ends_with('/')) && (after.is_empty() || after.starts_with(' '))
+    })
 }
 
 fn marker(line: &str) -> Option<&str> {
@@ -283,7 +210,19 @@ struct Launches<'a> {
     mine: Option<usize>,
     marked: Option<&'a str>,
     stray: Option<&'a str>,
-    killed: Vec<&'a str>,
+    report: Option<(usize, &'a str)>,
+}
+
+impl Launches<'_> {
+    fn killed(&self, mine: usize) -> bool {
+        let Some((after, command)) = self.report else {
+            return false;
+        };
+        let last = after == self.paths.len() && mine + 1 == after;
+        last && command
+            .strip_suffix(KILLED)
+            .is_some_and(|command| names(command, self.paths[mine]))
+    }
 }
 
 fn launches<'a>(err: &'a str, stem: &str) -> Result<Launches<'a>, String> {
@@ -295,7 +234,9 @@ fn launches<'a>(err: &'a str, stem: &str) -> Result<Launches<'a>, String> {
             found.paths.push(path);
             continue;
         }
-        found.killed.extend(killed(line));
+        if let Some(command) = line.trim_start().strip_prefix(REPORT) {
+            found.report = Some((found.paths.len(), command));
+        }
         if let Some(marker) = marker(line) {
             let current = found.paths.last().and_then(|path| stem_of(path));
             let slot = if current == Some(stem) {
@@ -316,9 +257,12 @@ fn launches<'a>(err: &'a str, stem: &str) -> Result<Launches<'a>, String> {
     Ok(found)
 }
 
-fn header(line: &str) -> Option<&str> {
-    let (_, place) = line.strip_prefix("thread '")?.split_once(" panicked at ")?;
-    place.strip_suffix(':')
+/// `header` extracts `NAME` and `PLACE` from `thread 'NAME' panicked at PLACE:` and from the
+/// form with a thread id, `thread 'NAME' (ID) panicked at PLACE:`.
+fn header(line: &str) -> Option<(&str, &str)> {
+    let (named, place) = line.strip_prefix("thread '")?.split_once(" panicked at ")?;
+    let (name, _) = named.rsplit_once('\'')?;
+    Some((name, place.strip_suffix(':')?))
 }
 
 const NOTES: [&str; 2] = [
@@ -326,84 +270,107 @@ const NOTES: [&str; 2] = [
     "panic did not contain expected string",
 ];
 
+#[derive(Clone)]
+struct Panic<'a> {
+    place: &'a str,
+    message: Vec<&'a str>,
+}
+
 #[derive(Default)]
 struct Payload<'a> {
+    should: bool,
     marker: Option<&'a str>,
     panics: usize,
-    place: Option<&'a str>,
-    message: Vec<&'a str>,
+    first: Option<Panic<'a>>,
+    own: Option<Panic<'a>>,
+    open: Option<(bool, Panic<'a>)>,
     note: Option<&'a str>,
 }
 
-fn payload<'a>(lines: impl Iterator<Item = &'a str>) -> Payload<'a> {
-    let mut found = Payload::default();
-    let mut message = false;
-    for line in lines {
-        if let Some(marker) = marker(line) {
-            found.marker.get_or_insert(marker);
-        }
-        if let Some(place) = header(line) {
-            found.panics += 1;
-            message = found.panics == 1;
-            found.place.get_or_insert(place);
-            continue;
-        }
-        let note = line.strip_prefix("note: ");
-        if let Some(note) = note.filter(|note| NOTES.iter().any(|form| note.starts_with(form))) {
-            found.note.get_or_insert(note);
-        }
-        if message && (line.is_empty() || note.is_some()) {
-            message = false;
-        } else if message {
-            found.message.push(line.trim());
+impl<'a> Payload<'a> {
+    fn close(&mut self) {
+        if let Some((own, panic)) = self.open.take() {
+            if own {
+                self.own = Some(panic.clone());
+            }
+            self.first.get_or_insert(panic);
         }
     }
-    found
-}
 
-impl Payload<'_> {
+    fn feed(&mut self, line: &'a str, path: &str) {
+        if let Some(marker) = marker(line) {
+            self.marker.get_or_insert(marker);
+        }
+        if let Some((name, place)) = header(line) {
+            self.close();
+            self.panics = self.panics.saturating_add(1);
+            let panic = Panic {
+                place,
+                message: Vec::new(),
+            };
+            self.open = Some((name == path, panic));
+            return;
+        }
+        let note = line.strip_prefix("note: ");
+        let noted = note.filter(|note| NOTES.iter().any(|form| note.starts_with(form)));
+        if let Some(noted) = noted.filter(|_| self.should) {
+            self.note = Some(noted);
+        }
+        if line.is_empty() || note.is_some() {
+            self.close();
+        } else if let Some((_, panic)) = &mut self.open
+            && panic.message.len() < QUOTED
+        {
+            panic.message.push(line.trim());
+        }
+    }
+
+    /// Names a `#[should_panic]` test's note, else the last panic of the test's own thread,
+    /// else a block's one panic.
     fn cause(&self) -> String {
         if let Some(note) = self.note {
             return note.to_owned();
         }
-        match (self.panics, self.place) {
-            (1, Some(place)) => {
-                let place = match place.strip_prefix('/') {
-                    Some(absolute) => absolute.rsplit('/').next().unwrap_or(absolute),
-                    None => place,
-                };
-                format!("panicked at {place}: {}", self.message.join(" "))
-            }
+        let one = (self.panics == 1).then_some(self.first.as_ref()).flatten();
+        match (self.panics, self.own.as_ref().or(one)) {
             (0, _) => "no panic recorded".to_owned(),
-            (panics, _) => format!("{panics} panics recorded, none named as the cause"),
+            (_, Some(panic)) => {
+                let place = match panic.place.strip_prefix('/') {
+                    Some(absolute) => absolute.rsplit('/').next().unwrap_or(absolute),
+                    None => panic.place,
+                };
+                format!("panicked at {place}: {}", panic.message.join(" "))
+            }
+            (panics, None) => {
+                format!("{panics} panics recorded, none by the test's own thread")
+            }
         }
     }
 }
 
-struct Block<'a> {
-    word: &'a str,
-    payload: Payload<'a>,
+enum Block<'a> {
+    Inert(Option<&'a str>),
+    Ran { word: &'a str, payload: Payload<'a> },
 }
 
-fn anchored<'a>(
+/// `active` treats the first parseable `test result:` line immediately after `closed` as the
+/// result for `path`. When stdout is present, `active` treats the lines between `banner` and
+/// `closed` as the payload the test printed.
+fn active<'a>(
     lines: &mut Lines<'a>,
     head: &Head<'a>,
-    totals: Option<Totals>,
     path: &str,
-    name: &str,
+    at: usize,
 ) -> Result<Block<'a>, String> {
-    if head.cut || totals.is_none() {
-        return Err(format!("the test binary {name} ended before its result"));
-    }
     if let Some(line) = head.stray {
         return Err(format!(
-            "a line of the test binary {name}'s head is no row of {path}: {line}"
+            "a line of the head of test binary {at} is no row of {path}: {line}"
         ));
     }
-    let (Some(word), 1, 1, 0) = (head.ran, head.tests, head.runs, head.ignores) else {
+    let (Some((word, should)), 1, 1, 0) = (head.ran, head.tests, head.runs, head.ignores) else {
         let (tests, rows) = (head.tests, head.runs.saturating_add(head.ignores));
         return Err(format!(
-            "the test binary {name} announced {tests} tests and printed {rows} rows of {path}"
+            "the test binary {at} announced {tests} tests and printed {rows} rows of {path}"
         ));
     };
     let ok = word == "ok";
@@ -414,11 +381,6 @@ fn anchored<'a>(
         ignored: 0,
         measured: 0,
     };
-    if totals != Some(want) {
-        return Err(format!(
-            "the result of the test binary {name} disagrees with test {path} ... {word}"
-        ));
-    }
     let (opening, closing): (&[&str], &str) = if ok {
         (&["successes:"], "successes:")
     } else {
@@ -427,30 +389,81 @@ fn anchored<'a>(
             "failures:",
         )
     };
-    let named = format!("    {path}");
-    let opened = opening.iter().all(|want| lines.next() == Some(*want));
-    let trailer = [
-        lines.next_back(),
-        lines.next_back(),
-        lines.next_back(),
-        lines.next_back(),
-    ];
-    let closed = trailer == [Some(""), Some(named.as_str()), Some(closing), Some("")];
-    let banner = format!("---- {path} stdout ----");
-    let captured = match (lines.next(), lines.next()) {
-        (None, _) => true,
-        (Some(""), Some(line)) => line == banner,
-        _ => false,
-    };
-    if !(opened && closed && captured) {
-        return Err(format!(
-            "the block of the test binary {name} is not libtest's form"
-        ));
+    let form = || format!("the block of test binary {at} is not libtest's form");
+    if !opening.iter().all(|want| lines.next() == Some(*want)) {
+        return Err(form());
     }
-    Ok(Block {
-        word,
-        payload: payload(lines),
-    })
+    let named = format!("    {path}");
+    let banner = format!("---- {path} stdout ----");
+    let closed = ["", closing, named.as_str(), ""];
+    let mut held: VecDeque<&'a str> = VecDeque::with_capacity(closed.len() + 1);
+    let mut payload = Payload {
+        should,
+        ..Payload::default()
+    };
+    let mut fed = 0usize;
+    loop {
+        let Some(line) = lines.next() else {
+            return Err(format!("the test binary {at} ended before its result"));
+        };
+        if held.iter().eq(closed.iter())
+            && let Some(totals) = totals(line)
+        {
+            if fed == 1 {
+                return Err(form());
+            }
+            if totals != want {
+                return Err(format!(
+                    "the result of test binary {at} disagrees with test {path} ... {word}"
+                ));
+            }
+            payload.close();
+            return Ok(Block::Ran { word, payload });
+        }
+        held.push_back(line);
+        if held.len() > closed.len() {
+            let Some(gone) = held.pop_front() else {
+                continue;
+            };
+            match fed {
+                0 if gone.is_empty() => {}
+                1 if gone == banner => {}
+                0 | 1 => return Err(form()),
+                _ => payload.feed(gone, path),
+            }
+            fed = fed.saturating_add(1);
+        }
+    }
+}
+
+fn blocks<'a>(out: &'a str, path: &str, limit: usize) -> Result<Vec<Block<'a>>, String> {
+    let mut lines = out.lines();
+    let mut found = Vec::new();
+    while found.len() < limit {
+        let Some(line) = nonblank(|| lines.next()) else {
+            break;
+        };
+        let at = found.len() + 1;
+        let outside = || format!("a line stands outside a test binary's block: {line}");
+        let head = head(&mut lines, path, running(line).ok_or_else(outside)?);
+        if head.cut {
+            return Err(format!("the test binary {at} ended before its result"));
+        }
+        if head.runs > 0 || head.stray.is_some() {
+            found.push(active(&mut lines, &head, path, at)?);
+            continue;
+        }
+        let form = || format!("the block of test binary {at} is not libtest's form");
+        if !TAIL.iter().all(|want| lines.next() == Some(*want)) {
+            return Err(form());
+        }
+        let totals = lines.next().and_then(totals).ok_or_else(form)?;
+        if !inert(totals, head.tests, head.ignores) {
+            return Err(form());
+        }
+        found.push(Block::Inert(head.ignored));
+    }
+    Ok(found)
 }
 
 fn exited(code: i32, err: &str) -> Verdict {
@@ -462,79 +475,81 @@ fn decide(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Result<Ver
     let ran = launches(err, stem)?;
     let total = ran.paths.len();
     let name = |index: usize| stem_of(ran.paths[index]).unwrap_or_default();
-    let absent = || mismatch(format!("unmet witness: no test binary {stem} ran {path}"));
-    let beside = |index: usize| match ran.mine {
-        None if code == 0 => absent(),
-        _ => mismatch(format!(
-            "the test binary {} ran test {path} beside {stem}",
-            name(index)
-        )),
-    };
-    let blocks = |count: usize| format!("{total} Running lines for {count} test binaries");
-    let mut lines = out.lines();
-    let front = forward(&mut lines, path)?;
-    let before = front.inert.len();
     if let Some(mine) = ran.mine {
-        let killed = ran.killed.iter().any(|exe| same(exe, ran.paths[mine]));
-        if code == 101 && killed && mine + 1 == total && before >= mine {
+        let inert = |front: Vec<Block>| {
+            front.len() == mine && front.iter().all(|block| matches!(block, Block::Inert(_)))
+        };
+        if code == 101 && ran.killed(mine) && blocks(out, path, mine).is_ok_and(inert) {
             let detail = format!("the test binary {stem} was ended by a SIGKILL (137)");
             return Ok(Verdict::new(Outcome::Incomplete, detail));
         }
     }
-    let Some(first) = front.first else {
-        if before != total {
-            return Err(blocks(before));
-        }
+    let found = blocks(out, path, usize::MAX)?;
+    if !out.is_empty() && !out.ends_with('\n') {
+        return Err("libtest's output ends inside a line".to_owned());
+    }
+    if found.len() != total {
+        let blocks = found.len();
+        return Err(format!("{total} Running lines for {blocks} test binaries"));
+    }
+    let absent = || mismatch(format!("unmet witness: no test binary {stem} ran {path}"));
+    let active: Vec<(usize, &str)> = (found.iter().enumerate())
+        .filter_map(|(index, block)| match block {
+            Block::Ran { word, .. } => Some((index, *word)),
+            Block::Inert(_) => None,
+        })
+        .collect();
+    let Some(&(last, word)) = active.last() else {
         if code != 0 {
             return Ok(exited(code, err));
         }
-        return Ok(match ran.mine.map(|mine| front.inert[mine]) {
+        return Ok(match ran.mine.map(|mine| &found[mine]) {
             None => absent(),
-            Some(Some(ignored)) => mismatch(format!("unmet witness: test {path} ... {ignored}")),
-            Some(None) => mismatch(format!(
+            Some(Block::Inert(Some(ignored))) => {
+                mismatch(format!("unmet witness: test {path} ... {ignored}"))
+            }
+            Some(_) => mismatch(format!(
                 "unmet witness: {stem} ran no test {path}, 0 passed"
             )),
         });
     };
-    if first.cut && total != before + 1 {
-        return Err(blocks(before + 1));
-    }
-    let (after, last) = backward(&mut lines, path)?;
-    if before + after + 1 > total {
-        return Err(blocks(before + after + 1));
-    }
-    let (at, end) = (before, total - 1 - after);
-    if at < end {
-        if first.runs > 0 && first.stray.is_none() && Some(at) != ran.mine {
-            return Ok(beside(at));
-        }
-        if last.is_some() && Some(end) != ran.mine {
-            return Ok(beside(end));
-        }
+    if let Some(&(earlier, _)) = active
+        .iter()
+        .find(|&&(index, word)| index != last && word != "ok")
+    {
         return Err(format!(
-            "the test binaries {} and {} both ran a test",
-            name(at),
-            name(end)
+            "the test binary {} failed test {path} ahead of a later run of it",
+            name(earlier)
         ));
     }
-    let block = anchored(&mut lines, &first, last, path, name(at))?;
-    let word = block.word;
     if code != if word == "ok" { 0 } else { 101 } {
         return Err(format!(
             "test {path} ... {word} in {}, exit {code}",
-            name(at)
+            name(last)
         ));
     }
-    if Some(at) != ran.mine {
-        return Ok(beside(at));
+    if let Some(&(other, _)) = active.iter().find(|&&(index, _)| Some(index) != ran.mine) {
+        return Ok(match ran.mine {
+            None if code == 0 => absent(),
+            _ => mismatch(format!(
+                "the test binary {} ran test {path} beside {stem}",
+                name(other)
+            )),
+        });
     }
+    let Block::Ran { payload, .. } = &found[last] else {
+        return Err(format!(
+            "the block of test binary {} ran no test",
+            name(last)
+        ));
+    };
     if word == "FAILED" {
         return Ok(mismatch(format!(
             "test {path} ... FAILED: {}",
-            block.payload.cause()
+            payload.cause()
         )));
     }
-    if let Some(line) = block.payload.marker.or(ran.marked) {
+    if let Some(line) = payload.marker.or(ran.marked) {
         return Ok(mismatch(format!(
             "unmet witness: test {path} printed {line}"
         )));
@@ -548,8 +563,9 @@ fn decide(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Result<Ver
     Ok(Verdict::new(Outcome::Credited, detail))
 }
 
-/// Decides test `path` of the test binary whose file stem is `stem` from a `--show-output` run:
-/// `out` is libtest's standard output, `err` cargo's standard error and `code` cargo's exit.
+/// `libtest` returns a verdict for test `path` in the binary with file stem `stem` from a
+/// `--show-output` run: `out` is libtest's standard output, `err` cargo's standard error and
+/// `code` cargo's exit.
 pub fn libtest(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Verdict {
     if code != 0 && code != 101 {
         return exited(code, err);

@@ -1,10 +1,10 @@
-use std::cell::Cell;
-use std::ffi::CString;
-use std::fs::{self, DirBuilder, File};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString};
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -12,9 +12,12 @@ use serde_json::Value;
 use crate::{Judged, refuse};
 
 pub struct Target {
+    dir: File,
+    name: CString,
+    shelf: CString,
     receipt: PathBuf,
     evidence: PathBuf,
-    reserved: Cell<bool>,
+    reserved: RefCell<Option<File>>,
 }
 
 impl Target {
@@ -23,16 +26,28 @@ impl Target {
     }
 }
 
-fn absent(path: &Path) -> Judged<()> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(refuse(format!("{} exists", path.display()))),
-        Err(error) => Err(refuse(format!("{}: {error}", path.display()))),
+/// `entry` returns the device and inode of `name` in `dir`. If `name` is a symlink, the pair
+/// identifies the link itself.
+fn entry(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
+    // SAFETY: `stat` admits an all-zero bit pattern.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: `name` is NUL-terminated and `stat` is a live, writable `stat`.
+    if unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &mut stat, flags) } != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok((stat.st_dev, stat.st_ino))
+}
+
+fn identity(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 /// `file` must end with a filename in a directory that resolves outside the canonical `root`.
-/// `target` rejects any existing entry at `file`, including a dangling symlink.
+/// `target` opens that directory and rejects any existing entry at `file`, including a
+/// dangling symlink.
 pub fn target(root: &Path, file: &Path) -> Judged<Target> {
     let written = file.as_os_str().as_bytes();
     let last = written
@@ -59,24 +74,60 @@ pub fn target(root: &Path, file: &Path) -> Judged<Target> {
             file.display()
         )));
     }
+    let mut options = File::options();
+    let dir = options
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(&parent)
+        .map_err(|error| {
+            refuse(format!(
+                "the receipt's directory {}: {error}",
+                parent.display()
+            ))
+        })?;
     let receipt = parent.join(name);
     let mut evidence = receipt.clone().into_os_string();
     evidence.push(".evidence");
     let evidence = PathBuf::from(evidence);
-    absent(&receipt)?;
+    let named = |path: &Path| {
+        let leaf = path.file_name().unwrap_or_default().as_bytes();
+        CString::new(leaf).map_err(|_| refuse(format!("{} holds a NUL byte", path.display())))
+    };
+    let (name, shelf) = (named(&receipt)?, named(&evidence)?);
+    match entry(&dir, &name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(refuse(format!("{} exists", receipt.display()))),
+        Err(error) => return Err(refuse(format!("{}: {error}", receipt.display()))),
+    }
     Ok(Target {
+        dir,
+        name,
+        shelf,
         receipt,
         evidence,
-        reserved: Cell::new(false),
+        reserved: RefCell::new(None),
     })
 }
 
+/// `reserve` requests mode 0700 for `FILE.evidence/` beside the receipt and retains the open
+/// directory in `target.reserved`.
 pub fn reserve(target: &Target) -> Judged<()> {
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&target.evidence)
-        .map_err(|error| refuse(format!("{}: {error}", target.evidence.display())))?;
-    target.reserved.set(true);
+    let shown = target.evidence.display();
+    let fail = |error: io::Error| refuse(format!("{shown}: {error}"));
+    let dir = target.dir.as_raw_fd();
+    // SAFETY: `target.shelf` supplies a NUL-terminated name that outlives the `mkdirat` call.
+    if unsafe { libc::mkdirat(dir, target.shelf.as_ptr(), 0o700) } != 0 {
+        return Err(fail(io::Error::last_os_error()));
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `target.shelf` supplies a NUL-terminated name that outlives the `openat` call.
+    let fd = unsafe { libc::openat(dir, target.shelf.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(fail(io::Error::last_os_error()));
+    }
+    // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
+    let held = unsafe { File::from_raw_fd(fd) };
+    target.reserved.replace(Some(held));
     Ok(())
 }
 
@@ -90,44 +141,70 @@ pub fn record(dir: &Path, value: &Value) -> Judged<()> {
     crate::phase::write(&dir.join("record.json"), &text(value))
 }
 
-/// Links the open, unnamed file `staged` at `path`. `linkat` fails if an entry already exists
-/// at `path`.
-fn link(staged: &File, path: &Path) -> io::Result<()> {
+/// Links the open, unnamed file `staged` as `name` of `dir`. `linkat` fails if an entry already
+/// exists at that name.
+fn link(staged: &File, dir: &File, name: &CStr) -> io::Result<()> {
     let from = CString::new(format!("/proc/self/fd/{}", staged.as_raw_fd()))?;
-    let to = CString::new(path.as_os_str().as_bytes())?;
-    let (at, follow) = (libc::AT_FDCWD, libc::AT_SYMLINK_FOLLOW);
-    // SAFETY: both names are NUL-terminated paths that outlive the call.
-    if unsafe { libc::linkat(at, from.as_ptr(), at, to.as_ptr(), follow) } != 0 {
+    let follow = libc::AT_SYMLINK_FOLLOW;
+    let (from_dir, to_dir) = (libc::AT_FDCWD, dir.as_raw_fd());
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    if unsafe { libc::linkat(from_dir, from.as_ptr(), to_dir, name.as_ptr(), follow) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
+type Sync = fn(&File) -> io::Result<()>;
+
+#[derive(Clone, Copy)]
+struct Syncs {
+    evidence: Sync,
+    dir: Sync,
+}
+
+const SYNCS: Syncs = Syncs {
+    evidence: File::sync_all,
+    dir: File::sync_all,
+};
+
 pub fn publish(target: &Target, value: &Value) -> Judged<()> {
+    published(target, value, SYNCS)
+}
+
+fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
     let path = &target.receipt;
     let fail = |step: &'static str| {
         move |error: io::Error| refuse(format!("the receipt {}: {step}: {error}", path.display()))
     };
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    let dir = File::open(parent).map_err(fail("its directory"))?;
-    if target.reserved.get() {
-        File::open(&target.evidence)
-            .and_then(|evidence| evidence.sync_all())
-            .and_then(|()| dir.sync_all())
+    if let Some(evidence) = target.reserved.borrow().as_ref() {
+        let held = identity(evidence).map_err(fail("the evidence directory"))?;
+        let standing = entry(&target.dir, &target.shelf).map_err(fail("the evidence directory"))?;
+        if held != standing {
+            return Err(refuse(format!(
+                "the receipt {}: the evidence directory {} is another than the judge made",
+                path.display(),
+                target.evidence.display()
+            )));
+        }
+        (syncs.evidence)(evidence)
+            .and_then(|()| (syncs.dir)(&target.dir))
             .map_err(fail("the evidence directory"))?;
     }
-    let mut staged = File::options()
-        .write(true)
-        .mode(0o644)
-        .custom_flags(libc::O_TMPFILE)
-        .open(parent)
-        .map_err(fail("an unnamed file"))?;
+    let flags = libc::O_TMPFILE | libc::O_WRONLY | libc::O_CLOEXEC;
+    let here = c".";
+    // SAFETY: `here` is a NUL-terminated name that outlives the `openat` call.
+    let fd = unsafe { libc::openat(target.dir.as_raw_fd(), here.as_ptr(), flags, 0o644) };
+    if fd < 0 {
+        return Err(fail("an unnamed file")(io::Error::last_os_error()));
+    }
+    // SAFETY: `openat` returned a new descriptor, and this `File` is its only owner.
+    let mut staged = unsafe { File::from_raw_fd(fd) };
     staged
         .write_all(text(value).as_bytes())
         .and_then(|()| staged.sync_all())
         .map_err(fail("writing"))?;
-    link(&staged, path).map_err(fail("linking"))?;
-    dir.sync_all().map_err(|error| {
+    link(&staged, &target.dir, &target.name).map_err(fail("linking"))?;
+    (syncs.dir)(&target.dir).map_err(|error| {
         refuse(format!(
             "the receipt {} stands, and its directory did not sync: {error}",
             path.display()
