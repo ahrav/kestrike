@@ -724,10 +724,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   restarted toward the target; and for a host that gained a shard in a color recorded done, the host, the shard and the escalation; and for a host kept in place past this step's timeout, the host, the digest it last reported or that none could be read, the withheld move and the escalation; and for a refused `HostMove`, the host, the refusal's reason and the controller's recorded time of the first refusal on the gate's clock, and past the bound or at a refusal that stands for the gate's life the withheld move, the partial rollout and the escalation; and for a later color left unsent past this step's bound, the color, the host, the shard and the unanswered escalation. For a wave stopped at the read of the lists and the shard records, the stop it met,
   the shard and its stored format where a stored record met it, and each host the wave restarted toward the
   target. For a wave stopped at a restarted owner found on a build other than the release's target, the
-  owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose record
-  shows no halt, or a halt beside a `Resume` or a `Rollback` it holds no decision of, its last published
-  state and any halt its record holds, where one exists, that its cause is unknown, the closed successor and
-  the escalation. For a reopen, the reading of the live gate it counted, its source and the survey's tick where
+  owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose cause
+  this step's Action reads as unknown, its last published state and any halt its record holds, where one
+  exists, that its cause is unknown, the closed successor and the escalation. For a reopen, the reading of the live gate it counted, its source and the survey's tick where
   a survey gave it, and the times on the gate's clock of that reading, of the loop's last `ZoneLoop::actuate`
   and of the `open_deploy`.
 
