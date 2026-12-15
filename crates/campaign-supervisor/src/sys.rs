@@ -774,8 +774,8 @@ pub(crate) fn child_subreaper() -> io::Result<()> {
 /// A child that reads a nonzero parent ID other than its spawner's
 /// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
 /// where its first read shows it, and whether or not they failed where
-/// a later read does. A child that reads a parent ID of 0 reports
-/// `ESRCH` and starts no program.
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
 /// The standard library's own steps (standard streams, process group,
 /// the caller's hooks, `exec`) report through the library, which aborts
 /// a child whose spawner's descriptors are closed. Before Linux 6.18 a
@@ -832,8 +832,8 @@ const ENTER_ATTEMPTS: usize = 8;
 /// A child that reads a nonzero parent ID other than its spawner's
 /// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
 /// where its first read shows it, and whether or not they failed where
-/// a later read does. A child that reads a parent ID of 0 reports
-/// `ESRCH` and starts no program.
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
 /// The standard library's own steps (standard streams, process group,
 /// the caller's hooks, `exec`) report through the library, which aborts
 /// a child whose spawner's descriptors are closed. Before Linux 6.18 a
@@ -1442,8 +1442,8 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
 /// A child that reads a nonzero parent ID other than its spawner's
 /// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
 /// where its first read shows it, and whether or not they failed where
-/// a later read does. A child that reads a parent ID of 0 reports
-/// `ESRCH` and starts no program.
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
 /// The standard library's own steps (standard streams, process group,
 /// the caller's hooks, `exec`) report through the library, which aborts
 /// a child whose spawner's descriptors are closed. Before Linux 6.18 a
@@ -1534,7 +1534,8 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<boo
 /// it reads is nonzero and differs from the PID of the process that
 /// armed and spawned its command. A child that reads a parent PID of 0,
 /// a parent outside its PID namespace, starts no program either: it
-/// reports `ESRCH` through the status pipe, which the case
+/// reports its hook's first failed call through the status pipe, or
+/// `ESRCH` where each call succeeded, which the case
 /// `a_forked_child_that_reads_parent_0_reports_esrch_to_its_spawner`
 /// holds. A program that ran can exit with the same status. The
 /// process that adopts the orphan reaps it and discards the status.
@@ -4401,7 +4402,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork() {
+        const ID: &str = "sys::tests::\
+            a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork";
         let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
         let preset = |directory: &str| {
             let mut command = exits_7();
             command.current_dir(directory);
@@ -4420,6 +4426,11 @@ pub(crate) mod tests {
             (refused.error.kind(), refused.unreaped.is_none())
         });
         assert_eq!(refused, [(io::ErrorKind::InvalidInput, true); 5]);
+        assert_eq!(
+            any_child(libc::WNOHANG),
+            Err(Some(libc::ECHILD)),
+            "the refusals fork no child"
+        );
     }
 
     #[test]
