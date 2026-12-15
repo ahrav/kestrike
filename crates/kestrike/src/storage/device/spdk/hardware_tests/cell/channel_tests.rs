@@ -1095,7 +1095,7 @@ fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_tim
     assert_eq!(
         readings,
         u64::try_from(counts.len()).unwrap() + 3,
-        "the send's start, its two writes ahead of the first drain and one write behind each drain"
+        "the send's start and two writes ahead of the first drain, then one reading at each drain"
     );
 }
 
