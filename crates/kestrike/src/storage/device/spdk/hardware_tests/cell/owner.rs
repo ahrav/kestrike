@@ -2440,12 +2440,14 @@ fn recover_store_by(
             // A staged identity that differs from both marker lines identifies the displaced live store. Recovery preserves its records until the live identity matches the marker's first line.
             let keep = keeping(dir)?.unwrap_or_default();
             let (moved, earlier) = keep_lines(&keep);
+            // Recovery preserves a retirement marker that holds the admitted live store's identity line.
+            let leftover = marker && !named(&live);
             let installed = live.is_some_and(|live| live.line == moved);
             let replaced = |staged: &Store| staged.line != moved && staged.line != earlier;
             if !installed && staged.as_ref().is_some_and(replaced) {
                 return Err(Cut::new(UNINSTALLED));
             }
-            resumed(dir, staged, marker, mounted)?
+            resumed(dir, staged, leftover, mounted)?
         }
         (Some(replacement), Some(live)) => {
             resumed(dir, staged, marker, mounted)?;

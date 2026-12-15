@@ -7070,6 +7070,40 @@ fn a_live_store_the_retirement_marker_names_reads_condemned_though_a_substitute_
 }
 
 #[test]
+fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_of_the_admitted_live_store_though_a_substitute_takes_its_name_behind_its_admission()
+ {
+    let live = crate::soak::STORE_DIR;
+    for condemned in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let store = dir.join(live);
+        store_at(&store, b"the installed store");
+        state::publish(dir, owner::KEEPING, identity_of(&store).as_bytes()).unwrap();
+        match condemned {
+            true => retiring(dir, &store),
+            false => state::publish(dir, RETIRING, b"7 11\n").unwrap(),
+        }
+        store_at(&dir.join("other-store"), b"another directory");
+        let admitted = held_at(dir, live).expect("the live store's records");
+        let substitute = held_at(dir, "other-store").expect("the substitute's records");
+        assert_ne!(admitted.1, "7 11\n", "premise: {condemned}");
+        let checks = std::cell::Cell::new(0);
+        let mounted = swapped_for_one_check(dir, live, 1, &checks);
+        let recovered = owner::recover_store_with(dir, &mounted);
+        assert!(checks.get() >= 1, "premise: the swap ran: {condemned}");
+        let wanted = condemned.then(|| admitted.1.clone());
+        let retiring = state::read(dir, RETIRING).unwrap();
+        assert_eq!(retiring, wanted, "the marker's line: {condemned}");
+        assert_eq!(recovered, Ok(()), "{condemned}");
+        assert_eq!(keep_marker(dir), None, "{condemned}");
+        let names = named(dir);
+        let held: Vec<_> = names.iter().filter_map(|name| held_at(dir, name)).collect();
+        assert!(held.contains(&admitted), "the store's records: {condemned}");
+        assert!(held.contains(&substitute), "the substitute: {condemned}");
+    }
+}
+
+#[test]
 fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_readers() {
     let refused = Cut::new(format!("{KEPT_REFUSED}: {}", owner::KEEPING_REFUSED));
     let scratch = Scratch::new();
