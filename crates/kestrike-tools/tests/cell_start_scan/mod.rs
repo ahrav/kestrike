@@ -203,6 +203,19 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
     let mut defined = Vec::new();
     defining(&cell, &cell, &mut defined).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
+    let top =
+        crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
+    let nested = "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n";
+    let made = DirBuilder::new().mode(0o700).create(top.join("inner"));
+    let mut planted = Vec::new();
+    let walked = made
+        .and_then(|()| fs::write(top.join("inner/nested.rs"), nested))
+        .and_then(|()| defining(&top, &top, &mut planted));
+    fs::remove_dir_all(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
+    assert_eq!(
+        walked.map(|()| planted).map_err(|e| e.to_string()),
+        Ok(vec!["inner/nested.rs".to_owned()])
+    );
     let mut failed = Vec::new();
     for (row, (held, planted, expected)) in rows::HEAD_FORM_PLANTS.into_iter().enumerate() {
         let planted = rows::HEAD_FORM.replacen(held, planted, 1);
