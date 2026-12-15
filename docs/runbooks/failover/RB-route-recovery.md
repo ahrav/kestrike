@@ -312,20 +312,28 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   `entries.tenure` reads null, cannot be read or names an epoch no session activated gives no key: keep the fields
   read from it, look for no C1 record and attach it to none, run this step for it and send an escalation of its
   own, which says that the entry gives no key.
-  Where a C1 record of the entry stands, attach the new alarm's or handoff's record to it and classify the new
+  A search that fails, or that answers with more than one record under the key or with a record that cannot be
+  read, leaves the lookup unread: join no record and write none, run this step for the entry and send an
+  escalation of its own, which says that the lookup is unread. Where the search answers that no C1 record of the
+  entry stands, run this step: its first act, ahead of every read, writes the C1 record that claims the entry and
+  names its handler. The claim is a write that creates the record only where none stands under the key, so a
+  handler whose claim finds a record has written none and joins that record, as a handler does whose search found
+  one. A handler that joins a C1 record attaches its alarm's or handoff's record to it and classifies the new
   record's fields against it under the Action's inconsistency rule first, on every branch below and ahead of the
   choice of how the escalation is delivered. Where the C1 record names the escalation it sent, verify that reference
   before it holds back an escalation: it is verified where `{escalation_owner}` acknowledges the escalation it
   names, for the same entry. Behind a verified reference, attach the new record with its classification to that
-  escalation and run the host reads no second time. A reference that
-  `{escalation_owner}` does not acknowledge, or acknowledges for another entry, holds back nothing: complete that
-  record's reads and send an escalation that names the unverified reference. Where the C1 record names no
-  escalation, the record shows that no reference was written and leaves unknown whether an escalation was sent: ask
-  `{escalation_owner}` for an escalation of the same entry. Where one is acknowledged, write its reference into the
-  record and go on as behind a verified reference; where none is, or no answer comes, complete that record's reads
-  and send its escalation with every alarm record attached and, where no answer came, with the words that an earlier
-  escalation may stand. Where no C1 record of the entry stands, run this step. An uncorrelated alarm gives no key:
-  look for no C1 record for it and attach it to none. Each uncorrelated alarm sends an escalation of its own, and the
+  escalation and run the host reads no second time. A reference that `{escalation_owner}` does not acknowledge, or
+  acknowledges for another entry, holds back nothing: complete that record's reads and send an escalation that names
+  the unverified reference. Where the C1 record names no escalation, it is claimed or unfinished, and the joining
+  handler sends no escalation of its own: the handler the record names completes its reads and sends its
+  escalation, whose reference the Deviation writes at the send. A record that still names no escalation at the
+  Timeout's bound for an unfinished record shows that no reference was written and leaves unknown whether an
+  escalation was sent: ask `{escalation_owner}` for an escalation of the same entry. Where one is acknowledged, write
+  its reference into the record and go on as behind a verified reference; where none is, or no answer comes,
+  complete that record's reads and send its escalation with each alarm record and handoff record the record holds
+  attached and, where no answer came, with the words that an earlier escalation may stand. An uncorrelated alarm
+  gives no key: look for no C1 record for it and attach it to none. Each uncorrelated alarm sends an escalation of its own, and the
   one escalation of an entry is not held for uncorrelated alarms until an alarm record carries a verifiable identity
   of its firing report.
 - **Target proof:** the host whose report carries the entry, or for an uncorrelated alarm the writer host its series
@@ -433,10 +441,13 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   none as well: that input stays absent for the reader's life, so read 3 is recorded as failed at that reading.
   Each of the Precondition's two questions to `{escalation_owner}`, for the acknowledgment of a stored reference
   and for an escalation of the same entry, waits for its answer up to one bound, `{escalation_answer_wait}`, and a
-  question unanswered at that bound reads as no acknowledgment and as no answer.
+  question unanswered at that bound reads as no acknowledgment and as no answer. A joining handler waits the same
+  bound for a claimed or unfinished record to name its escalation.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
-  lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained
+  lineage of the retained state and each writer of the retained suffixes. At the send, write the escalation's
+  reference into the C1 record, or into this step's own record where the entry or the alarm gives no key. No read
+  of this tree maps a retained
   checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries
   what the deployment's records hold of those writers, or the words that they hold none or cannot be read. The
   escalation names the held bring-up's line as unread, since its read is `TBD - BLOCKS EXECUTION`; where a line or
@@ -446,7 +457,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   the alarm record, its series, its time and the word uncorrelated, and names the entry, its tenure, its cause,
   its `slot_withheld` and the refused load's checkpoint, suffixes and lineage as unread. For an entry that gives no
   key the escalation carries the entry with the fields
-  read from it and the words that the entry gives no key.
+  read from it and the words that the entry gives no key. Behind a search for a C1 record that failed or was
+  ambiguous, the escalation carries the words that the lookup is unread.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
@@ -454,11 +466,13 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   settings and access the probe used, each read with its time and its result, a blocked read included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be
-  read; both alarm records where both rows fired; the cause as read (`clock`) or as unread; where the inconsistency
+  read; both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry;
+  the handler the C1 record names; the cause as read (`clock`) or as unread; where the inconsistency
   rule names the report inconsistent, the words that the report is inconsistent and the fields that differ; the
   escalation's reference with `{escalation_owner}`'s acknowledgment of it, or the words that the reference is
   unverified or that an earlier escalation may stand; for an uncorrelated alarm, in the entry's place, the alarm
   record, its series, its time and the word uncorrelated, with the entry, its tenure, its cause, its
   `slot_withheld` and the refused load's checkpoint, suffixes and lineage recorded as unread; for an entry that
-  gives no key, the words that the entry gives no key; and
+  gives no key, the words that the entry gives no key; where the search for a C1 record failed or was ambiguous,
+  the words that the lookup is unread; and
   the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
