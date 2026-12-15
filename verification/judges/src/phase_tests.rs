@@ -1302,6 +1302,20 @@ fn a_copy_error_that_reaches_the_settling_phase_is_refused() {
         detail.contains("the stream stand-in.out: a cut copy"),
         "{detail}"
     );
+    let (done, events) = mpsc::channel();
+    done.send(Event::Ended(1, Err(io::Error::other("a late cut"))))
+        .expect("an event");
+    let noted = Streams {
+        noted: Some(Ok(())),
+        ..Streams::default()
+    };
+    let detail = settled(&events, noted, false, 1, "stand-in")
+        .expect_err("a refused phase")
+        .detail;
+    assert!(
+        detail.contains("the stream stand-in.err: a late cut"),
+        "{detail}"
+    );
 }
 
 #[test]

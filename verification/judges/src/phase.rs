@@ -254,7 +254,9 @@ impl Owned {
             return Err(refuse(format!("process {pid} has no descriptor")));
         };
         if let Err(error) = waited(pin, UNREAPED) {
-            owned.pin = None;
+            if error.raw_os_error() == Some(libc::ECHILD) {
+                owned.pin = None;
+            }
             return Err(refuse(format!("waiting for process {pid}: {error}")));
         }
         match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
@@ -303,11 +305,17 @@ impl Owned {
         let Some(pin) = self.pin.take() else {
             return Ok(());
         };
-        match waited(&pin, libc::WEXITED) {
-            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => Err(refuse(format!(
-                "reaping process {pid}: another waiter reaped it"
-            ))),
-            _ => Ok(()),
+        loop {
+            match waited(&pin, libc::WEXITED) {
+                Ok(None) => {}
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
+                    return Err(refuse(format!(
+                        "reaping process {pid}: another waiter reaped it"
+                    )));
+                }
+                Err(error) => return Err(refuse(format!("reaping process {pid}: {error}"))),
+                Ok(Some(_)) => return Ok(()),
+            }
         }
     }
 
@@ -736,21 +744,30 @@ fn settled(
     let pending = |streams: &Streams| {
         streams.noted.is_none() || (waits && streams.synced.iter().any(Option::is_none))
     };
-    while pending(&streams) {
-        match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
-            Ok(Event::Synced(index, result)) => streams.synced[index] = Some(result),
-            Ok(Event::Noted(result)) => streams.noted = Some(result),
-            Ok(Event::Ended(index, Err(error))) => {
+    let absorb = |streams: &mut Streams, event: Event| -> Judged<()> {
+        match event {
+            Event::Synced(index, result) => streams.synced[index] = Some(result),
+            Event::Noted(result) => streams.noted = Some(result),
+            Event::Ended(index, Err(error)) => {
                 let stream = STREAMS[index];
                 return Err(refuse(format!("the stream {name}.{stream}: {error}")));
             }
-            Ok(Event::Ended(..)) => {}
+            Event::Ended(_, Ok(())) => {}
+        }
+        Ok(())
+    };
+    while pending(&streams) {
+        match events.recv_timeout(bound.saturating_sub(began.elapsed())) {
+            Ok(event) => absorb(&mut streams, event)?,
             Err(_) => {
                 return Err(refuse(format!(
                     "the {name} phase's records did not sync within {grace} seconds"
                 )));
             }
         }
+    }
+    for event in events.try_iter() {
+        absorb(&mut streams, event)?;
     }
     if let Some(Err(error)) = streams.noted {
         return Err(refuse(format!("recording the group id of {name}: {error}")));

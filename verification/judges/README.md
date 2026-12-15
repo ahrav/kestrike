@@ -58,7 +58,9 @@ waitable. `phase::run` refuses a SIGCHLD that is ignored or carries
 phase with SIGKILL to the group and a refusal. Each return after the spawn,
 an unwind included, sends SIGKILL to the group and reaps the program, or,
 where the program has not ended within 10 seconds of that SIGKILL, hands it
-to a thread that reaps it.
+to a thread that reaps it; a program that outlived the watcher's own SIGKILL
+by a grace goes to that thread at once. Where no thread starts, the program
+stays unreaped until the judge ends.
 
 ## The ledger and the project file
 
