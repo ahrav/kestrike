@@ -607,6 +607,9 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
         ("CARGO_HOST_LINKER", "/elsewhere/ld"),
         ("CARGO_HOST_RUNNER", "/elsewhere/run"),
+        ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
+        ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "true"),
+        ("CARGO_BUILD_BUILD_DIR", "/elsewhere/build"),
     ];
     let run = run_file(&lane, "listed\n");
     let dump = lane.path("cargo-env-dump.txt");
@@ -656,6 +659,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
                     "CARGO_BUILD_RUSTC",
                     "CARGO_ALIAS_",
                     "CARGO_HOST_",
+                    "CARGO_UNSTABLE_",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -741,18 +745,62 @@ fn the_kani_lane_refuses_a_relative_cargo_home_where_its_starting_directory_does
     assert_unresolved_start_refused(&Lane::new(), &["kani", "pr"]);
 }
 
-/// Bash passes an environment entry whose name is no shell name on to its children, and `unset`
-/// with the names `${!CARGO_HOST_@}` expands to leaves it set. The lane's check of what survived
-/// names the entry and ends the lane ahead of Kani's provision.
+/// Bash passes dotted names to child processes. `${!CARGO_HOST_@}` and `${!CARGO_UNSTABLE_@}` expand
+/// only to shell identifiers, so the dotted entries survive `unset`.
 #[test]
-fn the_kani_lane_refuses_a_host_override_that_its_unset_leaves_in_the_environment() {
+fn the_kani_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_the_environment() {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8]); 3] = [
+        ("CARGO_HOST_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"\xff"),
+    ];
+    for (name, value) in rows {
+        let lane = Lane::new();
+        let toolchain = kani_toolchain(&lane);
+        let run = run_file(&lane, "listed\n");
+        let calls = lane.path("cargo-calls.txt");
+        let mut env = borrowed(&toolchain);
+        env.extend([
+            (name, OsStr::from_bytes(value)),
+            ("LC_ALL", OsStr::new("C.UTF-8")),
+            ("RUNNER_TEMP", lane.dir().as_os_str()),
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_ENV", calls.as_os_str()),
+        ]);
+        let step = kani_lane(
+            &lane,
+            &tools_in(private_top(&lane)),
+            &["kani", "pr"],
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        );
+        assert_eq!(step.code, Some(1), "{name}: {}", step.stderr);
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "ambient compiler, flag, target, profile or lock file overrides survived clearing: \
+                 {name} \n"
+            ),
+        );
+        assert!(!calls.exists(), "{name}: {}", read_file(&calls));
+    }
+}
+
+#[test]
+fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
     let lane = Lane::new();
+    executable(
+        &lane.bin().join("grep"),
+        "#!/bin/bash\ncase \" $* \" in\n  *\" -zaE \"*) cat > /dev/null; exit 2 ;;\nesac\n\
+         PATH=${PATH#*:} exec grep \"$@\"\n",
+    );
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "listed\n");
     let calls = lane.path("cargo-calls.txt");
     let mut env = borrowed(&toolchain);
     env.extend([
-        ("CARGO_HOST_A.B", OsStr::new("1")),
+        ("CARGO_UNSTABLE_A.B", OsStr::new("1")),
         ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV", calls.as_os_str()),
@@ -767,8 +815,8 @@ fn the_kani_lane_refuses_a_host_override_that_its_unset_leaves_in_the_environmen
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "ambient compiler, flag, target, profile or lock file overrides survived clearing: \
-         CARGO_HOST_A.B \n"
+        "the lane could not read its environment for the check of the overrides that survive \
+         clearing\n"
     );
     assert!(!calls.exists(), "{}", read_file(&calls));
 }

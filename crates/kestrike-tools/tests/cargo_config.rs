@@ -548,6 +548,14 @@ fn check_names_each_entry_of_the_configuration_that_shapes_a_build() {
             r#"{"host":{"aarch64-unknown-linux-gnu":{"runner":"marigold"}},"target-applies-to-host":false}"#,
             "host, target-applies-to-host",
         ),
+        (
+            r#"{"alias":{"miri":"test --cfg marigold","kani":"kani","b":"build"}}"#,
+            "alias.miri",
+        ),
+        (
+            r#"{"alias":{"miri":["test"]},"env":{"MIRIFLAGS":{"value":"marigold","force":true}}}"#,
+            "env.MIRIFLAGS, alias.miri",
+        ),
     ];
     for (printed, entries) in rows {
         let case = Case::new(printed.as_bytes(), 0);
