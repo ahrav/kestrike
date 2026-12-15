@@ -40,6 +40,7 @@
 //!   incarnation of the owner bumps, the match stands until the loop holds the owner's first report sealed after the
 //!   agent took that incarnation's `Starting` status: one report period and a tick when reports arrive, and at most the
 //!   fresh window, past which the owner reads other than live.
+//! - UNSENT-HOLD: The loop takes [`ShardRecords::unsent`] from the last report it holds for the record owner.
 //! - A failed census fails every shard and a failed shard read fails that shard, each as [`Source::Store`]. A store
 //!   error that withdraws the reconciler's client (`Regression`, `Namespace`, `Log`) makes every later store read of
 //!   the loop return `Withdrawn`.
@@ -138,6 +139,9 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
+    /// `unsent` is true when `record.owner` reports an entry for `record.active` at the record's tenure and
+    /// [`VolumeEntry::held_unsent`] returns true for that entry.
+    pub unsent: bool,
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
@@ -679,9 +683,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|&epoch| epoch > 0)
             .and_then(ActivatedEpoch::new)
             .map(|epoch| (record.generation, epoch));
-        let entries = (held.iter())
+        let tenured = (held.iter())
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
-            .filter(|(_, entry)| entry.volume == record.active)
+            .filter(|(_, entry)| entry.volume == record.active);
+        let unsent =
+            (tenured.clone()).any(|(host, entry)| *host == record.owner && entry.held_unsent());
+        let entries = tenured
             .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
             .map(|&(host, entry)| (host, *entry))
             .collect();
@@ -701,6 +708,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             replacement,
             entries,
             held,
+            unsent,
             judgement,
         }))
     }

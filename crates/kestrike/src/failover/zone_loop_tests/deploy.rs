@@ -4124,12 +4124,20 @@ struct OwnerTick {
 /// One tick of `cell`'s loop over the reports of [`surveyed_as`], in which shard 1's owner reports `owner` in
 /// place of its serving entry when one is given.
 fn owner_tick(cell: &mut Actuated, owner: Option<VolumeEntry>) -> OwnerTick {
-    let survey = surveyed_as(cell, |owned| {
+    let survey = owner_survey(cell, owner);
+    owner_acted(cell, &survey)
+}
+
+fn owner_survey(cell: &mut Actuated, owner: Option<VolumeEntry>) -> Survey {
+    surveyed_as(cell, |owned| {
         if let Some(entry) = owner.filter(|_| owned.shard.get() == 1) {
             *owned = entry;
         }
-    });
-    cell.actuate(&survey);
+    })
+}
+
+fn owner_acted(cell: &mut Actuated, survey: &Survey) -> OwnerTick {
+    cell.actuate(survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
     let row = &survey.status().shards[0];
@@ -4148,19 +4156,37 @@ fn owner_tick(cell: &mut Actuated, owner: Option<VolumeEntry>) -> OwnerTick {
 /// sent, host 1 then terminated, and the loop ticked with every owner serving until the survey reads shard 1 as
 /// `label`: the loop, and each of those ticks.
 fn transfer_under(label: Row) -> (Actuated, Vec<OwnerTick>) {
+    let mut cell = transfer_sent(1);
+    cell.lose(1);
+    let ticks = served_until(&mut cell, label);
+    (cell, ticks)
+}
+
+fn transfer_sent(number: u32) -> Actuated {
     let mut cell = shared_candidate();
-    cell.zone.command(handoff_of(&cell, 1)).unwrap();
-    turn_over(&mut cell, None);
+    send_transfer(&mut cell, number);
+    cell
+}
+
+fn send_transfer(cell: &mut Actuated, number: u32) {
+    let sent = cell.fixture.world.requests.len();
+    let record = cell.shard(number);
+    let id = [6 + u8::try_from(number).unwrap(); 16];
+    let command = Command::Handoff {
+        id: ExitOperation::new(id).unwrap(),
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    turn_over(cell, None);
     let admitted = cell.zone.deployed().unwrap().clone();
     assert!(
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
         "{admitted:?}"
     );
-    turn_over(&mut cell, None);
-    assert_eq!(cell.fixture.world.requests.len(), 1);
-    cell.lose(1);
-    let ticks = served_until(&mut cell, label);
-    (cell, ticks)
+    turn_over(cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), sent + 1);
 }
 
 /// Ticks `cell`'s loop with every owner serving until the survey reads shard 1 as `label`: each of those ticks.
@@ -4259,6 +4285,127 @@ fn a_watched_transfer_whose_owner_serves_halts_no_gate_under_a_label_the_survey_
             );
         }
         assert_eq!(unreleased_of(&cell), 1, "{label:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Viewed {
+    row: Row,
+    held: bool,
+    unsent: bool,
+    /// The blocker the gate's view gives shard 1.
+    blocker: Option<Blocker>,
+    /// `searches` counts calls to `name_owner_holds` during `gate_blockers`.
+    searches: u32,
+    gate: (State, Option<Reason>),
+}
+
+fn viewed_tick(cell: &mut Actuated, owner: Option<VolumeEntry>) -> Viewed {
+    let survey = owner_survey(cell, owner);
+    let (blockers, searches) = steps_of(|| cell.zone.gate_blockers(&survey, cell.now_us));
+    let blocker = blockers.unwrap()[0].1;
+    let view = survey.observation().zone.as_ref().unwrap();
+    let records = crate::failover::zone_loop::actuate::records(view, record_shard()).unwrap();
+    let unsent = records.unsent;
+    let OwnerTick { row, held, gate } = owner_acted(cell, &survey);
+    Viewed {
+        row,
+        held,
+        unsent,
+        blocker,
+        searches,
+        gate,
+    }
+}
+
+fn unsent_hold_ticks(cell: &mut Actuated) -> [Viewed; 2] {
+    let serving = viewed_tick(cell, None);
+    let entry = super::held::held_unsent(&cell.shard(1));
+    assert!(entry.held_unsent() && !entry.held_restart(), "{entry:?}");
+    [serving, viewed_tick(cell, Some(entry))]
+}
+
+fn unsent_hold_read(row: Row, searches: u32) -> [Viewed; 2] {
+    let serving = Viewed {
+        row,
+        held: false,
+        unsent: false,
+        blocker: row.1,
+        searches,
+        gate: (State::Verifying, None),
+    };
+    let held = Viewed {
+        unsent: true,
+        blocker: Some(Blocker::RestartHeld),
+        gate: (State::Halted, Some(Reason::RestartRefused)),
+        ..serving
+    };
+    [serving, held]
+}
+
+#[test]
+fn an_unsent_hold_of_a_watched_transfer_s_owner_halts_the_gate_where_the_view_searches_for_the_hold()
+ {
+    let mut cell = transfer_sent(1);
+    let read = unsent_hold_ticks(&mut cell);
+    let wanted = unsent_hold_read((ShardState::Protected, None), 1);
+    assert_eq!((read, unreleased_of(&cell)), (wanted, 1));
+}
+
+#[test]
+fn an_unsent_hold_of_a_watched_transfer_s_owner_halts_the_gate_where_the_view_s_pass_reads_every_hold()
+ {
+    let mut cell = transfer_sent(1);
+    send_transfer(&mut cell, 2);
+    let read = unsent_hold_ticks(&mut cell);
+    let wanted = unsent_hold_read((ShardState::Protected, None), 0);
+    assert_eq!((read, unreleased_of(&cell)), (wanted, 2));
+}
+
+#[test]
+fn an_unsent_hold_of_a_watched_transfer_s_owner_halts_the_gate_under_a_label_the_survey_ranks_first()
+ {
+    for row in [STANDBY_UNKNOWN, UNPLACED] {
+        let (mut cell, _) = transfer_under(row);
+        let read = unsent_hold_ticks(&mut cell);
+        let wanted = unsent_hold_read(row, 1);
+        assert_eq!((read, unreleased_of(&cell)), (wanted, 1), "{row:?}");
+    }
+}
+
+#[test]
+fn a_handoff_commanded_on_the_tick_its_owner_reports_an_unsent_hold_is_refused_and_halts_no_gate() {
+    for watched in [false, true] {
+        let mut cell = shared_candidate();
+        if watched {
+            send_transfer(&mut cell, 2);
+        }
+        let entry = super::held::held_unsent(&cell.shard(1));
+        cell.zone.command(handoff_of(&cell, 1)).unwrap();
+        let tick = viewed_tick(&mut cell, Some(entry));
+        let decided = cell.zone.deployed().unwrap().clone();
+        assert_eq!(
+            decided.decisions,
+            [Decision::Refused(Reason::OwnerNotServing)],
+            "watched {watched}"
+        );
+        let gate = match watched {
+            true => (State::Verifying, None),
+            false => (State::Idle, Some(Reason::NoWave)),
+        };
+        let read = Viewed {
+            row: (ShardState::Protected, None),
+            held: false,
+            unsent: true,
+            blocker: None,
+            searches: u32::from(watched),
+            gate,
+        };
+        assert_eq!(
+            (tick, unreleased_of(&cell)),
+            (read, usize::from(watched)),
+            "watched {watched}"
+        );
     }
 }
 

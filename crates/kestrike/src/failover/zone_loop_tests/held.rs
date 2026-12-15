@@ -40,6 +40,12 @@ pub(super) fn held(read: &ShardRecord) -> VolumeEntry {
     status.entry.expect("the held restart's entry")
 }
 
+pub(super) fn held_unsent(read: &ShardRecord) -> VolumeEntry {
+    let run = crate::host::link::tests::run(7);
+    let status = crate::host::agent::tests::held_unsent_final(read, run);
+    status.entry.expect("the unsent hold's entry")
+}
+
 fn class(tick: &Tick, class: Class) -> u32 {
     let at = CLASSES.iter().position(|listed| *listed == class);
     tick.part.classes[at.unwrap()]
@@ -216,4 +222,51 @@ fn the_control_that_matches_the_record_s_tenure_alone_misses_the_committed_bump(
         (ShardState::Protected, None),
         "the planted match at the record's tenure alone misses the committed bump"
     );
+}
+
+#[test]
+fn a_restart_held_on_an_unsent_bump_sets_its_flag_and_leaves_the_survey_as_with_no_owner_entry() {
+    let read = record(&fixture());
+    let entry = held_unsent(&read);
+    assert!(entry.held_unsent() && !entry.held_restart(), "{entry:?}");
+    let (absent, reported) = (run(0, 2, &[], &[]), run(0, 2, &[entry], &[]));
+    assert_eq!(row(&reported), (ShardState::Protected, None));
+    assert_eq!(class(&reported.tick, Class::Silent), 1);
+    assert_eq!(row(&reported), row(&absent));
+    assert_eq!(reported.tick.part.classes, absent.tick.part.classes);
+    assert_eq!(reported.tick.part.blockers, absent.tick.part.blockers);
+    let steps = |run: &Run| run.tick.survey.plan().steps.clone();
+    assert_eq!(steps(&reported), steps(&absent));
+    assert!(!reported.wrote && !absent.wrote);
+    let other_volume = VolumeEntry {
+        volume: volume(2),
+        ..entry
+    };
+    let cases = [
+        ("the record at the read's E", 0, 2, entry, (true, false)),
+        ("one attempt past the read", 1, 2, entry, (false, false)),
+        ("another host's report", 0, 4, entry, (false, false)),
+        ("another volume", 0, 2, other_volume, (false, false)),
+        ("the unknown bump's entry", 0, 2, held(&read), (false, true)),
+    ];
+    for (name, bumps, publisher, entry, flags) in cases {
+        let mut fixture = fixture();
+        bump(&fixture, bumps);
+        for number in 1..=fixture.hosts {
+            let published = if number == publisher {
+                vec![entry]
+            } else {
+                vec![]
+            };
+            fixture.publish(number, &published);
+        }
+        let observation = fixture.observe(START + 200 * S);
+        let view = observation.zone.as_ref().expect("a zone view");
+        let records = match &view.shards[0].records {
+            Ok(Some(records)) => records,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!((records.unsent, records.held), flags, "{name}");
+        assert!(records.entries.is_empty(), "{name}: {:?}", records.entries);
+    }
 }

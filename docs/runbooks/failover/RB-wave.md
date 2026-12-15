@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -57,8 +57,13 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   matches a held restart only while the owner reads live (`observe::held_restart`). Under `OwnerNotReady` the
   owner reads other than live, and under those two labels of a `Protected` shard it reads lost, so the hold the
   view names there is a recorded-holder hold or a device-failure hold, read from the last report the loop holds
-  for that host. Basic evidence frees the restart's slot; the halt rule, the canary and the color still wait for
-  its full evidence.
+  for that host. The view names `RestartHeld` as well for an owner whose restart holds on a bump that was not sent
+  (`entries.recovery.store` `refused`, check `bump`, next `hold`; `observe::ShardRecords::unsent`), from the
+  entry of that host's last report for the active volume at the record's tenure, whatever the host reads. The
+  shard's row prints no blocker for that hold
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)), so the gate halts `restart-refused` on it
+  while no row reads `RestartHeld`. Basic evidence frees the restart's slot; the halt rule, the canary and the
+  color still wait for its full evidence.
 - Basic evidence counts while the shard's record reads the restart's generation; full evidence counts at every
   generation (`Gate::verified`). When a shard with no full evidence flips to a new generation on the same host,
   the wave proposes it again at its new tenure (`Gate::candidates`): its basic evidence does not count there. A
@@ -672,7 +677,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the plan prints first while the owner's report holds the hold: read the owner's host report entry of each
   watched action's shard to find it. Where that other blocker is `OwnerNotReady`, or is `SelfSuspect` or
   `QuorumUnreachable` in state `Protected`, the owner no longer reads live, and the hold is a recorded-holder
-  hold or a device-failure hold of the last report the loop holds for that host),
+  hold or a device-failure hold of the last report the loop holds for that host. Where that entry reads
+  `entries.phase` held with `entries.recovery.store` `refused`, check `bump` and next `hold`, the restart holds
+  on a bump that was not sent: the shard's row prints no `RestartHeld` for it, and its procedure is
+  [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) in the place of RB-unknown-write),
   `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, a
   handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation, or a watched
   restart's own host does: its entry at the record's tenure reads `entries.recovery.kind` `takeover` while the

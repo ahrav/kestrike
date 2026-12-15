@@ -604,6 +604,9 @@ fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blo
 /// must see the hold under every label reads it here (OWNER-HOLD in `zone_loop::deploy`).
 #[inline]
 pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
+    if records.unsent {
+        return Some(Blocker::RestartHeld);
+    }
     owner_side(records, Zone::owner_entry(records))
 }
 
