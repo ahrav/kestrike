@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-no-admission-behind-detach-written-anew",
+  "kind": "contract-change",
+  "changed": "The obligation record no-admission-behind-detach is written anew, with its relock case, its negative control and its plant. Its invariant states that on the explicit detach and lock-release paths a volume admits no read once its driver is detached or its device lock is released, in the steps of the case storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock: the open volume admits a read, the first release_driver returns the volume with its admission closed for good, the release behind the proven stop returns the driver, and the device lock refuses a second acquire until the detach that the script accepts, which drops the driver. The record's control is negative_control_a_volume_that_skips_its_release_admits_the_read_of_step_b with the violation text 'step b: behind the first release the volume refuses a read as closed', and its reference ends with verification/plants/i3-release-close-remake. The doc comment of SpdkDisk::detach is written whole. No other production line and no other record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-admission-behind-detach",
+    "reason": "The record's invariant states the contract and its LIMITS state what no case covers: device removal inside SPDK or DPDK, a controller-loss event that keeps the lock held, the swap through an idle loan, the teardown paths that have no volume to consume, and a successor's acknowledgment. The case observes the read's refusal, the storage's readiness and the device lock at each step and inside each native detach, and its control runs the same steps with the first release_driver left out and panics at step b's read assertion, where the open volume admits the read. The plant i3-release-close-remake quiesces the table in place of the volume's close in release_driver, and the case fails on it at the same assertion."
+  }
+}
