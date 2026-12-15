@@ -2802,7 +2802,9 @@ user's files under `target/tools`, where a later call of the launcher by the che
 fail to write until they are removed. An absent PREFIX needs a parent its user can search and write,
 so for a PREFIX under a directory of root, as `/opt`, root first makes the empty directory for the
 build's user (`install -d -o <user> -m 0755 PREFIX`), and that user runs `build` with `rustup` and
-the pinned stable toolchain. A command line of another form exits 2 with the usage.
+the pinned stable toolchain. A command line of another form exits 2 with the usage. The tool runs on
+Linux; on another system it exits 2 with `native-install: error: the run needs Linux`, and the tools
+crate builds there without the tool's modules.
 
 `arm-part FILE` reads an Arm main ID register in the text form Linux gives `MIDR_EL1` under
 `/sys/devices/system/cpu/cpu<n>/regs/identification/`: `0x`, 1 to 16 hexadecimal digits of either case

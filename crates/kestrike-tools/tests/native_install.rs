@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -47,6 +48,70 @@ fn ran(words: &[&OsStr]) -> (Option<i32>, String, String) {
 fn listed(path: &Path) -> bool {
     let bytes = path.as_os_str().as_bytes();
     bytes.iter().all(|byte| LISTED.as_bytes().contains(byte))
+}
+
+/// `modules` reads a line that starts with `pub mod `, `pub(crate) mod ` or `mod ` and ends in
+/// `;` as a declaration. The first set holds the names declared on the line immediately following
+/// `#[cfg(target_os = "linux")]`; the second set includes all names `modules` recognizes.
+fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    let (mut linux, mut all) = (BTreeSet::new(), BTreeSet::new());
+    let mut gated = false;
+    for line in text.lines().map(str::trim) {
+        let declared = ["pub mod ", "pub(crate) mod ", "mod "]
+            .iter()
+            .find_map(|start| line.strip_prefix(start))
+            .and_then(|rest| rest.strip_suffix(';'));
+        if let Some(name) = declared {
+            all.insert(name);
+            if gated {
+                linux.insert(name);
+            }
+        }
+        gated = line == "#[cfg(target_os = \"linux\")]";
+    }
+    (linux, all)
+}
+
+/// The test treats a `crate::` reference to a Linux-only library module as requiring a Linux gate
+/// on the enclosing tool module.
+/// The test requires `tools/native_install/mod.rs` to declare a public `run` for non-Linux targets.
+#[test]
+fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
+    let source = top().join("crates/kestrike-tools/src");
+    let read = |path: PathBuf| {
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let library = read(source.join("lib.rs"));
+    let (linux_only, _) = modules(&library);
+    assert!(
+        linux_only.contains("fis_controller") && !linux_only.contains("tools"),
+        "the reader finds the library's Linux gates: {linux_only:?}"
+    );
+    let tool = source.join("tools/native_install");
+    let root = read(tool.join("mod.rs"));
+    let (gated, declared) = modules(&root);
+    assert_eq!(declared, BTreeSet::from(["command", "prefix", "register"]));
+    for module in declared {
+        let text = read(tool.join(format!("{module}.rs")));
+        let named: BTreeSet<&str> = text
+            .split("crate::")
+            .skip(1)
+            .map(|rest| {
+                let end = rest.find(|at: char| !(at.is_ascii_alphanumeric() || at == '_'));
+                &rest[..end.unwrap_or(rest.len())]
+            })
+            .filter(|name| linux_only.contains(name))
+            .collect();
+        assert!(
+            named.is_empty() || gated.contains(module),
+            "{module}.rs names {named:?}, which the library builds on Linux alone, and mod.rs \
+             builds {module} on every system"
+        );
+    }
+    assert!(
+        root.contains("#[cfg(not(target_os = \"linux\"))]\npub fn run("),
+        "mod.rs holds no `run` for a system other than Linux:\n{root}"
+    );
 }
 
 #[test]
