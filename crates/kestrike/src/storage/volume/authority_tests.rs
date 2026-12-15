@@ -1001,6 +1001,124 @@ fn a_report_in_flight_across_a_clock_fault_does_not_renew_the_window() {
     );
 }
 
+/// [`Volume::authority_event`] returns `Rejection::Unsupported` for an own-holder Report on a healthy device and
+/// behind a latched device loss. In both cases the ended window keeps its bounds and a read still returns
+/// `Denial::WindowExpired`. On the healthy device the Report the volume submits renews the window when the volume
+/// judges its terminal. After the volume latches the device's loss, the Report count stays unchanged and the window
+/// remains ended.
+#[test]
+fn the_dispatcher_refuses_an_own_holder_report_that_the_judged_terminal_alone_applies() {
+    use super::gate_fixture::{arena, attach_reserving, bounds_with, limits, own, ticks};
+    use crate::failover::serving::{
+        Denial, Machine, Operation, Outcome, OwnReport, Readiness, Rejection,
+    };
+    const START: u64 = 10;
+    const WINDOW: u64 = 1_000;
+    const AFTER: u64 = START + WINDOW + 1;
+    let mut refusals = Vec::new();
+    let mut renewals = Vec::new();
+    for (lost, state) in [
+        (false, State::Serving),
+        (true, State::Serving),
+        (false, State::Recovering),
+    ] {
+        let bounds = bounds_with(limits(), WINDOW, 0);
+        let session = crate::storage::next_session();
+        let time = Rc::new(Cell::new(START));
+        let authority = super::ServingAuthority::new(
+            bounds,
+            Machine::issued(bounds, &session, own()),
+            Box::new(Clock(Rc::clone(&time))),
+            session,
+        );
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        ticks(&mut volume, &control, 8);
+        let token = volume.serving_token().expect("the fixture holds a token");
+        if state == State::Serving {
+            volume
+                .authority
+                .machine
+                .step(Event::Readiness(Readiness::ReadReady { token }));
+            volume.authority_effects();
+        }
+        let window = |volume: &super::Volume<'_, '_, _, _>| {
+            let machine = &volume.authority.machine;
+            let read = volume.admit_authority(Operation::Read, Some(token));
+            (
+                machine.state(),
+                machine.window_start(),
+                machine.window_end(),
+                read.map(|_| ()),
+            )
+        };
+        let open = match state {
+            State::Serving => Ok(()),
+            state => Err(Denial::NotServing(state)),
+        };
+        assert_eq!(
+            (window(&volume), volume.authority.report),
+            ((state, Some(START), Some(START + WINDOW), open), None),
+            "lost {lost}, {state:?}, premise: the tenure stands inside its window with no Report outstanding"
+        );
+        if lost {
+            control.set_gone();
+            ticks(&mut volume, &control, 1);
+            assert!(volume.lost, "premise: the volume latched the device's loss");
+        }
+        let reports = registry.borrow().reports();
+        time.set(AFTER);
+        let ended = window(&volume);
+        let sample = volume.serving_sample();
+
+        // The test dispatches the `Event::OwnHolder` that a judged terminal builds for a sole-holder Report.
+        let outcome = volume.authority_event(Event::OwnHolder(OwnReport {
+            pair: own(),
+            lineage: token.lineage,
+            submitted_at: AFTER,
+            certified_at: AFTER,
+        }));
+        let sampled = volume.serving_sample();
+        refusals.push((lost, ended, sample, outcome, sampled, window(&volume)));
+        if state == State::Serving {
+            ticks(&mut volume, &control, 8);
+            let submitted = registry.borrow().reports() - reports;
+            renewals.push((lost, submitted, window(&volume)));
+        }
+        volume.close();
+    }
+    let ended = |state| {
+        let read = match state {
+            State::Serving => Denial::WindowExpired,
+            state => Denial::NotServing(state),
+        };
+        (state, Some(START), Some(START + WINDOW), Err(read))
+    };
+    let refused = |lost, state| {
+        let outcome = Outcome::Rejected(Rejection::Unsupported { state });
+        (lost, ended(state), START, outcome, AFTER, ended(state))
+    };
+    assert_eq!(
+        refusals,
+        [
+            refused(false, State::Serving),
+            refused(true, State::Serving),
+            refused(false, State::Recovering)
+        ],
+        "(lost, the ended window, the deadline sample ahead of the dispatch, the dispatcher's outcome, the sample \
+         behind it, the window behind it): the dispatcher takes its deadline sample, refuses with the machine's \
+         state and leaves the window ended"
+    );
+    let renewed = (State::Serving, Some(AFTER), Some(AFTER + WINDOW), Ok(()));
+    assert_eq!(
+        renewals,
+        [(false, 1, renewed), (true, 0, ended(State::Serving))],
+        "(lost, Reports submitted by the ticks behind the refusal, the window behind them): the healthy volume's \
+         own Report renews the window at its judged terminal, and the lost volume's window stays ended"
+    );
+}
+
 /// A deadline sweep visits every live read, but only exposing verified bytes
 /// needs a fresh serving reading, so reads still in `Reading` add none.
 #[test]

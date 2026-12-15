@@ -166,7 +166,7 @@ mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
-mod configfs_pin_tests;
+pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
 mod count_cut_tests;
@@ -317,7 +317,9 @@ pub use binder::{
 };
 pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::HeldDirectory;
+#[cfg(test)]
+pub(crate) use held_directory::UNREPORTED;
+pub(crate) use held_directory::{HeldDirectory, Place};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -330,10 +332,10 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-#[cfg(test)]
-pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
+#[cfg(test)]
+pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};
