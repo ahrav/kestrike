@@ -3004,11 +3004,14 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
         end.record["cut"],
         "steady: 2 of its hits reported from the draining state"
     );
-    let counted = &end.record["gets_reported_from_draining"];
-    assert_eq!(
-        (&counted["steady"]["hit"], &counted["saturation"]["hit"]),
-        (&2.into(), &5.into())
-    );
+    let counted = serde_json::json!({
+        "load": {"hit": 0, "other": 0},
+        "steady": {"hit": 2, "other": 1},
+        "saturation": {"hit": 5, "other": 0},
+        "restart": {"hit": 0, "other": 0},
+        "refill": {"hit": 0, "other": 0},
+    });
+    assert_eq!(end.record["gets_reported_from_draining"], counted);
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&1.into(), &0.into())
