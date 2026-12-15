@@ -96,10 +96,9 @@ pub(crate) enum Unconfirmed {
     /// Ahead of the rename the staging name linked another file. The write made no rename: the record's name and
     /// the entry at the staging name stand as they stood. The error's kind is `InvalidData`.
     Staging,
-    /// Behind the rename the record's name linked another file than the one written: the rename installed an
-    /// entry that took the staging name behind the staging match, or another entry took the record's name behind
-    /// the rename. That entry stands at the record's name and the record the rename replaced is gone. The
-    /// error's kind is `Other`.
+    /// The post-rename check found that the record's name referred to a different file than the one written. The
+    /// rename may have installed an entry that took the staging name after the staging check, or another entry
+    /// may have taken the record's name after the rename.
     Installed,
 }
 
