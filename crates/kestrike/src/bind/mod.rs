@@ -141,7 +141,8 @@
 //! - A tool the binder starts is polled and signaled through a process
 //!   descriptor only once `/proc` shows the value `pidfd_open` returned as
 //!   a process descriptor of the tool's PID and a wait by PID behind the
-//!   open finds the tool running (`tool`). The read of that record goes
+//!   open finds a running child at the tool's PID
+//!   (`tool`). The read of that record goes
 //!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
 //!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
 //!   binder's PID namespace; where either is missing every open is

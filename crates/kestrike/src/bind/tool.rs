@@ -507,8 +507,9 @@ impl Tool {
     }
 
     /// Waits for the tool's exit until `deadline`. With a confirmed
-    /// descriptor, this thread sleeps in `poll` on it until a wait through
-    /// it settles the tool or the deadline comes; `None` at the deadline.
+    /// descriptor, this thread sleeps in `poll` on the descriptor until a
+    /// wait through the descriptor settles the tool or fails. If the
+    /// deadline comes first, `exit` returns `None`.
     /// A settled tool gets no wait and returns what settled it. A tool
     /// without a confirmed descriptor gets the open again with its
     /// confirming wait.
@@ -519,6 +520,8 @@ impl Tool {
     ///
     /// The [`pidfd`] error from a refused retry, the `poll`
     /// error, or the error of the wait that settled the tool as released.
+    /// A wait that fails for a cause other than `ECHILD` leaves the tool
+    /// [`Process::Unwaited`], and `exit` returns that wait's error.
     fn exit(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         match self.process {
             Process::Confirmed(_) => self.settle_if_exited(),
