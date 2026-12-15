@@ -1216,8 +1216,8 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     assert_eq!(
         scanned(true),
         (found(), true),
-        "under a limit of 2^40 bytes the place is refused once, with no retry, and the \
-         reserve is released ahead of the second reading"
+        "under a limit of 2^40 bytes the place is refused once, with no retry, and the scan \
+         releases the reserve"
     );
     assert_eq!(
         scanned(false),

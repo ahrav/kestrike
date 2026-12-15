@@ -557,8 +557,8 @@ pub(super) fn selection_input(path: &str) -> bool {
             .is_some_and(|name| name.ends_with(".qnt") && !name.contains('/'))
 }
 
-/// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
-/// suite tool's cases at any tip.
+/// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`] and for [`STAND_IN_SIGCHLD`].
+/// A change to such a path runs the suite tool's cases at any tip.
 pub(super) fn suite_own(path: &str) -> bool {
     at_or_under(&SUITE_OWN, path) || path == STAND_IN_SIGCHLD
 }
@@ -754,8 +754,9 @@ impl Default for Held {
 /// The replay runs on a chaos-tree change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
-/// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
-/// the cases' directory, and at a tip that holds them for a change to a file they read.
+/// The suite tool's cases run at any tip when a changed path matches [`suite_own`], and at a tip that
+/// holds them when a changed path matches [`suite_input`]. The cell start scan's cases run at any tip
+/// for [`cell_starts_own`] and at a tip that holds them for [`cell_starts_input`].
 /// The cases of the TLC runner's and the TLC judge's library modules run the same way: at any tip for a
 /// change at or under either module's directory, and at a tip that holds them for a change to a file
 /// they read.

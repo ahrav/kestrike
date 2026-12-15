@@ -1,4 +1,31 @@
 #!/usr/bin/env bash
+# A startup file that BASH_ENV names runs ahead of this script and can define functions and aliases
+# that shadow the builtins the lane's cleanup runs. A child Bash can inherit exported functions.
+# Assigning POSIXLY_CORRECT turns on posix mode, where the special builtins `unset`, `exit` and `set` run
+# ahead of functions with the same names. A leading backslash suppresses alias expansion of a word.
+# The lane clears the shadowing functions and every alias there, so each later call of those names runs
+# the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
+# the script keeps its effects.
+[[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
+\unset -f unset exit set shopt unalias printf && \unalias -a || {
+  \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
+  \exit 2
+}
+# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
+# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
+# `unset -n` clears a name reference itself and `unset -v` the variable. The lane exits with status 2
+# if either `unset` fails, as it does for a readonly name, or either name keeps a name reference or a
+# value, including the empty string.
+unset -n BASH_ENV ENV && unset -v BASH_ENV ENV &&
+  [[ ! -R BASH_ENV && ! -R ENV && -z ${BASH_ENV+set}${ENV+set} ]] || {
+  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2 || :
+  exit 2
+}
+unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &&
+  [[ ! -R KESTRIKE_MEASURE_INSTALL_RUN && -z ${KESTRIKE_MEASURE_INSTALL_RUN+set} ]] || {
+  printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2 || :
+  exit 2
+}
 # The lane disables POSIX mode because Bash can lose the timeout on `read -t` in POSIX mode.
 set +o posix
 if shopt -qo posix; then
@@ -9,19 +36,6 @@ fi
 # control off, so each `wait` for the tool returns at the tool's exit.
 set +m
 set -Eeuo pipefail
-# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
-# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
-# If `BASH_ENV` or `ENV` is readonly, `unset` fails and the lane exits with status 2.
-unset -n BASH_ENV ENV && unset -v BASH_ENV ENV &&
-  [[ ! -R BASH_ENV && ! -R ENV && -z ${BASH_ENV+set}${ENV+set} ]] || {
-  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
-  exit 2
-}
-unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &&
-  [[ ! -R KESTRIKE_MEASURE_INSTALL_RUN && -z ${KESTRIKE_MEASURE_INSTALL_RUN+set} ]] || {
-  printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2
-  exit 2
-}
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative
