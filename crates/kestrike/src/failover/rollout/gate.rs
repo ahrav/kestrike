@@ -783,11 +783,6 @@ struct Admitted {
     latched: Latched,
 }
 
-/// Which of the two facts a transfer verifies on, beside its basic evidence, the ticks have read. A tick that reads
-/// a fact sets it and no later tick clears it, so each holds once the report or the record that showed it has
-/// moved on. A restored row starts with neither. The value is one byte, so the row keeps the layout it has with
-/// one flag: a second flag byte moves the row's other fields, which costs each copy of a row in a tick.
-///
 /// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner
 ///   took the request before any successor record.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
