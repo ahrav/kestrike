@@ -18,7 +18,7 @@ use super::instants::{Checkpoint, Given, Instant, Loaded, Record, Want, Watch, a
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{Tenured, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
-use super::passes::{IDLE, Pass};
+use super::passes::{IDLE, Pass, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::NamedCheckpoint;
 use crate::host::lane::hold::{self, Point, Stage};
@@ -99,12 +99,13 @@ fn kept(acts: &Acts) -> Vec<u64> {
 /// `armed` runs start 1 under the watch of `instant` while a client fills the pattern and then does as `after`
 /// says. Behind `after` the tenure ends as a kill ends it: no device command executes from then on, and the stop
 /// is raised. A tenure of a lane instant runs a threaded lane and recovers on helper threads. `wait_us` is the
-/// wire's wait for one act in the place of its own.
+/// wire's wait for one act in the place of its own. From the turn the wire takes `stalled` until it takes a get,
+/// no write of a journal block executes.
 fn armed<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
-    (instant, wait_us): (Option<Instant>, Option<u64>),
+    (instant, wait_us, stalled): (Option<Instant>, Option<u64>, Option<Request>),
     after: impl FnOnce(&mut Clocked, &Path) -> Result<T, String> + Send,
 ) -> (Tenured, Result<T, String>) {
     let acts = acts();
@@ -112,12 +113,18 @@ fn armed<T: Send>(
     held.hook(rig, delta_region(&acts));
     let stop = Arc::new(AtomicBool::new(false));
     let kill = Arc::new(AtomicBool::new(false));
-    let (raised, killed, killing) = (
+    let (raised, killed, killing, writes) = (
         Arc::clone(&stop),
         Arc::clone(&kill),
         Rc::clone(&held.killed),
+        Rc::clone(&held.removals),
     );
-    let link: Link = Box::new(move |_, _| {
+    let link: Link = Box::new(move |(request, ended), _| {
+        match request {
+            Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
+            Some(request) if request.op == Op::Get => writes.set(false),
+            _ => {}
+        }
         if killed.load(Ordering::Acquire) {
             killing.set(true);
             raised.store(true, Ordering::Release);
@@ -187,7 +194,7 @@ fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact
         &setup,
         &mut rig,
         &mut doubled,
-        (Some(instant), None),
+        (Some(instant), None, None),
         |remote, dir| {
             ask_for(dir, &based(dir), 1, Want::Pass)?;
             let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
@@ -241,7 +248,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let (acts, word) = (acts(), instant.word());
-        let armed_with = (Some(instant), None);
+        let armed_with = (Some(instant), None, None);
         let (first, served) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
             let let_go = answered(dir, Want::Pass)?;
             let held = recorded(dir, |record| record.instant == word, "of the hold")?;
@@ -309,11 +316,17 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (tenured, asked) = armed(&setup, &mut rig, &mut doubled, (instant, None), |_, dir| {
-            let early = answered(dir, Want::Record)?;
-            std::thread::sleep(WAIT);
-            Ok((early, answered(dir, Want::Record)?))
-        });
+        let (tenured, asked) = armed(
+            &setup,
+            &mut rig,
+            &mut doubled,
+            (instant, None, None),
+            |_, dir| {
+                let early = answered(dir, Want::Record)?;
+                std::thread::sleep(WAIT);
+                Ok((early, answered(dir, Want::Record)?))
+            },
+        );
         let asked = asked.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
         let named = named(&setup).expect("the tenure's first Publish");
         (asked, named)
@@ -358,7 +371,7 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let word = instant.word();
-        let armed_with = (Some(instant), None);
+        let armed_with = (Some(instant), None, None);
         let (tenured, passed) = armed(&setup, &mut rig, &mut doubled, armed_with, |_, dir| {
             answered(dir, Want::Pass)?;
             let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
@@ -404,11 +417,13 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
         version: acts.issued(gone),
         class: acts.class(gone),
     };
-    let armed_with = (Some(instant), Some(WAIT_US));
+    let armed_with = (Some(instant), Some(WAIT_US), Some(invalidate));
     let (tenured, taken) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
         answered(dir, Want::Pass)?;
         let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
         let unanswered = remote.call(invalidate)?.replied;
+        let unwritten = answered(dir, Want::Record)?;
+        let missed = read(remote, &acts, gone)?;
         let mut standing = answered(dir, Want::Record)?;
         let begun = Reading::now();
         while !standing.removal.is_some_and(|removal| removal.persisted) {
@@ -420,21 +435,16 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
             std::thread::sleep(Duration::from_millis(2));
             standing = answered(dir, Want::Record)?;
         }
-        let missed = read(remote, &acts, gone)?;
         answered(dir, Want::Release)?;
         let published = settled(dir)?;
         let again = remote.call(invalidate)?.replied;
+        let cleared = answered(dir, Want::Record)?;
+        let replied = (unanswered, again);
         Ok((
-            held,
-            unanswered,
-            standing,
-            missed,
-            published,
-            again,
-            answered(dir, Want::Record)?,
+            held, replied, unwritten, standing, missed, published, cleared,
         ))
     });
-    let (held, unanswered, standing, missed, published, again, cleared) =
+    let (held, (unanswered, again), unwritten, standing, missed, published, cleared) =
         taken.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
     assert_eq!(
         held.removal, None,
@@ -445,12 +455,22 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
         Replied::Error,
         "a held lane writes no coverage page, so the invalidation is not acknowledged"
     );
-    let removal = standing.removal.expect("the invalidation stands taken");
-    assert_eq!((removal.key, removal.version), (gone, invalidate.version));
+    let above = Removal {
+        key: gone,
+        version: invalidate.version,
+        persisted: false,
+    };
+    assert_eq!(unwritten.removal, Some(above), "{unwritten:?}");
     assert!(
-        removal.persisted && held_at(&standing, instant),
-        "{standing:?}"
+        unwritten.journal.persisted < unwritten.journal.head,
+        "the removal's journal block is unwritten: {unwritten:?}"
     );
+    let inside = Removal {
+        persisted: true,
+        ..above
+    };
+    assert_eq!(standing.removal, Some(inside), "{standing:?}");
+    assert!(held_at(&standing, instant), "{standing:?}");
     assert_eq!(
         standing.in_flight, None,
         "the wire gave the act up: {standing:?}"
@@ -488,7 +508,7 @@ fn an_invalidation_under_a_held_pass_whose_lane_runs_is_acknowledged_and_stands_
         version: acts.issued(gone),
         class: acts.class(gone),
     };
-    let armed_with = (Some(instant), None);
+    let armed_with = (Some(instant), None, None);
     let (tenured, taken) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
         answered(dir, Want::Pass)?;
         let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
