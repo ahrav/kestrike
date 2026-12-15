@@ -1597,11 +1597,16 @@ as no pair.
   `$kind` or to the created file lacks write or read, as a default ACL on `$kind` can leave it, ends the
   block at the first open it is refused, ahead of the next write. The open waits where the staging name
   holds a FIFO with no reader, ahead of `fresh` and with the kind's lock held, until a reader opens it or
-  a signal ends the block's shell, the `bash` process that runs the block's lines. A `TERM` sent to that
-  shell's process id interrupts the open, and the shell runs its `EXIT` trap, which removes each staging
-  name that holds a file the block recorded there and leaves the FIFO, whose device and inode the block never
-  recorded, and ends with status 143, which closes
-  descriptor 9 and so releases the kind's lock; the final names stand as they stood. The function `fresh` then ends the block with
+  a signal ends the block's shell, the `bash` process that runs the block's lines. In the run form that
+  shell is the subshell of the block's parentheses, the child of the `bash` that the run form starts, and
+  it alone holds descriptor 9. A `TERM` sent to the subshell's process id interrupts the open with the
+  shell's message `Interrupted system call` for the staging name, and the subshell ends by that signal
+  without running its `EXIT` trap: each file the block staged ahead of that name stands under its staging
+  name in `$kind` beside the FIFO, the end closes descriptor 9 and so releases the kind's lock, the run
+  form's `bash` prints `Terminated` and exits with status 143, and the final names stand as they stood. A
+  `TERM` sent to the run form's `bash` ends that process alone, and the subshell goes on waiting at the
+  open with the kind's lock held. Both were observed in runs of the run form with a FIFO at the binder's
+  staging name, on one aarch64 Linux host under bash 5.2.15. The function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   which a FIFO or a device the open admitted is, where the staging name, read once without following a
   link, names another entry than the descriptor's file, or where that file has a second name, a byte or
