@@ -4,9 +4,9 @@ use std::os::unix::ffi::OsStringExt;
 
 use super::*;
 
-const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
+pub(in super::super) const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
 
-fn complete() -> BTreeMap<&'static str, OsString> {
+pub(in super::super) fn complete() -> BTreeMap<&'static str, OsString> {
     [
         ("KESTRIKE_CELL_RUN", "noise-01"),
         ("KESTRIKE_CELL_CLASS", "noise"),
@@ -24,7 +24,9 @@ fn complete() -> BTreeMap<&'static str, OsString> {
     .collect()
 }
 
-fn read(variables: &BTreeMap<&'static str, OsString>) -> Result<Inputs, String> {
+pub(in super::super) fn read(
+    variables: &BTreeMap<&'static str, OsString>,
+) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned())
 }
 
@@ -120,7 +122,6 @@ fn a_value_of_another_form_is_refused_with_its_variable_and_its_rule() {
         ),
         ("KESTRIKE_CELL_BYTES", "", "is no whole number of 64 bits"),
         ("KESTRIKE_CELL_BYTES", "+1", "is no whole number of 64 bits"),
-        ("KESTRIKE_CELL_BYTES", "01", "is no whole number of 64 bits"),
         (
             "KESTRIKE_CELL_BYTES",
             "18446744073709551616",
@@ -141,15 +142,22 @@ fn a_value_of_another_form_is_refused_with_its_variable_and_its_rule() {
         );
     }
     assert_eq!(read(&complete()).map(|inputs| inputs.limit_s()), Ok(3600));
-    let widest = refusal(|variables| {
-        variables.insert(
-            "KESTRIKE_CELL_BYTES",
-            OsString::from("18446744073709551615"),
-        );
-        variables.insert("KESTRIKE_CELL_LIMIT_S", OsString::from("604800"));
-        variables.insert("KESTRIKE_CELL_RUN", OsString::from(""));
-    });
-    assert!(widest.starts_with("KESTRIKE_CELL_RUN"), "{widest}");
+    let mut widest = complete();
+    widest.insert(
+        "KESTRIKE_CELL_BYTES",
+        OsString::from("18446744073709551615"),
+    );
+    widest.insert("KESTRIKE_CELL_LIMIT_S", OsString::from("604800"));
+    widest.insert("KESTRIKE_CELL_RUN", OsString::from("r".repeat(64)));
+    let inputs = read(&widest).expect("the widest values are read");
+    assert_eq!(inputs.bytes(), u64::MAX);
+    assert_eq!(inputs.limit_s(), LIMIT_MAX_S);
+    assert_eq!(inputs.run().len(), 64);
+    let mut padded = complete();
+    padded.insert("KESTRIKE_CELL_BYTES", OsString::from("0001073741824"));
+    padded.insert("KESTRIKE_CELL_LIMIT_S", OsString::from("01"));
+    let inputs = read(&padded).expect("leading zeros are read");
+    assert_eq!((inputs.bytes(), inputs.limit_s()), (1 << 30, 1));
 }
 
 #[test]

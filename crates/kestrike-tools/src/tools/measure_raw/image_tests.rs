@@ -1,0 +1,70 @@
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
+
+use super::*;
+use crate::measure::sha256;
+use crate::paths::tests::Scratch;
+
+const BYTES: &[u8] = b"\x7fELF the bytes of a tools binary";
+
+fn file(scratch: &Scratch, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+    let path = scratch.0.join(name);
+    fs::write(&path, bytes).expect("the file is written");
+    fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
+    path
+}
+
+#[test]
+fn the_image_holds_the_admitted_bytes_under_their_digest_whatever_the_file_then_holds() {
+    let scratch = Scratch::new("measure-raw-image-copy");
+    let path = file(&scratch, "tools", BYTES, 0o700);
+    let image = Image::of(&path).expect("the file is imaged");
+    assert_eq!(image.sha256(), sha256::hex(BYTES));
+    fs::write(&path, b"other bytes, of another length than the first").expect("rewritten");
+    assert_eq!(fs::read(image.path()).expect("the image reads"), BYTES);
+    assert_eq!(image.sha256(), sha256::hex(BYTES));
+}
+
+#[test]
+fn the_image_refuses_a_write_a_growth_and_a_shrinking() {
+    let scratch = Scratch::new("measure-raw-image-seals");
+    let path = file(&scratch, "tools", BYTES, 0o700);
+    let image = Image::of(&path).expect("the file is imaged");
+    let written = image
+        .sealed
+        .write_at(b"x", 0)
+        .expect_err("a write is refused");
+    assert_eq!(written.raw_os_error(), Some(libc::EPERM));
+    for length in [0, BYTES.len() as u64 + 1] {
+        let resized = image
+            .sealed
+            .set_len(length)
+            .expect_err("a new length is refused");
+        assert_eq!(resized.raw_os_error(), Some(libc::EPERM), "{length}");
+    }
+    // SAFETY: `image.sealed` keeps its descriptor valid throughout `fcntl`.
+    let seals = unsafe { libc::fcntl(image.sealed.as_raw_fd(), libc::F_GET_SEALS) };
+    assert_eq!(seals & SEALS, SEALS);
+    assert_eq!(fs::read(image.path()).expect("the image reads"), BYTES);
+}
+
+#[test]
+fn a_tools_path_that_is_no_executable_regular_file_is_refused() {
+    let scratch = Scratch::new("measure-raw-image-refused");
+    let refused = |path: &Path| Image::of(path).err().expect("the path is refused");
+    let plain = file(&scratch, "plain", BYTES, 0o600);
+    let reason = refused(&plain);
+    assert!(reason.ends_with("is no executable file"), "{reason}");
+    let directory = scratch.0.join("directory");
+    fs::create_dir(&directory).expect("the directory is made");
+    let reason = refused(&directory);
+    assert!(
+        reason.ends_with("is no regular file of at most 1073741824 bytes"),
+        "{reason}"
+    );
+    let reason = refused(&scratch.0.join("absent"));
+    assert!(reason.contains("No such file or directory"), "{reason}");
+    let reason = refused(Path::new("/dev/null"));
+    assert!(reason.contains("is no regular file"), "{reason}");
+}

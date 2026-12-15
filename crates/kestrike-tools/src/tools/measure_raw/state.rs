@@ -1,38 +1,105 @@
-//! `State` holds the state directory open from its admission. `State::admitted` requires an
-//! empty directory owned by the effective user with both group and other write bits clear.
+//! `State` holds the state directory open from its admission and reaches every entry of it
+//! relative to that descriptor. `State::admitted` opens the path with `O_NOFOLLOW`, requires a
+//! directory owned by the effective user with both group and other write bits clear, takes an
+//! exclusive `flock` on it that stands until the `State` drops, and requires it empty. `State`
+//! creates each file with `O_EXCL` and `O_NOFOLLOW`. For each read, `State` opens the file once
+//! with `O_NOFOLLOW` and reads through that descriptor. `State::publish` moves the record into
+//! place with `renameat2` and `RENAME_NOREPLACE`, preserving any existing destination.
 
 use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs::{self, File, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::measure::sha256;
+use crate::ownership::SHARED;
 
 pub(super) const SAMPLES: &str = "cell-samples";
 pub(super) const RECORD: &str = "cell-record";
 pub(super) const JOB: &str = "cell-job";
 pub(super) const RECEIPT: &str = "cell-receipt";
+pub(super) const WORKLOAD: &str = "cell-workload";
+pub(super) const TARGETS: &str = "cell-targets";
 
-const SHARED_WRITE: u32 = 0o022;
+const COPY_MODE: u32 = 0o400;
+const RECORD_MODE: u32 = 0o600;
+
+/// Each raw call supplies six `Word` arguments because musl's `syscall` reads all six.
+type Word = libc::c_long;
+const NOREPLACE: Word = libc::RENAME_NOREPLACE as Word;
 
 pub(super) struct State {
     path: PathBuf,
     held: File,
 }
 
-fn linked(name: &Path, file: &File) -> io::Result<bool> {
-    let (entry, made) = (fs::symlink_metadata(name)?, file.metadata()?);
-    Ok((entry.dev(), entry.ino()) == (made.dev(), made.ino()))
+fn named(name: &str) -> io::Result<CString> {
+    CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
-fn renamed(from: &Path, to: &Path) -> io::Result<()> {
-    let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (name(from)?, name(to)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name
-    // readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
+/// If `name` names a symlink, `identity` identifies the link itself.
+fn identity(directory: &File, name: &str) -> io::Result<(u64, u64)> {
+    let name = named(name)?;
+    let mut status = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let (at, flags) = (directory.as_raw_fd(), libc::AT_SYMLINK_NOFOLLOW);
+    // SAFETY: `name` is a NUL-terminated string this function owns, and `status` is writable
+    // storage for one `stat` that outlives the call.
+    if unsafe { libc::fstatat(at, name.as_ptr(), status.as_mut_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` returned 0, so it filled `status`.
+    let status = unsafe { status.assume_init() };
+    Ok((status.st_dev, status.st_ino))
+}
+
+fn own(directory: &File, name: &str, file: &File) -> io::Result<bool> {
+    let made = file.metadata()?;
+    Ok(identity(directory, name)? == (made.dev(), made.ino()))
+}
+
+fn opened(directory: &File, name: &str, flags: libc::c_int, mode: u32) -> io::Result<File> {
+    let name = named(name)?;
+    let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    // SAFETY: `name` is a NUL-terminated string this function owns, and `openat` reads that
+    // string alone.
+    let descriptor = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` is the open descriptor `openat` returned, and the file alone owns it.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(descriptor) }))
+}
+
+fn removed(directory: &File, name: &str) -> io::Result<()> {
+    let name = named(name)?;
+    // SAFETY: `name` is a NUL-terminated string this function owns.
+    match unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
+    let (from, to) = (named(from)?, named(to)?);
+    let at = Word::from(directory.as_raw_fd());
+    let (flags, unused): (Word, Word) = (NOREPLACE, 0);
+    // SAFETY: `from` and `to` are NUL-terminated strings this function owns until the call
+    // returns, passed as the pointers `renameat2` reads; the other words pass by value. The
+    // kernel's `renameat2` reads the first five words.
+    let moved = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            at,
+            from.as_ptr(),
+            at,
+            to.as_ptr(),
+            flags,
+            unused,
+        )
+    };
+    match moved {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -41,21 +108,31 @@ fn renamed(from: &Path, to: &Path) -> io::Result<()> {
 impl State {
     pub(super) fn admitted(path: &Path) -> Result<State, String> {
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
-        let held = OpenOptions::new()
+        let held = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(named)?;
         let meta = held.metadata().map_err(named)?;
         // SAFETY: `geteuid` takes no argument and always succeeds.
         let user = unsafe { libc::geteuid() };
-        if meta.uid() != user || meta.mode() & SHARED_WRITE != 0 {
+        if meta.uid() != user || meta.mode() & SHARED != 0 {
             return Err(format!(
                 "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
                  directory of user {user} that its group and others cannot write",
                 meta.uid(),
                 meta.mode() & 0o7777
             ));
+        }
+        // SAFETY: `held` keeps the directory descriptor valid throughout `flock`.
+        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            return Err(match error.kind() {
+                io::ErrorKind::WouldBlock => format!(
+                    "the state directory {path:?} is locked: another run holds it until it ends"
+                ),
+                _ => named(error),
+            });
         }
         let listing = format!("/proc/self/fd/{}", held.as_raw_fd());
         let mut entries = fs::read_dir(&listing).map_err(named)?;
@@ -75,15 +152,11 @@ impl State {
         Ok(state)
     }
 
-    pub(super) fn file(&self, name: &str) -> PathBuf {
-        self.path.join(name)
-    }
-
     pub(super) fn stands(&self) -> Result<(), String> {
         let path = &self.path;
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
         let (at, held) = (
-            fs::metadata(path).map_err(named)?,
+            fs::symlink_metadata(path).map_err(named)?,
             self.held.metadata().map_err(named)?,
         );
         match (at.dev(), at.ino()) == (held.dev(), held.ino()) {
@@ -94,41 +167,102 @@ impl State {
         }
     }
 
+    pub(super) fn enter(&self) -> Result<(), String> {
+        // SAFETY: `self.held` keeps the directory descriptor valid throughout `fchdir`.
+        match unsafe { libc::fchdir(self.held.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(format!(
+                "the state directory {:?} is not entered: {}",
+                self.path,
+                io::Error::last_os_error()
+            )),
+        }
+    }
+
+    fn create(&self, name: &str, mode: u32) -> io::Result<File> {
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let file = opened(&self.held, name, flags, mode)?;
+        file.set_permissions(Permissions::from_mode(mode))?;
+        Ok(file)
+    }
+
+    pub(super) fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+        let unread = |error: io::Error| format!("{name}: {error}");
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+        let file = opened(&self.held, name, flags, 0).map_err(unread)?;
+        let meta = file.metadata().map_err(unread)?;
+        if !meta.is_file() {
+            return Err(format!("{name} is no regular file"));
+        }
+        let mut bytes = Vec::new();
+        let read = match meta.len() > limit {
+            true => limit.saturating_add(1),
+            false => file
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(unread)? as u64,
+        };
+        match read > limit {
+            true => Err(format!("{name} holds more than {limit} bytes")),
+            false => Ok(bytes),
+        }
+    }
+
+    pub(super) fn copy(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        let unmade = |error: io::Error| format!("{name}: {error}");
+        let mut file = self.create(name, COPY_MODE).map_err(unmade)?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(unmade)?;
+        let digest = sha256::hex(&self.read(name, bytes.len() as u64)?);
+        match own(&self.held, name, &file).map_err(unmade)? && digest == sha256::hex(bytes) {
+            true => Ok(digest),
+            false => Err(format!("{name} holds other bytes than the ones admitted")),
+        }
+    }
+
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.stands()?;
-        let (staging, target) = (self.file(&format!("{name}.tmp")), self.file(name));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&staging)
-            .map_err(|error| format!("{staging:?}: {error}"))?;
+        let staging = format!("{name}.tmp");
+        let mut file = self
+            .create(&staging, RECORD_MODE)
+            .map_err(|error| format!("{staging}: {error}"))?;
+        let held = &self.held;
         let installed = file
             .write_all(bytes)
             .and_then(|()| file.sync_all())
-            .and_then(|()| match linked(&staging, &file)? {
-                true => renamed(&staging, &target),
+            .and_then(|()| match own(held, &staging, &file)? {
+                true => renamed(held, &staging, name),
                 false => Err(io::Error::other("the staging name holds another file")),
             });
         if let Err(error) = installed {
-            if linked(&staging, &file).is_ok_and(|own| own) {
-                let _ = fs::remove_file(&staging);
+            if own(held, &staging, &file).is_ok_and(|own| own) {
+                let _ = removed(held, &staging);
             }
-            return Err(format!("{target:?}: {error}"));
+            return Err(format!("{name}: {error}"));
         }
-        match linked(&target, &file) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(format!(
-                    "{target:?} holds another file than the one written"
-                ));
-            }
-            Err(error) => return Err(format!("{target:?}: {error}")),
-        }
-        self.held
-            .sync_all()
-            .map_err(|error| format!("the state directory {:?} is not synced: {error}", self.path))
+        let another = || io::Error::other("the name holds another file than the one written");
+        let confirmed = match own(held, name, &file) {
+            Ok(true) => held
+                .sync_all()
+                .and_then(|()| self.stands().map_err(io::Error::other)),
+            Ok(false) => Err(another()),
+            Err(error) => Err(error),
+        };
+        let Err(error) = confirmed else {
+            return Ok(());
+        };
+        let withdrawn = match own(held, name, &file) {
+            Ok(true) => removed(held, name).and_then(|()| held.sync_all()),
+            Ok(false) => Err(another()),
+            Err(error) => Err(error),
+        };
+        Err(match withdrawn {
+            Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
+            Err(left) => format!(
+                "{name}: {error}; the installed entry is not removed: {left}, so {name} may stand"
+            ),
+        })
     }
 }
 

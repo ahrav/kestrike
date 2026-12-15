@@ -1,5 +1,4 @@
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use super::*;
 use crate::paths::tests::Scratch;
@@ -21,12 +20,15 @@ fn names(path: &Path) -> Vec<String> {
     names
 }
 
+fn refused(path: &Path) -> String {
+    State::admitted(path).err().expect("the path is refused")
+}
+
 #[test]
 fn an_empty_private_directory_is_admitted_and_any_other_is_refused() {
     let scratch = Scratch::new("measure-raw-state-admission");
     let empty = directory(&scratch, "empty", 0o700);
     assert!(State::admitted(&empty).is_ok());
-    let refused = |path: &Path| State::admitted(path).err().expect("the path is refused");
     let held = directory(&scratch, "held", 0o700);
     fs::write(held.join(".hidden"), b"").expect("the entry is made");
     let reason = refused(&held);
@@ -42,6 +44,89 @@ fn an_empty_private_directory_is_admitted_and_any_other_is_refused() {
     fs::write(&file, b"").expect("the file is made");
     let reason = refused(&file);
     assert!(reason.contains("Not a directory"), "{reason}");
+}
+
+#[test]
+fn a_link_at_the_state_path_s_last_name_is_refused_and_its_directory_gets_no_entry() {
+    let scratch = Scratch::new("measure-raw-state-link");
+    let real = directory(&scratch, "real", 0o700);
+    let link = scratch.0.join("link");
+    symlink(&real, &link).expect("the link is made");
+    let reason = refused(&link);
+    assert!(reason.starts_with("the state directory"), "{reason}");
+    assert!(names(&real).is_empty());
+    assert!(
+        State::admitted(&real).is_ok(),
+        "the directory itself is taken"
+    );
+}
+
+#[test]
+fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
+    let scratch = Scratch::new("measure-raw-state-lock");
+    let path = directory(&scratch, "state", 0o700);
+    let first = State::admitted(&path).expect("the directory is admitted");
+    let reason = refused(&path);
+    assert!(
+        reason.ends_with("is locked: another run holds it until it ends"),
+        "{reason}"
+    );
+    assert!(names(&path).is_empty());
+    drop(first);
+    assert!(
+        State::admitted(&path).is_ok(),
+        "the lock ends with its holder"
+    );
+}
+
+#[test]
+fn a_copy_is_a_new_file_of_mode_0400_whose_bytes_read_back_under_their_digest() {
+    let scratch = Scratch::new("measure-raw-state-copy");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let digest = state.copy(WORKLOAD, b"admitted bytes\n").expect("the copy");
+    assert_eq!(digest, sha256::hex(b"admitted bytes\n"));
+    let meta = fs::symlink_metadata(path.join(WORKLOAD)).expect("the copy's status reads");
+    assert!(meta.is_file());
+    assert_eq!(meta.mode() & 0o7777, 0o400);
+    assert_eq!(
+        state.read(WORKLOAD, 64).expect("the copy reads"),
+        b"admitted bytes\n"
+    );
+    let taken = state.copy(WORKLOAD, b"a second writer's\n");
+    assert!(taken.is_err_and(|reason| reason.contains("File exists")));
+    assert_eq!(
+        fs::read(path.join(WORKLOAD)).expect("the copy reads"),
+        b"admitted bytes\n"
+    );
+    symlink(scratch.0.join("elsewhere"), path.join(TARGETS)).expect("the link is made");
+    let linked = state.copy(TARGETS, b"targets\n");
+    assert!(linked.is_err_and(|reason| reason.contains("File exists")));
+    assert!(!scratch.0.join("elsewhere").exists());
+}
+
+#[test]
+fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
+    let scratch = Scratch::new("measure-raw-state-read");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
+    assert_eq!(state.read(SAMPLES, 10), Ok(b"0123456789".to_vec()));
+    assert_eq!(
+        state.read(SAMPLES, 9),
+        Err("cell-samples holds more than 9 bytes".to_owned())
+    );
+    fs::write(scratch.0.join("outside"), b"outside").expect("the file is written");
+    symlink(scratch.0.join("outside"), path.join(RECEIPT)).expect("the link is made");
+    let linked = state.read(RECEIPT, 64).expect_err("a link is refused");
+    assert!(linked.starts_with("cell-receipt: "), "{linked}");
+    fs::create_dir(path.join(JOB)).expect("the directory is made");
+    let other = state.read(JOB, 64).expect_err("a directory is refused");
+    assert_eq!(other, "cell-job is no regular file");
+    let absent = state
+        .read(RECORD, 64)
+        .expect_err("an absent name is refused");
+    assert!(absent.contains("No such file or directory"), "{absent}");
 }
 
 #[test]
@@ -89,12 +174,16 @@ fn publish_keeps_an_entry_that_stands_at_the_name_or_at_the_staging_name() {
 }
 
 #[test]
-fn a_state_path_that_names_another_directory_behind_the_admission_is_refused() {
+fn the_state_s_entries_follow_the_held_directory_and_a_replaced_path_refuses_the_record() {
     let scratch = Scratch::new("measure-raw-state-replaced");
     let path = directory(&scratch, "state", 0o700);
     let state = State::admitted(&path).expect("the directory is admitted");
-    fs::rename(&path, scratch.0.join("moved")).expect("the directory is moved");
+    let moved = scratch.0.join("moved");
+    fs::rename(&path, &moved).expect("the directory is moved");
     directory(&scratch, "state", 0o700);
+    state.copy(WORKLOAD, b"bytes\n").expect("the copy is made");
+    assert_eq!(state.read(WORKLOAD, 64), Ok(b"bytes\n".to_vec()));
+    assert_eq!(names(&moved), [WORKLOAD]);
     let reason = state
         .publish(RECORD, b"own\n")
         .expect_err("the replaced path is refused");
@@ -103,7 +192,16 @@ fn a_state_path_that_names_another_directory_behind_the_admission_is_refused() {
         "{reason}"
     );
     assert!(names(&path).is_empty());
-    assert!(names(&scratch.0.join("moved")).is_empty());
+    assert_eq!(names(&moved), [WORKLOAD]);
+    fs::remove_dir(&path).expect("the new directory is removed");
+    symlink(&moved, &path).expect("the link is made");
+    let reason = state
+        .stands()
+        .expect_err("a link to the held directory is refused");
+    assert!(
+        reason.contains("names another directory than the one admitted"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -116,4 +214,17 @@ fn the_samples_and_record_names_are_the_cell_s_declared_names() {
         let lines = text.lines().filter(|line| *line == declared).count();
         assert_eq!(lines, 1, "{} declares {declared} once", source.display());
     }
+}
+
+#[test]
+fn the_record_is_moved_by_the_system_call_number_of_renameat2() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools/measure_raw/state.rs");
+    let text = fs::read_to_string(&source).expect("the module's source reads");
+    let wrapper = ["libc::", "renameat2("].concat();
+    assert_eq!(
+        text.matches(&wrapper).count(),
+        0,
+        "{wrapper} is the C library's wrapper"
+    );
+    assert_eq!(text.matches("libc::SYS_renameat2,").count(), 1);
 }

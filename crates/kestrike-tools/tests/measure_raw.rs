@@ -4,13 +4,18 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
+use kestrike_tools::measure::fio::device_word;
 use kestrike_tools::measure::reader::{Value, parse};
+use kestrike_tools::measure::tape::quoted;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -19,8 +24,16 @@ use crate::scratch_support::scratch_root;
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
 const SPAN: u64 = 1 << 30;
-const FILES: [&str; 4] = ["cell-job", "cell-receipt", "cell-record", "cell-samples"];
-const MEMBERS: [&str; 16] = [
+const RESERVE_S: u64 = 365;
+const TIMED_S: u64 = 8;
+const FILES: [&str; 5] = [
+    "cell-job",
+    "cell-receipt",
+    "cell-record",
+    "cell-samples",
+    "cell-workload",
+];
+const MEMBERS: [&str; 17] = [
     "form",
     "run",
     "kind",
@@ -28,6 +41,7 @@ const MEMBERS: [&str; 16] = [
     "commit",
     "tools_sha256",
     "workload_sha256",
+    "targets_sha256",
     "samples_sha256",
     "job_sha256",
     "arguments",
@@ -57,15 +71,31 @@ done
 echo start >> "$dir/starts"
 echo "stand-in on standard output"
 readlink "/proc/$PPID/exe" > "$dir/parent.exe"
+tr '\0' '\n' < "/proc/$PPID/cmdline" > "$dir/parent.words"
+readlink "/proc/$PPID/fd/0" > "$dir/parent.stdin"
+pwd > "$dir/cwd"
+if [ -f "$dir/swap" ]; then
+  cp "$dir/swap-workload" "$dir/workload.json" || exit 1
+  cp "$dir/swap-targets" "$dir/targets.json" || exit 1
+fi
+if [ -f "$dir/scribble" ]; then
+  echo "no program" > "$dir/tools" || exit 1
+fi
+if [ -f "$dir/plant" ]; then
+  echo "another writer's" > cell-record || exit 1
+fi
 if [ -f "$dir/stall" ]; then
+  cd "$dir" || exit 1
   echo $$ > "$dir/stall.pid"
   exec sleep 600
 fi
 if [ -f "$dir/orphan" ]; then
-  set -m
-  sleep 600 &
-  echo $! > "$dir/orphan.pid"
-  set +m
+  (
+    cd "$dir" || exit 1
+    set -m
+    sleep 600 < /dev/null > /dev/null 2>&1 &
+    echo $! > "$dir/orphan.pid"
+  )
 fi
 cat "$dir/report" > "$out" || exit 1
 [ -f "$dir/status" ] && exit "$(cat "$dir/status")"
@@ -79,6 +109,82 @@ fn golden(name: &str) -> Vec<u8> {
     fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    Gone,
+    Unreaped,
+    Running,
+}
+
+fn recorded(root: &Path, mark: &str) -> Option<u32> {
+    let text = fs::read_to_string(root.join(mark)).ok()?;
+    text.trim_end().parse().ok().filter(|id| *id > 1)
+}
+
+fn shown(root: &Path, id: u32) -> io::Result<Shown> {
+    let stat = match fs::read_to_string(format!("/proc/{id}/stat")) {
+        Ok(stat) => stat,
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Ok(Shown::Gone);
+        }
+        Err(error) => return Err(error),
+    };
+    let state = stat
+        .rsplit(')')
+        .next()
+        .and_then(|rest| rest.split_ascii_whitespace().next())
+        .ok_or_else(|| io::Error::other(format!("/proc/{id}/stat holds no state: {stat}")))?;
+    if state == "Z" || state == "X" {
+        return Ok(Shown::Unreaped);
+    }
+    match fs::read_link(format!("/proc/{id}/cwd")) {
+        Ok(cwd) if cwd == root => Ok(Shown::Running),
+        _ => Ok(Shown::Gone),
+    }
+}
+
+fn gone_within(root: &Path, mark: &str, patience: Duration) -> bool {
+    let id = recorded(root, mark).expect("the stand-in recorded its process");
+    let begun = Instant::now();
+    loop {
+        match shown(root, id).expect("the process's record reads") {
+            Shown::Gone => return true,
+            _ if begun.elapsed() >= patience => return false,
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn ended(root: &Path, id: u32) -> io::Result<()> {
+    let zero: libc::c_long = 0;
+    // SAFETY: `pidfd_open` reads its two arguments by value.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_long::from(id), zero) };
+    let Ok(descriptor) = i32::try_from(opened) else {
+        return Err(io::Error::other("pidfd_open returned no descriptor"));
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` is the open descriptor `pidfd_open` returned, and `pinned` alone owns
+    // it.
+    let pinned = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    if shown(root, id)? != Shown::Running {
+        return Ok(());
+    }
+    let (handle, signal) = (
+        libc::c_long::from(pinned.as_raw_fd()),
+        libc::c_long::from(libc::SIGKILL),
+    );
+    // SAFETY: `pinned` keeps the process descriptor valid throughout `pidfd_send_signal`.
+    match unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle, signal, zero, zero) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 struct Cell {
     root: PathBuf,
     variables: Vec<(&'static str, String)>,
@@ -86,6 +192,11 @@ struct Cell {
 
 impl Drop for Cell {
     fn drop(&mut self) {
+        for mark in ["orphan.pid", "stall.pid"] {
+            if let Some(id) = recorded(&self.root, mark) {
+                let _ = ended(&self.root, id);
+            }
+        }
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -102,18 +213,16 @@ impl Cell {
             .create(root.join("state"))
             .expect("the state directory is made");
         fs::write(root.join("workload.json"), golden("workload.json")).expect("the workload");
-        let device = fs::File::create_new(root.join("device.img")).expect("the device is made");
+        let device = File::create_new(root.join("device.img")).expect("the device is made");
         device.set_len(SPAN).expect("the device is sized");
         crate::stand_in::executable(&root.join("fio"), STAND_IN);
         let output = String::from_utf8(golden("fio.json")).expect("UTF-8");
         let named = "\"filename\" : \"/dev/made\"";
         assert_eq!(output.matches(named).count(), 1);
-        let report = output.replacen(
-            named,
-            &format!("\"filename\" : \"{}\"", at("device.img")),
-            1,
-        );
+        let word = device_word(&at("device.img")).expect("the device path gives fio a word");
+        let report = output.replacen(named, &format!("\"filename\" : {}", quoted(&word)), 1);
         fs::write(root.join("report"), report).expect("the report is written");
+        let limit = (RESERVE_S + 235).to_string();
         let variables = vec![
             ("KESTRIKE_CELL_RUN", "noise-01".to_owned()),
             ("KESTRIKE_CELL_CLASS", "noise".to_owned()),
@@ -121,7 +230,7 @@ impl Cell {
             ("KESTRIKE_CELL_DEVICE", at("device.img")),
             ("KESTRIKE_CELL_BYTES", SPAN.to_string()),
             ("KESTRIKE_CELL_STATE", at("state")),
-            ("KESTRIKE_CELL_LIMIT_S", "600".to_owned()),
+            ("KESTRIKE_CELL_LIMIT_S", limit),
             ("KESTRIKE_CELL_WORKLOAD", at("workload.json")),
             ("KESTRIKE_CELL_FIO", at("fio")),
             ("KESTRIKE_CELL_TOOLS", BINARY.to_owned()),
@@ -133,6 +242,10 @@ impl Cell {
         self.root.join(name)
     }
 
+    fn path(&self, name: &str) -> String {
+        self.at(name).to_str().expect("UTF-8").to_owned()
+    }
+
     fn set(&mut self, name: &'static str, value: &str) {
         self.variables.retain(|(known, _)| *known != name);
         self.variables.push((name, value.to_owned()));
@@ -142,7 +255,18 @@ impl Cell {
         self.variables.retain(|(known, _)| *known != name);
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    fn mark(&self, name: &str) {
+        fs::write(self.at(name), "").expect("the mark is written");
+    }
+
+    fn candidate(&mut self, targets: &str) {
+        fs::write(self.at("targets.json"), targets).expect("the targets are written");
+        self.set("KESTRIKE_CELL_CLASS", "candidate");
+        let path = self.path("targets.json");
+        self.set("KESTRIKE_CELL_TARGETS", &path);
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BINARY);
         command
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
@@ -151,7 +275,21 @@ impl Cell {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .envs(self.variables.iter().map(|(name, value)| (name, value)));
-        crate::restart::bounded(command, Duration::from_secs(240))
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        crate::restart::bounded(self.command(args), Duration::from_secs(240))
+    }
+
+    fn started(&self, input: Stdio, output: Stdio) -> Child {
+        self.command(&[])
+            .process_group(0)
+            .stdin(input)
+            .stdout(output)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the tool starts")
     }
 
     fn state(&self) -> Vec<String> {
@@ -164,7 +302,7 @@ impl Cell {
         names
     }
 
-    fn started(&self) -> bool {
+    fn started_fio(&self) -> bool {
         self.at("starts").exists()
     }
 
@@ -185,6 +323,14 @@ impl Cell {
         assert_eq!(names, MEMBERS);
         members
     }
+
+    fn copy(&self, name: &str) -> Vec<u8> {
+        let path = self.at("state").join(name);
+        let meta = fs::symlink_metadata(&path).expect("the copy's status reads");
+        assert!(meta.is_file(), "{name}");
+        assert_eq!(meta.mode() & 0o7777, 0o400, "{name}");
+        fs::read(&path).expect("the copy reads")
+    }
 }
 
 fn stderr(run: &Output) -> String {
@@ -202,58 +348,89 @@ fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
 }
 
-fn refused(cell: &Cell, run: &Output, reason: &str) {
+fn digest(bytes: &[u8]) -> Value {
+    text(&hexdigest(bytes))
+}
+
+fn refused(cell: &Cell, run: &Output, reason: &str) -> Vec<(String, Value)> {
     assert_eq!(run.status.code(), Some(1), "{reason}: {}", stderr(run));
     assert!(run.stdout.is_empty(), "{reason}");
     assert!(stderr(run).contains(reason), "{reason}: {}", stderr(run));
     let record = cell.record();
     assert_eq!(*member(&record, "exit"), Value::Integer(1));
-    for key in RECEIPT_MEMBERS
-        .into_iter()
-        .chain(["samples_sha256", "fio_version"])
-    {
-        assert_eq!(*member(&record, key), Value::Null, "{key}");
-    }
     assert_eq!(*member(&record, "measures"), Value::Integer(0));
     assert_eq!(*member(&record, "run"), text("noise-01"));
     assert_eq!(
         *member(&record, "tools_sha256"),
-        text(&hexdigest(&fs::read(BINARY).unwrap()))
+        digest(&fs::read(BINARY).expect("the tools read"))
     );
+    assert_eq!(
+        *member(&record, "workload_sha256"),
+        digest(&golden("workload.json"))
+    );
+    record
 }
 
-fn gone(pid: &Path) -> bool {
-    let id = fs::read_to_string(pid).expect("the stand-in recorded its process");
-    let stat = fs::read_to_string(format!("/proc/{}/stat", id.trim()));
-    match stat {
-        Ok(stat) => stat
-            .rsplit(')')
-            .next()
-            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
-        Err(_) => true,
+fn nulls(record: &[(String, Value)], keys: &[&str]) {
+    for key in keys {
+        assert_eq!(*member(record, key), Value::Null, "{key}");
     }
+}
+
+fn kept(names: &[&str]) -> String {
+    let lines = String::from_utf8(golden("raw-measures.txt")).expect("UTF-8");
+    lines
+        .split_inclusive('\n')
+        .filter(|line| names.iter().any(|name| line.contains(name)))
+        .collect()
+}
+
+fn targets(names: &[&str]) -> String {
+    let ids: Vec<String> = names
+        .iter()
+        .map(|name| format!("{{\"id\": \"made.{name}\"}}"))
+        .collect();
+    format!("{{\"kind\": \"made\", \"targets\": [{}]}}", ids.join(", "))
 }
 
 #[test]
 fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
     let mut cell = Cell::new();
-    fs::copy(BINARY, cell.at("tools")).expect("the tools are copied");
+    let mut image = fs::read(BINARY).expect("the tools read");
+    image.extend_from_slice(b"\nbytes behind the program that mark this copy\n");
+    fs::write(cell.at("tools"), &image).expect("the tools are copied");
     fs::set_permissions(cell.at("tools"), Permissions::from_mode(0o500)).expect("the mode is set");
-    let tools = cell.at("tools").to_str().expect("UTF-8").to_owned();
+    let tools = cell.path("tools");
     cell.set("KESTRIKE_CELL_TOOLS", &tools);
-    let run = cell.run(&[]);
+    let input = File::open(cell.at("workload.json")).expect("a file for standard input");
+    let child = cell.started(Stdio::from(input), Stdio::piped());
+    let run = crate::restart::bounded_started(child, Duration::from_secs(240));
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, golden("raw-measures.txt"));
-    let parent = fs::read_to_string(cell.at("parent.exe")).expect("the stand-in's parent reads");
-    assert_eq!(
-        parent.trim_end(),
-        tools,
-        "fio-run runs from the tools binary"
-    );
+    let read = |name: &str| fs::read_to_string(cell.at(name)).expect("the stand-in's note reads");
+    assert_eq!(read("parent.exe").trim_end(), "/memfd:raw-tools (deleted)");
+    assert_eq!(read("parent.stdin").trim_end(), "/dev/null");
+    assert_eq!(read("cwd").trim_end(), cell.path("state"));
+    let words = read("parent.words");
+    for word in [
+        "fio-run",
+        "./cell-workload",
+        "./cell-job",
+        "./cell-samples",
+        "./cell-receipt",
+    ] {
+        assert_eq!(
+            words.lines().filter(|line| *line == word).count(),
+            1,
+            "{word}: {words}"
+        );
+    }
+    assert!(!words.contains(&cell.path("workload.json")), "{words}");
+    let said = stderr(&run);
+    assert!(said.contains("stand-in on standard output\n"), "{said}");
     assert!(
-        stderr(&run).contains("stand-in on standard output\n"),
-        "{}",
-        stderr(&run)
+        !said.contains("diagnostic"),
+        "the judge read the receipt: {said}"
     );
     assert_eq!(cell.state(), FILES);
     let report = fs::read(cell.at("report")).expect("the report reads");
@@ -265,24 +442,24 @@ fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
         fs::read(cell.at("state/cell-job")).expect("the job reads"),
         golden("job.fio")
     );
+    assert_eq!(cell.copy("cell-workload"), golden("workload.json"));
     let receipt = fs::read(cell.at("state/cell-receipt")).expect("the receipt reads");
     let receipt = parse(receipt.strip_suffix(b"\n").expect("a line")).expect("the receipt parses");
     let record = cell.record();
+    assert_ne!(
+        hexdigest(&image),
+        hexdigest(&fs::read(BINARY).expect("the tools read"))
+    );
     for (key, value) in [
         ("form", Value::Integer(1)),
         ("run", text("noise-01")),
         ("kind", text("made")),
         ("class", text("noise")),
         ("commit", text(COMMIT)),
-        (
-            "tools_sha256",
-            text(&hexdigest(&fs::read(BINARY).expect("the tools read"))),
-        ),
-        (
-            "workload_sha256",
-            text(&hexdigest(&golden("workload.json"))),
-        ),
-        ("samples_sha256", text(&hexdigest(&report))),
+        ("tools_sha256", digest(&image)),
+        ("workload_sha256", digest(&golden("workload.json"))),
+        ("targets_sha256", Value::Null),
+        ("samples_sha256", digest(&report)),
         ("fio_version", text("fio-3.32")),
         ("measures", Value::Integer(7)),
         ("exit", Value::Integer(0)),
@@ -296,39 +473,81 @@ fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
         assert_eq!(member(&record, key), member(bound, key), "{key}");
     }
     assert_eq!(*member(bound, "status"), Value::Integer(0));
-    assert_eq!(*member(bound, "output_sha256"), text(&hexdigest(&report)));
-    assert_eq!(
-        fs::read_to_string(cell.at("starts")).expect("the starts read"),
-        "start\n"
-    );
+    assert_eq!(*member(bound, "output_sha256"), digest(&report));
+    assert_eq!(read("starts"), "start\n");
 }
 
 #[test]
 fn a_candidate_run_prints_the_lines_its_targets_file_names() {
     let mut cell = Cell::new();
-    let targets = "{\"kind\": \"made\", \"targets\": [{\"id\": \"made.raw-read-p50\"}, \
-                   {\"id\": \"made.raw-write-rate\"}]}";
-    fs::write(cell.at("targets.json"), targets).expect("the targets are written");
-    cell.set("KESTRIKE_CELL_CLASS", "candidate");
-    let path = cell.at("targets.json").to_str().expect("UTF-8").to_owned();
-    cell.set("KESTRIKE_CELL_TARGETS", &path);
+    let named = ["raw-read-p50", "raw-write-rate"];
+    cell.candidate(&targets(&named));
     let run = cell.run(&[]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    let lines = String::from_utf8(golden("raw-measures.txt")).expect("UTF-8");
-    let kept: String = lines
-        .split_inclusive('\n')
-        .filter(|line| line.contains("made.raw-read-p50") || line.contains("made.raw-write-rate"))
-        .collect();
-    assert_eq!(kept.lines().count(), 2);
-    assert_eq!(String::from_utf8_lossy(&run.stdout), kept);
-    assert_eq!(*member(&cell.record(), "class"), text("candidate"));
-    assert_eq!(cell.state(), FILES);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), kept(&named));
+    let record = cell.record();
+    assert_eq!(*member(&record, "class"), text("candidate"));
+    assert_eq!(*member(&record, "measures"), Value::Integer(2));
+    assert_eq!(
+        *member(&record, "targets_sha256"),
+        digest(targets(&named).as_bytes())
+    );
+    let mut files = FILES.to_vec();
+    files.insert(4, "cell-targets");
+    assert_eq!(cell.state(), files);
+    assert_eq!(cell.copy("cell-targets"), targets(&named).as_bytes());
+}
+
+#[test]
+fn both_steps_read_the_admitted_copies_whatever_the_given_files_then_hold() {
+    let mut cell = Cell::new();
+    let named = ["raw-read-p50", "raw-write-rate"];
+    cell.candidate(&targets(&named));
+    fs::copy(BINARY, cell.at("tools")).expect("the tools are copied");
+    fs::set_permissions(cell.at("tools"), Permissions::from_mode(0o700)).expect("the mode is set");
+    let tools = cell.path("tools");
+    cell.set("KESTRIKE_CELL_TOOLS", &tools);
+    let workload = String::from_utf8(golden("workload.json")).expect("UTF-8");
+    assert_eq!(workload.matches("\"steady_s\": 2").count(), 1);
+    let other = workload.replacen("\"steady_s\": 2", "\"steady_s\": 3", 1);
+    fs::write(cell.at("swap-workload"), &other).expect("the other workload is written");
+    fs::write(cell.at("swap-targets"), targets(&["raw-read-p99"])).expect("the other targets");
+    cell.mark("swap");
+    cell.mark("scribble");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(
+        fs::read(cell.at("workload.json")).expect("the given workload reads"),
+        other.as_bytes(),
+        "the stand-in replaced the given workload"
+    );
+    assert_eq!(
+        fs::read(cell.at("tools")).expect("the given tools read"),
+        b"no program\n",
+        "the stand-in wrote over the given tools"
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), kept(&named));
+    let record = cell.record();
+    for (key, value) in [
+        ("workload_sha256", digest(&golden("workload.json"))),
+        ("targets_sha256", digest(targets(&named).as_bytes())),
+        (
+            "tools_sha256",
+            digest(&fs::read(BINARY).expect("the tools read")),
+        ),
+        ("measures", Value::Integer(2)),
+        ("exit", Value::Integer(0)),
+    ] {
+        assert_eq!(*member(&record, key), value, "{key}");
+    }
+    assert_eq!(cell.copy("cell-workload"), golden("workload.json"));
+    assert_eq!(cell.copy("cell-targets"), targets(&named).as_bytes());
 }
 
 #[test]
 fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
     type Change = fn(&mut Cell);
-    let rows: [(&str, Change, i32, &str); 16] = [
+    let rows: [(&str, Change, i32, &str); 23] = [
         (
             "a byte count above the span",
             |cell| cell.set("KESTRIKE_CELL_BYTES", &(SPAN + 4096).to_string()),
@@ -359,6 +578,17 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         (
             "a workload of another form",
             |cell| fs::write(cell.at("workload.json"), "{\"kind\": \"made\"}\n").unwrap(),
+            1,
+            "workload.json\": ",
+        ),
+        (
+            "a workload whose split gives a class no share of fio's requests",
+            |cell| {
+                let workload = String::from_utf8(golden("workload.json")).unwrap();
+                assert_eq!(workload.matches("\"weights\": [0, 1]").count(), 1);
+                let unfit = workload.replacen("\"weights\": [0, 1]", "\"weights\": [1, 1000]", 1);
+                fs::write(cell.at("workload.json"), unfit).unwrap();
+            },
             1,
             "workload.json\": ",
         ),
@@ -394,7 +624,7 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             |cell| {
                 fs::write(cell.at("tools"), "no program\n").unwrap();
                 fs::set_permissions(cell.at("tools"), Permissions::from_mode(0o400)).unwrap();
-                let tools = cell.at("tools").to_str().unwrap().to_owned();
+                let tools = cell.path("tools");
                 cell.set("KESTRIKE_CELL_TOOLS", &tools);
             },
             1,
@@ -403,11 +633,36 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         (
             "a missing tools binary",
             |cell| {
-                let absent = cell.at("absent").to_str().unwrap().to_owned();
+                let absent = cell.path("absent");
                 cell.set("KESTRIKE_CELL_TOOLS", &absent);
             },
             1,
             "KESTRIKE_CELL_TOOLS",
+        ),
+        (
+            "a tools path that is a directory",
+            |cell| {
+                fs::create_dir(cell.at("tools")).unwrap();
+                let tools = cell.path("tools");
+                cell.set("KESTRIKE_CELL_TOOLS", &tools);
+            },
+            1,
+            "is no regular file of at most 1073741824 bytes",
+        ),
+        (
+            "a candidate whose targets file is missing",
+            |cell| {
+                cell.candidate("{}");
+                fs::remove_file(cell.at("targets.json")).unwrap();
+            },
+            1,
+            "targets.json\": ",
+        ),
+        (
+            "a candidate whose targets file is of another kind",
+            |cell| cell.candidate("{\"kind\": \"other\", \"targets\": []}"),
+            1,
+            "targets.json\": ",
         ),
         (
             "a missing state directory",
@@ -428,29 +683,50 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "that its group and others cannot write",
         ),
         (
+            "a link at the state path",
+            |cell| {
+                fs::rename(cell.at("state"), cell.at("real")).unwrap();
+                symlink(cell.at("real"), cell.at("state")).unwrap();
+            },
+            1,
+            "measure-raw: the state directory",
+        ),
+        (
             "an unset variable",
             |cell| cell.unset("KESTRIKE_CELL_LIMIT_S"),
             2,
             "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n",
         ),
         (
-            "a limit that leaves fio no second",
-            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", "120"),
+            "a limit of the reserve alone",
+            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", &RESERVE_S.to_string()),
             1,
-            "KESTRIKE_CELL_LIMIT_S of 120 leaves fio no second",
+            "KESTRIKE_CELL_LIMIT_S of 365 leaves fio no second",
+        ),
+        (
+            "a limit that leaves fio no second above the timed sections",
+            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", &(RESERVE_S + TIMED_S).to_string()),
+            1,
+            "s, and the workload's timed sections alone take 8 s",
+        ),
+        (
+            "a limit with a leading zero that leaves fio no second",
+            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", "0365"),
+            1,
+            "KESTRIKE_CELL_LIMIT_S of 365 leaves fio no second",
         ),
     ];
     for (row, change, code, reason) in rows {
         let mut cell = Cell::new();
         change(&mut cell);
-        let before = fs::read_dir(cell.at("state")).map(|_| cell.state()).ok();
+        let listed = |cell: &Cell| fs::read_dir(cell.at("state")).map(|_| cell.state()).ok();
+        let before = listed(&cell);
         let run = cell.run(&[]);
         assert_eq!(run.status.code(), Some(code), "{row}: {}", stderr(&run));
         assert!(run.stdout.is_empty(), "{row}");
         assert!(stderr(&run).contains(reason), "{row}: {}", stderr(&run));
-        assert!(!cell.started(), "{row}: fio started");
-        let after = fs::read_dir(cell.at("state")).map(|_| cell.state()).ok();
-        assert_eq!(after, before, "{row}");
+        assert!(!cell.started_fio(), "{row}: fio started");
+        assert_eq!(listed(&cell), before, "{row}");
         if row == "a state directory that holds an entry" {
             let kept = fs::read(cell.at("state/cell-record")).expect("the entry reads");
             assert_eq!(kept, b"an earlier run's\n");
@@ -460,68 +736,187 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
     let run = cell.run(&["--help"]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
     assert!(stderr(&run).starts_with("measure-raw: the command takes no argument\nusage: "));
-    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started());
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
 }
 
 #[test]
-fn a_run_whose_fio_or_judge_fails_records_exit_1_and_prints_no_line() {
+fn a_state_directory_another_run_holds_is_refused_with_no_file() {
+    let cell = Cell::new();
+    let holder = File::open(cell.at("state")).expect("the state directory opens");
+    // SAFETY: `holder` keeps the descriptor valid throughout `flock`.
+    let locked = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(locked, 0, "the case takes the lock");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("is locked: another run holds it until it ends"),
+        "{}",
+        stderr(&run)
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    drop(holder);
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+}
+
+#[test]
+fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
     let cell = Cell::new();
     fs::write(cell.at("status"), "3\n").expect("the status is written");
     let run = cell.run(&[]);
-    refused(&cell, &run, "measure-raw: fio-run ended with exit 1");
+    let record = refused(&cell, &run, "measure-raw: fio-run ended with exit 1");
     assert!(
         stderr(&run).contains("fio ended with exit status: 3"),
         "{}",
         stderr(&run)
     );
-    assert_eq!(cell.state(), ["cell-job", "cell-record", "cell-samples"]);
+    let report = fs::read(cell.at("report")).expect("the report reads");
+    assert_eq!(*member(&record, "samples_sha256"), digest(&report));
+    assert_eq!(*member(&record, "fio_version"), text("fio-3.32"));
+    nulls(&record, &RECEIPT_MEMBERS);
+    assert_eq!(
+        cell.state(),
+        ["cell-job", "cell-record", "cell-samples", "cell-workload"]
+    );
 
     let cell = Cell::new();
     let report = fs::read_to_string(cell.at("report")).expect("the report reads");
     assert_eq!(report.matches("\"fio-3.32\"").count(), 1);
-    fs::write(
-        cell.at("report"),
-        report.replacen("\"fio-3.32\"", "\"fio-3.33\"", 1),
-    )
-    .unwrap();
+    let newer = report.replacen("\"fio-3.32\"", "\"fio-3.33\"", 1);
+    fs::write(cell.at("report"), &newer).expect("the report is written");
     let run = cell.run(&[]);
-    refused(&cell, &run, "measure-raw: the judge ended with exit 1");
+    let record = refused(&cell, &run, "measure-raw: the judge ended with exit 1");
     assert!(
         stderr(&run).contains("fio version is \"fio-3.33\""),
         "{}",
         stderr(&run)
     );
+    assert_eq!(*member(&record, "samples_sha256"), digest(newer.as_bytes()));
+    assert_eq!(*member(&record, "fio_version"), text("fio-3.33"));
+    assert_eq!(*member(&record, "output_sha256"), digest(newer.as_bytes()));
+    assert_eq!(*member(&record, "status"), Value::Integer(0));
     assert_eq!(cell.state(), FILES);
 }
 
 #[test]
 fn a_fio_that_passes_its_limit_is_stopped_and_leaves_no_process() {
     let mut cell = Cell::new();
-    fs::write(cell.at("stall"), "").expect("the mark is written");
-    cell.set("KESTRIKE_CELL_LIMIT_S", "122");
-    let run = cell.run(&[]);
-    refused(
-        &cell,
-        &run,
-        "measure-raw: fio-run passed its 1 s and was stopped",
+    cell.mark("stall");
+    cell.set(
+        "KESTRIKE_CELL_LIMIT_S",
+        &(RESERVE_S + TIMED_S + 4).to_string(),
     );
-    assert!(gone(&cell.at("stall.pid")), "the stalled fio still runs");
+    let run = cell.run(&[]);
+    let record = refused(&cell, &run, "measure-raw: fio-run passed its ");
+    assert!(
+        stderr(&run).contains(" s and was stopped\n"),
+        "{}",
+        stderr(&run)
+    );
+    nulls(&record, &RECEIPT_MEMBERS);
+    nulls(&record, &["fio_version"]);
+    assert!(
+        gone_within(&cell.root, "stall.pid", Duration::from_secs(10)),
+        "the stalled fio still runs"
+    );
     assert!(!cell.state().contains(&"cell-receipt".to_owned()));
 }
 
 #[test]
-fn a_process_that_outlives_fio_outside_its_group_is_ended_and_the_run_refused() {
+fn a_signal_to_the_command_stops_its_child_and_publishes_the_record_of_exit_1() {
     let cell = Cell::new();
-    fs::write(cell.at("orphan"), "").expect("the mark is written");
-    let run = cell.run(&[]);
-    refused(
-        &cell,
-        &run,
-        "measure-raw: 1 processes outlived fio-run and were ended with SIGKILL",
+    cell.mark("stall");
+    let child = cell.started(Stdio::null(), Stdio::piped());
+    let begun = Instant::now();
+    while !cell.at("stall.pid").exists() {
+        assert!(
+            begun.elapsed() < Duration::from_secs(120),
+            "fio did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    assert!(id > 1);
+    // SAFETY: Targeting the child alone requires `id` to be positive and still identify that
+    // child when `kill` runs.
+    let sent = unsafe { libc::kill(id, libc::SIGTERM) };
+    assert_eq!(
+        sent, 0,
+        "the case signals the command it started and holds unreaped"
     );
+    let run = crate::restart::bounded_started(child, Duration::from_secs(120));
+    let reason = "measure-raw: signal 15 arrived while fio-run ran; it ended behind SIGTERM";
+    let record = refused(&cell, &run, reason);
+    nulls(&record, &RECEIPT_MEMBERS);
     assert!(
-        gone(&cell.at("orphan.pid")),
-        "the process fio left still runs"
+        gone_within(&cell.root, "stall.pid", Duration::from_secs(10)),
+        "the stalled fio still runs"
     );
-    assert_eq!(cell.state(), FILES);
+    assert_eq!(
+        cell.state(),
+        [
+            "cell-job",
+            "cell-receipt.part",
+            "cell-record",
+            "cell-samples",
+            "cell-workload"
+        ]
+    );
+}
+
+#[test]
+fn a_process_the_command_did_not_start_gets_no_signal_and_the_run_is_judged() {
+    let cell = Cell::new();
+    cell.mark("orphan");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, golden("raw-measures.txt"));
+    assert_eq!(*member(&cell.record(), "exit"), Value::Integer(0));
+    let id = recorded(&cell.root, "orphan.pid").expect("the stand-in recorded its process");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Running,
+        "the process fio left outside its group runs behind the command"
+    );
+    ended(&cell.root, id).expect("the case ends the process it made");
+    assert!(gone_within(
+        &cell.root,
+        "orphan.pid",
+        Duration::from_secs(10)
+    ));
+}
+
+#[test]
+fn a_record_that_is_not_published_prints_no_line_and_lines_not_written_leave_exit_0() {
+    let cell = Cell::new();
+    cell.mark("plant");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let reason = "measure-raw: cell-record is not published: cell-record: ";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    assert_eq!(
+        fs::read(cell.at("state/cell-record")).expect("the planted entry reads"),
+        b"another writer's\n"
+    );
+    assert_eq!(cell.state(), FILES, "no staging name is left");
+
+    let cell = Cell::new();
+    let full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let child = cell.started(Stdio::null(), Stdio::from(full));
+    let run = crate::restart::bounded_started(child, Duration::from_secs(240));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let reason = "measure-raw: the lines are not written whole inside the limit: ";
+    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("cell-record states exit 0\n"),
+        "{}",
+        stderr(&run)
+    );
+    let record = cell.record();
+    assert_eq!(*member(&record, "exit"), Value::Integer(0));
+    assert_eq!(*member(&record, "measures"), Value::Integer(7));
 }

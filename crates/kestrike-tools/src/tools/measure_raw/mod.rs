@@ -6,6 +6,8 @@ pub const NAME: &str = "measure-raw";
 #[cfg(target_os = "linux")]
 mod children;
 #[cfg(target_os = "linux")]
+mod image;
+#[cfg(target_os = "linux")]
 mod inputs;
 #[cfg(target_os = "linux")]
 mod record;

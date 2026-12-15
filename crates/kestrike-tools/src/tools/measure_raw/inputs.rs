@@ -50,11 +50,9 @@ fn absolute(name: &str, value: String) -> Result<String, String> {
     }
 }
 
-/// `number` accepts ASCII decimal `u64` values matching `0|[1-9][0-9]*`.
 fn number(name: &str, value: &str) -> Result<u64, String> {
     let digits = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-    let canonical = value == "0" || !value.starts_with('0');
-    let read = match digits && canonical {
+    let read = match digits {
         true => value.parse::<u64>().ok(),
         false => None,
     };
@@ -179,4 +177,4 @@ impl Inputs {
 
 #[cfg(test)]
 #[path = "inputs_tests.rs"]
-mod tests;
+pub(super) mod tests;
