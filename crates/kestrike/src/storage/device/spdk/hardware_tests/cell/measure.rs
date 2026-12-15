@@ -519,13 +519,17 @@ pub(crate) fn located_by(
     unlisted: impl Fn(&str) -> bool,
     ahead: Ahead<'_>,
 ) -> Result<Resolved, (String, bool)> {
-    let classify = |error: Unlocated| {
-        let listing = error.absent
-            || error
-                .unread
-                .as_deref()
-                .is_some_and(|name| ahead() && unlisted(name));
-        (error.answer, listing)
+    let classify = |error: Unlocated| match (error.absent, error.unread.as_deref()) {
+        (true, _) => (error.answer, true),
+        (false, Some(_)) if !ahead() => (
+            format!(
+                "the read's window ended before checking the listing: {}",
+                error.answer
+            ),
+            true,
+        ),
+        (false, Some(name)) => (error.answer, unlisted(name)),
+        (false, None) => (error.answer, false),
     };
     match located() {
         Err(first) if !first.absent && first.unread.is_some() => {
