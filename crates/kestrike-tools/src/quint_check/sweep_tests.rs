@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use super::case_tests::{array, fields, object, pairs, text};
 use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
-use crate::ownership::{Opened, open_regular};
+use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
@@ -38,26 +38,36 @@ pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
     })
 }
 
-/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. When `open_regular` returns `Opened::Absent` and `fs::metadata` reports `NotFound`, `read_blob` returns the value supplied by `missing(path)` or, for `None`, the metadata error prefixed with `{path}: `.
+/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. When `open_regular` returns `Opened::Absent` and `fs::metadata` then reports `NotFound`, or when the open itself fails with `NotFound`, `read_blob` returns the value supplied by `missing(path)` or, for `None`, that error prefixed with `{path}: `.
 pub(super) fn read_blob(
     top: &Path,
     path: &str,
     missing: impl FnOnce(&str) -> Option<String>,
 ) -> Result<String, String> {
     let full = top.join(path);
-    let file = match open_regular(&full) {
+    blob_of(&full, path, open_regular(&full), missing)
+}
+
+fn blob_of(
+    full: &Path,
+    path: &str,
+    opened: Result<Opened, PathError>,
+    missing: impl FnOnce(&str) -> Option<String>,
+) -> Result<String, String> {
+    let absent = |error: &io::Error| match error.kind() {
+        io::ErrorKind::NotFound => missing(path).ok_or_else(|| format!("{path}: {error}")),
+        _ => Err(format!("{path}: {error}")),
+    };
+    let file = match opened {
         Ok(Opened::File(file)) => file,
         Ok(Opened::Other) => return Err(format!("{path}: not a regular file")),
         Ok(Opened::Absent) => {
-            return match fs::metadata(&full) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    missing(path).ok_or_else(|| format!("{path}: {error}"))
-                }
-                Err(error) => Err(format!("{path}: {error}")),
+            return match fs::metadata(full) {
+                Err(error) => absent(&error),
                 Ok(_) => Err(format!("{path}: absent")),
             };
         }
-        Err(error) => return Err(format!("{path}: {}", error.error())),
+        Err(error) => return absent(error.error()),
     };
     let mut bytes = Vec::new();
     (&file)
@@ -90,6 +100,33 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
     assert_eq!(
         read_blob(&scratch.0, "fifo.qnt", recorded),
         Err("fifo.qnt: not a regular file".into())
+    );
+}
+
+#[test]
+fn the_recorded_blob_stands_for_a_script_the_tree_does_not_hold_alone() {
+    let scratch = Scratch::new("source-blob-fallback");
+    fs::write(scratch.0.join("model.qnt"), b"module m {}\n").unwrap();
+    let recorded = |_: &str| Some("recorded".to_owned());
+    // `blob_of` uses the recorded blob if a regular file disappears between the status read and the open, or if the metadata recheck returns `NotFound`.
+    let gone = scratch.0.join("gone.py");
+    let opened = Err(PathError::new(&gone, io::ErrorKind::NotFound.into()));
+    assert_eq!(
+        blob_of(&gone, "gone.py", opened, recorded),
+        Ok("recorded".into())
+    );
+    // `read_blob` propagates `ENOTDIR` when a regular file appears as a parent path component.
+    let below = io::Error::from_raw_os_error(libc::ENOTDIR);
+    assert_eq!(
+        read_blob(&scratch.0, "model.qnt/inner.py", recorded),
+        Err(format!("model.qnt/inner.py: {below}"))
+    );
+    // `source_blob` consults `BLOBS` only for missing paths ending in `.py`.
+    assert!(BLOBS.contains_key("quint/put.qnt"));
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        source_blob(&scratch.0, "quint/put.qnt"),
+        Err(format!("quint/put.qnt: {missing}"))
     );
 }
 
