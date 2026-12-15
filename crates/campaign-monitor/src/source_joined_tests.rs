@@ -40,7 +40,7 @@ use std::io::{Read, Seek, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::panic;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -593,35 +593,32 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let planted =
         scratch("child-a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands");
     let private = scratch("transcript-sentinel");
-    let sentinel = private.join("sentinel");
+    let identity = |status: fs::Metadata| (status.dev(), status.ino());
     let held = (!child).then(|| {
-        fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
-        let directory = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&private)
-            .unwrap();
-        let mut held = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&sentinel)
-            .unwrap();
+        let directory = private_directory(&private);
+        let mut held = created_within(&directory, "sentinel").unwrap();
         held.write_all(b"sentinel").unwrap();
+        let sentinel = std::path::absolute(&private).unwrap().join("sentinel");
         std::os::unix::fs::symlink(&sentinel, &planted).unwrap();
         let link = fs::symlink_metadata(&planted).unwrap();
-        (held, directory, (link.dev(), link.ino()))
+        let made = held.metadata().map(identity).ok();
+        let resolved = fs::metadata(&planted).map(identity).ok();
+        assert!(
+            made.is_some() && resolved == made,
+            "premise: the planted link resolves to the held sentinel: {resolved:?} and {made:?}"
+        );
+        (held, directory, (link.dev(), link.ino()), sentinel)
     });
     in_child(id, || {});
-    let Some((mut held, directory, made_link)) = held else {
+    let Some((mut held, directory, made_link, sentinel)) = held else {
         return;
     };
     let link = fs::read_link(&planted);
+    let resolved = fs::metadata(&planted).map(identity).ok();
     let mut kept = Vec::new();
     let read = held
         .rewind()
         .and_then(|()| (&held).take(9).read_to_end(&mut kept));
-    let identity = |status: fs::Metadata| (status.dev(), status.ino());
     let made = held.metadata().map(identity);
     let within = format!("/proc/self/fd/{}/sentinel", directory.as_raw_fd());
     let named = fs::symlink_metadata(&within).map(identity);
@@ -635,19 +632,142 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     {
         let _ = fs::remove_file(&within);
     }
-    let held_directory = directory.metadata().map(identity).ok();
-    if held_directory.is_some()
-        && fs::symlink_metadata(&private).map(identity).ok() == held_directory
-    {
-        let _ = fs::remove_dir(&private);
-    }
+    remove_held(&private, &directory);
     assert_eq!(
         link.ok().as_deref(),
         Some(sentinel.as_path()),
         "the planted link stands"
     );
+    let made = made.ok();
+    assert!(
+        made.is_some() && resolved == made,
+        "the planted link resolves to the held sentinel: {resolved:?} and {made:?}"
+    );
     assert!(read.is_ok(), "the sentinel reads: {read:?}");
     assert_eq!(kept, b"sentinel");
+}
+
+/// # Panics
+///
+/// Panics if creating or opening `path` fails or [`own_and_empty`] refuses
+/// the opened directory.
+fn private_directory(path: &Path) -> File {
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .unwrap();
+    let own = own_and_empty(&directory);
+    assert_eq!(
+        own,
+        Ok(()),
+        "premise: the opened directory is the case's own"
+    );
+    directory
+}
+
+fn own_and_empty(directory: &File) -> Result<(), String> {
+    let status = directory
+        .metadata()
+        .map_err(|error| format!("the directory's status is unread: {error}"))?;
+    // SAFETY: `geteuid` is valid to call in any thread state.
+    let user = unsafe { libc::geteuid() };
+    let mode = status.mode() & 0o7777;
+    if status.uid() != user || mode != 0o700 {
+        return Err(format!("owner {}, mode {mode:o}", status.uid()));
+    }
+    let listing = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    let mut entries =
+        fs::read_dir(listing).map_err(|error| format!("the directory is unlisted: {error}"))?;
+    match entries.next() {
+        None => Ok(()),
+        Some(entry) => Err(format!(
+            "it holds {:?}",
+            entry.map(|entry| entry.file_name())
+        )),
+    }
+}
+
+/// The path goes through the descriptor's entry under `/proc/self/fd`, so
+/// the file is created in the held directory whichever directory stands at
+/// its name.
+fn created_within(directory: &File, name: &str) -> std::io::Result<File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(format!("/proc/self/fd/{}/{name}", directory.as_raw_fd()))
+}
+
+fn remove_held(path: &Path, directory: &File) {
+    let identity = |status: fs::Metadata| (status.dev(), status.ino());
+    let held = directory.metadata().map(identity).ok();
+    if held.is_some() && fs::symlink_metadata(path).map(identity).ok() == held {
+        let _ = fs::remove_dir(path);
+    }
+}
+
+#[test]
+fn a_held_directory_passes_only_at_mode_0700_with_no_entry() {
+    let path = scratch("held-directory-checks");
+    let directory = private_directory(&path);
+    let moded = |mode| directory.set_permissions(fs::Permissions::from_mode(mode));
+    let widened = moded(0o755).map(|()| own_and_empty(&directory));
+    let narrowed = moded(0o700).map(|()| own_and_empty(&directory));
+    let entry = created_within(&directory, "entry").map(drop);
+    let filled = own_and_empty(&directory);
+    let _ = fs::remove_file(format!("/proc/self/fd/{}/entry", directory.as_raw_fd()));
+    remove_held(&path, &directory);
+    assert!(
+        matches!(widened, Ok(Err(_))),
+        "mode 0755 is refused: {widened:?}"
+    );
+    assert!(
+        matches!(narrowed, Ok(Ok(()))),
+        "mode 0700 with no entry passes: {narrowed:?}"
+    );
+    assert!(entry.is_ok(), "premise: the case adds an entry: {entry:?}");
+    assert!(filled.is_err(), "a directory with an entry is refused");
+}
+
+#[test]
+fn a_file_created_through_a_held_directory_stands_in_it_where_its_name_gives_another_directory() {
+    let path = scratch("held-directory-create");
+    let moved = scratch("held-directory-create-moved");
+    let directory = private_directory(&path);
+    fs::rename(&path, &moved).unwrap();
+    let other = private_directory(&path);
+    let identity = |status: fs::Metadata| (status.dev(), status.ino());
+    let created = created_within(&directory, "sentinel");
+    let made = created
+        .as_ref()
+        .ok()
+        .and_then(|created| created.metadata().map(identity).ok());
+    let in_held = fs::symlink_metadata(moved.join("sentinel"))
+        .map(identity)
+        .ok();
+    let at_name = fs::symlink_metadata(path.join("sentinel")).map(drop);
+    let again = created_within(&directory, "sentinel").map(drop);
+    if made.is_some() && in_held == made {
+        let _ = fs::remove_file(format!("/proc/self/fd/{}/sentinel", directory.as_raw_fd()));
+    }
+    remove_held(&path, &other);
+    remove_held(&moved, &directory);
+    assert!(
+        made.is_some() && in_held == made,
+        "the file stands in the held directory: {in_held:?} and {made:?}"
+    );
+    assert_eq!(
+        at_name.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "the directory at the old name holds no such file"
+    );
+    assert_eq!(
+        again.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a second creation of the name is refused"
+    );
 }
 
 #[test]
@@ -703,8 +823,7 @@ fn a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descrip
     );
 }
 
-/// The listener answers the watch's first count `read` with a status line
-/// and a byte count one greater than the length the `read` offered.
+/// The status reader rejects a reported byte count larger than its buffer.
 #[test]
 fn a_watch_whose_count_read_answers_past_its_buffer_refuses_ahead_of_its_install() {
     in_child(
@@ -777,8 +896,7 @@ fn listening_on_reads() -> OwnedFd {
 
 /// Answers reports from the listener received through `take` until no
 /// filtered thread is left, and returns the byte count the first `read`
-/// offered. `answer_reads` writes a status line into that buffer and
-/// reports one more byte than requested; each later `read` runs as made.
+/// offered.
 /// `answer_reads` returns an error if the listener reports a syscall other
 /// than `read`, or if neither a report nor the hang-up arrives within
 /// [`CHILD_DEADLINE`].
@@ -786,10 +904,6 @@ fn answer_reads(take: &Receiver<OwnedFd>) -> Result<Option<u64>, String> {
     let listener = take
         .recv_timeout(CHILD_DEADLINE)
         .map_err(|error| format!("no listener reaches the answers: {error}"))?;
-    let memory = fs::OpenOptions::new()
-        .write(true)
-        .open("/proc/self/mem")
-        .map_err(|error| format!("the process memory opens: {error}"))?;
     let wait = libc::c_int::try_from(CHILD_DEADLINE.as_millis()).expect("the bound fits an int");
     let mut offered = None;
     loop {
@@ -837,13 +951,11 @@ fn answer_reads(take: &Receiver<OwnedFd>) -> Result<Option<u64>, String> {
         };
         if offered.is_none() {
             let room = report.data.args[2];
-            let line = b"Seccomp_filters:\t0\n";
-            let written = usize::try_from(room).map_or(line.len(), |room| room.min(line.len()));
-            memory
-                .write_at(&line[..written], report.data.args[1])
-                .map_err(|error| format!("the reported buffer takes no line: {error}"))?;
+            let past = room
+                .checked_add(1)
+                .and_then(|past| i64::try_from(past).ok());
+            reply.val = past.ok_or_else(|| format!("no count follows {room}"))?;
             reply.flags = 0;
-            reply.val = i64::try_from(room + 1).map_err(|error| error.to_string())?;
             offered = Some(room);
         }
         // SAFETY: `reply` is one valid reply that lives through the call.
