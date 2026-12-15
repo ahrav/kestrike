@@ -660,11 +660,12 @@ fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() 
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let child = case.written("pid");
     hold.stop();
-    thread::sleep(Duration::from_secs(1));
+    let short = Duration::from_secs(5);
+    thread::sleep(ESCALATE - short);
     hold.signal(libc::SIGSTOP);
-    thread::sleep(ESCALATE + REAP + Duration::from_secs(1));
+    thread::sleep(REAP + short + Duration::from_secs(1));
     hold.signal(libc::SIGCONT);
-    let line = hold.line_within(REAP + PROMPT);
+    let line = hold.line_within(short + REAP + PROMPT);
     assert_eq!(line.as_deref(), Some("137\n"), "the child {child}");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(137));
