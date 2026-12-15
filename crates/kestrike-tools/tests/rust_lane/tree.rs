@@ -194,13 +194,33 @@ impl Tree {
         std::os::unix::fs::symlink(source, self.path().join(dest))
     }
 
+    fn held(&self, path: &Path) -> io::Result<Option<File>> {
+        match self.open(path, libc::O_PATH as u64) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn optional(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
-        let held = match self.open(path, libc::O_PATH as u64) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        self.held(path)?
+            .map(|held| bounded(&held, limit))
+            .transpose()
+    }
+
+    /// `program` reads `path` as [`Tree::optional`] does and refuses, through the descriptor of
+    /// that read, a file whose mode gives its owner no execute permission.
+    pub(crate) fn program(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        let Some(held) = self.held(path)? else {
+            return Ok(None);
         };
-        bounded(&held, limit).map(Some)
+        let bytes = bounded(&held, limit)?;
+        if held.metadata()?.mode() & 0o100 == 0 {
+            return Err(io::Error::other(
+                "the file gives its owner no execute permission",
+            ));
+        }
+        Ok(Some(bytes))
     }
 
     /// # Panics
@@ -290,7 +310,6 @@ fn validate(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::rust_lane::Lane;
-    use std::time::Duration;
 
     #[test]
     fn a_lock_file_is_planted_only_where_no_name_stands() {
@@ -458,7 +477,10 @@ mod tests {
             ])
             .env("STUB_READ_TREE", tree.for_child())
             .env("STUB_READ_TREE_ID", tree.identity().unwrap());
-        let run = lane.run_within(child, Duration::from_secs(5));
+        // `lane.run` bounds the restart by `LIMIT`, 60 seconds on the monotonic clock from a reading
+        // taken ahead of the start. The restart's exit ends the wait; at the bound the run sends the
+        // restart's process group SIGKILL and panics.
+        let run = lane.run(child);
         assert_eq!(run.code, Some(0), "{run:?}");
         assert!(run.stdout.contains("1 passed"), "{run:?}");
     }

@@ -188,6 +188,9 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     }
     let always = format!("always() && ({OWN_REPOSITORY})");
     for (index, step) in later.iter().enumerate() {
+        if step.find("continue-on-error").is_some() {
+            return Err(format!("the step {} holds continue-on-error", index + 2));
+        }
         if !step
             .find("if")
             .is_some_and(|found| found == OWN_REPOSITORY || found == always)
@@ -255,6 +258,43 @@ fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    for (behind, step) in [
+        ("          persist-credentials: false\n", 2),
+        (
+            "          rustup toolchain install \"$STABLE\" --profile minimal\n",
+            3,
+        ),
+        ("          --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n", 6),
+    ] {
+        for key in [
+            "continue-on-error",
+            "'continue-on-error'",
+            "\"continue-on-error\"",
+        ] {
+            let tolerant = planted(gate, behind, &format!("{behind}        {key}: true\n"));
+            assert_eq!(
+                fork_refusal(&tolerant),
+                Err(format!("the step {step} holds continue-on-error")),
+                "{key} behind {behind:?}"
+            );
+        }
+    }
+    let verifier = "          --action \"$EVENT_ACTION\"\n";
+    let tolerant = planted(
+        gate,
+        verifier,
+        &format!("{verifier}        continue-on-error: true\n"),
+    );
+    assert_eq!(
+        fork_refusal(&tolerant),
+        Err("the verifier step holds the key continue-on-error".into())
+    );
 }
 
 #[test]

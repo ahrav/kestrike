@@ -282,8 +282,10 @@ const PATCH: &str = "--- a\n+++ b\n";
 
 /// `preflight_in` removes `root` and `evidence` of `lane`, makes the root again and runs
 /// `bash scripts/rust-lane.sh preflight` there with `STUB_EXIT=0` under [`PREFLIGHT`]. The root
-/// holds a copy of the checkout's lane script, links to the checkout's test inventory and install
-/// script, the output `o`, `native/patches/0001-fix.patch` holding `patch` where it is `Some`, and
+/// holds a copy of the checkout's lane script, links to the checkout's test inventory,
+/// `scripts/tool.sh` and install script, the output `o`, `native/patches/0001-fix.patch` holding
+/// `patch` where it is `Some` and a link `native/patches` to the checkout's
+/// `crates/spdk-sys/native/patches` where it is `None`, and
 /// one install record `stub`: the target line of `machine` with [`FLAGS`], the `Header digest:` line,
 /// `Output: o`, then `lineage`. The lane's `GITHUB_OUTPUT` names `github-output` in the scratch
 /// directory. Under `STUB_EXIT=0` the stand-in Cargo lists no registry test, so a run whose lineage

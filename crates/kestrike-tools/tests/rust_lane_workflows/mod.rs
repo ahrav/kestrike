@@ -1,7 +1,21 @@
 //! The cases hold the text of `.github/workflows/agent-checks.yml` and `.github/workflows/hardware.yml`,
 //! with the files a case names beside them, to the rules of each lane's step and deadlines, the jobs'
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
-//! test's own process. A case that names a missing job fails with the job's name.
+//! test's own process. On Linux, these cases also run child processes in a lane's scratch directory:
+//!
+//! - `each_revision_step_reads_a_revision_that_holds_no_launcher`,
+//!   `each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher`,
+//!   `each_revision_step_keeps_every_file_of_the_revision` and
+//!   `the_gate_s_build_reads_no_cargo_configuration_of_the_revision` run the revision step of each
+//!   job of `.github/workflows/hardware.yml` under `bash`;
+//! - `each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first step of each of
+//!   those jobs under `bash` and `unshare`;
+//! - `a_tlc_startup_failure_clears_the_previous_run` and `a_refused_tlc_start_keeps_the_previous_evidence`
+//!   run `scripts/rust-lane.sh tlc` with stand-ins for its tools;
+//! - `software_jobs_use_only_dedicated_build_runner_roles` runs the literal `run` block of the FIS
+//!   process-cases step under `bash` with a stand-in `cargo` first on `PATH`.
+//!
+//! A case that names a missing job fails with the job's name.
 
 mod event_policy;
 pub mod selector;
@@ -123,7 +137,7 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
     let values = run_values(text);
     let firsts = values
         .iter()
-        .filter_map(|value| groups(&call, value).into_iter().next());
+        .filter_map(|value| groups(&call, &value.text).into_iter().next());
     text.lines()
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
         .flat_map(|line| groups(&call, line))
@@ -136,7 +150,8 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
 #[test]
 fn every_lane_step_execs_its_deadline() {
     let text = read(WORKFLOW) + &read(HARDWARE_WORKFLOW);
-    let commands = lane_commands(&text);
+    let commands = lane_commands(&text)
+        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"));
     assert_eq!(sorted(commands.names()), sorted(LANES));
     for (lane, command) in commands.iter() {
         let step = compiled(&format!(
@@ -1844,24 +1859,60 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         [("quint-shard", shard), ("miri", miri), ("rc11", rc11)]
     );
     assert_eq!(
-        lane_commands(SYNTHETIC).iter().collect::<Vec<_>>(),
+        lane_commands(SYNTHETIC).err().as_deref(),
+        Some("the step of the lane loom: the run block is no `>-` block")
+    );
+    let value = |text: &str, refusal| workflow::RunValue {
+        text: text.to_owned(),
+        refusal,
+    };
+    assert_eq!(
+        run_values(SYNTHETIC),
         [
+            value("bash scripts/rust-lane.sh workspace first", None),
+            value("bash scripts/rust-lane.sh miri", None),
+            value("bash scripts/rust-lane.sh summary miri", None),
+            value(
+                "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
+                None,
+            ),
+            value("bash scripts/rust-lane.sh fuzz", None),
+            value(
+                "bash scripts/rust-lane.sh loom",
+                Some("the run block is no `>-` block"),
+            ),
+            value(
+                "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
+                Some("a blank line stands inside the run block"),
+            ),
+        ]
+    );
+    let literal = "        run: |\n          bash scripts/rust-lane.sh loom\n";
+    let broken = "\n\n           \tbash scripts/rust-lane.sh workspace\n";
+    let sound = SYNTHETIC
+        .replacen(literal, "        run: bash scripts/rust-lane.sh loom\n", 1)
+        .replacen(
+            broken,
+            "\n          bash scripts/rust-lane.sh workspace\n",
+            1,
+        );
+    assert_eq!(
+        lane_commands(&sound).err().as_deref(),
+        Some("two run values start the lane workspace")
+    );
+    let once = sound.replacen("rust-lane.sh workspace first", "rust-lane.sh tlc first", 1);
+    let commands = lane_commands(&once).expect("each lane has one sound step");
+    assert_eq!(
+        commands.iter().collect::<Vec<_>>(),
+        [
+            ("tlc", "bash scripts/rust-lane.sh tlc first"),
+            ("miri", "bash scripts/rust-lane.sh miri"),
+            ("fuzz", "bash scripts/rust-lane.sh fuzz"),
+            ("loom", "bash scripts/rust-lane.sh loom"),
             (
                 "workspace",
                 "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
             ),
-            ("miri", "bash scripts/rust-lane.sh miri"),
-        ]
-    );
-    assert_eq!(
-        run_values(SYNTHETIC),
-        [
-            "bash scripts/rust-lane.sh workspace first",
-            "bash scripts/rust-lane.sh miri",
-            "bash scripts/rust-lane.sh summary miri",
-            "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
-            "|",
-            "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
         ]
     );
     assert_eq!(
@@ -1879,8 +1930,14 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
             ("e", "    tail"),
         ]
     );
+    let outside = lane_commands(STR_RULES).expect("the text holds no step");
+    assert_eq!(outside.names().count(), 0);
+    let stripped = "jobs:\n  a:\n    steps:\n      - run: >-\n          bash scripts/rust-lane.sh miri\u{1f}\n";
     assert_eq!(
-        lane_commands(STR_RULES).iter().collect::<Vec<_>>(),
+        lane_commands(stripped)
+            .expect("the step is sound")
+            .iter()
+            .collect::<Vec<_>>(),
         [("miri", "bash scripts/rust-lane.sh miri")]
     );
     let mut left = workflow::Keyed::default();
@@ -1893,4 +1950,138 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         left.union(right).iter().collect::<Vec<_>>(),
         [("a", "1"), ("s", "3"), ("n", "4")]
     );
+}
+
+/// `fis` returns the command that [`lane_commands`] reads for the lane `fis` from a job of two steps,
+/// whose first step's lines are `run`.
+fn fis(run: &[&str]) -> Result<Option<String>, String> {
+    let head = "    steps:\n      - name: FIS qualification episodes\n";
+    let job = format!("{head}{}\n      - name: Evidence\n", run.join("\n"));
+    lane_commands(&job).map(|commands| commands.find("fis").map(str::to_owned))
+}
+
+#[test]
+fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_refused() {
+    let (open, first, second) = (
+        "        run: >-",
+        "          exec timeout --kill-after=900s 225m",
+        "          bash scripts/rust-lane.sh fis",
+    );
+    let folded = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
+    for sound in [
+        &[open, first, second][..],
+        &[open, first, second, "", "   "],
+        &[&format!("        run: {folded}")],
+    ] {
+        assert_eq!(fis(sound), Ok(Some(folded.to_owned())), "{sound:?}");
+    }
+    let deeper = format!("  {second}");
+    for (refused, refusal) in [
+        (
+            &[open, first, "", second][..],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[open, first, "   ", second],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[open, first, &deeper],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[open, first, &second[1..]],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[open, first, "          \tbash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &[open, first, "          \u{a0}bash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &["        run: exec timeout --kill-after=900s 225m", second],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[
+                "        run: exec timeout --kill-after=900s 225m",
+                "",
+                "         bash scripts/rust-lane.sh fis",
+            ],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[&format!("        run: {folded}"), "         true"],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &["        run: |", first, second],
+            "the run block is no `>-` block",
+        ),
+        (
+            &["        run: >", first, second],
+            "the run block is no `>-` block",
+        ),
+    ] {
+        assert_eq!(
+            fis(refused),
+            Err(format!("the step of the lane fis: {refusal}")),
+            "{refused:?}"
+        );
+    }
+    let other = [
+        open,
+        first,
+        "          bash scripts/rust-lane.sh toolchains",
+    ];
+    assert_eq!(fis(&other), Ok(None));
+    assert_eq!(
+        fis(&[open, first, second, open, first, second]),
+        Err("two run values start the lane fis".to_owned())
+    );
+}
+
+#[test]
+fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_ascii_is_refused() {
+    let (open, first, second) = (
+        "        run: >-",
+        "          exec timeout --kill-after=900s 225m",
+        "          bash scripts/rust-lane.sh fis",
+    );
+    let folded = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
+    let nested = [
+        open,
+        first,
+        second,
+        "        env:",
+        "          run: bash scripts/rust-lane.sh fis --planted",
+    ];
+    assert_eq!(fis(&nested), Ok(Some(folded.to_owned())));
+    let dash = "      - run: bash scripts/rust-lane.sh fis";
+    assert_eq!(
+        lane_commands(&format!("    steps:\n{dash}\n"))
+            .expect("the step is sound")
+            .find("fis"),
+        Some("bash scripts/rust-lane.sh fis")
+    );
+    let edge = "a line of the run value starts or ends with white space outside ASCII";
+    for refused in [
+        &[open, first, "          bash scripts/rust-lane.sh fis\u{a0}"][..],
+        &[
+            open,
+            "          exec timeout --kill-after=900s 225m\u{3000}",
+            second,
+        ],
+        &[&format!("        run: {folded}\u{a0}")],
+        &[&format!("        run: \u{a0}{folded}")],
+    ] {
+        assert_eq!(
+            fis(refused),
+            Err(format!("the step of the lane fis: {edge}")),
+            "{refused:?}"
+        );
+    }
 }

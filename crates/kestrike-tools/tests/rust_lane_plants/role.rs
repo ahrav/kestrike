@@ -113,6 +113,8 @@ fn held_tree() -> io::Result<Tree> {
 fn stand_in(operation: &str) -> io::Result<()> {
     let tree = held_tree()?;
     let root = PathBuf::from(required("STUB_FIXTURE")?);
+    Tree::from_parent_fd(&root, &required("STUB_TREE_ID")?)
+        .map_err(|error| io::Error::other(format!("STUB_FIXTURE: {error}")))?;
     match operation {
         "build" => {
             tree.append(
@@ -135,7 +137,7 @@ fn stand_in(operation: &str) -> io::Result<()> {
                 write_campaign(&tree, &root, bytes.as_encoded_bytes())?;
             }
             let bytes = tree
-                .optional(&relative, CAMPAIGN_LIMIT)?
+                .program(&relative, CAMPAIGN_LIMIT)?
                 .ok_or_else(|| io::Error::other("missing handed-off campaign"))?;
             tree.replace(Path::new("campaign-ran"), &bytes)
         }

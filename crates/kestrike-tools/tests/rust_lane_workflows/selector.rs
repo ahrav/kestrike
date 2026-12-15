@@ -8,7 +8,8 @@
 use kestrike_tools::classes::is_word;
 
 /// [`Selector::label`] returns one label for every event, or `then` on the events the selector names
-/// and `otherwise` on the rest.
+/// and `otherwise` on the rest. An event matches a name by GitHub's `==` for strings, which ignores
+/// ASCII case.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selector {
     Label(String),

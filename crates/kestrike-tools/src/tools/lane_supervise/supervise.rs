@@ -1,3 +1,12 @@
+//! `supervised` starts one command and polls it for up to `request.limit`.
+//! Where the limit or a recorded signal ends that wait, `supervised` clears the group through
+//! [`stopped`], and under `request.drain` it clears the group behind the command's exit through
+//! [`clear`]; it then reaps the command.
+//!
+//! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
+//! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.
+//! The caller of `supervised` is the command's only waiter, and `supervised` reaps it last.
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};

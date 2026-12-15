@@ -241,7 +241,8 @@ fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_a
 
 #[test]
 fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)))
+        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"));
     for job in LANES {
         let fixture = Fixture::new(job);
         let lane = &fixture.lane;

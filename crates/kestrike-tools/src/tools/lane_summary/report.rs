@@ -40,6 +40,15 @@ pub struct Host<'h> {
     pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
 }
 
+/// `command` starts `words` in `top` with `environ` as its environment and the null device as its
+/// standard input, and returns what [`captured`] returns for the started child. On Linux a `PATH`
+/// search skips each entry of `libc::PATH_MAX` bytes or more and tries the remaining entries in
+/// order, so a program in another entry starts.
+///
+/// # Errors
+///
+/// `command` returns a refusal for `words` that name no program, for a program that cannot start,
+/// and where [`captured`] returns one.
 pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, Stop> {
     let Some((&program, arguments)) = words.split_first() else {
         return Err(Stop::refused("the command names no program"));
@@ -67,6 +76,16 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
     captured(&shown, child)
 }
 
+/// `communicated` sets `status` to `None` where the wait failed with `ECHILD`, as under an ignored
+/// SIGCHLD, and `captured` reports that child's exit as 0.
+///
+/// The caller defers spawning other children of this process until `captured` returns, as
+/// `communicated` requires of its caller where SIGCHLD is ignored or has `SA_NOCLDWAIT` set.
+///
+/// # Errors
+///
+/// `captured` returns an error if stream collection fails or the allocator refuses the joined copy,
+/// and for a stream that holds no UTF-8 text.
 pub(super) fn captured(shown: &dyn Display, child: Child) -> Result<Ran, Stop> {
     let ended = crate::git::communicated(child).map_err(|fault| match fault {
         Uncommunicated::Io(error) => {

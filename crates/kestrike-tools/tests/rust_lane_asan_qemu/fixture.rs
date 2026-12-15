@@ -240,7 +240,8 @@ impl Fixture {
 
     pub fn cancel(&self, job: &str, env: &[(&str, OsString)]) -> String {
         let workflow = read(WORKFLOW);
-        let commands = lane_commands(&workflow);
+        let commands = lane_commands(&workflow)
+            .unwrap_or_else(|refusal| panic!("the workflow's lane steps: {refusal}"));
         let mut env = env.to_vec();
         env.extend([
             ("HOME", self.lane.path("home").into()),

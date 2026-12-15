@@ -714,6 +714,8 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             (Some(97), ""),
         ),
         (vec!["--", flattened.as_str()], (Some(97), "")),
+        (vec!["--", id, "--test-threads=1"], (Some(97), "")),
+        (vec![id, "--", "--test-threads=1"], (Some(97), "")),
     ] {
         let mut command = lane.command(lane.bin().join("cargo"));
         command
@@ -741,6 +743,24 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             "{ahead:?}: {got:?}"
         );
     }
+    let unmiried = [
+        "+nightly-2026-07-27",
+        "test",
+        "--locked",
+        "-p",
+        "kestrike",
+        "--lib",
+        "--",
+        id,
+        "--test-threads=1",
+    ];
+    let mut command = lane.command(lane.bin().join("cargo"));
+    command
+        .args(unmiried)
+        .env("STUB_CONTROL_DIR", lane.path("control-output"))
+        .env("STUB_CONTROL_EXIT", "7");
+    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
     let mut command = lane.command(lane.bin().join("cargo"));
     command
         .args(cargo)

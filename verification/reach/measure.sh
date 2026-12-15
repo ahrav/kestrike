@@ -3,9 +3,10 @@
 #
 # docs/agents/simulation.md, "Measure the typed-outcome register", states
 # where to run it and what STATE and SCRATCH hold. Each batch of five roots
-# runs under a bound of BATCH_SECONDS (3600 by default). Each start of the
-# tool `reach-measure`, the launcher's build of the tools included, runs
-# under a bound of TOOL_SECONDS (1800 by default).
+# has a BATCH_SECONDS time limit (default: 3600 seconds).
+# `lane-supervise` applies TOOL_SECONDS to each inner launcher invocation of
+# `reach-measure` (default: 1800 seconds). The TOOL_SECONDS timer starts after
+# the outer launcher builds the tools.
 set -euo pipefail
 # Bash exports `SHELLOPTS` and `BASHOPTS` to each child when its own
 # environment holds them, and a child Bash then starts with those options:

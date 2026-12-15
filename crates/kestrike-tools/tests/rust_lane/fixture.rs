@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::pre_push_checks::push::{Run, signal};
 use crate::restart::shell_word;
-use crate::rust_lane::{LIMIT, Lane, scanned};
+use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_hosts::{lane_copy, new_file};
 
 pub(crate) fn copy_with_cpu(lane: &Lane, root: &Path, cpuinfo: &str, swaps: &[(&str, &str)]) {
@@ -97,24 +97,12 @@ pub(crate) fn stop_at(lane: &Lane, command: Command, marker: &Path, stop: libc::
         assert!(started.elapsed() < LIMIT, "lane did not end after the stop");
         thread::sleep(Duration::from_millis(10));
     }
-    assert_quiet(lane, started);
+    lane.assert_no_remaining_processes(LIMIT.saturating_sub(started.elapsed()), "the stopped lane");
     let (status, stdout, stderr) = child.wait(LIMIT.saturating_sub(started.elapsed()));
     Run {
         code: status.code(),
         stdout,
         stderr,
-    }
-}
-
-#[track_caller]
-fn assert_quiet(lane: &Lane, started: Instant) {
-    loop {
-        let found = scanned(lane.marker()).expect("process scan succeeds");
-        if found.is_empty() {
-            return;
-        }
-        assert!(started.elapsed() < LIMIT, "lane left processes {found:?}");
-        thread::sleep(Duration::from_millis(10));
     }
 }
 

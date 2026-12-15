@@ -723,7 +723,13 @@ compiler_bound() {
 # parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
 # and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
 # empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
-# the lock on the package cache.
+# the lock on the package cache. The `PACKAGE` pattern in `crates/kestrike-tools/src/tools/lane_read/listed.rs`
+# defines which lines count as packages.
+# A line identifies a package by name and version, so a step's line passes if any copy of that package in
+# the `workspace` listing of the same edges has the line's features.
+# `<name>-features.txt` lists package features across all dependency edges;
+# `<name>-target-features.txt` lists them across normal and dev edges.
+# The tool `lane-read other-features` makes the comparison and prints each step line the `workspace` listing lacks.
 same_features() {
   local name=$1 kind differ
   local -a edges
@@ -754,7 +760,7 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
   # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
   # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
@@ -809,7 +815,10 @@ workspace() {
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
   # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
   # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. On such a host
+  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
+  # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
+  # under a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
@@ -841,7 +850,7 @@ workspace() {
     "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"

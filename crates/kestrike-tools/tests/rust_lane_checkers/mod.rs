@@ -49,6 +49,7 @@ const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 fn commands() -> Keyed {
     lane_commands(&format!("{}{}", read(WORKFLOW), read(HARDWARE_WORKFLOW)))
+        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"))
 }
 
 fn lane_run(

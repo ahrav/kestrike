@@ -264,6 +264,12 @@ fn inside(path: &str) -> bool {
 fn program(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     crate::stand_in::install(path, text.as_bytes(), mode, |_| {})
 }
+/// `place` creates the entry `spec` at `path`, with `{top}` in a text standing for `top`: a text is
+/// a file of mode 0644 and `{"mode": n, "text": ...}` a file of mode `n`, both created exclusively
+/// where `n` holds no execute bit. Where it holds one, [`program`] writes the file through the
+/// stand-in writer, which replaces an entry at `path` by rename. `{"directory": true}` creates a
+/// directory. `place` requests mode 0700 for that directory and any missing parents, subject to
+/// the process umask.
 fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
     let parent = path.parent().expect("a placed entry has a parent");
     DirBuilder::new()
