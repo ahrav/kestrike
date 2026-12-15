@@ -54,10 +54,12 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 
 /// Each refusal of the driver's form has a file that differs from the fixture in that one point
 /// alone, with the closing counts of its rows where the point adds or leaves out a counted row:
-/// the header's kind, digest and seed; the order and the count of the load rows; a steady
-/// GET's key, its intended send and the count of the steady GETs, one short and one over; a
-/// fill's place behind its miss, its key, its intended send and its first attempt against that
-/// miss's end, a fill behind a GET that did not miss and a second fill behind one miss; a miss
+/// the header's kind and digest, a seed the workload file does not list, and the other seed it
+/// lists, whose tape gives the first load key another class; the order and the count of the load
+/// rows; a steady GET's key, its intended send and the count of the steady GETs, one short and
+/// one over; a fill's place behind its miss, its key, its intended send and its first attempt
+/// against that miss's end, a fill behind a GET that did not miss and a second fill behind one
+/// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
 /// the saturation rows in the section's second pass; a row's bytes in each phase and in a steady
 /// fill; the requests in flight in each closed loop; the saturation phase's span; a hit's
@@ -140,6 +142,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             headed("\"seed\":1", "\"seed\":3"),
             whole("the seed is none of the workload file's seeds"),
         ),
+        (headed("\"seed\":1", "\"seed\":2"), row(load.start, bytes)),
         (
             edited(&base, |lines| lines.swap(load.start, load.start + 1)),
             row(load.start, "is not the tape's load row"),
@@ -343,7 +346,7 @@ fn a_row_off_its_intended_send_prints_no_line() {
 /// refusal, which is the only one the moved row draws, prints the seven lines, and the
 /// assertion of [`off_time_prints_no_line`] fails on them.
 #[test]
-#[should_panic(expected = "a row off its intended send printed lines: Ok(")]
+#[should_panic(expected = "a row off its intended send printed lines: Ok(\"MEASURE ")]
 fn negative_control_an_intended_send_left_unchecked_prints_lines() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;
