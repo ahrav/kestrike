@@ -253,7 +253,8 @@ pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status
         }
         Sink::File => (Vec::new(), vec![out, err]),
     };
-    let watched = watch(pid, phase.seconds, context, &ended, readers.len());
+    let deadline = spawned + Duration::from_secs(phase.seconds);
+    let watched = watch(pid, deadline, context, &ended, readers.len());
     clock.last = Some(Instant::now());
     let (status, copies) = watched?;
     let streams = match status {
@@ -350,12 +351,11 @@ fn joined(
 
 fn watch(
     pid: libc::pid_t,
-    seconds: u64,
+    deadline: Instant,
     context: &Context,
     ended: &mpsc::Receiver<io::Result<()>>,
     streams: usize,
 ) -> Judged<(Status, Vec<io::Result<()>>)> {
-    let deadline = Instant::now() + Duration::from_secs(seconds);
     let grace = Duration::from_secs(context.grace);
     let mut observed = None;
     let mut sent: Option<(i32, Instant)> = None;
