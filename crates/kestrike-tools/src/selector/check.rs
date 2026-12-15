@@ -1416,18 +1416,26 @@ fn path_values(tokens: &Tokens, text: &str, attribute: &[(usize, &Entry)]) -> Ve
     }
 }
 
+/// `resolved` joins relative `path` to `base` lexically. Each leading `..` removes one component of
+/// `base` or returns `None` if `base` has no components left. A `..` behind a name of `path`
+/// returns `None`: the entry that name opens, which can be a link, decides where the `..` leads.
 fn resolved(base: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
     let mut names: Vec<&str> = base.split('/').filter(|name| !name.is_empty()).collect();
+    let mut named = false;
     for name in path.split('/') {
         match name {
             "" | "." => {}
+            ".." if named => return None,
             ".." => {
                 names.pop()?;
             }
-            name => names.push(name),
+            name => {
+                names.push(name);
+                named = true;
+            }
         }
     }
     Some(names.join("/"))
@@ -1469,15 +1477,38 @@ struct Line {
     inner: Vec<Line>,
 }
 
+/// `NESTING` limits the group depth that [`tokens_of`] accepts.
+const NESTING: usize = 128;
+
+/// `tokens_of` returns a fault naming `path` and a line where `text` does not tokenize or holds a
+/// group deeper than `NESTING`.
 fn tokens_of(path: &Path, text: &str) -> Result<Tokens, Error> {
-    rust_tokens::read(text).map_err(|refusal| {
+    let tokens = rust_tokens::read(text).map_err(|refusal| {
         fault(format!(
             "{}: line {}: {}",
             path.display(),
             refusal.line(),
             refusal.reason()
         ))
-    })
+    })?;
+    let mut ends: Vec<usize> = Vec::new();
+    for entry in tokens.entries() {
+        let range = entry.range();
+        while ends.last().is_some_and(|end| *end <= range.start) {
+            ends.pop();
+        }
+        if matches!(entry.kind(), Token::Group { .. }) {
+            if ends.len() == NESTING {
+                return Err(fault(format!(
+                    "{}: line {}: its groups nest deeper than {NESTING}",
+                    path.display(),
+                    entry.line()
+                )));
+            }
+            ends.push(range.end);
+        }
+    }
+    Ok(tokens)
 }
 
 /// Given the index `place` of `mod`, `item_start` returns the index of the item's first token after
@@ -2168,7 +2199,8 @@ const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
 /// returns `beside`'s judgment of the item's other attributes where exactly one attribute is a
 /// `#[path]` attribute and `line.paths` contains exactly one entry, `Some(path)`, with `path`
-/// resolving to `file` relative to `base`.
+/// resolving to `file` relative to `base`. Any `..` component disqualifies the mount even when
+/// `resolved(base, path)` yields `file`.
 fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&'static str> {
     let others: Vec<String> = line
         .attributes
@@ -2176,8 +2208,9 @@ fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&
         .filter(|attribute| !attribute.starts_with("path="))
         .cloned()
         .collect();
+    let plain = |path: &str| !path.split('/').any(|name| name == "..");
     let mounts = others.len() + 1 == line.attributes.len()
-        && matches!(&line.paths[..], [Some(path)] if resolved(base, path).as_deref() == Some(file));
+        && matches!(&line.paths[..], [Some(path)] if plain(path) && resolved(base, path).as_deref() == Some(file));
     if mounts {
         beside(&others)
     } else {

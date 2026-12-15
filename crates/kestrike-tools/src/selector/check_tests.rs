@@ -2192,6 +2192,22 @@ fn a_failover_keeper_s_path_line_is_read_in_the_forms_that_mount_its_file() {
             format!("#[path = concat!(\"creation_replay_tests.rs\")]\n{named}"),
             beside_unresolved(),
         ),
+        (
+            format!("#[path = \"report/../creation_replay_tests.rs\"]\n{named}"),
+            beside_unresolved(),
+        ),
+        (
+            format!("#[path = \"linked/../creation_replay_tests.rs\"]\n{named}"),
+            beside_unresolved(),
+        ),
+        (
+            format!("#[path = \"absent/../creation_replay_tests.rs\"]\n{named}"),
+            beside_unresolved(),
+        ),
+        (
+            format!("#[path = \"mod.rs/../creation_replay_tests.rs\"]\n{named}"),
+            beside_unresolved(),
+        ),
         (format!("{PATH}{line}"), declares(OTHER_FILE)),
         (
             format!("#[cfg_attr(test, path = \"creation_replay_tests.rs\")]\n{named}"),
@@ -2217,6 +2233,11 @@ fn a_failover_keeper_s_path_line_is_read_in_the_forms_that_mount_its_file() {
     ];
     let scratch = Top::new();
     let failover = with_module(&scratch, "failover");
+    let elsewhere = scratch.scratch.0.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("inner")).expect("the directory is made");
+    fs::write(elsewhere.join(CREATION), "").expect("the file is written");
+    symlink(elsewhere.join("inner"), failover.join("linked")).expect("the link is made");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (to, links) in rows {
         found.push((
@@ -2228,6 +2249,81 @@ fn a_failover_keeper_s_path_line_is_read_in_the_forms_that_mount_its_file() {
             .map(|(keeper, link)| unmounted(keeper, link))
             .collect();
         expected.push((to, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_failover_keeper_s_path_with_a_parent_step_is_a_problem() {
+    const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
+    let line = "#[cfg(test)]\n#[path = \"request_tests.rs\"]\nmod tests;\n";
+    let rows = [
+        (
+            "#[cfg(test)]\n#[path = \"./request_tests.rs\"]\nmod tests;\n",
+            Vec::new(),
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../planned/request_tests.rs\"]\nmod tests;\n",
+            vec![unmounted(
+                "planned/request_tests.rs",
+                &format!("planned/request.rs declares the keeper tests{OTHER_FILE}"),
+            )],
+        ),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (to, problems) in rows {
+        found.push((
+            to,
+            failover_edit(&scratch, &failover, "planned/request.rs", line, to),
+        ));
+        expected.push((to, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+fn nested_modules(depth: usize) -> String {
+    format!("{}{}\n", "mod deep {".repeat(depth), "}".repeat(depth))
+}
+
+fn nested_attributes(depth: usize) -> String {
+    format!(
+        "#[{}path = \"aside.rs\"{}]\nmod aside;\n",
+        "cfg_attr(test, ".repeat(depth - 1),
+        ")".repeat(depth - 1)
+    )
+}
+
+#[test]
+fn a_failover_holder_whose_groups_nest_past_the_bound_is_the_rule_s_fault() {
+    const BOUND: usize = 128;
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let path = failover.join("reconcile_tests.rs");
+    let source = fs::read_to_string(&path).expect("the source reads");
+    assert!(source.ends_with('\n'));
+    let line = source.matches('\n').count() + 1;
+    let fault = format!(
+        "unexpected {}: line {line}: its groups nest deeper than {BOUND}",
+        path.display()
+    );
+    type Nested = fn(usize) -> String;
+    let shapes: [(&str, Nested); 2] = [
+        ("inline modules", nested_modules),
+        ("cfg_attr", nested_attributes),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (shape, nested) in shapes {
+        for (depth, problems) in [(BOUND, Vec::new()), (BOUND + 1, vec![fault.clone()])] {
+            fs::write(&path, format!("{source}{}", nested(depth))).expect("the source is written");
+            let read = match super::failover_unit_cited(&scratch.loaded()) {
+                Ok(problems) => shown(&problems),
+                Err(error) => shown(&[super::problem_of(&error)]),
+            };
+            found.push((shape, depth, read));
+            expected.push((shape, depth, problems));
+        }
     }
     assert_eq!(found, expected);
 }
