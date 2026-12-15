@@ -3,25 +3,17 @@
 //! and failed, its execution count, and the SHA-256 of every evidence file and committed file the
 //! judgment reads. [`build_receipt`] opens each evidence file whose digest the receipt binds by
 //! name and rejects a symbolic link at the last component.
-//!
-//! For a file whose content the judgment reads through [`Held`], the receipt binds the digest of
-//! the bytes that read returned: `exit.txt`, `failure.txt`, `pins.txt`, the `list.txt` and
-//! `ignored.txt` of a selection judgment, and the `run.txt` that a selection judgment or the
-//! names of a lane outside the fuzz lanes read. Every other digest is of a read of its own:
-//! behind the read that gives the judgment the content for `report.json`, `fuzz.json`, a fuzz
-//! lane's logs with the `run.txt` its completion reads, and the committed files, and ahead of
-//! that read for `qualified.json`, `guest.json` and the Miri control logs. The caller keeps
-//! every other writer out of the evidence directory and the checkout during the call.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
-use super::fuzz::{count, fuzz_completion};
+use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
 use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
 use super::values::{holds, listed, member};
@@ -218,10 +210,10 @@ pub fn selection_args(
 
 /// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
 /// the name.
-fn bytes_of(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
     let path = named(evidence, name);
     match opened(&path)? {
-        Some(file) => read_open(file, &path, READ_LIMIT).map(Some),
+        Some(file) => read_open(file, &path, limit).map(Some),
         None => Ok(None),
     }
 }
@@ -259,11 +251,15 @@ impl<'a> Held<'a> {
     /// `bytes` returns a `Crash` fault for a name that holds a record, before it opens the
     /// file, and the fault of [`bytes_of`].
     fn bytes(&mut self, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+        self.bytes_within(name, READ_LIMIT)
+    }
+
+    fn bytes_within(&mut self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
         if self.digests.get(name).is_some() {
             let reason = text!("the receipt reads ", name, " for its content a second time");
             return Err(Fault::new("Crash", reason));
         }
-        let bytes = bytes_of(self.evidence, name)?;
+        let bytes = bytes_of(self.evidence, name, limit)?;
         let digest = bytes.as_ref().map_or(Value::Null, |bytes| {
             Value::String(python::hexdigest(bytes).into())
         });
@@ -309,6 +305,25 @@ impl<'a> Held<'a> {
         Ok(recorded
             .filter(|digest| !matches!(digest, Value::Null))
             .cloned())
+    }
+}
+
+struct FuzzLogs<'h, 'a> {
+    held: &'h mut Held<'a>,
+    keep: bool,
+    frame: Option<Vec<u8>>,
+}
+
+impl Logs for FuzzLogs<'_, '_> {
+    fn read(&mut self, name: &str, limit: u64) -> Result<Cow<'_, [u8]>, Fault> {
+        let Some(bytes) = self.held.bytes_within(name, limit)? else {
+            let gone = io::Error::from_raw_os_error(libc::ENOENT);
+            return Err(Fault::system(&named(self.held.evidence, name), &gone));
+        };
+        if self.keep && name == "run.txt" {
+            return Ok(Cow::Borrowed(self.frame.insert(bytes)));
+        }
+        Ok(Cow::Owned(bytes))
     }
 }
 
@@ -645,8 +660,18 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
     };
     let (mut completion, mut detail) = if fuzz {
         let rows = fuzz_rows(lane.inventory, job)?;
+        let mut logs = FuzzLogs {
+            held: &mut held,
+            keep: cfg_args.is_some(),
+            frame: None,
+        };
+        let (failure, exit_code) = (failure.as_ref(), exit_code.as_ref());
         let (completion, detail) =
-            fuzz_completion(evidence, failure.as_ref(), exit_code.as_ref(), rows)?;
+            fuzz_completion_through(evidence, &mut logs, failure, exit_code, rows)?;
+        if completion == Completion::Completed {
+            let path = named(evidence, "run.txt");
+            run = logs.frame.map(|bytes| selector::read_bytes(path, bytes));
+        }
         (completion, detail.map_or(Value::Null, Value::String))
     } else {
         test_completion(
@@ -657,18 +682,13 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         )?
     };
     let judged = match &cfg_args {
-        Some(cfg_args) if completion == Completion::Completed => {
-            if fuzz {
-                run = held.selected("run.txt")?;
-            }
-            Some(judged_selection(
-                lane.top,
-                cfg_args,
-                &mut held,
-                run.as_ref(),
-                exit_text.as_deref(),
-            )?)
-        }
+        Some(cfg_args) if completion == Completion::Completed => Some(judged_selection(
+            lane.top,
+            cfg_args,
+            &mut held,
+            run.as_ref(),
+            exit_text.as_deref(),
+        )?),
         _ => None,
     };
     let empty = Object::new();

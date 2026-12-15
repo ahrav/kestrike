@@ -14,9 +14,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{COMMITTED, Held, LaneRun, build_receipt, ci_of, selection_args};
+use super::{COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, selection_args};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::fuzz::Logs;
 use crate::verify_receipts::fuzz_tests::{Lane as FuzzLane, ROWS as FUZZ_ROWS};
 use crate::verify_receipts::shared::read_json;
 use crate::{python, selector};
@@ -689,6 +690,82 @@ fn a_fuzz_lane_under_a_selection_job_s_name_is_judged_over_its_run() {
         matches!(at(&receipt, &["selection"]), Value::Object(selection)
         if selection.get("unbound").is_none())
     );
+}
+
+const FUZZ_LOGS: [&str; 8] = [
+    "run.txt",
+    "campaign.txt",
+    "record.txt",
+    "wire.txt",
+    "campaign-seeded.txt",
+    "record-seeded.txt",
+    "wire-seeded.txt",
+    "campaign-control.txt",
+];
+
+#[test]
+fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selection_and_its_digest() {
+    let top = checkout();
+    let lane = FuzzLane::honest();
+    lane.write("list.txt", "a::one: test\na::two: test\n");
+    lane.write("ignored.txt", "");
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    // The `workspace` selection cfg makes selection and fuzz completion share `run.txt`.
+    for (job, judged) in [("fuzz", &["exit.txt"][..]), ("workspace", &JUDGED[..])] {
+        let declared = format!(r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+        let inventory = json::parse(&declared).unwrap();
+        let mut opens = Opens::of(evidence);
+        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        let opens = opens.counted();
+        assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
+        assert_eq!(line(&receipt, &["executions"]), "500", "{job}");
+        once(&receipt, evidence, &opens, &FUZZ_LOGS);
+        once(&receipt, evidence, &opens, judged);
+    }
+}
+
+#[test]
+fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
+    let frame = "INFO: seed corpus: files: 3 min: 1b max: 9b\nDone 500 runs in 60 second(s)\n";
+    let planted = Planted::new(&[("run.txt", frame), ("wire.txt", "fuzz: wire\n")]);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    let mut logs = FuzzLogs {
+        held: &mut held,
+        keep: true,
+        frame: None,
+    };
+    assert_eq!(&*logs.read("run.txt", 1 << 20).unwrap(), frame.as_bytes());
+    assert_eq!(&*logs.read("wire.txt", 1 << 20).unwrap(), b"fuzz: wire\n");
+    fs::write(evidence.join("record.txt"), "fuzz: record\n").unwrap();
+    assert!(logs.read("record.txt", 4).is_err());
+    let gone = logs.read("campaign.txt", 1 << 20).unwrap_err().to_string();
+    assert!(gone.contains("campaign.txt"), "{gone}");
+    // The overwrites distinguish a digest of the completion's input from a digest of the
+    // replacement bytes.
+    fs::write(evidence.join("run.txt"), frame.replace("500", "900")).unwrap();
+    fs::write(evidence.join("wire.txt"), "fuzz: other\n").unwrap();
+    for name in ["run.txt", "wire.txt"] {
+        let fault = logs.read(name, 1 << 20).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+    }
+    assert_eq!(logs.frame.as_deref(), Some(frame.as_bytes()));
+    for (name, read) in [
+        ("run.txt", frame),
+        ("wire.txt", "fuzz: wire\n"),
+        ("record.txt", "fuzz: record\n"),
+    ] {
+        let digest = python::hexdigest(read.as_bytes());
+        assert_eq!(
+            held.digest(name).unwrap(),
+            Some(Value::String(digest.as_str().into())),
+            "{name}"
+        );
+    }
 }
 
 #[test]

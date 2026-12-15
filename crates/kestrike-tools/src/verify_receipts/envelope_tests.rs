@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::envelope::{
-    console_gaps, lineage_gaps, namespace_ids, qualification_gaps, required_controls,
+    console_gaps, evidence_text, lineage_gaps, namespace_ids, qualification_gaps, required_controls,
 };
 use crate::guest_binder::CONSOLE_BYTES;
 use crate::json::{self, Object, Value};
@@ -470,13 +470,13 @@ fn recorded_reports() -> Vec<String> {
 }
 
 fn console_of(log: Option<&str>, edits: Edits<'_>) -> Vec<String> {
-    let scratch = Scratch::new("console");
-    if let Some(log) = log {
-        fs::write(scratch.0.join("run.txt"), log).unwrap();
-    }
+    let console = log.map_or_else(String::new, |log| {
+        evidence_text(Path::new("evidence"), "run.txt", log.as_bytes().to_vec())
+            .expect("the console decodes")
+    });
     let ids = namespace_ids(&parsed(INVENTORY)).expect("the inventory names its members");
-    console_gaps(&planted(QEMU, edits), &scratch.0, &ids)
-        .expect("the console is read")
+    console_gaps(&planted(QEMU, edits), &console, &ids)
+        .expect("the console is judged")
         .iter()
         .map(ToString::to_string)
         .collect()
@@ -567,16 +567,13 @@ fn a_console_other_than_the_guest_record_leaves_gaps() {
 }
 
 #[test]
-fn a_linked_console_and_a_member_of_another_kind_are_faults() {
-    let scratch = Scratch::new("console-linked");
-    fs::write(scratch.0.join("real.txt"), "").unwrap();
-    symlink("real.txt", scratch.0.join("run.txt")).unwrap();
-    let ids = namespace_ids(&parsed(INVENTORY)).unwrap();
-    assert!(console_gaps(&parsed(QEMU), &scratch.0, &ids).is_err());
-    fs::remove_file(scratch.0.join("run.txt")).unwrap();
-    fs::write(scratch.0.join("run.txt"), [0xff, b'\n']).unwrap();
-    let undecoded = console_gaps(&parsed(QEMU), &scratch.0, &ids).unwrap_err();
+fn an_undecoded_console_and_a_member_of_another_kind_are_faults() {
+    let undecoded = evidence_text(Path::new("evidence"), "run.txt", vec![0xff, b'\n']).unwrap_err();
     assert_eq!(undecoded.class(), "UnicodeDecodeError");
+    assert_eq!(
+        undecoded.to_string(),
+        "UnicodeDecodeError: evidence/run.txt: invalid utf-8 sequence of 1 bytes from index 0"
+    );
     assert_eq!(
         namespace_ids(&parsed("{}")).unwrap_err().class(),
         "KeyError"
