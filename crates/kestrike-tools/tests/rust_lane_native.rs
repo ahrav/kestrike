@@ -452,6 +452,15 @@ const CHANGING_CP: &str = concat!(
     "PATH=${PATH#*:} cp \"$@\" && echo changed >> \"$STUB_PATCH\"\n",
 );
 
+const FAILING_MKTEMP: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "if [ -d \"$STUB_PREFIX/lib\" ]; then\n",
+    "  echo call >> \"$STUB_COUNT\"\n",
+    "  [ \"$(wc -l < \"$STUB_COUNT\")\" -ne \"$STUB_FAILS\" ] || exit 1\n",
+    "fi\n",
+    "PATH=${PATH#*:} exec mktemp \"$@\"\n",
+);
+
 const SHORT_TEE: &str = concat!(
     "#!/usr/bin/env bash\n",
     "PATH=${PATH#*:}\n",
@@ -723,6 +732,35 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     for path in [&rig.record, &build_txt] {
         let text = read(path);
         assert!(text.contains(&line), "{}: {text}", path.display());
+    }
+}
+
+#[test]
+fn the_controlled_build_refuses_a_measure_without_its_scratch_directory() {
+    let lane = Lane::new();
+    let rig = Rig::new(&lane);
+    if !rig.listed() {
+        return;
+    }
+    let record = bytes(&rig.record);
+    let count = lane.path("mktemp-calls");
+    let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[lane.bin()]);
+    let build_txt = rig.install.join("share/spdk-sys/build.txt");
+    for (fails, built) in [("1", false), ("3", true)] {
+        let step = rig.build(
+            &lane,
+            &[
+                ("PATH", failing.as_os_str()),
+                ("STUB_COUNT", count.as_os_str()),
+                ("STUB_FAILS", OsStr::new(fails)),
+            ],
+        );
+        refused(&step, "install.sh: making a scratch directory");
+        assert_eq!(!absent(&build_txt), built, "call {fails}");
+        let kept = bytes(&rig.record) == record;
+        assert!(kept, "call {fails}: the refused build changed the record");
+        removed(&rig.install);
+        fs::remove_file(&count).unwrap_or_else(|error| panic!("{}: {error}", count.display()));
     }
 }
 

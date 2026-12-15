@@ -152,7 +152,7 @@ build_inputs() {
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
   local spdk=() rte=() lines patchset inputs configure
-  scratch=$(mktemp -d)
+  scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
@@ -250,7 +250,8 @@ record() (
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; the digest covers rte_build_config.h, which names the install's prefix, so only a build at the record's standing prefix matches; run regenerate.sh against this install, then install.sh record $prefix"
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
-  lineage=$(measure "$prefix/lib" "$includedir" "$scratch")
+  measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/lineage"
+  lineage=$(< "$scratch/lineage")
   [ "$lineage" = "$(grep -v '^Source: ' "$build")" ] \
     || die "$prefix measures other than its controlled build recorded in $build"
   ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
@@ -263,7 +264,7 @@ record() (
 )
 
 build() (
-  local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch applied lineage
+  local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch applied
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -309,11 +310,11 @@ build() (
     printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
     [ "$prefix" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$prefix"; } \
     > "$prefix/share/spdk-sys/build-inputs.txt"
-  lineage=$(measure "$prefix/lib" "$prefix/include" "$tree") || exit
-  grep -qxF "Patches: $applied" <<<"$lineage" \
+  measure "$prefix/lib" "$prefix/include" "$tree" > "$tree/lineage"
+  grep -qxF "Patches: $applied" "$tree/lineage" \
     || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; build again from a checkout that keeps its patches through the build"
   { echo "Source: SPDK $spdk DPDK $dpdk"
-    printf '%s\n' "$lineage"; } > "$prefix/share/spdk-sys/build.txt"
+    cat "$tree/lineage"; } > "$prefix/share/spdk-sys/build.txt"
   record "$prefix"
 )
 
