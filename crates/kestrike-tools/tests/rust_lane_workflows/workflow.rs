@@ -431,7 +431,7 @@ fn entries<'a>(
 fn mapping_below<'a>(
     lines: &[&'a str],
     entry: &Entry<'a>,
-) -> Result<Option<(usize, Vec<Entry<'a>>)>, Unplaced> {
+) -> Result<Option<Vec<Entry<'a>>>, Unplaced> {
     let Some((start, column)) = first(lines, entry.line + 1, entry.end) else {
         return Ok(None);
     };
@@ -439,7 +439,7 @@ fn mapping_below<'a>(
     if stop < entry.end {
         return Err((split(lines[stop]).1.to_owned(), UNKEYED));
     }
-    Ok(Some((column, found)))
+    Ok(Some(found))
 }
 
 fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
@@ -455,45 +455,35 @@ fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
         if !open(jobs.tail) {
             return Err((jobs.tail.to_owned(), OTHER_JOBS));
         }
-        let Some((_, each)) = mapping_below(lines, jobs)? else {
+        let Some(each) = mapping_below(lines, jobs)? else {
             continue;
         };
         for job in &each {
             if !open(job.tail) {
                 return Err((job.tail.to_owned(), OTHER_JOBS));
             }
-            let Some((column, keys)) = mapping_below(lines, job)? else {
+            let Some(keys) = mapping_below(lines, job)? else {
                 continue;
             };
             for steps in keys.iter().filter(|entry| entry.name == "steps") {
                 if !open(steps.tail) {
                     return Err((steps.tail.to_owned(), OTHER_STEPS));
                 }
-                sequence(lines, steps, column, job.name, walk)?;
+                sequence(lines, steps, job.name, walk)?;
             }
         }
     }
     Ok(())
 }
 
-fn sequence(
-    lines: &[&str],
-    steps: &Entry<'_>,
-    column: usize,
-    job: &str,
-    walk: &mut Walk,
-) -> Result<(), Unplaced> {
+fn sequence(lines: &[&str], steps: &Entry<'_>, job: &str, walk: &mut Walk) -> Result<(), Unplaced> {
     let Some((start, dash)) = first(lines, steps.line + 1, steps.end) else {
         return Ok(());
     };
     let mut index = start;
     while index < steps.end {
         let (indent, rest) = split(lines[index]);
-        if bare(rest) {
-            index += 1;
-            continue;
-        }
-        let Some(behind) = item(rest).filter(|_| indent == dash && dash >= column) else {
+        let Some(behind) = item(rest).filter(|_| indent == dash) else {
             let refusal = if index == start { STEPS_BELOW } else { UNKEYED };
             return Err((rest.to_owned(), refusal));
         };

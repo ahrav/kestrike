@@ -452,9 +452,116 @@ fn each_job_that_credits_a_receipt_holds_one_credit_step_that_names_the_job() {
     }
     for job in credited {
         let command = workflow::credit(&text, job);
-        let head = format!("bash scripts/tool.sh verify-receipts credit --job {job} ");
-        assert!(command.starts_with(&head), "{job}: {command}");
+        assert_eq!(credit_job(&command), Ok(job), "{command}");
     }
+}
+
+/// The verifier's options that the committed credit steps name.
+#[cfg(target_os = "linux")]
+const CREDIT_OPTIONS: [&str; 4] = ["--job", "--module", "--receipt", "--evidence"];
+
+/// `credit_job` requires exactly one literal `--job` and permits each other option in
+/// [`CREDIT_OPTIONS`] at most once.
+#[cfg(target_os = "linux")]
+fn credit_job(command: &str) -> Result<&str, String> {
+    let words: Vec<&str> = command
+        .strip_prefix("bash scripts/tool.sh verify-receipts credit ")
+        .ok_or("the command does not start the verifier's credit")?
+        .split_ascii_whitespace()
+        .collect();
+    let options: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|word| word.starts_with('-'))
+        .collect();
+    if let Some(other) = options
+        .iter()
+        .find(|option| !CREDIT_OPTIONS.contains(option))
+    {
+        return Err(format!(
+            "the credit command holds {other}, which no credit step names"
+        ));
+    }
+    if let Some(twice) = CREDIT_OPTIONS
+        .iter()
+        .find(|name| options.iter().filter(|option| option == name).count() > 1)
+    {
+        return Err(format!("the credit command holds {twice} twice"));
+    }
+    words
+        .iter()
+        .position(|word| *word == "--job")
+        .and_then(|at| words.get(at + 1))
+        .copied()
+        .filter(|job| !job.starts_with('-'))
+        .ok_or_else(|| "the credit command gives --job no value".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_credit_command_names_one_job_in_options_written_whole_and_once() {
+    let text = workflow::read(workflow::WORKFLOW);
+    let sound = "credit --job fuzz --evidence evidence\n";
+    assert_eq!(text.matches(sound).count(), 1, "{sound:?}");
+    let planted = |arguments: &str| {
+        workflow::credit(
+            &text.replacen(sound, &format!("credit {arguments}\n"), 1),
+            "fuzz",
+        )
+    };
+    assert_eq!(
+        credit_job(&planted("--job fuzz --evidence evidence")),
+        Ok("fuzz")
+    );
+    for (arguments, refusal) in [
+        (
+            "--job fuzz --evidence evidence --job miri",
+            "the credit command holds --job twice",
+        ),
+        (
+            "--job fuzz --evidence evidence --jo miri",
+            "the credit command holds --jo, which no credit step names",
+        ),
+        (
+            "--job fuzz --evidence evidence --job=miri",
+            "the credit command holds --job=miri, which no credit step names",
+        ),
+        (
+            "--job fuzz --evidence evidence --help",
+            "the credit command holds --help, which no credit step names",
+        ),
+        (
+            "--job fuzz --evidence evidence -h",
+            "the credit command holds -h, which no credit step names",
+        ),
+        (
+            "--evidence evidence",
+            "the credit command gives --job no value",
+        ),
+        (
+            "--evidence evidence --job",
+            "the credit command gives --job no value",
+        ),
+        (
+            "--job --evidence evidence",
+            "the credit command gives --job no value",
+        ),
+    ] {
+        let command = planted(arguments);
+        assert_eq!(credit_job(&command), Err(refusal.to_owned()), "{command}");
+    }
+    assert_eq!(
+        credit_job("bash scripts/tool.sh verify-receipts gate --job fuzz"),
+        Err("the command does not start the verifier's credit".to_owned())
+    );
+    assert_eq!(
+        credit_job(&planted("--job miri --evidence evidence")),
+        Ok("miri")
+    );
+    assert_eq!(
+        credit_job(&planted("--evidence evidence --job fuzz")),
+        Ok("fuzz")
+    );
 }
 
 #[test]
