@@ -3,8 +3,45 @@
 //! - CAPS: every admission leaves the flight, its hosts and its transfers, within both caps of [`Bounds`], and
 //!   [`room`] refuses while the flight already stands above a cap. A reported exit the gate did not admit counts its
 //!   host in flight and counts as a transfer, since a report does not name an exit's kind.
-//! - APART: no admission puts a shard record's owner host and standby host in flight together, and none makes the
-//!   target of an unreleased transfer the standby of another owner in flight.
+//! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
+//!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
+//!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
+//!   that shard that may hold a role ([`Reason::Inventory`]), on either of two sources. The first is the host's own
+//!   fresh report, which lists such a volume. The second is the survey's volume listing
+//!   ([`Observation::volumes`]), read for each volume named under such a shard (NAMED). [`attached`] counts the
+//!   volume as attached if the listing names the host's instance or the listing rows are unreadable. The gate
+//!   skips the listing for a volume that the host's own fresh report lists with each entry retired or deleted.
+//! - NAMED: a volume once named under a shard the view omits stays named until the view lists the shard or the
+//!   volume ends. A held report names a volume ([`named`]), and the gate keeps each named `(shard, volume)` across
+//!   ticks, so an entry that leaves the reports ends no naming. A tick releases a kept pair only when its view
+//!   lists the shard, which the gate then judges as it judges every listed shard, or a fresh report reads that
+//!   shard's volume retired or deleted ([`released`]). The gate keeps at most [`MAX_HOSTS`] pairs and evicts none:
+//!   from the tick that reads a name the full set has no place for, it refuses every restart and transfer
+//!   [`Reason::Inventory`] for its life. The pairs live in the gate alone: a gate built anew holds none and
+//!   [`Gate::rebuild`] restores none. A shard the view omits that no held report and no unreleased action makes
+//!   known stays outside the rule, and the gate reads no listing for its volume.
+//! - SUPERSEDED: a fresh reading of a `(shard, volume)` retired or deleted ends the naming of that pair by every
+//!   stale report and every retired host's report, on the tick of the reading and on each later tick until the
+//!   view lists the shard. A volume record's state only advances, so a role entry of the pair in a stale or a
+//!   retired host's report predates the reading. When a fresh report marks the volume retired or deleted
+//!   ([`ended`]), [`Gate::name`] records the pair if [`Gate::superseded`] holds fewer than [`MAX_HOSTS`] pairs,
+//!   and retains a recorded pair on every tick whose view omits the shard. While [`Gate::superseded`] retains the
+//!   pair, [`named`] filters out the entries of that pair in a stale or a retired host's report, also when the
+//!   report left the view for some ticks and returned, and [`released`] releases the pair as a kept name.
+//!   [`Gate::name`] drops the recorded pair when the view lists its shard. A fresh entry of the pair that may
+//!   hold a role names the pair on each tick that holds the entry, and that naming ends once the entry leaves or
+//!   its report turns stale. When [`Gate::superseded`] already holds [`MAX_HOSTS`] pairs, [`named`] filters the
+//!   stale and retired entries of an unrecorded pair only on ticks with a fresh retired or deleted reading of
+//!   that pair. A name can only refuse, so the bound costs admissions alone.
+//! - BOUND: an action carries the active volume of its shard's record at admission ([`Action::volume`]), through
+//!   its retry and through the controller's log into a rebuilt gate. [`Gate::rebuild`] refuses a log that holds,
+//!   at the first retry identity of an action with `retry == 0`, a row with `retry > 0` and a volume different
+//!   from that action's ([`RebuildError::Volume`]). While an unreleased action stands on a shard the view omits
+//!   and that exact `(shard, volume)` is not named, the gate refuses every restart and transfer
+//!   [`Reason::Inventory`] ([`Gate::unnamed`]), until a held report names the pair, the view lists the shard, or
+//!   the action ends. A name of another volume of the shard lifts nothing, a spare that a third host reports
+//!   included: the listing is read for the named volumes alone, and the action's owner and standby hold the bound
+//!   one.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
@@ -27,16 +64,19 @@ use std::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
 
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::attachments::InstanceId;
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::status::positions;
-use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
+use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
+    Grade, active, admitted_entries, entry_of, exiting, grade, graded, owner_entry, standby_of,
+    target,
 };
 use crate::failover::serving::State as Serving;
-use crate::failover::standbys::Zone;
+use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
+use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -95,6 +135,8 @@ pub enum ActionKind {
 }
 
 /// One admitted action on one shard of `host`. `shard` holds the shard and the `(g, E)` of its record at admission.
+/// `volume` holds the active volume of that record at admission, which the action's owner and its standby hold; a
+/// retry carries its parent's (BOUND).
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +144,7 @@ pub struct Action {
     pub id: ExitOperation,
     pub host: Host,
     pub shard: (Shard, ShardGeneration, u32),
+    pub volume: VolumeId,
     pub kind: ActionKind,
     pub seen: Option<([u8; 16], u64)>,
     pub admitted_us: u64,
@@ -356,8 +399,12 @@ pub enum Reason {
     HostMove,
     /// The host named in a `HostMove` owns a shard.
     Owns,
-    /// The view holds no verified inventory of the zone's shard records ([`Inputs::inventory`]), so a record
-    /// outside the view's shards may name the host of a `HostMove` owner.
+    /// A `HostMove` requires the view to hold a verified inventory of the zone's shard records
+    /// ([`Inputs::inventory`]). For a restart or transfer, the view must include `entry.shard` for each entry in the
+    /// host's report whose `volume_state` is `None`, `Provisioning`, `Fresh`, or `Active`, and for a transfer in the
+    /// target's report too. The volume listing must also show each of those hosts detached from every volume
+    /// named under a shard outside the view, the gate must hold every such name, and each shard of an unreleased
+    /// action that the view omits must have a named volume (NAMED, [`Gate::check`]).
     Inventory,
 }
 
@@ -589,11 +636,12 @@ impl Bounds {
     }
 }
 
-/// One zone host as the tick's survey read it: its placement and its last accepted report, `fresh` when the report
-/// advanced within the loop's fresh window.
+/// One zone host as the tick's survey read it: its placement, the instance the directory names for it, and its
+/// last accepted report, `fresh` when the report advanced within the loop's fresh window.
 #[derive(Debug, Clone, Copy)]
 pub struct HostFact<'a> {
     pub host: Host,
+    pub instance: InstanceId,
     pub placement: Placement,
     pub report: Option<&'a HostReport>,
     pub fresh: bool,
@@ -633,6 +681,7 @@ pub struct Inputs {
     /// The survey holds a verified inventory of the zone's shard records and the view lists the shard of each.
     /// Without it the view lists the shards of the directory alone, and a shard record the directory omits can name
     /// any host owner unseen. The gate accepts a `HostMove` and stamps a standing move only with it.
+    /// [`Reason::Inventory`] also names the restart and transfer refusal on an omitted shard's volume.
     pub inventory: bool,
 }
 
@@ -643,6 +692,10 @@ pub struct Observation<'a> {
     pub zone: Zone,
     pub hosts: Vec<HostFact<'a>>,
     pub shards: Vec<ShardFact<'a>>,
+    /// `volumes` holds the zone listing from the tick's survey. `None` indicates a failed listing.
+    pub volumes: Option<&'a [ListedVolume]>,
+    /// The held reports of the zone hosts the directory retired, for the naming of [`named`] alone.
+    pub retired: Vec<&'a HostReport>,
     pub inputs: Inputs,
 }
 
@@ -775,21 +828,22 @@ struct Admitted {
     latched: Latched,
 }
 
-/// Which of the two facts a transfer verifies on, beside its basic evidence, the ticks have read. A tick that reads
-/// a fact sets it and no later tick clears it, so each holds once the report or the record that showed it has
-/// moved on. A restored row starts with neither. The value is one byte, so the row keeps the layout it has with
-/// one flag: a second flag byte moves the row's other fields, which costs each copy of a row in a tick.
-///
 /// - Handled: the transfer's outgoing owner reported the action's exit withdrawn, waiting or exited, so the owner
 ///   took the request before any successor record.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
+/// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
+///   keeps it on every later call.
+/// - Refused: `read` sets it when `refused` holds for the action, over any earlier value but `Taken`, and keeps it
+///   until a later call grades the transfer as `Grade::Unhealthy(Reason::Takeover)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Latched {
     Neither,
     Handled,
     Recovered,
     Both,
+    Taken,
+    Refused,
 }
 
 impl Latched {
@@ -799,6 +853,14 @@ impl Latched {
     fn read(&mut self, action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
         let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);
         let (grade, lineage) = graded(action, observation, bounds);
+        if *self == Self::Taken || grade == Grade::Unhealthy(Reason::Takeover) {
+            *self = Self::Taken;
+            return grade;
+        }
+        if *self == Self::Refused || refused(action, observation) {
+            *self = Self::Refused;
+            return grade;
+        }
         let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;
         *self = match (handled, recovered) {
             (false, false) => Self::Neither,
@@ -859,6 +921,7 @@ pub enum RebuildError {
     Release(u64),
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
+    Volume(ExitOperation),
     /// The log holds more rows than [`MAX_HOSTS`], or its new rows would leave the gate more unverified actions than
     /// that: one per zone host, which no gate's flight reaches. The same bound holds for the listed moves.
     Length,
@@ -896,7 +959,8 @@ pub struct TickOutcome {
 /// The gate of one zone.
 ///
 /// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
-/// The module's CAPS, APART, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
+/// The module's CAPS, APART, NAMED, SUPERSEDED, BOUND, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold
+/// for it.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -906,9 +970,20 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
+    carried: BTreeSet<Shard>,
+    restored: BTreeSet<Shard>,
+    dispatched: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
+    /// Each `(shard, volume)` that a tick of this gate read named under a shard its view omitted ([`named`]), kept
+    /// until a tick releases it ([`released`]): at most [`MAX_HOSTS`] of them (NAMED).
+    named: BTreeSet<(Shard, VolumeId)>,
+    /// Each tick updates this set of `(shard, volume)` pairs under the module's SUPERSEDED rule.
+    superseded: BTreeSet<(Shard, VolumeId)>,
+    /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
+    /// gate refuses every restart and transfer [`Reason::Inventory`] from that tick on.
+    unkept: bool,
 }
 
 /// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
@@ -939,8 +1014,14 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
+            carried: BTreeSet::new(),
+            restored: BTreeSet::new(),
+            dispatched: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
+            named: BTreeSet::new(),
+            superseded: BTreeSet::new(),
+            unkept: false,
         }
     }
 
@@ -967,7 +1048,9 @@ impl Gate {
     /// # Errors
     ///
     /// The first malformed or conflicting row, a row without its admission report, two rows of one shard with
-    /// different predecessors, a new row past one unverified action per zone host, or a listed move that conflicts
+    /// different predecessors, a row at the first retry identity of an action with `retry == 0` that has
+    /// `retry > 0` and a volume different from that action's, a new row past one unverified action per zone host,
+    /// or a listed move that conflicts
     /// with another listed move or with the standing move of its host; the gate then admits nothing until a rebuild
     /// succeeds.
     pub fn rebuild(
@@ -987,9 +1070,16 @@ impl Gate {
                 }
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
+                    self.carried.insert(shard);
+                    self.restored.insert(shard);
                 }
                 for (host, id) in moves {
                     self.moves.insert(host, Move { id, read_us: None });
+                }
+                for admitted in &actions[self.actions.len()..] {
+                    if target(&admitted.action).is_some() {
+                        self.dispatched.insert(admitted.action.id.bytes());
+                    }
                 }
                 self.actions = actions;
                 self.rebuilt = true;
@@ -1106,17 +1196,21 @@ impl Gate {
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
             for at in 0..actions.len() {
                 let parent = &actions[at];
-                if parent.progress != Progress::Unverified || parent.action.retry > 0 {
+                if parent.action.retry > 0 {
                     continue;
                 }
                 let retry = retry_identity(parent.action.id, 1);
-                let replaced = index.get(&retry.bytes()).is_some_and(|&by| {
-                    let action = &actions[by].action;
-                    action.retry == 1
-                        && action.host == parent.action.host
-                        && action.shard == parent.action.shard
-                        && action.kind == parent.action.kind
-                });
+                let Some(row) = index.get(&retry.bytes()).map(|&by| &actions[by].action) else {
+                    continue;
+                };
+                if row.retry > 0 && row.volume != parent.action.volume {
+                    return Err(RebuildError::Volume(row.id));
+                }
+                let replaced = parent.progress == Progress::Unverified
+                    && row.retry == 1
+                    && row.host == parent.action.host
+                    && row.shard == parent.action.shard
+                    && row.kind == parent.action.kind;
                 if replaced {
                     actions[at].progress = Progress::Replaced;
                 }
@@ -1179,17 +1273,21 @@ impl Gate {
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let mut admitted = Vec::new();
+        self.name(observation);
         self.read_moves(observation);
         self.grade_all(observation);
-        self.latch(observation);
+        let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
         let decisions = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .collect();
-        if commanded {
-            self.latch(observation);
+        if commanded && self.halt.is_none() {
+            raised = self.latch(observation);
         }
         let (state, reason) = self.advance(observation, &mut admitted);
+        if let Some(shard) = raised {
+            self.consume(shard);
+        }
         self.remember(observation);
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
@@ -1255,13 +1353,91 @@ impl Gate {
         }
     }
 
+    /// Each tick updates [`Gate::superseded`] under the module's SUPERSEDED rule and [`Gate::named`] under its
+    /// NAMED rule.
+    fn name(&mut self, observation: &Observation<'_>) {
+        (self.superseded).retain(|&(shard, _)| observation.shard(shard).is_none());
+        for pair in ended(observation) {
+            if self.superseded.len() < MAX_HOSTS {
+                self.superseded.insert(pair);
+            }
+        }
+        (self.named).retain(|&name| !released(observation, &self.superseded, name));
+        for name in named(observation, &self.superseded) {
+            if self.named.len() < MAX_HOSTS {
+                self.named.insert(name);
+            } else if !self.named.contains(&name) {
+                self.unkept = true;
+            }
+        }
+    }
+
+    /// The names the admission checks read on `observation`, ascending and without repeats: each kept name that
+    /// `observation` does not release, and each name its reports give, a superseded pair's old entries left out
+    /// (SUPERSEDED). [`Gate::deliverable`] may read a view that no tick of the gate read, so the names of that
+    /// view's reports count beside the kept ones.
+    fn names(&self, observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
+        let kept = (self.named.iter().copied())
+            .filter(|&name| !released(observation, &self.superseded, name));
+        let given = named(observation, &self.superseded);
+        let mut names: Vec<(Shard, VolumeId)> = kept.chain(given).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Whether an unreleased action stands on a shard that the view omits while `names`, ascending, lacks the
+    /// action's own `(shard, volume)` (BOUND). The listing is read for the named volumes alone, so until that pair
+    /// is named it cannot show which hosts hold the action's volume.
+    fn unnamed(&self, observation: &Observation<'_>, names: &[(Shard, VolumeId)]) -> bool {
+        (self.unreleased()).any(|action| {
+            let (shard, ..) = action.shard;
+            let bound = names.binary_search(&(shard, action.volume)).is_ok();
+            observation.shard(shard).is_none() && !bound
+        })
+    }
+
     fn remember(&mut self, observation: &Observation<'_>) {
-        (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
+        self.expire(observation, self.engaged());
         for fact in &observation.shards {
-            if let Some(record) = fact.record {
+            if let Some(record) = fact.record.filter(|_| !self.carried.contains(&fact.shard)) {
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
             }
+        }
+    }
+
+    fn expire(&mut self, observation: &Observation<'_>, keeps: bool) {
+        let mut omitted = 0_usize;
+        let (carried, restored) = (&mut self.carried, &self.restored);
+        (self.owners).retain(|shard, _| {
+            let listed = observation.shard(*shard);
+            let kept = match listed {
+                Some(fact) => keeps || fact.record.is_some() || !carried.contains(shard),
+                None => {
+                    omitted += 1;
+                    keeps && omitted <= MAX_SLOTS
+                }
+            };
+            let kept = kept || restored.contains(shard);
+            match (kept, listed) {
+                (true, None) => {
+                    carried.insert(*shard);
+                }
+                (true, Some(_)) => {}
+                (false, _) => {
+                    carried.remove(shard);
+                }
+            }
+            kept
+        });
+    }
+
+    pub fn sent(&mut self, id: ExitOperation) {
+        let transfer =
+            (self.unreleased()).any(|action| action.id == id && target(action).is_some());
+        if transfer {
+            self.dispatched.insert(id.bytes());
         }
     }
 
@@ -1278,6 +1454,7 @@ impl Gate {
     /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
     /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
+        let mut verified = Vec::new();
         for admitted in &mut self.actions {
             let restart = target(&admitted.action).is_none();
             let settled = match admitted.progress {
@@ -1297,6 +1474,9 @@ impl Gate {
             {
                 let kept = admitted.progress == Progress::Verified { full: true };
                 admitted.progress = Progress::Verified { full: full || kept };
+                if !restart {
+                    verified.push(admitted.action.shard.0);
+                }
             }
             #[cfg(test)]
             if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
@@ -1311,18 +1491,72 @@ impl Gate {
                 admitted.resumed_us.get_or_insert(observation.now_us);
             }
         }
+        for shard in verified {
+            let record = observation.shard(shard).and_then(|fact| fact.record);
+            if let Some(record) = record {
+                self.consume(shard);
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(shard, tenure);
+            }
+        }
     }
 
-    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action.
-    fn latch(&mut self, observation: &Observation<'_>) {
-        let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.finished());
-        let active = unfinished || self.unreleased().next().is_some();
-        if !active || !self.rebuilt || self.halt.is_some() {
-            return;
+    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action. With
+    /// every wave finished and every action released, the scan compares only the shards in `carried`
+    /// ([`Gate::returned`]). Within the consumed prefix, `latch` removes shards from `carried` only when they have
+    /// a record, and writes the record's `(owner, generation, attempts)` into `owners`. When
+    /// `reason == Some(Reason::Takeover)` and `compared > 0`, the consumed prefix has `compared - 1` entries.
+    /// `latch` returns the shard at that index if present.
+    fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
+        if !self.rebuilt || self.halt.is_some() {
+            return None;
         }
-        self.halt = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation));
+        let (compared, reason) = match self.engaged() {
+            true => match self.action_halt(observation) {
+                Some(reason) => (0, Some(reason)),
+                None => self.halt_input(observation),
+            },
+            false => self.returned(observation),
+        };
+        self.halt = reason;
+        let taken = compared > 0 && reason == Some(Reason::Takeover);
+        let consumed = compared.saturating_sub(usize::from(taken));
+        for fact in &observation.shards[..consumed] {
+            if let Some(record) = fact.record
+                && self.consume(fact.shard)
+            {
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(fact.shard, tenure);
+            }
+        }
+        let raised = observation.shards.get(consumed).filter(|_| taken);
+        raised.map(|fact| fact.shard)
+    }
+
+    fn consume(&mut self, shard: Shard) -> bool {
+        self.restored.remove(&shard);
+        self.carried.remove(&shard)
+    }
+
+    fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
+        let marked = |fact: &ShardFact<'_>| self.carried.contains(&fact.shard);
+        let taken = (observation.shards.iter()).position(|fact| marked(fact) && self.taken(fact));
+        match taken {
+            Some(at) => (at + 1, Some(Reason::Takeover)),
+            None => (observation.shards.len(), None),
+        }
+    }
+
+    fn taken(&self, fact: &ShardFact<'_>) -> bool {
+        let read = (fact.record).zip(self.owners.get(&fact.shard));
+        read.is_some_and(|(record, &before)| {
+            before.0 != record.owner && !self.explains(fact.shard, before, record)
+        })
+    }
+
+    fn engaged(&self) -> bool {
+        let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.finished());
+        unfinished || self.unreleased().next().is_some()
     }
 
     /// The actions whose faults halt the gate: each unreleased action, and each restart of the installed release that
@@ -1389,16 +1623,17 @@ impl Gate {
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
     /// the owner's hold there ahead of every label of the shard but the correlated hold, on each shard of
-    /// [`Gate::watchable`].
-    fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
+    /// [`Gate::watchable`]. The count gives the number of shard records the scan compared.
+    fn halt_input(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
         };
+        let mut compared = 0;
         for fact in &observation.shards {
             let held = fact.state == ShardState::ReplacementHeld
                 || fact.blocker == Some(Blocker::CorrelatedHold);
             if held {
-                return Some(Reason::ReplacementHeld);
+                return (compared, Some(Reason::ReplacementHeld));
             }
             let refused = fact.state == ShardState::RetirementRequested
                 || matches!(
@@ -1415,16 +1650,17 @@ impl Gate {
                     acted(fact.shard)
                 });
             if refused && acted(fact.shard) {
-                return Some(Reason::RestartRefused);
+                return (compared, Some(Reason::RestartRefused));
             }
-            let Some(record) = fact.record else { continue };
-            let Some(&before) = self.owners.get(&fact.shard) else {
-                continue;
-            };
-            if before.0 != record.owner && !self.explains(fact.shard, before, record) {
-                return Some(Reason::Takeover);
+            compared += 1;
+            if self.taken(fact) {
+                return (compared, Some(Reason::Takeover));
             }
         }
+        (compared, self.host_halt(observation))
+    }
+
+    fn host_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         if observation.inputs.store_alarm {
             return Some(Reason::StoreRegression);
         }
@@ -1458,22 +1694,26 @@ impl Gate {
         None
     }
 
-    /// Whether a transfer of the gate that has not ended moves `shard` from the owner and tenure of `before` to
-    /// `record`'s owner. The tenure binds the explanation to the transfer admitted at it, so a transfer explains one
-    /// owner change. A planned transfer keeps its generation, so the record stands at the admitted one: a flip that
-    /// names the transfer's target owner at the next generation is not the transfer's write.
+    /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
+    /// owner before a grading tick observes a takeover by the transfer target ([`Latched::Taken`]). The admission
+    /// tenure limits each transfer to explaining one owner change. `record` must match the admission generation.
     fn explains(
         &self,
         shard: Shard,
         (from, generation, attempts): (Host, ShardGeneration, u32),
         record: &ShardRecord,
     ) -> bool {
+        let written = record.attempts > attempts;
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            !admitted.progress.ended()
+            admitted.progress == Progress::Unverified
+                && !matches!(admitted.latched, Latched::Taken | Latched::Refused)
+                && self.dispatched.contains(&action.id.bytes())
+                && admitted.resumed_us.is_none()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
                 && record.generation == generation
+                && written
                 && target(action) == Some(record.owner)
         })
     }
@@ -1652,7 +1892,7 @@ impl Gate {
         }
         let standing = self
             .action_halt(observation)
-            .or_else(|| self.halt_input(observation));
+            .or_else(|| self.halt_input(observation).1);
         standing.map_or(Ok(()), Err)
     }
 
@@ -1751,11 +1991,29 @@ impl Gate {
             }
             done.push(color);
         }
+        let replaced = (self.wave.as_ref()).is_some_and(|started| {
+            (started.release.id, started.authorization.wave) != (release.id, wave)
+        });
+        let unread =
+            |shard: &Shard| (observation.shard(*shard)).is_some_and(|fact| fact.record.is_none());
+        if replaced && !rollback && self.carried.iter().any(unread) {
+            return Decision::Refused(Reason::Store);
+        }
         if rollback {
             self.halt = None;
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
+        }
+        if replaced {
+            let (carried, restored) = (&mut self.carried, &self.restored);
+            (self.owners).retain(|shard, _| {
+                let kept = observation.shard(*shard).is_some() || restored.contains(shard);
+                if !kept {
+                    carried.remove(shard);
+                }
+                kept
+            });
         }
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
@@ -1836,6 +2094,7 @@ impl Gate {
             id,
             host: record.owner,
             shard: (shard, generation, attempts),
+            volume: record.active,
             kind: ActionKind::Transfer { target },
             seen: seen(observation, target),
             admitted_us: observation.now_us,
@@ -2151,11 +2410,15 @@ impl Gate {
             }
             let next = (observation.owned(fact.host))
                 .filter(|record| self.verified(release.id, fact.host, record).is_none())
-                .map(|record| (record.shard, record.generation, record.attempts))
-                .map(|shard| Action {
+                .map(|record| {
+                    let shard = (record.shard, record.generation, record.attempts);
+                    (shard, record.active)
+                })
+                .map(|(shard, volume)| Action {
                     id: identity(release.id, fact.host, shard),
                     host: fact.host,
                     shard,
+                    volume,
                     kind: ActionKind::Restart {
                         release: release.id,
                         digest: release.target,
@@ -2413,7 +2676,9 @@ impl Gate {
     /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
-    /// stands by for.
+    /// stands by for. The gate checks fresh reports from the host and any transfer target for volumes that may hold a
+    /// role on shards the view omits, then the listing's rows of each volume named under such a shard, then the
+    /// gate's own names (NAMED): each of the three refuses [`Reason::Inventory`].
     fn check(
         &self,
         action: &Action,
@@ -2537,6 +2802,40 @@ impl Gate {
                 owner_ready(record, observation)?;
             }
         }
+        let reports_omitted = |report: &HostReport| {
+            (report.entries.iter())
+                .any(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
+        };
+        let target_side = match target(action) {
+            Some(to) => {
+                let fact = observation.host(to).filter(|fact| fact.fresh);
+                let fact = fact.ok_or(Reason::Stale)?;
+                Some((fact.instance, fact.report.ok_or(Reason::Stale)?))
+            }
+            None => None,
+        };
+        let sides = [Some((fact.instance, report)), target_side];
+        let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
+        let names = self.names(observation);
+        let listed = || {
+            (sides.iter().flatten())
+                .any(|&(instance, report)| attached(observation.volumes, &names, instance, report))
+        };
+        // With `Plant::ListingUnread`, the gate uses only reports to detect omitted shards on either side of the
+        // action.
+        #[cfg(test)]
+        let listed =
+            || !super::tests::replaces(super::tests::Plant::ListingUnread, listed) && listed();
+        let omitted = reported || listed();
+        #[cfg(test)]
+        let omitted =
+            !super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) && omitted;
+        if omitted {
+            return Err(Reason::Inventory);
+        }
+        if self.unkept || self.unnamed(observation, &names) {
+            return Err(Reason::Inventory);
+        }
         Ok(())
     }
 }
@@ -2583,8 +2882,96 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
 }
 
 /// A serving owner entry with nothing withheld and no refusal.
-fn usable(entry: &crate::failover::report::VolumeEntry) -> bool {
+fn usable(entry: &VolumeEntry) -> bool {
     entry.serving == Some(Serving::Serving) && !entry.withheld && entry.refusal.is_none()
+}
+
+/// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
+/// `Fresh`, or `Active`. A retired volume can stay attached (RETIRE-DISPLACED in `zone_loop::replace`).
+fn may_hold_role(entry: &VolumeEntry) -> bool {
+    !matches!(
+        entry.volume_state,
+        Some(VolumeState::Retired | VolumeState::Deleted)
+    )
+}
+
+/// The entries of the shards the view omits in the fresh reports (`fresh`), or in the stale reports and the
+/// reports of the hosts the directory retired.
+fn omitted<'a>(
+    observation: &'a Observation<'_>,
+    fresh: bool,
+) -> impl Iterator<Item = &'a VolumeEntry> + 'a {
+    let hosts = (observation.hosts.iter()).filter(move |fact| fact.fresh == fresh);
+    let retired = (observation.retired.iter().copied()).filter(move |_| !fresh);
+    (hosts.filter_map(|fact| fact.report).chain(retired))
+        .flat_map(|report| &report.entries)
+        .filter(|entry| observation.shard(entry.shard).is_none())
+}
+
+/// The `(shard, volume)` pairs that a fresh report reads retired or deleted under the shards the view omits.
+fn ended(observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
+    (omitted(observation, true).filter(|entry| !may_hold_role(entry)))
+        .map(|entry| (entry.shard, entry.volume))
+        .collect()
+}
+
+/// The `(shard, volume)` pairs that the held reports name under the shards the view omits. A stale report still
+/// counts as evidence of possible volume ownership, and so does the report of a host the directory retired. A
+/// fresh report that reads the same shard's volume retired or deleted ends that evidence: a volume record's state
+/// only advances, so the fresh reading is the later one. So does a pair of `superseded`, which an earlier tick read
+/// so (SUPERSEDED). A fresh entry that may hold a role names its pair under either.
+fn named(
+    observation: &Observation<'_>,
+    superseded: &BTreeSet<(Shard, VolumeId)>,
+) -> Vec<(Shard, VolumeId)> {
+    let ended = ended(observation);
+    let pair = |entry: &VolumeEntry| (entry.shard, entry.volume);
+    let standing =
+        |entry: &&VolumeEntry| !ended.contains(&pair(entry)) && !superseded.contains(&pair(entry));
+    (omitted(observation, true).chain(omitted(observation, false).filter(standing)))
+        .filter(|entry| may_hold_role(entry))
+        .map(pair)
+        .collect()
+}
+
+/// Whether `observation` releases the kept name `(shard, volume)`: its view lists the shard, which the gate then
+/// judges as it judges every listed shard, or a fresh report reads that shard's volume retired or deleted, in
+/// `observation` or on an earlier tick whose reading `superseded` keeps (SUPERSEDED). Only a fresh report's
+/// reading releases a name, since only a fresh report counts toward an admission.
+fn released(
+    observation: &Observation<'_>,
+    superseded: &BTreeSet<(Shard, VolumeId)>,
+    (shard, volume): (Shard, VolumeId),
+) -> bool {
+    let ended = |entry: &VolumeEntry| {
+        (entry.shard, entry.volume) == (shard, volume) && !may_hold_role(entry)
+    };
+    let mut fresh = (observation.hosts.iter())
+        .filter(|fact| fact.fresh)
+        .filter_map(|fact| fact.report);
+    observation.shard(shard).is_some()
+        || superseded.contains(&(shard, volume))
+        || fresh.any(|report| report.entries.iter().any(ended))
+}
+
+/// For each volume of `names` in `open`, `attached` treats unavailable attachment rows as evidence of attachment
+/// to `instance`.
+fn attached(
+    listed: Option<&[ListedVolume]>,
+    names: &[(Shard, VolumeId)],
+    instance: InstanceId,
+    report: &HostReport,
+) -> bool {
+    let settled = |volume: VolumeId| {
+        let mut own = (report.entries.iter()).filter(|entry| entry.volume == volume);
+        own.next().is_some_and(|first| !may_hold_role(first))
+            && own.all(|entry| !may_hold_role(entry))
+    };
+    let open = (names.iter().map(|&(_, volume)| volume)).filter(|&volume| !settled(volume));
+    open.into_iter().any(|volume| {
+        let rows = listed.and_then(|listed| ListedVolume::attachments_of(listed, volume));
+        rows.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
+    })
 }
 
 /// Whether the build of `digest` and the release's target each read every format version the other writes.
@@ -2639,18 +3026,39 @@ fn handled(action: &Action, observation: &Observation<'_>) -> bool {
     })
 }
 
+fn refused(action: &Action, observation: &Observation<'_>) -> bool {
+    let Some(report) = observation.report(action.host) else {
+        return false;
+    };
+    (report.entries.iter()).any(|entry| {
+        entry.shard == action.shard.0
+            && entry.exit.is_some_and(|exit| {
+                exit.operation == action.id
+                    && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
+            })
+    })
+}
+
 /// Whether the serving host's entry for the action's shard reads the action's exit resumed in place.
 fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
     let record = observation
         .shard(action.shard.0)
         .and_then(|fact| fact.record);
-    let report = observation.report(action.host);
-    let entry = record
-        .zip(report)
-        .and_then(|(record, report)| entry_of(report, record));
-    entry.and_then(|entry| entry.exit).is_some_and(|exit| {
-        exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
-    })
+    let Some(report) = observation.report(action.host) else {
+        return false;
+    };
+    let reads = |entry: &VolumeEntry| {
+        entry.exit.is_some_and(|exit| {
+            exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
+        })
+    };
+    match (target(action), record) {
+        (Some(_), record) => admitted_entries(report, action)
+            .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
+            .any(reads),
+        (None, Some(record)) => entry_of(report, record).is_some_and(reads),
+        (None, None) => false,
+    }
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the

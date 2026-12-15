@@ -3,7 +3,8 @@
 Runs of record made by the Python harness before the import of 26 November 2026: the
 twelve pairs retired on 12 December 2026 and the three pairs of `ks-escape-2075` retired
 on 13 December 2026 (`chaos/loop/stops/scenario-rows-1210.md`,
-`chaos/loop/stops/escape-pairs-1210.md`). Owner: the lead of cells-start-scan-parses. Status: open. A
+`chaos/loop/stops/escape-pairs-1210.md`). Owner: the lead of cells-start-scan-parses. Status: closed on
+14 December 2026, when the owner stated why the bytes differ ("The cause" below). A
 review of the remake's commit found the difference, and the helper session of cells-start-scan-parses
 that made the runs again reproduced it. The answer of the owner's delegate of
 13 December 2026 at 04:50 UTC, recorded outside the repository, asks for this finding
@@ -16,9 +17,9 @@ Property:  docs/agents/chaos.md, "When the receipts of record are made again": "
            SHA-256 of each evidence file, and to the digests of its row and its scenario row
            without their statuses." A receipt lists those digests under key.evidence, one for
            each of the run's five evidence files.
-Trigger:   None known. No step of a session is known to have changed a file or a receipt. The
-           difference is read from the committed bytes alone, at each commit named under
-           Evidence.
+Trigger:   The import of the repository, bf21339884be, rewrote two kinds of bytes in the
+           evidence files and no digest in the receipts ("The cause" below). No step of a session
+           after the import is known to have changed a file or a receipt.
 Effect:    In each of the 34 receipts of the fifteen runs, the digest recorded for run.json and
            the digest recorded for sweep-status.json differ from the SHA-256 of the file the tree
            held beside it, and the digests recorded for findings.json, history.jsonl and
@@ -39,16 +40,18 @@ Evidence:  The import bf21339884befe4f6659db1b8ae466fede5e042d and main
            key.evidence of each receipt of its run, 170 comparisons at each commit, 102 equal and
            68 different, the same at all three. The receipts of one run record the same digest
            for a file. The table below gives both digests for each of the 30 files.
-Unknown:   Why the bytes differ. Which of the two changed, the file or the digest in the receipt,
-           and when. Whether the files the judges read on the day of each run were these bytes.
-           Whether the bytes differed before the import: it is the first commit of this
-           repository, and its history holds no earlier copy of either.
+Unknown:   Whether the files the judges read on the day of each run were the bytes the recorded
+           digests hash: that rests on the receipt's form, a digest of each evidence file the
+           judge read, and no record of the runs' day shows it. Which step of the import made
+           the two rewrites.
 ```
 
 The class is a harness result: the finding is about the record of the runs, and it
-shows no behavior of the cache. It stays open until the owner of this finding states
-why the bytes differ, or the owner of the repository accepts the difference as
-unexplained. The fifteen pairs have left the tree and stand at the commits above.
+shows no behavior of the cache. It stayed open until the owner of this finding stated
+why the bytes differ, and it closed on 14 December 2026 with "The cause" below. The
+finding as opened, with the cause unknown, stands at `main`
+`7f901c208b3e67ff15b8c29eb15bc25b3a170441`. The fifteen pairs have left the tree and
+stand at the commits above.
 
 | Run | File | SHA-256 the receipts record | SHA-256 of the file |
 | --- | --- | --- | --- |
@@ -82,6 +85,69 @@ unexplained. The fifteen pairs have left the tree and stand at the commits above
 | `ordering-live-1125b` | `sweep-status.json` | `bd4bf757c0ba11a14be23546a8b649147464f8dd7f338546e016849e6e2fd60c` | `8edddfb6ad84ea0afaa6e74eb8b2bddae10f0110c213113683461794878b8ca8` |
 | `ordering-premise-unmet-1125b` | `run.json` | `7cf97d567aa99efc52334ef644357fef15fc6df7510473d030dda95898ca1858` | `398fd7b5c455ae79974a920efabfefb50e8b67c4b85e5fae62d75ae789aba37b` |
 | `ordering-premise-unmet-1125b` | `sweep-status.json` | `ecbc7b20a82f012520cafcaf9e67f4951b0893b63369b1e2615564931eaf4e3b` | `d40bc6be0d5fbf85a246dbf2daa23669e47b5c42f6eb7c492ed8e9dc8f70e210` |
+
+## The cause
+
+The owner of this finding, the lead of cells-start-scan-parses, states the cause by this
+change. The lead's task of 14 December 2026, recorded outside the repository, which the
+session of cells-start-scan-parses that wrote this section read at 18:12 UTC, gives the
+cause and the counts below and asks that this change state them as the owner's; the same
+session measured them that day for its plan, which the lead's answer of 18:03 UTC took
+up. The import of the repository, `bf21339884be`, rewrote two kinds of
+bytes in the evidence files of the fifteen runs and no digest in their receipts:
+
+- In each `run.json`, the prefix `ic-` of the `scenario` value became `ks-`, as for
+  every scenario and invariant the import renamed (`chaos/loop/log.md`, the entry of
+  2026-12-14T00:05Z). One line of each of the 15 files.
+- In each `sweep-status.json`, the number each `known` row carries, which the import
+  rewrote from the earlier tracker's to this repository's. One row of each of the four
+  runs `upload-live`, `upload-corrupted`, `cluster-live` and `cluster-stale-read`, and
+  seven rows of each of the eleven runs whose ids end in `-1125b`.
+
+So the bytes with both rewrites undone are the bytes each recorded digest names. Each
+committed `run.json` and `sweep-status.json` differs from them in the lines above alone,
+and the other three evidence files of each run equal their recorded digests as
+committed. On the receipt's form, a digest of each evidence file the judge read, the
+undone bytes are the files the harness wrote and the judges read before the import; no
+record of the runs' day shows it otherwise ("Unknown" above).
+
+The method. Read once on an aarch64 Linux worker on 14 December 2026, from the objects
+of `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, the commit named under Evidence.
+Each evidence file's blob was copied outside the repository, and both rewrites were
+undone in the copy: `"ks-` back to `"ic-` in `run.json`, and in `sweep-status.json`
+each `known` row's number back to the earlier tracker's. That earlier number stands in
+the title of the merge whose diff removes the row of the same pin from `KNOWN` in
+`crates/campaign-supervisor/src/campaign/known.rs`, the fix that flipped the pin to a
+pass: it is the number right after `fix-` in the branch name the title gives. The merge
+of the two `lw` pins gives two numbers there, the first for
+`lw1-waiter-submit-refused-twice` and the second for `lw2-waiter-receive-finds-no-buffer`.
+The six merges hold the seven pins:
+
+| Merge | Pin |
+| --- | --- |
+| `b02472a5c72b7f3aef23ea4a7927266543180805` | `k9-placement-across-close` |
+| `3e70ef5313a3571510738a3cb654586615effc32` | `ss2-peer-read-waits-for-one-command` |
+| `84c66253f46bf194ad74798b35194c3ecd63f959` | `wl1-closed-pass-lost` |
+| `f2c856e6ed515c36167f68a18eb0d2d142adce47` | `wl2-fill-in-pass-lost` |
+| `d6d51159607fe9d07e38bbb652c042e361d08e69` | `rs1-wide-unit-roots-lost` |
+| `9fd379dac8c8c094bebb2346b07b6dbb6f4de061` | `lw1-waiter-submit-refused-twice` and `lw2-waiter-receive-finds-no-buffer` |
+
+Each undo changes the lines named above and no other line. The SHA-256 of each copy
+was then compared with `key.evidence` of each receipt of its run.
+
+The counts. Of the 170 comparisons under Evidence, 102 equal as committed, and all 170
+equal after the undo, so each of the 68 differences closes. The 30 files of the table
+above change under the undo, and the other 45 evidence files are the same bytes. The
+same `run.json` rewrite reaches the fixture runs under `chaos/tests/`, read once on
+14 December 2026 from the files of `main` `7f901c208b3e67ff15b8c29eb15bc25b3a170441`.
+Seven of the twelve fixture runs have receipts there: 16 of the 72 evidence digests
+those receipts record under `key.evidence` are of `run.json` and equal the file only
+after the same undo, and the other 56 equal their files as committed. The other five,
+the four ordering runs and `fixture-reach-live`, have no receipt there, so no recorded
+digest shows the bytes their files held before the import. Their `sweep-status.json`
+files carry `known` rows numbered as the retired runs' rows are after the import, one
+in each ordering run and seven in `fixture-reach-live`, which the campaign binary of
+`reach-live-1125b` swept.
 
 ## The twelve pairs retired on 13 December 2026: their evidence digests
 

@@ -5,7 +5,17 @@ if shopt -qo posix; then
   printf 'rust-lane.sh: POSIX mode stays on behind `set +o posix`; a timed read of the lane can lose its timeout there\n' >&2
   exit 2
 fi
+# With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
+# control off, so each `wait` for the tool returns at the tool's exit.
+set +m
 set -Eeuo pipefail
+# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
+# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
+# If `BASH_ENV` or `ENV` is readonly, `unset` fails and the lane exits with status 2.
+unset BASH_ENV ENV || {
+  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
+  exit 2
+}
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative
@@ -191,9 +201,11 @@ unset COPY_PID
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
 # shell's job table holds it as running, and a `wait` for it would last until
 # another child of the shell ends. A `kill` that finds no process at the tool's
-# ID names a tool the shell has reaped, with no exit to wait for. Where `/proc`
-# shows this shell under its own ID, the handler signals the tool only if the
-# tool's record names this shell as its parent.
+# ID names a tool the shell has reaped, with no exit to wait for. Where the
+# `NStgid` line of `/proc/self/status` holds one entry, this shell's ID, `/proc`
+# belongs to this shell's PID namespace, and the handler signals the tool only
+# if the tool's record names this shell as its parent. On every other reading
+# of that file the handler signals the tool by its ID alone.
 on_signal() {
   local copier record code=143
   if [ -n "$STARTING" ]; then
@@ -205,8 +217,8 @@ on_signal() {
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$CHILD" ]; then
     record=''
-    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
-    if [ "${record%% *}" = "$BASHPID" ]; then
+    builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
+    if [[ $record == *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
       [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
@@ -248,10 +260,17 @@ deadline() {
 }
 
 fail() {
+  local unwritten
   echo "::error::$1"
-  # Under `noclobber`, `fail` unlinks an earlier failure.txt so the redirect can create the file.
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/failure.txt"
-  printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
+  # Under `noclobber`, Bash can still open an existing FIFO for writing, and that open waits for a reader.
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
+  # The command substitution's subshell scopes `noclobber` to the write.
+  if unwritten=$(command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+    unwritten=$({ set -o noclobber; printf '%s\n' "$1" > "$EVIDENCE/failure.txt"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
+  fi
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1
 }
@@ -592,33 +611,66 @@ standing() {
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name gap code=0 began=$SECONDS
+  local -
+  local listed changed name gap code=0 began=$SECONDS log made= linked= shown=
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
       || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
   done
   rm -f "$EVIDENCE/unheld.txt"
+  set -o noclobber
+  made=$(mktemp "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && { exec {log}<> "$made"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
+    && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
+  [ -z "$made" ] || rm -f -- "$made"
+  [ -n "$linked" ] \
+    || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
-    "${MOUNT_CASE[@]}" --show-output > "$EVIDENCE/unheld.txt" 2>&1 || code=$?
+    "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
   echo "unheld took $((SECONDS - began)) s of its 60s deadline"
-  [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
+  [ "$code" -ne 124 ] || { rm -f -- "$EVIDENCE/exit.txt"; printf '124\n' > "$EVIDENCE/exit.txt"; }
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
     !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
     <(standing 2>&1) <(printf '%s\n' "$listed"))
   [ -z "$changed" ] \
     || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
-  gap=$(bash scripts/tool.sh lane-read unheld "$EVIDENCE/unheld.txt") || {
-    tail -n 40 "$EVIDENCE/unheld.txt"
+  if [ -L "$EVIDENCE/unheld.txt" ] || [ ! "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ]; then
+    shown="unheld.txt in the evidence is a link or a file this step did not create"
+  fi
+  [ -z "$shown" ] || {
+    echo "unheld: $shown; the lane prints none of its lines"
+    fail "$shown, in a run that exited $code; see unheld.txt in the evidence"
+  }
+  # A command substitution drops each NUL and every trailing line feed, so `tr` marks a NUL and the sentinel `.`
+  # keeps the record's last bytes for the match.
+  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log" | LC_ALL=C tr '\000' '?' && printf .) \
+    && [[ $MOUNT_LOG_SHA256 =~ ^([0-9a-f]{64})\ \ -$'\n'\.$ ]] \
+    || fail "the lane could not take the digest of unheld.txt, in a run that exited $code; see unheld.txt in the evidence"
+  MOUNT_LOG_SHA256=${BASH_REMATCH[1]}
+  gap=$(bash scripts/tool.sh lane-read unheld "/proc/self/fd/$log") || {
+    tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
   }
   [ "$code" -eq 0 ] || {
-    tail -n 40 "$EVIDENCE/unheld.txt"
+    tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
   }
+  [ ! -L "$EVIDENCE/unheld.txt" ] && [ "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ] \
+    || fail "unheld.txt in the evidence is a link or a file this step did not create, behind the read of the run's lines"
+  exec {log}>&-
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
   done
+}
+
+# `unheld_kept` checks the hash of `$EVIDENCE/unheld.txt` against the hash `unheld_case` took through its open log
+# descriptor before `lane-read unheld`.
+unheld_kept() {
+  local -
+  set -o noclobber
+  bash scripts/tool.sh lane-read unheld-kept "$EVIDENCE/unheld.txt" "$MOUNT_LOG_SHA256" \
+    || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
 # Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
@@ -838,6 +890,7 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  unheld_kept
 }
 
 # A test lane of the inventory's `qualified` map: its target built with the
@@ -1345,24 +1398,34 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version scoped
+  local version survivors inputs
   toolchain_pins
-  target_dir miri
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
-  # MIRI_SYSROOT directory isolates each run's sysroot.
-  unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" RUSTFLAGS \
-    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
-  mapfile -t scoped < <(compgen -v | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS$' || true)
-  [ "${#scoped[@]}" -eq 0 ] || unset "${scoped[@]}"
+  # MIRI_SYSROOT directory isolates each run's sysroot. For a target with an
+  # inherited CARGO_TARGET_<TRIPLE>_RUNNER, Cargo uses that runner to launch
+  # test binaries, and Cargo runs an alias that CARGO_ALIAS_MIRI defines for
+  # `cargo miri`, so the lane clears the CARGO_TARGET_ and CARGO_ALIAS_
+  # families.
+  unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}" \
+    "${!CARGO_TARGET_@}" "${!CARGO_ALIAS_@}" RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
+  target_dir miri
   export CARGO_ENCODED_RUSTFLAGS=
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
-  env | { grep -E '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
-    | LC_ALL=C sort > "$EVIDENCE/miri-env.txt"
-  [ "$(cat "$EVIDENCE/miri-env.txt")" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$1" "$MIRI_SYSROOT")" ] \
-    || fail "ambient Miri, rustc flag, profile or lock file variables survived clearing"
+  # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
+  env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
+    | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt" \
+    || fail "the lane could not read its environment into miri-env.txt for the check of the variables that survive clearing"
+  survivors=$(cat "$EVIDENCE/miri-env.txt") \
+    || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
+  [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
+    || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
+  # Cargo's merged configuration files can define a target runner, a `miri` alias and a forced `[env]` value
+  # such as MIRIFLAGS.
+  judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$NIGHTLY" \
+    --assigned CARGO_ENCODED_RUSTFLAGS --assigned CARGO_TARGET_DIR
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
@@ -1546,15 +1609,17 @@ kani_setup() {
   # root, where the run starts. The `cargo install` that builds `cargo-kani`
   # reads the same variables, so they are cleared ahead of provisioning.
   # Cargo also reads target-scoped overrides (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
-  # `_LINKER`, `_RUNNER`), subcommand aliases (`CARGO_ALIAS_KANI`) and the path
-  # of the lock file it resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`) from the
-  # environment.
+  # `_LINKER`, `_RUNNER`), subcommand aliases (`CARGO_ALIAS_KANI`), the path
+  # of the lock file it resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`) and its
+  # unstable switches (`CARGO_UNSTABLE_*`, `CARGO_UNSTABLE_HOST_CONFIG` among
+  # them) from the environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
-    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" "${!CARGO_PROFILE_@}" \
-    "${!CARGO_ALIAS_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
-    | cut -d= -f1 | sort | tr '\n' ' ')
+    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
+    CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" \
+    "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}" "${!CARGO_UNSTABLE_@}"
+  survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || [ "$?" -eq 1 ]; } \
+    | LC_ALL=C cut -z -d= -f1 | LC_ALL=C sort -z | tr '\0' ' ') \
+    || fail "the lane could not read its environment for the check of the overrides that survive clearing"
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
   # caller's worker count, two for the pr profile and a comparison and four
@@ -1757,6 +1822,8 @@ kani_compare() {
 # replaces the case outputs that judgment read.
 genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
+  local held record name
+  local -A pinned=() counted=()
   shift
   rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
@@ -1795,10 +1862,30 @@ genmc() {
   # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
     CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
-    "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
+    "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}"
+  # The `unset` drops each attribute a startup file gave one of the four names, so each export holds the value
+  # written here.
+  unset RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
-    | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
+  # The lane's four pins match the filter, so `grep` exits 0 on a complete read. `tr` writes each record of the
+  # children's environment as one line and marks a line feed inside a record with the byte 1.
+  held=$(env -0 | LC_ALL=C grep -zaE '^(RUSTUP_TOOLCHAIN=|RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' \
+    | LC_ALL=C sort -z | LC_ALL=C tr '\n\0' '\001\n') \
+    || fail "the lane could not read its environment for the check of the overrides that survive clearing"
+  survived=
+  while IFS= read -r record; do
+    name=${record%%=*}
+    case $record in
+      "RUSTUP_TOOLCHAIN=$NIGHTLY" | "RUSTC=$toolchain/bin/rustc" | RUSTC_WRAPPER= | RUSTC_WORKSPACE_WRAPPER=)
+        pinned[$name]=$record counted[$name]=$((${counted[$name]-0} + 1))
+        ;;
+      ?*) survived+="$name " ;;
+    esac
+  done <<< "$held"
+  for name in RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do
+    [ "${counted[$name]-0}" -eq 1 ] \
+      || fail "the environment of the lane's children holds the lane's pin of $name ${counted[$name]-0} times, where the lane exported it once"
+  done
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
@@ -1815,8 +1902,8 @@ genmc() {
     argv=("$prefix/build/bin/genmc" "${options[@]}" "--dump-error-graph=$EVIDENCE/genmc-$case.dot"
       "$root/$package/run-$case/Cargo.toml")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/genmc-$case.argv"
-    printf 'CASE=%s\nRUSTUP_TOOLCHAIN=%s\nRUSTC=%s\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n' "$case" "$RUSTUP_TOOLCHAIN" "$RUSTC" \
-      > "$EVIDENCE/genmc-$case.env"
+    printf '%s\n' "CASE=$case" "${pinned[RUSTUP_TOOLCHAIN]}" "${pinned[RUSTC]}" "${pinned[RUSTC_WRAPPER]}" \
+      "${pinned[RUSTC_WORKSPACE_WRAPPER]}" > "$EVIDENCE/genmc-$case.env"
     code=0
     CASE=$case deadline 15m "${argv[@]}" > "$EVIDENCE/genmc-$case.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/genmc-$case.exit"

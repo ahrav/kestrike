@@ -178,14 +178,20 @@ impl World {
             .iter_mut()
             .find(|listed| listed.volume == volume)
         {
-            Some(listed) => listed.condition = condition,
-            None => self.volumes.push(ListedVolume {
-                volume,
-                condition,
-                attachments: Vec::new(),
-                units: UNITS,
-                layout: None,
-            }),
+            Some(listed) => {
+                listed.condition = condition;
+                follow(listed);
+            }
+            None => {
+                self.volumes.push(ListedVolume {
+                    volume,
+                    condition,
+                    attachments: Vec::new(),
+                    units: UNITS,
+                    layout: None,
+                });
+                follow(self.listed(volume));
+            }
         }
     }
 
@@ -206,6 +212,7 @@ impl World {
     pub(crate) fn attach(&mut self, volume: VolumeId, instance: InstanceId) {
         let listed = self.listed(volume);
         listed.attachments.push(instance.as_str().to_owned());
+        follow(listed);
     }
 
     pub(crate) fn detach(&mut self, volume: VolumeId, instance: InstanceId) {
@@ -213,7 +220,18 @@ impl World {
         listed
             .attachments
             .retain(|attached| attached != instance.as_str());
+        follow(listed);
     }
+}
+
+/// `follow` derives `Available` or `InUse` from the attachment list only for volumes already in one of those states.
+fn follow(listed: &mut ListedVolume) {
+    use crate::failover::zone_loop::evidence::ListedVolumeState::{Available, InUse};
+    listed.condition.state = match (listed.condition.state, listed.attachments.is_empty()) {
+        (Available, false) => InUse,
+        (InUse, true) => Available,
+        (state, _) => state,
+    };
 }
 
 impl ReportSource for World {
@@ -427,6 +445,7 @@ impl Attacher for World {
             let listed = world.listed(volume);
             if !listed.attachments.iter().any(|id| id == instance.as_str()) {
                 listed.attachments.push(instance.as_str().to_owned());
+                follow(listed);
             }
         };
         match self.faults.attach.pop_front() {
