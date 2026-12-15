@@ -22,7 +22,10 @@
 //! generate the same bindings and layout tables share one output. The build
 //! selects the record of the target, the sanitizer and the install's flags,
 //! with the install's include root normalized, and an install no record
-//! names fails the build.
+//! names fails the build. The header digest is taken with the install's
+//! prefix replaced by the record's, so an install that holds the record's
+//! headers under another prefix is accepted, and one whose headers differ in
+//! anything else fails the build.
 //!
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's
@@ -78,6 +81,7 @@ fn main() {
     let [
         libdir,
         includedir,
+        prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
@@ -86,6 +90,7 @@ fn main() {
     ] = pc.outputs([
         &["--variable=libdir", DPDK_MODULE],
         &["--variable=includedir", DPDK_MODULE],
+        &["--variable=prefix", DPDK_MODULE],
         &["--cflags", DPDK_MODULE, nvme, env_dpdk],
         &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
         &["--static", "--libs", DPDK_MODULE],
@@ -128,9 +133,17 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
     metadata::check_spdk_version(&version, &declared).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rerun-if-changed={includedir}");
+    // An install at another prefix than its record's holds the record's
+    // headers apart from that prefix, so the digest is taken with the
+    // install's prefix replaced by the record's.
+    let relocation = select::prefixes(&prefix, &includedir, &install.target)
+        .into_iter()
+        .flat_map(|[from, to]| ["--prefixes", from, to]);
     let headers = Digest::start(
         "native/header-digest.sh",
-        iter::once(includedir.as_str()).chain(cflags.iter().map(String::as_str)),
+        relocation
+            .chain(iter::once(includedir.as_str()))
+            .chain(cflags.iter().map(String::as_str)),
     );
     let generator = Digest::start("native/generator-digest.sh", iter::empty::<&str>());
 

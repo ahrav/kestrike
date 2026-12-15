@@ -4,7 +4,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, recorded,
+    INCLUDE_ROOT, Install, bindings_only, flags_line, include_root, matching, prefixes, recorded,
     recorded_sanitizer, sanitizer,
 };
 
@@ -277,6 +277,59 @@ fn the_install_s_flags_open_with_its_include_root_once() {
         let reason = include_root(&cflags, include).unwrap_err();
         assert!(reason.contains(expected), "{cflags:?}: {reason}");
     }
+}
+
+/// The header digest is taken with the install's prefix replaced by the record's where each of
+/// the two include roots is its prefix and `/include`, and of the raw bytes otherwise: an install
+/// whose metadata names another directory than its include root's parent, that parent with a
+/// slash behind it or none, and a record whose include root ends in another name, ends in a slash
+/// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
+/// than `-Inative`. Each checked-in record's include root gives the prefix it was taken at, so an
+/// install at that prefix is digested with two equal prefixes. `native/install.sh record` holds
+/// the same rule, and the case
+/// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest` of the
+/// tools crate holds it there.
+#[test]
+fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, &local),
+        Some(["/opt/spdk", "/usr/local"])
+    );
+    assert_eq!(
+        prefixes("/usr/local", "/usr/local/include", &local),
+        Some(["/usr/local", "/usr/local"])
+    );
+    let after = "Target: x. Flags: -Inative -I/a/include -I/b/include";
+    assert_eq!(
+        prefixes("/opt/spdk", install, after),
+        Some(["/opt/spdk", "/a"])
+    );
+    for prefix in ["/opt", "/opt/spdk/", "/opt/spdk/include", ""] {
+        assert_eq!(prefixes(prefix, install, &local), None, "{prefix:?}");
+    }
+    assert_eq!(prefixes("/opt/spdk", "/opt/spdk/include/", &local), None);
+    for recorded in [
+        line("-I/usr/local/headers"),
+        line("-I/usr/local/include/"),
+        "Target: x. Flags: -Inative".to_string(),
+    ] {
+        assert_eq!(
+            prefixes("/opt/spdk", install, &recorded),
+            None,
+            "{recorded}"
+        );
+    }
+    let installs = installs();
+    let taken: Vec<&str> = installs
+        .iter()
+        .map(|record| prefixes("/opt/spdk", install, &record.target).unwrap()[1])
+        .collect();
+    let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
+    let portable = "/opt/spdk-v25.05.1-x86-64-v2";
+    assert_eq!(taken, [local, local, local, asan, portable, asan]);
 }
 
 #[test]
