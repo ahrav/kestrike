@@ -9937,16 +9937,25 @@ fn re_pointed_at_a_failed_unlink() {
 }
 
 fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
+    if super::owner_tests::own_uid() == 0 {
+        eprintln!(
+            "not run: the unread copy's row; root searches a directory of mode 0o000, so its lookup of the copy succeeds"
+        );
+        return;
+    }
     let bound = Bound::on("nvme");
     let record = bound.record();
     let aside = bound.state.with_file_name("aside");
     let handoff = aside.join(HANDOFF);
     let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
-    let closed = handoff.clone();
+    let looked = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (seen, closed) = (looked.clone(), handoff.clone());
     let at_the_unlink = move |step: RecordStep| {
         if step == RecordStep::Unlink {
             moved();
             std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+            let copy = std::fs::symlink_metadata(mappings_path(&closed));
+            seen.set(Some(copy.map(drop).map_err(|error| error.kind())));
         }
     };
     let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
@@ -9954,6 +9963,11 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     let release = || freed(|| binder.release(SERIAL, None));
     let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
     std::fs::set_permissions(&handoff, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(
+        looked.get(),
+        Some(Err(io::ErrorKind::PermissionDenied)),
+        "the lookup of the copy in the closed handoff directory at the unlink"
+    );
     let refused = released.unwrap_err();
     assert!(
         refused.starts_with("release: mappings failed: "),
