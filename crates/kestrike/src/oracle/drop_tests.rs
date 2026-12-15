@@ -1743,6 +1743,59 @@ fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_u
     assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
 }
 
+fn retried_ahead_of_two_lookups(later: Outcome, sample: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let second = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let open = s.begin_lookup(K, ClockSample::Seconds(sample));
+    let used = s.end_lookup(open, later, Some(A));
+    if later == HIT {
+        s.deliver(used, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_use_behind_the_hit_that_the_retrys_deadline_contradicts_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for (later, sample) in [(Outcome::Expired, 2), (HIT, 3)] {
+        let (served, hit) = retried_ahead_of_two_lookups(later, sample);
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let used = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Lookup)
+            .expect("the later lookup");
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(retry.custody_end < lookup.invoked && lookup.responded < used.invoked);
+        assert_eq!((used.outcome, used.sample()), (Some(later), Some(sample)));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{later:?} {sample}: {:?}", check(&served)));
+        }
+    }
+    for (later, sample) in [(Outcome::Expired, 3), (HIT, 2)] {
+        let agreed = check(&retried_ahead_of_two_lookups(later, sample).0);
+        if !matches!(agreed, Verdict::Pass(_)) {
+            unexpected.push(format!("{later:?} {sample}: {agreed:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// The retry publishes `A` at version 2. `AnotherVersion` leaves that version uncovered, `BehindTheHit` covers
 /// it after the hit responds, and `TimedOut` is an invalidation whose landing is unknown. Each other variant is
 /// an acknowledged invalidation that covers version 2 before the hit.

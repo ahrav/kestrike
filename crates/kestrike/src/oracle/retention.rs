@@ -848,7 +848,7 @@ fn revived(
                     entry,
                     dropper: dropped.tenure,
                     dropped: at,
-                    hit: **hit,
+                    hit,
                     serving: tenure,
                     carried: Default::default(),
                 };
