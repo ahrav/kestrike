@@ -228,13 +228,13 @@ impl LocalSource for Locals {
 
 impl HoldSource for Locals {
     fn held(&self, record: &LocalRecord) -> Result<bool, Local> {
-        if self.fail_held {
-            return Err(Local::Unreadable);
-        }
         self.stored(record).map_err(|error| match error {
             AdmissionError::Binding => Local::Binding,
             _ => Local::Absent,
         })?;
+        if self.fail_held {
+            return Err(Local::Unreadable);
+        }
         let standing = self.standing.borrow();
         Ok(standing.as_ref().is_some_and(|held| one_hold(held, record)))
     }
@@ -839,10 +839,20 @@ fn committed_name_under_the_hold(plants: [Option<Plant>; 2]) {
             .run(&mut client(&store), &local, &mut script)
             .map(drop)
     });
-    assert_eq!(script.calls(), ["start", "ready"], "no mint");
+    let calls = script.calls();
+    assert!(
+        calls.starts_with(&["start", "ready"]),
+        "the restart connects and its ready wait passes: {calls:?}"
+    );
+    assert_eq!(shard_now(&store).attempts, 2, "the bump committed");
+    assert!(!calls.contains(&"mint"), "no mint: {calls:?}");
+    assert_eq!(
+        calls,
+        ["start", "ready"],
+        "the run ends behind its ready wait"
+    );
     let refused = run.expect_err("a bump of a named record under the hold returns no tenure");
     assert_eq!(refused.check, SingleReachCheck::Unconfirmed);
-    assert_eq!(shard_now(&store).attempts, 2, "the bump committed");
     assert_eq!(
         refused.recovery,
         Some(Target::of(&shard_now(&store))),
@@ -910,6 +920,21 @@ fn a_restart_whose_read_of_the_hold_fails_refuses_unreadable_before_its_connect(
         Exit::Refused(crate::host::Refusal::SingleReach(
             SingleReachCheck::SuffixOnly
         ))
+    );
+    let other = crate::failover::assignment_tests::other_record();
+    assert_eq!(
+        local.held(&other),
+        Err(Local::Binding),
+        "another binding refuses ahead of the failed probe"
+    );
+    let unstored = Locals {
+        fail_held: true,
+        ..Locals::default()
+    };
+    assert_eq!(
+        unstored.held(&restart_fixture::sample().0.unwrap()),
+        Err(Local::Absent),
+        "a missing stored record refuses ahead of the failed probe"
     );
 
     // The read stands behind the `Named` refusal: a name the predicate refuses ends `Named` whatever the hold
@@ -2414,7 +2439,8 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
 }
 
 /// `BeforeShardWrite` runs callback `2` before forwarding the shard-record write selected by the one-based count in
-/// field `1`. When field `3` is set, the store receives that write and the caller reads `Outcome::Unknown`.
+/// field `1`. If field `3` holds `Outcome::NotCommitted`, `BeforeShardWrite` returns the refusal immediately. If it
+/// holds another outcome, the store receives the write and the caller reads that outcome.
 struct BeforeShardWrite(
     Shared,
     usize,
@@ -2441,6 +2467,9 @@ impl Store for BeforeShardWrite {
                 && let Some(then) = self.2.take()
             {
                 then();
+                if let Some(refused @ crate::storage::store::Outcome::NotCommitted(_)) = self.3 {
+                    return refused;
+                }
                 let outcome = self.0.write(key, write);
                 return self.3.unwrap_or(outcome);
             }
@@ -2899,6 +2928,7 @@ fn a_checkpoint_named_behind_a_denied_or_rejected_confirming_write_ends_named() 
             );
             assert_eq!(fences(&store), fenced, "{at}: no page fenced");
             let clean = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let start = shard_version(&clean);
             let refused = fresh_with_a_confirm_reply(
                 &clean,
                 write,
@@ -2909,6 +2939,11 @@ fn a_checkpoint_named_behind_a_denied_or_rejected_confirming_write_ends_named() 
                 refused.check,
                 SingleReachCheck::Confirm(StoreError::Refused(refusal)),
                 "{at}: a record the reread passes returns the write's refusal"
+            );
+            assert_eq!(
+                shard_version(&clean) - start,
+                write - 1,
+                "{at}: the bump commits, and at write 3 the other writer's rewrite, and the refused write does not"
             );
         }
     }

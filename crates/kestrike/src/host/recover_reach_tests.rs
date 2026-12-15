@@ -2232,10 +2232,20 @@ fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
 
 fn restarts_over_the_unjudged_record(raced: Unjudged) {
     use crate::failover::single_reach::tests::{Script, restart_for};
-    use crate::storage::store::Client;
+    use crate::storage::store::{Client, StoreError};
     let holder = fresh_tests::holder();
     {
-        let (store, log, parked, _, local) = reread_that_withdraws(Withdraws::Log, raced);
+        let (store, log, parked, fresh, local) = reread_that_withdraws(Withdraws::Log, raced);
+        assert!(
+            matches!(fresh.check, SingleReachCheck::Reread(StoreError::Log)),
+            "{raced:?}: the fresh run stops at its reread, whose raise the log refused: {:?}",
+            fresh.check
+        );
+        assert_eq!(
+            super::recover::single_exit(&fresh, Role::Fresh).0,
+            Exit::Refused(super::Refusal::SingleReach(fresh.check.clone())),
+            "{raced:?}: the fresh incarnation parks"
+        );
         assert_eq!(local.record, Some(fresh_tests::local_record()));
         assert!(local.stands(), "the fresh run's hold stands");
         drop(parked);
