@@ -4428,15 +4428,16 @@ struct HeldAtStop {
     volume: Volume,
     registry: crate::storage::gate_fixture::Control,
     exit: Exit,
-    /// Whether the owner shut down with every command its volume accepted returned.
-    returned: bool,
+    /// The proof of the owner's shutdown: `AllReturned` once every command its volume accepted returned, and `None`
+    /// when the owner did not shut down.
+    returned: Option<crate::storage::Quiesced>,
     /// Why the exit resumed in place, when it did; the tenure then transferred nothing.
     resumed: Option<crate::failover::report::Resume>,
     /// Whether the admission of the INVALIDATE returned the removal of a resident object, or its refusal; `None`
     /// when no turn of the fills-stopped stage found the drain's capture pass under way.
     removed: Option<Result<bool, crate::storage::InvalidateError>>,
     /// The held INVALIDATEs before and after the turn that stopped mutations, then the requests the store received
-    /// for the entry's page from that turn to the tenure's end.
+    /// for the entry's page from the start of that turn, its own coverage step included, to the tenure's end.
     stop: Option<(usize, usize, usize)>,
     /// Whether a turn acknowledged the entry.
     acknowledged: bool,
@@ -4472,7 +4473,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
     use crate::net::DrainStage;
     use crate::storage::page_coverage::page_of;
     use crate::storage::store::sim::Arm;
-    use crate::storage::{InvalidateError, Quiesced, WorkBudget};
+    use crate::storage::{InvalidateError, WorkBudget};
     super::roll_tests::reset();
     let entry = held_entry();
     crate::host::serve::loop_tests::staged_over_on(
@@ -4556,7 +4557,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
                     let covered = stored_covers(&store, page, entry);
                     (
                         (written, commits(&store, page) - at, covered),
-                        stopped.map(|(before, after, asked)| (before, after, log.len() - asked)),
+                        stopped.map(|(before, after, from)| (before, after, log.len() - from)),
                     )
                 }
                 None => ((false, 0, false), None),
@@ -4565,8 +4566,7 @@ fn held_at_the_stop(committed: bool) -> HeldAtStop {
                 volume: (stage.store.clone(), stage.media.clone()),
                 registry: stage.registry.clone(),
                 exit: served.exit,
-                returned: (served.teardown.as_ref())
-                    .is_ok_and(|shutdown| shutdown.proof == Quiesced::AllReturned),
+                returned: (served.teardown.as_ref().ok()).map(|shutdown| shutdown.proof),
                 resumed: super::roll_tests::resumed_reason(),
                 removed: admitted.map(|(removed, ..)| removed),
                 stop,
@@ -4646,37 +4646,41 @@ fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Re
 /// [`held_at_the_stop`], whose coverage write applied when `committed`, then the successor of [`succeeded`], with
 /// the replay's exclusion as production runs it when `excluding`. The successor's serve is judged first, key by key
 /// against `expected` as the seeded cycles judge theirs, and the readings of both tenures after it, so a break in
-/// what the successor serves fails by that serve. An outgoing tenure whose exit resumed has no successor and fails
-/// by its resume. `Err` holds the first failure.
+/// what the successor serves fails by that serve. Two failures stand around the serve: an outgoing tenure whose
+/// record does not name the standby owner landed no transfer and runs no successor, and a successor that ended
+/// before every GET was answered fails by the count of its answers once those it gave were judged. `Err` holds the
+/// first failure.
 fn held_invalidate_cell(
     committed: bool,
     excluding: bool,
     expected: &super::step_tests::Held,
 ) -> Result<(), String> {
+    let standby = crate::failover::takeover::tests::c_host();
     let (left, after) = crate::host::serve::tests::inline(|| {
         let left = held_at_the_stop(committed);
-        // A resumed exit leaves the record with the outgoing owner, and the standby's restart acquires no tenure.
-        let after = (left.resumed.is_none()).then(|| succeeded(&left, excluding));
-        (left, after)
-    });
-    let Some(after) = after else {
-        let resumed = left.resumed;
-        return Err(format!(
-            "the outgoing tenure's exit resumed {resumed:?} and transferred nothing"
-        ));
-    };
+        // Only a record that names the standby owner gives the standby's restart a tenure.
+        if left.record.owner != standby {
+            let (exit, resumed, owner) = (&left.exit, left.resumed, left.record.owner);
+            return Err(format!(
+                "no transfer landed: the outgoing tenure ended {exit:?}, its exit resumed {resumed:?} and the \
+                 record names {owner:?} owner"
+            ));
+        }
+        let after = succeeded(&left, excluding);
+        Ok((left, after))
+    })?;
     let (answered, asked) = (after.served.len(), super::step_tests::KEYS.count());
+    (after.served.into_iter()).try_for_each(|get| super::step_tests::judged(expected, get))?;
     if answered != asked {
         let exit = after.exit;
         return Err(format!(
             "the successor ended {exit:?} with {answered} of {asked} GETs answered"
         ));
     }
-    (after.served.into_iter()).try_for_each(|get| super::step_tests::judged(expected, get))?;
     premise(
-        "the transfer landed and every command the outgoing volume accepted returned",
+        "the outgoing tenure stopped with every command its volume accepted returned",
         (left.exit, left.returned),
-        (Exit::Stopped, true),
+        (Exit::Stopped, Some(crate::storage::Quiesced::AllReturned)),
     )?;
     premise(
         "the admission, after the drain's pass started, returned a removal",
@@ -4684,8 +4688,8 @@ fn held_invalidate_cell(
         Some(Ok(true)),
     )?;
     premise(
-        "the held INVALIDATEs before and after the turn that stopped mutations, the page's requests from that \
-         turn on, and whether a turn acknowledged the entry",
+        "the held INVALIDATEs before and after the turn that stopped mutations, the requests for the entry's page \
+         from the start of that turn on, and whether a turn acknowledged the entry",
         (left.stop, left.acknowledged),
         (Some((1, 0, 0)), false),
     )?;
@@ -4696,9 +4700,9 @@ fn held_invalidate_cell(
     )?;
     let own = (left.published).filter(|named| Some(named.session) == left.session);
     premise(
-        "the record names the standby owner and the checkpoint this tenure's drain published",
-        (left.record.owner, left.record.checkpoint),
-        (crate::failover::takeover::tests::c_host(), own),
+        "the record names the checkpoint this tenure's drain published",
+        left.record.checkpoint,
+        own,
     )?;
     let cut = left.record.cut;
     let certified = (left.record.ancestry.as_slice().iter())
@@ -4737,7 +4741,8 @@ fn held_invalidate_cell(
 /// `HandoffCutIsExact` for an INVALIDATE that is held for its coverage write when the drain stops mutations and is
 /// never acknowledged, in four cells of one scripted history. The key's object is resident and the tenure's suffix
 /// is required, so the admission removed the object and recorded the removal at or above the cut of the drain's
-/// pass before the entry was held, and the stop of mutations dropped the entry and issued no page request.
+/// pass before the entry was held, and the stop of mutations dropped the entry, with no request for the entry's
+/// page from that turn on.
 ///
 /// Cells 1 and 2 run the successor's replay as production does: the successor answers missing for the key whether
 /// the coverage write committed or was dropped, and serves every other warm object with its exact bytes. Cells 3
