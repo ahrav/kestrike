@@ -1028,3 +1028,22 @@ fn a_block_in_libtests_plain_form_is_refused() {
         "a block without the --show-output sections",
     );
 }
+
+#[test]
+fn a_skip_notice_after_a_prefix_is_a_skip() {
+    for (printed, shown) in [
+        (
+            "bind::case: not run: the premise is absent",
+            "not run: the premise",
+        ),
+        (
+            "[setup] owner: skipped: no PID namespace",
+            "skipped: no PID",
+        ),
+    ] {
+        let verdict = judged(&passed(printed), 0);
+        expect(&verdict, Outcome::Mismatch, shown, printed);
+    }
+    let plain = judged(&passed("this case can not run: twice"), 0);
+    assert_eq!(plain.outcome, Outcome::Credited, "{}", plain.detail);
+}

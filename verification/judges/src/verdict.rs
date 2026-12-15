@@ -219,8 +219,11 @@ const REQUIRED: &str = "not run where KESTRIKE_REQUIRE_BODY requires the case's 
 
 fn marker(line: &str) -> Option<&str> {
     let line = line.trim();
-    let skip =
-        line.starts_with("not run:") || line.starts_with("skipped:") || line.contains(REQUIRED);
+    let skip = line.starts_with("not run:")
+        || line.starts_with("skipped:")
+        || line.contains(": not run:")
+        || line.contains(": skipped:")
+        || line.contains(REQUIRED);
     skip.then_some(cut(line))
 }
 
