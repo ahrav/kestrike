@@ -810,7 +810,7 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
 }
 
 /// The samples path is refused where it is relative, where its directory is one others can write, at that
-/// directory, and where it holds an entry.
+/// directory, and where it holds an entry; a free name in a private directory is taken.
 #[test]
 fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
     use std::os::unix::fs::PermissionsExt;
@@ -823,6 +823,14 @@ fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
     let held = dir.join("held.samples");
     std::fs::write(&held, "kept").unwrap();
     assert!(placed(&held).is_err(), "a path that holds an entry");
+    // SAFETY: reads the effective user ID.
+    let private = crate::bind::private_state_dir(&dir, unsafe { libc::geteuid() });
+    if private.is_ok() {
+        // Where the temporary directory is private, the path's own checks are reached.
+        assert_eq!(placed(&dir.join("free.samples")), Ok(()));
+        let entry = "KESTRIKE_RAW_SAMPLES names a path that holds an entry";
+        assert_eq!(placed(&held).unwrap_err(), entry);
+    }
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = placed(&dir.join("volume.samples")).unwrap_err();
     let shared = format!(

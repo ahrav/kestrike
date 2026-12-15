@@ -776,8 +776,8 @@ fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
     );
 }
 
-/// The run refuses, before any datagram and any line, a class whose object is empty or above `u32` bytes and a
-/// tape with an empty section or a row of no class of the plan.
+/// The run refuses, before any datagram and any line, a class whose object is empty, above `u32` bytes or
+/// longer than one stripe, and a tape with an empty section or a row of no class of the plan.
 #[test]
 fn the_run_refuses_an_object_of_no_datagram_and_a_tape_of_another_plan() {
     let ((mut pinger, _responder), probes) = ends();
@@ -871,8 +871,30 @@ fn an_exchange_takes_the_lowest_free_slot() {
     assert_eq!((flying(&pinger), pinger.used), (vec![0, 1, 2, 3, 4], 5));
 }
 
+/// FLOW: each part counts its taken slots anew, so a rate part at depth 1 behind an open part that held five
+/// exchanges in flight runs on slot 0 alone, and one at depth 2 on the slots 0 and 1.
+#[test]
+fn a_rate_part_runs_on_the_slots_below_its_depth_whatever_ran_before() {
+    let ((mut near, far), _probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![8076], 64).unwrap();
+    pinger.open(5, &[row(0, 0, 0); 5], &clock);
+    assert_eq!(
+        (pinger.used, pinger.rows.len()),
+        (5, 5),
+        "five hits sent together"
+    );
+    let section = [row(0, 0, 0)];
+    for depth in [1, 2] {
+        pinger.closed(&section, false, depth, 20_000, &clock);
+        assert_eq!(pinger.used as usize, depth, "depth {depth}");
+        assert!(pinger.rows.len() > depth && pinger.rows.iter().all(|row| !row.lost));
+    }
+}
+
 /// The samples path is refused where it is relative, where its directory is one others can write, at that
-/// directory, and where it holds an entry.
+/// directory, and where it holds an entry; a free name in a private directory is taken.
 #[test]
 fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
     use std::os::unix::fs::PermissionsExt;
@@ -885,6 +907,14 @@ fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
     let held = dir.join("held.samples");
     std::fs::write(&held, "kept").unwrap();
     assert!(placed(&held).is_err(), "a path that holds an entry");
+    // SAFETY: reads the effective user ID.
+    let private = crate::bind::private_state_dir(&dir, unsafe { libc::geteuid() });
+    if private.is_ok() {
+        // Where the temporary directory is private, the path's own checks are reached.
+        assert_eq!(placed(&dir.join("free.samples")), Ok(()));
+        let entry = "KESTRIKE_RAW_SAMPLES names a path that holds an entry";
+        assert_eq!(placed(&held).unwrap_err(), entry);
+    }
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = placed(&dir.join("wire.samples")).unwrap_err();
     let shared = format!(
