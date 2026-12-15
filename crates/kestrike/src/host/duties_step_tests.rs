@@ -1232,11 +1232,13 @@ fn two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix() {
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
-/// Control for the seeded cycles' check: after a cycle that published and mutated into its suffix, an expectation
-/// that flips one object the cycle changed, kept although invalidated or dropped although filled, fails the next
-/// cycle's check on that object.
-#[test]
-fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
+/// One cycle of seed 1 from the warm volume, then a second cycle whose expectation is altered for the first object of
+/// [`KEYS`] that the first cycle changed in one direction: with `dropped`, an object the cycle filled is taken out of
+/// the expectation; without it, an object the cycle invalidated is kept in the expectation with its warm bytes.
+/// Returns the object, the second cycle's failure, and the bytes of the object on the side that still holds it: the
+/// cycle's fill when dropped, the warm bytes when kept. A seed whose first cycle changes no object in the direction
+/// fails the caller.
+fn cycle_after_altered_expectation(dropped: bool) -> (u8, String, Vec<u8>) {
     crate::host::serve::tests::inline(|| {
         let mut choices = Choices::of(1);
         let mut reached = Reached::default();
@@ -1250,21 +1252,43 @@ fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
         .unwrap_or_else(|failure| panic!("{failure}"));
         let before = warm_objects();
         let changed = (KEYS.clone())
-            .find(|n| held.get(n) != before.get(n))
-            .expect("the cycle changed an object");
-        match held.remove(&changed) {
-            Some(_) => {}
+            .find(|n| held.get(n) != before.get(n) && held.contains_key(n) == dropped)
+            .expect("the cycle changed an object in this direction");
+        let bytes = match held.remove(&changed) {
+            Some(filled) => filled,
             None => {
                 held.insert(changed, before[&changed].clone());
+                before[&changed].clone()
             }
-        }
+        };
         let failed = cycle(volume, &mut held, &mut choices, &mut reached);
-        let failure = failed.err().expect("the check fails");
-        assert!(
-            failure.starts_with(&format!("object {changed}:")),
-            "{failure}"
-        );
-    });
+        (changed, failed.err().expect("the check fails"), bytes)
+    })
+}
+
+/// Control for the seeded cycles' check: after a cycle that published and mutated into its suffix, an expectation
+/// that keeps an object the cycle invalidated fails the next cycle by the whole text of the check's comparison for
+/// that object, served nothing and held with its warm bytes. A GET that ends another way and a refused or empty
+/// mutation of the object fail with other texts, so they do not pass for the comparison.
+#[test]
+fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
+    let (changed, failure, held) = cycle_after_altered_expectation(false);
+    assert_eq!(
+        failure,
+        format!("object {changed}: served None, held Some({held:?})")
+    );
+}
+
+/// Control for the other direction of the same check: an expectation that drops an object the cycle filled fails the
+/// next cycle by the whole text of the check's comparison for that object, served the cycle's fill and held by
+/// nothing.
+#[test]
+fn a_cycle_expecting_a_published_fill_dropped_fails_its_check() {
+    let (changed, failure, served) = cycle_after_altered_expectation(true);
+    assert_eq!(
+        failure,
+        format!("object {changed}: served Some({served:?}), held None")
+    );
 }
 
 /// A panic in a cycle reaches the driver as a failure tagged with its seed and cycle that keeps the panic's text.
