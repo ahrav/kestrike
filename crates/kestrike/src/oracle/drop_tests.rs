@@ -1744,6 +1744,73 @@ fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_u
     assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
 }
 
+fn restored_inside_a_retry(ended: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_clock(ClockSample::Seconds(2));
+    s.restore(K, A, OTHER_CUT);
+    if ended {
+        s.ended(K, A, VisibilityCause::GraceEnd);
+    }
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(miss, MISSING, None);
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_that_only_the_tenures_clock_orders_ahead_of_the_retry_rules_the_retry_out() {
+    let (served, hit) = restored_inside_a_retry(true);
+    let rows = served.rows();
+    let retry = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the warm tenure's retry");
+    let restore = (rows.iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore inside the retry");
+    let ended = (rows.iter())
+        .find(|row| row.kind == ActionKind::VisibilityEnded)
+        .expect("the visibility end");
+    let miss = (rows.iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(retry.pending_effect() && retry.deadline.is_none());
+    assert!(retry.invoked < restore.responded && restore.responded < ended.responded);
+    assert!(ended.responded < miss.invoked && miss.responded < retry.custody_end);
+    assert!(retry.custody_end < capture.responded);
+    assert_eq!((miss.sample(), retry.sample()), (Some(1), Some(2)));
+    assert_eq!((restore.sample(), ended.sample()), (None, None));
+    assert_eq!(ended.cause, Some(VisibilityCause::GraceEnd));
+    assert_eq!(
+        (restore.tenure, ended.tenure, retry.tenure),
+        (None, None, None)
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.kind == ActionKind::Invalidate || row.kind == ActionKind::Expire)
+    );
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let held = check(&restored_inside_a_retry(false).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
 fn retried_ahead_of_two_lookups(later: Outcome, sample: u64) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
