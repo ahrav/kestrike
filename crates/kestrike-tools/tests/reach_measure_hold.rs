@@ -26,6 +26,8 @@ const PROMPT: Duration = Duration::from_secs(5);
 
 const LOOK: Duration = Duration::from_millis(10);
 
+const WORD: libc::c_long = 0;
+
 struct Case(PathBuf);
 
 impl Drop for Case {
@@ -90,7 +92,7 @@ fn pipe() -> (OwnedFd, OwnedFd) {
 
 fn fill(end: &OwnedFd) {
     // SAFETY: `F_GETPIPE_SZ` uses the live descriptor from `end` and ignores the third argument.
-    let size = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETPIPE_SZ, 0_i64) };
+    let size = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETPIPE_SZ, WORD) };
     let size = usize::try_from(size).expect("the pipe's capacity");
     let mut file = File::from(end.try_clone().expect("a copy of the end"));
     file.write_all(&vec![b'x'; size])
@@ -246,7 +248,7 @@ fn placed(command: &mut Command, ends: [RawFd; 2]) {
             }
             let mut copies = [0; 2];
             for (copy, end) in copies.iter_mut().zip(ends) {
-                *copy = libc::fcntl(end, libc::F_DUPFD_CLOEXEC, 10_i64);
+                *copy = libc::fcntl(end, libc::F_DUPFD_CLOEXEC, libc::c_long::from(10_u8));
                 if *copy < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -290,8 +292,8 @@ impl Lease {
             // SAFETY: `F_SETLEASE` and `F_SETOWN` take the live descriptor of `file` and an
             // integer.
             taken = unsafe {
-                libc::fcntl(fd, libc::F_SETLEASE, i64::from(libc::F_WRLCK)) == 0
-                    && libc::fcntl(fd, libc::F_SETOWN, 0_i64) == 0
+                libc::fcntl(fd, libc::F_SETLEASE, libc::c_long::from(libc::F_WRLCK)) == 0
+                    && libc::fcntl(fd, libc::F_SETOWN, WORD) == 0
             };
             taken
         });
@@ -305,7 +307,7 @@ impl Lease {
 
     fn breaking(&self) -> bool {
         // SAFETY: `F_GETLEASE` uses the live descriptor of the file and ignores the third argument.
-        let held = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE, 0_i64) };
+        let held = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_GETLEASE, WORD) };
         held != libc::F_WRLCK
     }
 }
@@ -317,7 +319,7 @@ impl Drop for Lease {
             libc::fcntl(
                 self.0.as_raw_fd(),
                 libc::F_SETLEASE,
-                i64::from(libc::F_UNLCK),
+                libc::c_long::from(libc::F_UNLCK),
             )
         };
     }

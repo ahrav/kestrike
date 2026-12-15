@@ -427,7 +427,7 @@ fn unended(pid: &str) -> Option<String> {
 /// `F_GETFD` reports `EBADF` for an invalid descriptor number.
 fn stands(number: i32) -> bool {
     // SAFETY: `F_GETFD` takes the number by value and reads its flags.
-    unsafe { libc::fcntl(number, libc::F_GETFD) != -1 }
+    unsafe { libc::fcntl(number, libc::F_GETFD, libc::c_long::from(0_u8)) != -1 }
 }
 
 /// One process, held by a PID file descriptor. The descriptor names the
@@ -1281,7 +1281,7 @@ fn an_open_adopts_no_number_that_names_no_descriptor() {
     }
     // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number
     // by value.
-    let dead = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 1000) };
+    let dead = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, libc::c_long::from(1000_u16)) };
     assert!(dead >= 1000, "premise: a duplicate at a high number");
     // SAFETY: `dead` is the descriptor the duplication just returned,
     // which this case alone holds.

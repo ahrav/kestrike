@@ -135,7 +135,8 @@ fn a_hold_off_its_process_s_command_line_leaves_the_caller_s_descriptors_open() 
     let args: Vec<OsString> = words.iter().map(OsString::from).collect();
     assert_eq!(super::hold(&args), 2, "{words:?}");
     // SAFETY: `F_GETFD` takes the descriptor number by value and reads its flags.
-    let open = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFD) } != -1;
+    let open =
+        unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFD, libc::c_long::from(0_u8)) } != -1;
     assert!(open, "the caller's status end was closed");
     drop(status);
     let mut text = String::new();
