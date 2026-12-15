@@ -5471,7 +5471,6 @@ fn a_misbound_record_of_a_directly_attached_disk_is_released_by_its_stated_seria
     }
 }
 
-/// With a missing or earlier-boot record, `stop` reads the block node. If the stated `nvme` serial appears on the `hdd` controller `1d0f:cd02`, `stopping` names both kinds and `stop_by` exits 2 before stopping any unit or changing state. With a current-boot record, `stopping` accepts the controller; `stop_by` stops the unit, then exits 1 when `release` rejects the mismatch. In each of the three record states, `stopping` accepts a controller of the stated row and a host that lists no controller of the serial.
 #[test]
 fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_controller() {
     let _quiet = spawn_quiet();
