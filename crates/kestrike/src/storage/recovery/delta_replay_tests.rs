@@ -1872,3 +1872,206 @@ fn the_other_encoding_is_verified_once_per_suffix_below_the_certified_end_and_at
     assert!(whole.report.other.is_empty() && whole.installable());
     assert_eq!(whole.report.tails.len(), 1);
 }
+
+/// The form of a hole of the replay table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// The block fails its chunk crc.
+    Check,
+    /// The block's read fails.
+    Read,
+}
+
+/// What the tombstone in a hole of the replay table stood for. It is a label of the table's reference alone: the
+/// replay takes a record's effect from its kind and identities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Eviction,
+    Expiry,
+    Invalidation,
+    Replacement,
+}
+
+/// One arm of the replay table: block `at` of the chain is the hole, in `form`, and it held the tombstone `held` of
+/// the checkpoint's first entry.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    at: usize,
+    form: Form,
+    held: Held,
+}
+
+/// What an arm's packed records give under its hole.
+struct Reference {
+    /// The untouched set, in the replay's order: each entry of the checkpoint and each insert before the hole that
+    /// no whole record removes. A tombstone behind the hole still removes its entry.
+    untouched: Vec<CaptureEntry>,
+    /// The possibly removed set: the untouched entries whose tombstone the hole held.
+    possibly: Vec<Identity>,
+    /// The inserts of whole records behind the hole, which the replay drops and names. An insert the hole itself
+    /// held is in no set.
+    dropped: Vec<Identity>,
+}
+
+impl Reference {
+    /// The reference of `chain`, one record a block from LSN 0, over the checkpoint `base` under a hole at block
+    /// `hole`, or of the whole chain.
+    fn of(base: &[CaptureEntry], chain: &[Record], hole: Option<usize>) -> Self {
+        let mut untouched = base.to_vec();
+        let (mut possibly, mut dropped) = (Vec::new(), Vec::new());
+        for (lsn, record) in chain.iter().enumerate() {
+            let (removed, inserted) = match record {
+                Record::Insert(entry) => (None, Some(entry)),
+                Record::Remove { identity, .. } => (Some(*identity), None),
+                Record::Replace { old, new, .. } => (Some(*old), Some(new)),
+            };
+            let side = hole.map_or(Ordering::Less, |hole| lsn.cmp(&hole));
+            if side == Ordering::Equal {
+                possibly.extend(removed);
+                continue;
+            }
+            untouched.retain(|entry| Some(identity_of(entry)) != removed);
+            match inserted {
+                Some(entry) if side == Ordering::Less => untouched.push(entry.clone()),
+                Some(entry) => dropped.push(identity_of(entry)),
+                None => {}
+            }
+        }
+        possibly.retain(|gone| untouched.iter().any(|entry| identity_of(entry) == *gone));
+        Self {
+            untouched,
+            possibly,
+            dropped,
+        }
+    }
+}
+
+impl Arm {
+    /// The arm's chain: an insert, the invalidation of the checkpoint's second entry and two more inserts, with the
+    /// arm's tombstone of the checkpoint's first entry as block `at`. A replacement's new entry takes the same key
+    /// and slot at the next incarnation, on a unit of its own.
+    fn chain(self, base: &[CaptureEntry]) -> Vec<Record> {
+        let inserted = |slot: usize| Record::Insert(wide(slot, 8 * slot as u64, 1));
+        let invalidated = remove(&base[1], Cause::Invalidate);
+        let mut chain = vec![inserted(10), invalidated, inserted(11), inserted(12)];
+        let tombstone = match self.held {
+            Held::Eviction => remove(&base[0], Cause::Evict),
+            Held::Expiry => remove(&base[0], Cause::Expire),
+            Held::Invalidation => remove(&base[0], Cause::Invalidate),
+            Held::Replacement => {
+                let mut new = wide(0, 200, 1);
+                new.allocation += 1;
+                Record::Replace {
+                    old: identity_of(&base[0]),
+                    cause: Cause::Evict,
+                    new,
+                }
+            }
+        };
+        chain.insert(self.at, tombstone);
+        chain
+    }
+
+    /// Replays the arm's chain of one-record blocks, certified to its end, over a checkpoint of three entries: whole
+    /// first, where the tombstone removes its entry, then under the arm's hole. Returns the entries the replay kept
+    /// under the hole, how many of them are possibly removed, each with the arm's `held` as its tombstone's cause,
+    /// and the inserts it dropped.
+    ///
+    /// # Errors
+    ///
+    /// The kept entries differ from the reference's untouched set: an untouched entry outside the possibly removed
+    /// set is not kept, or an insert the hole lost or that lies behind it is kept.
+    fn kept(self) -> Result<[usize; 3], String> {
+        let base: Vec<CaptureEntry> = (0..3).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+        let chain = self.chain(&base);
+        let mut medium = Medium::default();
+        for (lsn, record) in (0..).zip(&chain) {
+            let units = packed_at(block(lsn), [(lsn, record)]);
+            assert_eq!(medium.write(lsn, units), lsn + 1, "one block a record");
+        }
+        let (hole, end) = (self.at as u64, chain.len() as u64);
+        let ancestry = [suffix(0, end, end)];
+        let whole = medium.replay(&base, 0, &ancestry);
+        assert_eq!(whole.entries, Reference::of(&base, &chain, None).untouched);
+        assert!(
+            !whole.entries.contains(&base[0]) && whole.installable(),
+            "whole, the tombstone removes its entry"
+        );
+        let cause = match self.form {
+            Form::Check => {
+                medium.damage(hole);
+                BlockHole::Chunk
+            }
+            Form::Read => BlockHole::Unread,
+        };
+        let readable = |lsn| self.form == Form::Check || lsn != hole;
+        let load = medium.replay_in(1 << 20, &base, 0, &ancestry, readable);
+        let reference = Reference::of(&base, &chain, Some(self.at));
+        if load.entries != reference.untouched {
+            return Err(format!(
+                "the kept entries differ from the reference: {} kept, {} untouched",
+                load.entries.len(),
+                reference.untouched.len()
+            ));
+        }
+        assert_eq!(load.report.damage, [Hole { lsn: hole, cause }]);
+        assert_eq!(
+            load.report.unread.len(),
+            usize::from(self.form == Form::Read)
+        );
+        assert_eq!(load.report.dropped, reference.dropped);
+        assert_eq!(reference.possibly, [identity_of(&base[0])]);
+        let possibly = |entry: &&CaptureEntry| reference.possibly.contains(&identity_of(entry));
+        Ok([
+            load.entries.len(),
+            load.entries.iter().filter(possibly).count(),
+            load.report.dropped.len(),
+        ])
+    }
+}
+
+/// The replay table: under a hole at each position of a chain of one-record blocks, in each form and with each
+/// cause of a tombstone in the hole, the replay keeps exactly the untouched set its packed records give. Every
+/// untouched entry outside the possibly removed set is kept, the entry whose tombstone the hole held is kept and
+/// named with that tombstone's cause, and no insert the hole lost or that lies behind it is kept. The test prints
+/// one line an arm.
+#[test]
+fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its_tombstone_named() {
+    let held = [
+        Held::Eviction,
+        Held::Expiry,
+        Held::Invalidation,
+        Held::Replacement,
+    ];
+    for at in 0..5 {
+        for form in [Form::Check, Form::Read] {
+            for held in held {
+                let arm = Arm { at, form, held };
+                let kept = arm.kept();
+                let [kept, possibly, dropped] =
+                    kept.unwrap_or_else(|differs| panic!("{arm:?}: {differs}"));
+                println!(
+                    "hole at block {at}, {form:?}, holding the {held:?}: kept {kept}, of them possibly removed \
+                     {possibly} ({held:?}), inserts dropped behind the hole {dropped}"
+                );
+            }
+        }
+    }
+}
+
+/// Control of the replay table: under `Plant::SkipHoles` an insert behind a hole applies, so an arm whose hole lies
+/// ahead of two inserts keeps them beside its untouched set and fails the kept-set comparison.
+#[test]
+fn control_inserts_applied_behind_a_hole_fail_the_replay_table_s_kept_set_comparison() {
+    let arm = Arm {
+        at: 1,
+        form: Form::Check,
+        held: Held::Eviction,
+    };
+    assert_eq!(arm.kept(), Ok([3, 1, 2]), "the arm with no plant");
+    let refused = planted(Plant::SkipHoles, || arm.kept()).expect_err("the comparison fails");
+    assert_eq!(
+        refused,
+        "the kept entries differ from the reference: 5 kept, 3 untouched"
+    );
+}
