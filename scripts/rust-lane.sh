@@ -464,6 +464,8 @@ native_identity() {
   NATIVE_RECORD=${records[0]} NATIVE_OUTPUT=crates/spdk-sys/src/generated/outputs/$output
   NATIVE_SANITIZER=$sanitizer NATIVE_COMPILERS=$compilers NATIVE_LIBDIR=$libdir
   NATIVE_CONFIGURE=$configure_sha NATIVE_ARCHIVES=$archives
+  # crates/spdk-sys/build.rs reruns on a change of this value.
+  export SPDK_SYS_ARCHIVES=$archives
   PINS+=("- install record ${records[0]} lineage $NATIVE_LINEAGE")
   {
     echo "- selected install $includedir; record ${records[0]} with generated crates/spdk-sys/src/generated/outputs/$output for \`$line\`"

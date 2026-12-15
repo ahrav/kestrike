@@ -330,6 +330,7 @@ fn preflight_in(
     let mut command = lane.lane(&root, Path::new(SCRIPT), &["preflight"]);
     command
         .env("STUB_EXIT", "0")
+        .env("STUB_ENV_DUMP", lane.path("cargo-env"))
         .env("GITHUB_OUTPUT", lane.path("github-output"));
     (lane.run_within(command, PREFLIGHT), record, evidence)
 }
@@ -383,6 +384,13 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
     let native = kept(&evidence.join("native.txt"), &step, "matching");
     let line = format!("- install record lineage {digest}");
     assert!(native.contains(&line), "{native}");
+    let archives = hexdigest(&bytes(&evidence.join("native-archives.txt")));
+    let exported = format!("SPDK_SYS_ARCHIVES={archives}\n");
+    let started = read(&lane.path("cargo-env"));
+    assert!(
+        started.contains(&exported),
+        "the lane's cargo starts without the measured archive digest {archives}"
+    );
     let archive = lineage
         .split("Archive: ")
         .nth(1)

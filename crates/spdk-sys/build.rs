@@ -62,6 +62,7 @@ const GENERATED: &str = "src/generated";
 fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
     for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }

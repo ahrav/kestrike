@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
@@ -1290,4 +1291,115 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
         "{stderr}"
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_changed_archive_digest_reruns_the_archive_checks_on_a_warm_target_directory() {
+    use std::time::{Duration, SystemTime};
+    let tree = Tree::new("warm-archives");
+    let root = &tree.0;
+    let pc = std::env::var("SPDK_PKG_CONFIG_PATH")
+        .unwrap_or_else(|_| "/usr/local/lib/pkgconfig".to_string());
+    let variable = |name: &str| {
+        let output = Command::new("pkg-config")
+            .arg(std::format!("--variable={name}"))
+            .arg("libdpdk")
+            .env("PKG_CONFIG_PATH", &pc)
+            .env("PKG_CONFIG_LIBDIR", &pc)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "pkg-config --variable={name}");
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim_end())
+    };
+    let (libdir, includedir) = (variable("libdir"), variable("includedir"));
+    let prefix = libdir.parent().unwrap();
+    assert_eq!(
+        includedir.parent(),
+        Some(prefix),
+        "{}",
+        includedir.display()
+    );
+    assert_eq!(Path::new(&pc), libdir.join("pkgconfig"), "{pc}");
+    let copy = root.join("prefix");
+    std::fs::create_dir(&copy).unwrap();
+    for directory in [&libdir, &includedir] {
+        let copied = Command::new("cp")
+            .arg("-a")
+            .arg(directory)
+            .arg(&copy)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "{}", directory.display());
+    }
+    let lib = copy.join(libdir.file_name().unwrap());
+    let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
+    for entry in std::fs::read_dir(lib.join("pkgconfig")).unwrap() {
+        let file = entry.unwrap().path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+    }
+    let build = |digest: &str| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let output = Command::new(cargo)
+            .args(["build", "--locked", "--offline", "-p", "spdk-sys"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("SPDK_PKG_CONFIG_PATH", lib.join("pkgconfig"))
+            .env("SPDK_SYS_ARCHIVES", digest)
+            .env_remove("SPDK_SYS_BINDINGS_ONLY")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+    let (passed, stderr) = build("measured");
+    assert!(passed, "the install's copy builds:\n{stderr}");
+    let source = root.join("init.c");
+    let object = root.join("init.o");
+    std::fs::write(
+        &source,
+        "void ERR_print_errors_fp(void *);\nint spdk_env_init(void *opts) { ERR_print_errors_fp(opts); return 0; }\n",
+    )
+    .unwrap();
+    let archive = lib.join("libspdk_env_dpdk.a");
+    std::fs::remove_file(&archive).unwrap();
+    for (program, words) in [
+        (
+            "cc",
+            [
+                OsStr::new("-c"),
+                source.as_os_str(),
+                OsStr::new("-o"),
+                object.as_os_str(),
+            ]
+            .as_slice(),
+        ),
+        (
+            "ar",
+            [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()].as_slice(),
+        ),
+    ] {
+        let made = Command::new(program).args(words).status().unwrap();
+        assert!(made.success(), "{program}");
+    }
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+    let opened = std::fs::File::options().write(true).open(&archive).unwrap();
+    opened.set_modified(old).unwrap();
+    drop(opened);
+    let (passed, stderr) = build("measured");
+    assert!(passed, "the same digest reruns no check:\n{stderr}");
+    let reran = stderr.contains("Compiling spdk-sys");
+    assert!(
+        !reran,
+        "the older archive reran the build script:\n{stderr}"
+    );
+    let (passed, stderr) = build("measured-again");
+    assert!(
+        !passed,
+        "a changed digest admits the replaced archive:\n{stderr}"
+    );
+    let reason =
+        "libspdk_env_dpdk.a's member init.o defines spdk_env_init and names ERR_print_errors_fp";
+    assert!(stderr.contains(reason), "{stderr}");
 }
