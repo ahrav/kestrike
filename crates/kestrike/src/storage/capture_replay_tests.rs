@@ -28,18 +28,20 @@
 //!
 //! A model unit stands for the extent its `bind` reserved, and a model entry for the checkpoint entry of its
 //! reservation, which names the slot, the key, the incarnation its reservation took and that extent. While
-//! the storage stands, through the 37 steps ahead of a `crash`, each state is compared on: the live, bound and
-//! retiring entries by slot, as the slot's state, incarnation and step word; the free units, as the allocator's
-//! free set through the unit map and its total; the free and owned counts of the raw ledger; the insert clock;
-//! `t0`, which the replay reads from the insert clock at the start and the pass itself gives while it is in
-//! flight, since the pass has no reader of it once it is abandoned or finished; the cursor, and that no pass
-//! stands where the model's phase is not `capture`; the entries emitted so far; the side list's length, and its
-//! entries at `complete`; the abandonment; and the checkpoint. The storage holds no checkpoint: the model's
-//! stands against the entries the scans emitted joined by the replay with the side list `complete` took, both
-//! compared in the same state, and the host's own join of a cut lies outside the replay. At the three `crash`
-//! and three `load` steps no storage stands: the checkpoint is the decoded entries, and at `load` the guard's
-//! verdict stands against the model's alarm and the admitted entries against the entries the model's load
-//! binds. The model's `snapshot`, `loaded`, `loadTurn` and the turn counter are compared nowhere.
+//! the storage stands, at the initial state and after each of the 37 steps that are neither a `crash` nor a
+//! `load`, each state is compared on: the live, bound and retiring entries by slot, as the slot's state,
+//! incarnation and step word; the free units, as the allocator's free set through the unit map and its total;
+//! the free and owned counts of the raw ledger; the insert clock; the cursor, and that no pass stands where
+//! the model's phase is not `capture`; `t0`, which the pass itself gives while it is in flight and for which
+//! the replay's reading of the insert clock at the start, zero ahead of the first, stands where no pass is in
+//! flight, since an abandoned or finished pass has no reader of it; the entries emitted so far; the side list's
+//! length, and its entries at `complete`; the abandonment; and the checkpoint. The storage holds no checkpoint:
+//! the model's stands against the entries the scans emitted joined by the replay with the side list `complete`
+//! took, both compared in the same state, and the host's own join of a cut lies outside the replay. At the
+//! three `crash` and three `load` steps no storage stands: the checkpoint is the decoded entries, and at
+//! `load` the guard's verdict stands against the model's alarm and the admitted entries against the entries
+//! the model's load binds. The model's `snapshot`, `loaded`, `loadTurn` and the turn counter are compared
+//! nowhere.
 //!
 //! # What is not reached
 //!
@@ -433,7 +435,7 @@ impl<'s> Replay<'s> {
         let pool = self.storage.pool();
         let mut access = pool.lock().ok_or("the pool gate")?;
         let mut tables = access.tables();
-        let words: Vec<u64> = (0..SLOTS).map(|slot| tables.step(slot)).collect();
+        let slot_words: Vec<u64> = (0..SLOTS).map(|slot| tables.step(slot)).collect();
         let (free, raw) = (tables.extents().free_set(), tables.extents().ledger());
         access.release();
         // A completed owner's slot is resident ahead of its publication, with a zero step word.
@@ -442,7 +444,7 @@ impl<'s> Replay<'s> {
             ("bound", SlotState::Resident),
             ("retiring", SlotState::Retired),
         ];
-        for (slot, word) in words.into_iter().enumerate() {
+        for (slot, word) in slot_words.into_iter().enumerate() {
             let (state, incarnation) = self.storage.slot_state(SlotIndex(slot)).unwrap();
             let held = SETS.iter().find_map(|(set, held_as)| {
                 let e = entries(st, set).into_iter().find(|e| e.slot == slot)?;
@@ -468,8 +470,8 @@ impl<'s> Replay<'s> {
         let units: BTreeSet<i64> = (st["free"].as_array().unwrap().iter())
             .map(|unit| unit.as_i64().unwrap())
             .collect();
-        let is_free = |words: &[u64]| {
-            words.iter().all(|bits| {
+        let is_free = |extents: &[u64]| {
+            extents.iter().all(|bits| {
                 let extent = ExtentLocator::from_bits(*bits);
                 let (start, len) = (extent.start_unit(), u64::from(extent.len_units()));
                 (free.iter()).any(|(run, held)| *run <= start && start + len <= run + held)
@@ -478,7 +480,7 @@ impl<'s> Replay<'s> {
         let total: u64 = free.iter().map(|(_, held)| held).sum();
         let named = &self.names.units;
         if total != units.len() as u64
-            || (named.iter()).any(|(unit, words)| is_free(words) != units.contains(unit))
+            || (named.iter()).any(|(unit, extents)| is_free(extents) != units.contains(unit))
         {
             return Err("free units".into());
         }
@@ -500,17 +502,21 @@ impl<'s> Replay<'s> {
             return Err("abandonment".into());
         }
         let passing = text(st, "phase") == "capture" && !abandoned;
-        // The pass gives its own `t0` while it is in flight; the start's reading of the insert clock stands for
-        // it in every state.
-        let t0 = n(st, "t0") as u64;
-        if self.t0 != t0 || passing && batch.map(|(t0, _)| t0) != Ok(t0) {
-            return Err("t0".into());
-        }
         // A pass that is abandoned, finished or not started has no cursor to read.
         if passing && cursor != Ok(n(st, "cursor") as usize)
             || text(st, "phase") != "capture" && cursor != Err(CaptureError::Idle)
         {
             return Err("cursor".into());
+        }
+        // The pass gives its own `t0` while it is in flight; where none is, the start's reading of the insert
+        // clock stands for it.
+        let held = if passing {
+            batch.map(|(own, _)| own).ok()
+        } else {
+            Some(self.t0)
+        };
+        if held != Some(n(st, "t0") as u64) {
+            return Err("t0".into());
         }
         if !self.names.stands(st, "out", &self.emitted) {
             return Err("emitted entries".into());
@@ -691,7 +697,7 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 17] = [
+    let rows: [(&str, &str, Edit); 18] = [
         ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["insert"] = int(1);
         }),
@@ -712,6 +718,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         }),
         ("boundExcluded", "state 2: t0", |trace| {
             st(trace, 2)["t0"] = int(1);
+        }),
+        ("overflow", "state 10: t0", |trace| {
+            st(trace, 10)["t0"] = int(0);
         }),
         ("overflow", "state 10: abandonment", |trace| {
             st(trace, 10)["abandoned"] = false.into();

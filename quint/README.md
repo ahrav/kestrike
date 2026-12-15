@@ -2229,11 +2229,11 @@ took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
 decoded checkpoint, and at `load` the guard's verdict and the entries it
 admits. A mismatch names the trace, the state's index and the component. The
-replay reads `t0` from the insert clock at the `start` and compares the
-pass's own while it is in flight, since the pass has no reader of it once it
-is abandoned or finished. The model's `phase` is read through the cursor
-alone, which no pass gives outside `capture`, its `alarm` at `load` alone,
-and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
+pass itself gives `t0` while it is in flight; where no pass is in flight the
+replay's reading of the insert clock at the `start` stands for it, since an
+abandoned or finished pass has no reader of it. The model's `phase` is read
+through the cursor alone, which no pass gives outside `capture`, its `alarm`
+at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
 Two mappings stand between the model's sets and a slot's words: a completed
 owner's slot reads resident with a zero step word ahead of its publication,
 and a removal clears the step word where the model's retiring entry keeps its
