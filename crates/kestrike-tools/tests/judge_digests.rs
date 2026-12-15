@@ -3834,6 +3834,15 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         }
     }
     let line = pin_line_of(&text).expect("the checkout's pin holds `!` to `~` alone");
+    let row = |named: &str| {
+        let found = rows.iter().find(|(path, _)| path == named);
+        &found.expect("a projection has a row").1
+    };
+    assert_eq!(
+        hexdigest(&line),
+        *row(workflow),
+        "{workflow}: this read's pin line is the one the inventory hashed"
+    );
     println!(
         "projection {}  {workflow}: the line \"{}\"",
         hexdigest(&line),
@@ -3842,6 +3851,11 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     let lock =
         fs::read(top().join("Cargo.lock")).unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
     let (closure, packages) = closure_of(&lock);
+    assert_eq!(
+        hexdigest(&closure),
+        *row("Cargo.lock"),
+        "Cargo.lock: this read's closure is the one the inventory hashed"
+    );
     let headers = lines_of(&lock);
     let entries = headers
         .iter()
