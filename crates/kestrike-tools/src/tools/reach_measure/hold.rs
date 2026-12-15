@@ -131,7 +131,7 @@ fn commanded(args: &[OsString]) -> bool {
 
 /// `end` checks that `number` is a pipe end opened for `access` and returns the pipe's device and
 /// inode numbers. It refuses an `O_PATH` descriptor.
-fn end(number: RawFd, access: libc::c_int) -> Result<(u64, u64), String> {
+fn end(number: RawFd, access: libc::c_int) -> Result<(libc::dev_t, libc::ino_t), String> {
     let side = if access == libc::O_RDONLY {
         "read"
     } else {
