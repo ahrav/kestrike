@@ -4,10 +4,10 @@
 //! closed loops hold `concurrency` requests in flight and never more.
 
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
-    UNIX_US, WORKLOAD, content, drive, owner,
+    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, POPULATION, RATE, Rig, Sample, UNIX_US,
+    WORKLOAD, content, drive, owner,
 };
-use super::{Client, Decision, TURN_US};
+use super::{Decision, TURN_US};
 use crate::measure::sha256;
 
 /// A row of a closed loop: its intended time and its first attempt are its start.
@@ -293,16 +293,9 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     let steady = load + offered + 1;
     let saturation = steady + read_back + (case.saturation_us / TURN_US) as usize;
     assert_eq!(rig.turn_ends.len(), saturation, "the turns of the run");
-    // The clock where the writer has taken each phase's rows and its end line, less the turns
-    // of the read-back behind the steady phase.
-    let behind_steady = file.spans[2].begin_us - read_back as u64 * TURN_US;
-    let written_us = [
-        file.spans[1].begin_us,
-        behind_steady,
-        rig.now_us() - ORIGIN_US,
-    ];
+    assert_eq!(slow.line_starts_us.len(), file.lines.len());
     let last_turns = [load, steady, saturation];
-    for ((span, turns), written_us) in file.spans.iter().zip(last_turns).zip(written_us) {
+    for (span, turns) in file.spans.iter().zip(last_turns) {
         let end_us = span.end_us.expect("each phase closes");
         assert_eq!(
             end_us,
@@ -310,12 +303,20 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
             "phase {} ends where its last turn ends",
             span.name
         );
-        // The writer takes its time for the phase's rows behind that stamp: a microsecond a row
-        // at the least.
-        let rows = span.rows.len() as u64;
-        assert!(
-            rows > 0 && written_us - end_us >= rows,
-            "phase {}",
+        // The writer takes its time for the phase's rows, a microsecond a row at the least,
+        // between the first byte of the first row and the first byte of the phase's end line.
+        let (first, rows) = (file.line_of(&span.name, 0), span.rows.len());
+        let starts_us = &slow.line_starts_us;
+        let rows_us = starts_us[first + rows] - starts_us[first];
+        assert!(rows > 0 && rows_us >= rows as u64, "phase {}", span.name);
+        // The stand-in's clock where the phase's last turn ends is its start and a turn, and
+        // what the end stamp holds beside it is the writer's time by then: the time the writer
+        // had taken where it took the phase's first row, so no row stands ahead of the stamp.
+        let turn_end_us = rig.turns[turns - 1].0 + TURN_US;
+        assert_eq!(
+            starts_us[first],
+            end_us - turn_end_us,
+            "phase {} writes no row ahead of its end stamp",
             span.name
         );
     }

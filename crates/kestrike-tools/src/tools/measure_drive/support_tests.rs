@@ -354,6 +354,7 @@ impl Rig {
     pub(super) fn slow_writer(&self) -> Slow {
         Slow {
             out: Vec::new(),
+            line_starts_us: Vec::new(),
             written_us: Rc::clone(&self.written_us),
         }
     }
@@ -392,12 +393,19 @@ impl Rig {
 /// was made for, so the sample clock moves while the driver writes a line.
 pub(super) struct Slow {
     pub(super) out: Vec<u8>,
+    /// The microseconds the writer had added to the clock where it took the first byte of each
+    /// line.
+    pub(super) line_starts_us: Vec<u64>,
     written_us: Rc<Cell<u64>>,
 }
 
 impl Write for Slow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.written_us.set(self.written_us.get() + 1);
+        let written_us = self.written_us.get();
+        if self.out.last().is_none_or(|last| *last == b'\n') {
+            self.line_starts_us.push(written_us);
+        }
+        self.written_us.set(written_us + 1);
         self.out.extend_from_slice(bytes);
         Ok(bytes.len())
     }
