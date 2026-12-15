@@ -178,6 +178,13 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
             format!("running 1 test\r\r\n{EXPECT}\r"),
         ),
         (
+            format!(
+                "test {TEST} ... ok\r\n---- {TEST} stdout ----\r\n    {TEST}\r\n\
+                 test result: ok. 1 passed\r\nFAILED\r\n"
+            ),
+            "\0\n\0\n\0\n\0\n\0\n".to_owned(),
+        ),
+        (
             "stack backtrace:\n   0: f\n             at a.rs:1\nafter\n   1: g\n".to_owned(),
             "\0\n\0\n\0\nafter\n   1: g\n".to_owned(),
         ),
@@ -389,6 +396,15 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         any,
         bytes(b"\0\xff lost\n\0\n\xff t\xff\n"),
         "a byte outside UTF-8 stands behind an opening and is no white space ahead of the ID"
+    );
+    let summary = unframed(
+        b"test result: \xff\nthread '\xff' panicked at \xff:1:2:\nnote: run with \xff\n",
+        &test,
+    );
+    assert_eq!(
+        summary,
+        Text::from("\0\n\0\n\0\n"),
+        "a byte outside UTF-8 stands under `.` of a shape"
     );
     let reason = unframed(
         b"test t\xff ... ignored, \xff\ntest t\xff ... ignored, caf\xc3\xa9\n",
