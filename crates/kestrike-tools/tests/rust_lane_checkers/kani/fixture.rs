@@ -302,11 +302,12 @@ printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
 ended() {
     for name in "${names[@]}"; do
         if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
-        if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "$STUB_SIGNAL" "$$"; fi
+        if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "${STUB_SIGNAL:-KILL}" "$$"; fi
     done
 }
 [ -n "${STUB_WHOLE:-}" ] || ended
 for name in "${names[@]}"; do
+    if [ "$name" = "${STUB_ORPHANED:-}" ]; then exec kill -KILL "$PPID"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
         exec sleep 600
