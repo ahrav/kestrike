@@ -1,7 +1,7 @@
 //! ABANDON-OWED in `zone_loop::replace`: while the loop keeps the entry of its own abandon, its step sends the
 //! receipt's move for the retired volume. A loop with no entry reads the same records as a rejection.
 
-use crate::failover::loss::{Health, Phase};
+use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{VolumeId, VolumeState};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
@@ -9,7 +9,7 @@ use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::replace::{OWED_MAX, Owing, Replaced};
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, relist, shard};
+use super::actuate::{Cell, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::observe::{error, in_use};
 use super::replace::{
@@ -381,4 +381,31 @@ fn a_retirement_that_committed_nothing_ends_its_entry_once_the_record_reads_shor
         assert!(record_of(&cell, replacement).state < VolumeState::Retired);
     }
     assert_eq!(receipt(&cell, 1).map(|held| held.attempt), Some(1));
+}
+
+/// An entry stands for one receipt attempt. A stored receipt at attempt 2 that records the same retired volume
+/// ends the entry of attempt 1, and the step takes the rejection path: `Foreign`, an empty write log, and the
+/// receipt as stored.
+#[test]
+fn an_entry_of_one_attempt_leaves_a_later_attempt_over_its_volume_to_the_rejection_path() {
+    let (mut cell, replacement) = retired_under_its_receipt();
+    let held = receipt(&cell, 1).unwrap();
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
+    let later = Receipt { attempt: 2, ..held };
+    client.replace(&read, later).unwrap();
+    cell.faults.borrow_mut().unwritten.clear();
+    cell.fixture.world.volume(replacement, in_use());
+    let foreign = Some((Verdict::Alarm(Reason::Foreign), None));
+    let mut alarms = 0;
+    for tick in 0..6 {
+        let from = cell.fixture.world.events().len();
+        let step = step_of(&mut cell, 1);
+        alarms += usize::from(step == foreign);
+        assert_eq!(writes(&cell, from), [], "tick {tick}: {step:?}");
+        assert!(cell.zone.owed.is_empty(), "tick {tick}");
+    }
+    assert!(alarms >= 3, "{alarms} alarms");
+    let kept = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+    assert_eq!(kept, Some((2, Phase::Created(replacement))));
 }
