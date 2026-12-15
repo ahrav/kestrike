@@ -221,17 +221,21 @@ fn word(value: &Value) -> Option<&str> {
     }
 }
 
-/// Each class's object bytes, body and metadata.
-fn totals(workload: &Workload) -> impl Iterator<Item = u64> + '_ {
+/// Each class's object bytes, body and metadata, or `None` where a class's sum passes `u64`.
+fn totals(workload: &Workload) -> Option<Vec<u64>> {
     let sizes = workload
         .object_bytes()
         .iter()
         .zip(workload.metadata_bytes());
-    sizes.map(|(body, metadata)| body.saturating_add(*metadata))
+    sizes
+        .map(|(body, metadata)| body.checked_add(*metadata))
+        .collect()
 }
 
 /// Checks a header's `facts` against the ceiling run's derivation for `workload`.
 fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String> {
+    let unrounded = "belongs to a workload with an object too long to round";
+    let totals = totals(workload).ok_or(unrounded)?;
     match which {
         Which::Volume => {
             let keys = ["sector_bytes", "transfer_bytes", "large_commands"];
@@ -246,10 +250,10 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             if !whole || !(UNIT_BYTES..=COMMAND_MAX_BYTES).contains(&transfer) {
                 return Err(format!("states a largest transfer of {transfer} bytes"));
             }
-            let rounded = totals(workload).map(|total| total.checked_next_multiple_of(sector));
-            let Some(rounded) = rounded.collect::<Option<Vec<u64>>>() else {
-                return Err("belongs to a workload with an object too long to round".to_owned());
-            };
+            let rounded = totals
+                .iter()
+                .map(|total| total.checked_next_multiple_of(sector));
+            let rounded = rounded.collect::<Option<Vec<u64>>>().ok_or(unrounded)?;
             let derived = rounded.into_iter().max().unwrap_or(0).div_ceil(transfer);
             match commands == derived {
                 true => Ok(()),
@@ -266,7 +270,8 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             let Some(stated): Option<Vec<u64>> = stated else {
                 return Err("holds other facts than the wire's datagram counts".to_owned());
             };
-            let derived: Vec<u64> = totals(workload)
+            let derived: Vec<u64> = totals
+                .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
             match stated == derived {
