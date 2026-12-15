@@ -5859,8 +5859,9 @@ impl Given {
     /// The load a slot reader of the test decodes for the reader session `reader` from `prefix`, the medium's
     /// bytes, of what `self` names: one unit a read, as the attach reads, with the read `self.fault` names failed.
     /// The reader checks entries under the sibling module's limits, an entry cap of 1024, and the table reads the
-    /// suffix's first hole from this load alone. For a failed read that hole gives the block: its cause is this
-    /// reader's own failed read, and the attach's evidence of the cause is its report's unread and missed counts.
+    /// suffix's first hole from this load alone. For a failed block read that hole gives the block: its cause is
+    /// this reader's own failed read, and the attach's evidence of the cause is its report's unread-marker and
+    /// missed-block counts.
     fn decoded(&self, storage: &Storage<TestPlatform>, reader: u64, prefix: &[u8]) -> SlotLoad {
         let named = (&self.layout, self.named, &[self.suffix][..]);
         let unread = self.fault.map(|(at, _)| at);
