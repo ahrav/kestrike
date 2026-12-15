@@ -423,10 +423,10 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
     // A launch's base spells the directory its start holds, so the stop mark is read in that directory.
     let state = match inputs.launch {
-        Some(_) => inputs.state.as_path(),
-        None => lock.0.state_dir(),
+        Some(_) => inputs.state.clone(),
+        None => binding::held_state(lock),
     };
-    marked(state, &boot)?;
+    marked(&state, &boot)?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
@@ -605,11 +605,19 @@ fn linked_claim(
     if linked.is_ok() {
         installed().map_err(unread)?;
     }
-    let claimed = claim_kind(
-        linked,
-        || verdict_sync(state),
-        || state::unlinked_unsynced(state, super::record::IDENTITY, file).map(drop),
-    )?;
+    let rollback = || {
+        let failed = match state::unlinked_unsynced(state, super::record::IDENTITY, file) {
+            Ok(_) => return Ok(()),
+            Err(failed) if state::replaced(&failed) => return Err(failed),
+            Err(failed) => failed,
+        };
+        match installed() {
+            Err(standing) if state::replaced(&standing) => Err(standing),
+            _ if failed.kind() == io::ErrorKind::NotFound => Err(io::Error::other(failed)),
+            _ => Err(failed),
+        }
+    };
+    let claimed = claim_kind(linked, || verdict_sync(state), rollback)?;
     match claimed {
         true => installed().map(|()| true).map_err(unread),
         false => Ok(false),
