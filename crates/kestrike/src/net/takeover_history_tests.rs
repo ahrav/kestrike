@@ -4946,10 +4946,10 @@ fn taken_over_under_lies(
 ///   history of a certified block damaged at rest asserts for the members outside the block.
 ///
 /// [`serve`] holds each lie's witness. Each arm asserts its property first, so a load that installs a lied row, or
-/// installs over a lied block, fails by the loss set or by a served byte.
-fn lying_read(root: u64, arm: Lying) {
+/// installs over a lied block, fails by the loss set or by a served byte. Returns the rule that the history's
+/// verdict names, and `None` for a history that passes.
+fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
     use crate::storage::checkpoint::{Plant, UnitDamage};
-    let lost_on_host_loss = "a retained entry outside every damage set was lost on host loss";
     let drawn = Drawn::of(root);
     let name = format!("root {root}, {arm:?}, {drawn:?}");
     let (mut world, appended) = suffixed_of(drawn.count, 1, Suffix::Certified, Chain::Short);
@@ -5026,11 +5026,11 @@ fn lying_read(root: u64, arm: Lying) {
                 "{name}"
             );
             assert_eq!(account.served_bytes, bytes_of(kept.len()), "{name}");
+            None
         }
         Lying::UnitAllOrNothing => {
             assert_eq!(outcome, refused, "{name}: the control refused the load");
-            let verdict = violated(world.judged());
-            assert_eq!(verdict, (Obligation::Restart, lost_on_host_loss), "{name}");
+            Some(violated(world.judged()))
         }
         Lying::Block => {
             let of = drawn.recorded;
@@ -5045,35 +5045,40 @@ fn lying_read(root: u64, arm: Lying) {
                 (1, 0),
                 "{name}: the report counts one damaged suffix and no install"
             );
-            let verdict = violated(world.judged());
-            assert_eq!(verdict, (Obligation::Restart, lost_on_host_loss), "{name}");
+            Some(violated(world.judged()))
         }
     }
 }
 
-/// The roots that the tests of the lying-read history pin: between them the unit arm lies about either data unit,
-/// the second one where it holds one row, and the block arm about either certified block.
-const LYING_ROOTS: [u64; 3] = [1, 2, 3];
+/// The roots that the tests of the lying-read history pin. Between them the unit arm lies about either data unit,
+/// the second one also where it holds one row, and the block arm about either certified block. Each draws a byte of
+/// a row's deadline, cache version or session, and under each a unit decode without its chunk check, the stored
+/// plant `i4-unit-chunk-crc`, fails the unit arm by its loss.
+const LYING_ROOTS: [u64; 3] = [4, 16, 17];
 
 /// A recovery read that the device answers with success and other bytes loses within its damage set or refuses the
-/// load, and no read returns a byte of the lie: the sibling, the unit arm and the block arm of [`lying_read`]
-/// under the pinned roots.
+/// load, and no read returns a byte of the lie: the arms of [`lying_read`] under the pinned roots. The sibling and
+/// the unit arm pass. The block arm fails the retention rule, as the history of a certified block damaged at rest
+/// does, and claims no survival.
 #[test]
 fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuses_the_whole_load() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
     for root in LYING_ROOTS {
-        for arm in [Lying::Honest, Lying::Unit, Lying::Block] {
-            lying_read(root, arm);
-        }
+        assert_eq!(lying_read(root, Lying::Honest), None, "root {root}");
+        assert_eq!(lying_read(root, Lying::Unit), None, "root {root}");
+        let refused = lying_read(root, Lying::Block);
+        assert_eq!(refused, Some((Obligation::Restart, lost)), "root {root}");
     }
 }
 
 /// The control of the unit arm under the pinned roots: a reader that loads nothing from a damaged slot loses the
-/// members outside the lied unit, and the history fails "a retained entry outside every damage set was lost on
-/// host loss".
+/// members outside the lied unit, and the history fails the retention rule.
 #[test]
 fn control_a_reader_that_loads_nothing_behind_a_lied_checkpoint_unit_loses_members_outside_it_and_fails()
  {
+    let lost = "a retained entry outside every damage set was lost on host loss";
     for root in LYING_ROOTS {
-        lying_read(root, Lying::UnitAllOrNothing);
+        let failed = lying_read(root, Lying::UnitAllOrNothing);
+        assert_eq!(failed, Some((Obligation::Restart, lost)), "root {root}");
     }
 }
