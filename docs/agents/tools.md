@@ -2497,7 +2497,7 @@ seconds or where a failed wait on the start, with no stop requested, cut it. At 
 the start the tool sends the child one stop signal and SIGCONT, so a child that job control stopped
 takes the stop signal, and sends it SIGKILL through its descriptor, and with `--group` to its group,
 where it runs 60 seconds behind them; a child that stays unreaped 10 seconds behind that SIGKILL
-gets 125 and no reap. The stop
+gets 125 and no reap. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
 signal is the first of SIGTERM, SIGHUP and SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
 command leads a process group of its own, which takes the stop signal and SIGCONT, and the group
 takes both again at the command's end, ahead of the reap. The tool keeps the ended leader unreaped
