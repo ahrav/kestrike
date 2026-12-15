@@ -6,12 +6,19 @@ simulation, on a scratch copy.
 ## Selectors
 
 `--case verification/statements/<file>.qnt --main M --invariant I --seed S --max-samples N
---max-steps K`, each once, in any order. The case is one file directly under
-`verification/statements/` whose name is letters, digits, `-` and `_` before `.qnt`, and it
-must stand as a regular file in the tree. M and I are Quint names (a letter or `_`, then
-letters, digits and `_`). S, N and K are decimal numbers without a sign or a leading zero, N at
-least 1, since Quint reads `--max-samples 0` as an argument error. A case outside
-`verification/statements/`, an unknown word and a missing selector are refused with exit 2.
+--max-steps K`. A row lists each selector once, in any order; an invocation repeats the row's
+judge words in the row's order, as the crate's README states. The case is one file directly
+under `verification/statements/` whose name is letters, digits, `-` and `_` before `.qnt`; it
+must stand as a regular file in the tree, and `verification` and `verification/statements`
+must be directories of the tree, not links, as the judge reads them at that moment. M and I
+are Quint names (a letter or `_`, then letters, digits and `_`) other than the Boolean
+literals `true` and `false`, which Quint would read as an expression. S, N and K are decimal
+numbers without a sign or a leading zero: S at most 18446744073709551615, N and K at most
+9007199254740991, JavaScript's largest safe integer, since Quint reads them as JavaScript
+numbers; N at least 1, since Quint reads `--max-samples 0` as an argument error. A case
+outside `verification/statements/`, an unknown word and a missing selector are refused with
+exit 2. The name check makes I a name; it does not show that I is a state predicate of the
+case module, which Quint's own lines decide.
 
 ## The command
 
@@ -21,24 +28,29 @@ At the root of the copy the judge runs the Quint lane's form:
 quint run <case> --main M --backend typescript --seed S --max-samples N --max-steps K --invariant I --witnesses I
 ```
 
-`quint` is a Node.js script that runs under the first `node` on `PATH`. Where `JUDGE_NODE` names
-a `node`, the judge puts its directory first on the `PATH` of every phase, the probes included,
-and the command in the receipt holds that `PATH`. The lane has no build phase.
+`quint` is a Node.js script that runs under the first `node` on `PATH`; `search` puts the
+directory of the probed `node`, an absolute path, first. The lane has no build phase.
 
 ## Decision lines
 
-The lines below were recorded from runs of Quint 0.33.0 under Node.js v24.22.3 on case
-modules of `quint/keyops.qnt` on an aarch64 worker; the recorded cases of `quint_tests.rs`
-hold them.
+The lines below were recorded from runs of Quint 0.33.0 under Node.js v24.22.3 on an aarch64
+worker, on case modules of `quint/keyops.qnt` and, for the runtime error, on a scratch module
+that divides by zero; the cases cut the paths of the `at` lines. The other cases of
+`quint_tests.rs` edit one recorded line each. The judge reads the rows in this order.
 
 | Lines | Outcome |
 | --- | --- |
-| a line that starts `Error [QNT` after its indent, on either stream: a parse or type error, though Quint exits 1 for it as for a violation | tool failure (2) |
-| exit 0, `[ok] No violation found (` once, no `[violation]` line, and the one witness line `I was witnessed in W trace(s) out of E explored (` with W and E equal to N | credited (0) |
-| the same with E other than N | mismatch (1): the run explored E traces of N |
-| the same with W other than N | mismatch (1): I was witnessed in W traces of N |
-| exit 1, `[violation] Found an issue (` once on standard output and `error: Invariant violated` on standard error | mismatch (1) naming I from the row, since Quint's lines do not name it |
+| a line of either stream that starts `Error [QNT` after its indent: a parse, type or runtime error, though Quint exits 1 for it as for a violation | tool failure (2), before every row below |
+| exit 0; on standard output `[ok] No violation found (` once, no line that starts `[violation]` or `error:` on either stream, no `[ok] No violation found (` line on standard error, and the one witness line `I was witnessed in W trace(s) out of E explored (` among the lines that open with a Quint name and ` was witnessed in `, with W and E equal to N | credited (0) |
+| the same with E other than N | mismatch (1): an unmet witness, the run explored E traces of N |
+| the same with W other than N | mismatch (1): an unmet witness, the witness count is W of N |
+| exit 1; on standard output `[violation] Found an issue (` once, no other line that starts `[violation]` and no `[ok] No violation found (` line; on standard error the one line that starts `error:`, `error: Invariant violated`, and no `[violation]` or `[ok] No violation found (` line | mismatch (1) naming I from the row, since Quint's lines do not name it |
 | any other output, such as `error: [QNT404] Name 'I' not found` with `error: Argument error` | tool failure (2) |
+
+An unmet witness's detail starts `unmet witness: ` and states the counts without naming I; a
+violation's detail is `Quint: invariant I is violated`, the expectation a mutant of the row
+should hold in full. In a passing run the witness counts must be possible, W at most E and E
+at most N, or the run is a tool failure.
 
 ## Pins
 
@@ -47,14 +59,20 @@ hold them.
 | `node` | `node --version`, its one line less the leading `v` | `node` |
 | `quint` | `quint --version`, its one line, under the probed `node` | `quint` |
 
+Each probe parser returns the line it read, for the receipt, and the version it compares with
+the pin, in that order.
+
 `JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths. Where one is unset, the judge
 takes the first executable `node` or `quint` in an absolute directory of `PATH`; with none
 found, the plan keeps the bare name, which a replay reads and a live run refuses where it takes
 the tool's sha256. A `PATH` that is not UTF-8 is refused. The receipt records the sha256 of
-each, the file that `quint`'s link names for `quint`.
+each, the file that `quint`'s link names for `quint`. Where `JUDGE_NODE` names a `node`, the
+judge puts its directory first on the `PATH` of every phase, the probes included, and the
+command in the receipt holds that `PATH`. Each Quint phase writes its streams straight into its
+evidence files (`Sink::File`), since Node.js drops queued pipe output at `process.exit`.
 
 ## Receipt inputs
 
 The sha256 of the case module, of every tracked `.qnt` file under `quint/`, and of
-`verification/quint/package-lock.json`. The case module the plan reads must stand among the copy's inputs with
-the same sha256, so an untracked or changed case module is refused.
+`verification/quint/package-lock.json`. The case module the plan reads must stand among the
+copy's inputs with the same sha256, so an untracked or changed case module is refused.

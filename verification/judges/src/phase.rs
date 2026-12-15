@@ -89,12 +89,22 @@ pub struct Clock {
     pub last: Option<Instant>,
 }
 
+/// With `Sink::Pipe`, the phase copies each pipe to `<name>.out` or `<name>.err`, and normal
+/// completion requires the child's exit and the end of both copies. With `Sink::File`, the child
+/// writes those files directly, and normal completion requires the child's exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sink {
+    Pipe,
+    File,
+}
+
 pub struct Phase<'a> {
     pub name: &'a str,
     pub argv: &'a [String],
     pub cwd: &'a Path,
     pub env: &'a [(String, String)],
     pub seconds: u64,
+    pub sink: Sink,
 }
 
 pub struct Context<'a> {
@@ -166,14 +176,25 @@ pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status
     let (dir, name) = (context.dir, phase.name);
     let out = create(&file(dir, name, "out"))?;
     let err = create(&file(dir, name, "err"))?;
+    let stdio = |opened: &File, suffix: &str| -> Judged<Stdio> {
+        let shown = file(dir, name, suffix);
+        opened
+            .try_clone()
+            .map(Stdio::from)
+            .map_err(|error| refuse(format!("{}: {error}", shown.display())))
+    };
+    let (stdout, stderr) = match phase.sink {
+        Sink::Pipe => (Stdio::piped(), Stdio::piped()),
+        Sink::File => (stdio(&out, "out")?, stdio(&err, "err")?),
+    };
     let mut command = Command::new(&phase.argv[0]);
     command
         .args(&phase.argv[1..])
         .current_dir(phase.cwd)
         .env_clear()
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(stdout)
+        .stderr(stderr)
         .process_group(0);
     for key in PASSED {
         if let Some(value) = std::env::var_os(key) {
@@ -214,27 +235,58 @@ pub fn run(phase: &Phase, context: &Context, clock: &mut Clock) -> Judged<Status
         return Err(failure);
     }
     let (done, ended) = mpsc::channel();
-    let readers = [
-        copier(
-            child.stdout.take().expect("piped stdout"),
-            out,
-            done.clone(),
-        ),
-        copier(child.stderr.take().expect("piped stderr"), err, done),
-    ];
-    let watched = watch(pid, phase.seconds, context, &ended);
+    let (readers, kept) = match phase.sink {
+        Sink::Pipe => {
+            let readers = vec![
+                copier(
+                    child.stdout.take().expect("piped stdout"),
+                    out,
+                    done.clone(),
+                ),
+                copier(child.stderr.take().expect("piped stderr"), err, done),
+            ];
+            (readers, Vec::new())
+        }
+        Sink::File => (Vec::new(), vec![out, err]),
+    };
+    let watched = watch(pid, phase.seconds, context, &ended, readers.len());
     clock.last = Some(Instant::now());
     let (status, copies) = watched?;
     let streams = match status {
         Status::Sent(_) => Ok(()),
         _ => joined(readers, copies, name),
     };
+    let emptied = match phase.sink {
+        Sink::File if !emptied(pid, context.grace) => Err(refuse(format!(
+            "the {name} phase's process group {pid} outlived its SIGKILL"
+        ))),
+        _ => Ok(()),
+    };
+    let synced = kept
+        .iter()
+        .try_for_each(File::sync_all)
+        .map_err(|error| refuse(format!("the {name} phase's streams: {error}")));
     write(&file(dir, name, "status"), &status.line())?;
-    streams.map(|()| status)
+    streams.and(emptied).and(synced).map(|()| status)
+}
+
+fn emptied(group: libc::pid_t, grace: u64) -> bool {
+    let until = Instant::now() + Duration::from_secs(grace);
+    loop {
+        // SAFETY: Signal 0 makes `kill(-group, 0)` a read-only probe. `ESRCH` means the group is empty.
+        let probed = unsafe { libc::kill(-group, 0) };
+        if probed == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(POLL);
+    }
 }
 
 fn joined(
-    readers: [thread::JoinHandle<()>; 2],
+    readers: Vec<thread::JoinHandle<()>>,
     copies: Vec<io::Result<()>>,
     name: &str,
 ) -> Judged<()> {
@@ -251,6 +303,7 @@ fn watch(
     seconds: u64,
     context: &Context,
     ended: &mpsc::Receiver<io::Result<()>>,
+    streams: usize,
 ) -> Judged<(Status, Vec<io::Result<()>>)> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let grace = Duration::from_secs(context.grace);
@@ -268,7 +321,7 @@ fn watch(
             })?;
         }
         copies.extend(ended.try_iter());
-        if observed.is_some() && copies.len() == 2 {
+        if observed.is_some() && copies.len() == streams {
             break;
         }
         let now = Instant::now();

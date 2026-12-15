@@ -234,6 +234,44 @@ fn detail(key: &Value) -> &str {
 }
 
 #[test]
+fn evidence_of_one_conjunct_is_refused_for_another_conjunct_of_the_same_row() {
+    let fixture = Fixture::new();
+    let passed = (tlc::tests::SANY_PASSED, "exit 0\n");
+    let checked = tlc::tests::checked();
+    let phases = tlc_case(passed, (&checked, "", "exit 0\n"));
+    let recorded = device("ServedWhereWritten");
+    let plan = fixture
+        .plan(&TLC, DEVICE_ROW, &recorded, &unset)
+        .expect("a plan");
+    let dir = fixture.evidence(&TLC, &plan, DEVICE_ROW, &phases, b"jar");
+    let other = device("SupersededNeverServed");
+    let rows = json!([row("tlc", DEVICE_ROW, &other)]);
+    let ledger = json!({"schema": 1, "system": "kestrike", "rows": rows, "excluded": []});
+    fs::write(fixture.root.join(LEDGER), ledger.to_string()).expect("the changed row");
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let tail = [
+        "--evidence",
+        dir.to_str().expect("a UTF-8 path"),
+        "--receipt",
+        receipt.to_str().expect("a UTF-8 path"),
+    ];
+    let code = judge(
+        &TLC,
+        &fixture.root,
+        fixture.words(DEVICE_ROW, &other, &tail),
+        &AtomicI32::new(0),
+        &unset,
+    );
+    assert_eq!(code, 2);
+    let written = ledger::json(&receipt).expect("the receipt is written");
+    let shown = detail(&written["key"]);
+    assert!(
+        shown.contains("the evidence records another command than the row's"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn the_tlc_lane_decides_each_recorded_case() {
     let selectors = device("ServedWhereWritten");
     let passed = (tlc::tests::SANY_PASSED, "exit 0\n");
@@ -260,7 +298,7 @@ fn the_tlc_lane_decides_each_recorded_case() {
             "no states",
             tlc_case(passed, (&empty, "", "exit 0\n")),
             1,
-            "over 0 distinct states",
+            "reached no distinct state",
         ),
         (
             "out of memory",
@@ -272,7 +310,7 @@ fn the_tlc_lane_decides_each_recorded_case() {
             "unparsed",
             tlc_case(passed, ("garbage\n", "", "exit 0\n")),
             2,
-            "no verdict line",
+            "output outside its decision lines",
         ),
         (
             "killed",
@@ -368,25 +406,25 @@ fn the_quint_lane_decides_each_recorded_case() {
             "short",
             quint_case((&short, "", "exit 0\n")),
             1,
-            "explored 19 traces of 20",
+            "unmet witness: Quint explored 19 traces of 20",
         ),
         (
             "unwitnessed",
             quint_case((&unwitnessed, "", "exit 0\n")),
             1,
-            "witnessed in 7 traces of 20",
+            "witness count is 7 of 20 traces",
         ),
         (
             "type error",
             quint_case(("", quint::tests::TYPE_ERROR, "exit 1\n")),
             2,
-            "parse or type error",
+            "Quint reported an error",
         ),
         (
             "unparsed",
             quint_case(("garbage\n", "", "exit 0\n")),
             2,
-            "no verdict line",
+            "output outside its decision lines",
         ),
         (
             "deadline",
@@ -561,7 +599,7 @@ fn each_model_lane_runs_the_tickets_commands() {
             "java-version": [java, "-version"],
             "jar-manifest": [java, "-m", "jdk.jartool/sun.tools.jar.Main", "--extract", "--file", jar, "META-INF/MANIFEST.MF"],
             "build": [java, "-cp", jar, "tla2sany.SANY", "DeviceMC.tla"],
-            "run": [java, "-Xmx4g", "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "1", "-config", "Device.judge.cfg", "DeviceMC.tla"],
+            "run": [java, "-Xmx4g", "-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "1", "-config", "Device.ServedWhereWritten.judge.cfg", "DeviceMC.tla"],
         },
     });
     assert_eq!(tlc.command(), expected);
@@ -774,7 +812,7 @@ case "$1" in
   -cp) case "$PWD" in */tree/tla) ;; *) exit 9 ;; esac
        printf 'Semantic processing of module DeviceMC\n' ;;
   -Xmx4g) case "$PWD" in */tree/tla) ;; *) exit 9 ;; esac
-          grep -qx 'INVARIANTS TypeOK ServedWhereWritten' Device.judge.cfg || exit 8
+          grep -qx 'INVARIANTS TypeOK ServedWhereWritten' Device.ServedWhereWritten.judge.cfg || exit 8
           printf 'Model checking completed. No error has been found.\n7 states generated, 5 distinct states found, 0 states left on queue.\n' ;;
   *) exit 7 ;;
 esac
@@ -846,7 +884,7 @@ fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
         tlc::tests::DEVICE_CFG
     );
     assert!(
-        !tla.join("Device.judge.cfg").exists(),
+        !tla.join("Device.ServedWhereWritten.judge.cfg").exists(),
         "the rewrite stands in the copy alone"
     );
 }

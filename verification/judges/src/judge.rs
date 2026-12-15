@@ -295,6 +295,7 @@ fn live(
             cwd: &cwd,
             env: &env,
             seconds,
+            sink: prepared.plan.check.sink(),
         };
         phase::run(&step, &context, clock).map(|_| ())
     };

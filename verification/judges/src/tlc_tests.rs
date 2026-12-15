@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::phase::tests::fresh;
@@ -20,32 +22,76 @@ fn declaration() -> Value {
 pub const DEVICE: &str =
     "--model tla/DeviceMC.tla --config tla/Device.cfg --invariant ServedWhereWritten";
 
+const DECLARED: &str = r#"{"models": {
+    "Device.tla": ["ServedWhereWritten", "SupersededNeverServed", "PROPERTY", "\\*note", "TRUE"],
+    "Identity.tla": ["ExactBinding"]
+}}"#;
+
 fn refused(selectors: &str, reason: &str) {
-    let detail = Selectors::parse(&selected(selectors), &declaration())
+    let declared: Value = serde_json::from_str(DECLARED).expect("a declaration");
+    let detail = Selectors::parse(&selected(selectors), &declared)
         .expect_err("refused selectors")
         .detail;
     assert_eq!(detail, reason, "{selectors}");
 }
 
+pub fn device(invariant: &str) -> Selectors {
+    Selectors {
+        model: "Device".to_owned(),
+        invariant: invariant.to_owned(),
+    }
+}
+
 #[test]
 fn a_listed_conjunct_of_the_named_model_is_selected_with_its_commands() {
     let chosen = Selectors::parse(&selected(DEVICE), &declaration()).expect("the selectors");
-    assert_eq!(chosen.invariant(), "ServedWhereWritten");
+    assert_eq!(chosen, device("ServedWhereWritten"));
     assert_eq!(chosen.module(), "DeviceMC");
-    assert_eq!(chosen.checked(), "Device.judge.cfg");
+    assert_eq!(chosen.checked(), "Device.ServedWhereWritten.judge.cfg");
+    let (java, jar) = ("/jdk dir/bin/java", "/tools dir/tla2tools.jar");
     assert_eq!(
-        chosen
-            .sany("/jdk/bin/java", "/tools/tla2tools.jar")
-            .join(" "),
-        "/jdk/bin/java -cp /tools/tla2tools.jar tla2sany.SANY DeviceMC.tla"
+        chosen.sany(java, jar).expect("the SANY command"),
+        [java, "-cp", jar, "tla2sany.SANY", "DeviceMC.tla"]
     );
     assert_eq!(
-        chosen
-            .tlc("/jdk/bin/java", "/tools/tla2tools.jar")
-            .join(" "),
-        "/jdk/bin/java -Xmx4g -XX:+UseParallelGC -cp /tools/tla2tools.jar tlc2.TLC -workers 1 \
-         -fp 0 -seed 1 -config Device.judge.cfg DeviceMC.tla"
+        chosen.tlc(java, jar).expect("the TLC command"),
+        [
+            java,
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            jar,
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-config",
+            "Device.ServedWhereWritten.judge.cfg",
+            "DeviceMC.tla",
+        ]
     );
+    let other = device("SupersededNeverServed");
+    assert_ne!(
+        chosen.tlc(java, jar).expect("a command"),
+        other.tlc(java, jar).expect("a command")
+    );
+}
+
+#[test]
+fn a_jar_java_reads_as_more_than_one_class_path_entry_is_refused() {
+    let chosen = device("ServedWhereWritten");
+    for jar in ["/tools/a:b/tla2tools.jar", "/tools/*", "/"] {
+        let detail = format!("{jar} is no single Java class path entry");
+        let sany = chosen
+            .sany("/jdk/bin/java", jar)
+            .expect_err("a refused jar");
+        assert_eq!(sany, refuse(detail.clone()), "{jar}");
+        let tlc = chosen.tlc("/jdk/bin/java", jar).expect_err("a refused jar");
+        assert_eq!(tlc, refuse(detail), "{jar}");
+    }
 }
 
 #[test]
@@ -57,10 +103,21 @@ fn typeok_another_models_operator_and_an_unlisted_model_are_refused() {
         let reason = format!("{name} is no Safety conjunct of Device.tla in {declared}");
         refused(&in_device(name), &reason);
     }
+    for name in ["PROPERTY", "\\*note", "TRUE"] {
+        let reason = format!("{name} of {declared} is no TLA+ operator name");
+        refused(&in_device(name), &reason);
+    }
     refused(
         "--model tla/TenureMC.tla --config tla/Tenure.cfg --invariant NoEpochReuse",
         &format!("{declared} lists no conjuncts of Tenure.tla"),
     );
+    let chosen = |text: &str| {
+        let declared: Value = serde_json::from_str(DECLARED).expect("a declaration");
+        Selectors::parse(&selected(text), &declared).expect("listed selectors")
+    };
+    let identity = "--model tla/IdentityMC.tla --config tla/Identity.cfg --invariant ExactBinding";
+    assert_eq!(chosen(identity).invariant(), "ExactBinding");
+    assert_eq!(chosen(DEVICE), device("ServedWhereWritten"));
 }
 
 #[test]
@@ -120,86 +177,194 @@ fn the_configuration_checks_typeok_and_the_conjunct_alone() {
     assert_eq!(device, expected);
     let lifecycle = configuration(LIFECYCLE_TAIL, "OneDone").expect("the configuration");
     assert_eq!(lifecycle, "SPECIFICATION Spec\nINVARIANTS TypeOK OneDone\n");
-    let single = configuration("INVARIANT Safety\r\nPROPERTIES Live Fair\n", "OneDone");
-    assert_eq!(
-        single.expect("the configuration"),
-        "INVARIANTS TypeOK OneDone\n"
-    );
-    let commented = "INVARIANTS TypeOK Safety\n    \\* a note\n\nSPECIFICATION Spec\n";
-    let kept = configuration(commented, "Safe").expect("a configuration with a comment");
-    assert_eq!(
-        kept,
-        "INVARIANTS TypeOK Safe\n    \\* a note\n\nSPECIFICATION Spec\n"
-    );
+    let cases = [
+        (
+            "INVARIANT Safety\r\nPROPERTIES Live Fair\n",
+            "INVARIANTS TypeOK Safe\n",
+        ),
+        (
+            "INVARIANTS TypeOK Safety\n    \\* a note\n\nSPECIFICATION Spec\n",
+            "INVARIANTS TypeOK Safe\n    \\* a note\n\nSPECIFICATION Spec\n",
+        ),
+        (
+            "\\* PROPERTY and INVARIANT in a comment\nINVARIANTS TypeOK Safety \\* CONSTRAINT N\n\
+             SPECIFICATION Spec \\* VIEW V\n",
+            "\\* PROPERTY and INVARIANT in a comment\nINVARIANTS TypeOK Safe\n\
+             SPECIFICATION Spec \\* VIEW V\n",
+        ),
+        (
+            "CONSTANTS\n    Name = \"a \\\\* PROPERTY b\"\n    Cover <- OneRange\n    X <- Safe\n\
+             INVARIANTS TypeOK Safety\n",
+            "CONSTANTS\n    Name = \"a \\\\* PROPERTY b\"\n    Cover <- OneRange\n    X <- Safe\n\
+             INVARIANTS TypeOK Safe\n",
+        ),
+    ];
+    for (text, rewritten) in cases {
+        let found = configuration(text, "Safe").expect("a configuration");
+        assert_eq!(found, rewritten, "{text:?}");
+    }
+    for keyword in ["POSTCONDITIONS", "_PERIODIC", "_RL_REWARD", "_POSSIBLE"] {
+        let text =
+            format!("INVARIANTS TypeOK Safety\n{keyword} Other\nPROPERTY Live\n{keyword} B\n");
+        let found = configuration(&text, "Safe").expect("a configuration");
+        assert_eq!(
+            found,
+            format!("INVARIANTS TypeOK Safe\n{keyword} Other\n{keyword} B\n")
+        );
+    }
 }
 
 #[test]
 fn a_configuration_without_one_whole_invariants_line_is_refused() {
+    let section = |keyword: &str, line: usize| {
+        format!("the configuration's {keyword} section on line {line} continues past its line")
+    };
+    let bare = |keyword: &str, line: usize| {
+        format!("the configuration's {keyword} header on line {line} holds no value")
+    };
+    let placed = |line: usize, keyword: &str| {
+        format!(
+            "the configuration's line {line} holds the section keyword {keyword} outside its \
+             first column"
+        )
+    };
+    let block = "the configuration holds a (* block comment".to_owned();
     let cases = [
         (
             "SPECIFICATION Spec\n",
-            "the configuration holds 0 INVARIANTS lines",
+            "the configuration holds 0 INVARIANT or INVARIANTS sections".to_owned(),
         ),
         (
             "INVARIANTS TypeOK\nINVARIANT Safety\n",
-            "the configuration holds 2 INVARIANTS lines",
+            "the configuration holds 2 INVARIANT or INVARIANTS sections".to_owned(),
         ),
-        (
-            "INVARIANTS TypeOK\n    Safety\n",
-            "the configuration's section on line 1 continues past its line",
-        ),
-        (
-            "INVARIANTS\n    TypeOK Safety\n",
-            "the configuration's section on line 1 continues past its line",
-        ),
+        ("INVARIANTS TypeOK\n    Safety\n", section("INVARIANTS", 1)),
+        ("INVARIANTS\n    TypeOK Safety\n", bare("INVARIANTS", 1)),
         (
             "INVARIANTS TypeOK Safety\nPROPERTY\n    Live\n",
-            "the configuration's section on line 2 continues past its line",
+            bare("PROPERTY", 2),
         ),
-        (
-            "INVARIANTS TypeOK\nSafety\n",
-            "the configuration's section on line 1 continues past its line",
-        ),
+        ("INVARIANTS TypeOK\nSafety\n", section("INVARIANTS", 1)),
         (
             "PROPERTY Live\n    \\* a note\n    Other\nINVARIANTS TypeOK\n",
-            "the configuration's section on line 1 continues past its line",
+            section("PROPERTY", 1),
+        ),
+        ("INVARIANTS\nSPECIFICATION Spec\n", bare("INVARIANTS", 1)),
+        ("INVARIANT }\nSPECIFICATION Spec\n", bare("INVARIANT", 1)),
+        ("INVARIANT 123\nSPECIFICATION Spec\n", bare("INVARIANT", 1)),
+        (
+            "SPECIFICATION Spec\nINVARIANTS \\* a note\n",
+            bare("INVARIANTS", 2),
         ),
         (
-            "INVARIANTS TypeOK\n(* a block *)\n",
-            "the configuration holds a (* block comment",
+            "PROPERTIES\nINVARIANTS TypeOK Safety\n",
+            bare("PROPERTIES", 1),
         ),
+        ("INVARIANTS TypeOK\n(* a block *)\n", block.clone()),
         (
             "SPECIFICATION Spec\n(*\nINVARIANTS TypeOK Safety\n*)\n",
-            "the configuration holds a (* block comment",
+            block,
         ),
         (
             "CONSTANTS\n    N = 1\n    PROPERTY Live\nINVARIANTS TypeOK Safety\n",
-            "the configuration's line 3 holds a section keyword past its first word",
+            placed(3, "PROPERTY"),
         ),
         (
             "SPECIFICATION Spec INVARIANT Other\nINVARIANTS TypeOK Safety\n",
-            "the configuration's line 1 holds a section keyword past its first word",
+            placed(1, "INVARIANT"),
+        ),
+        (
+            "CONSTANTS\n    N = {1, 2}PROPERTY Live\nINVARIANTS TypeOK Safety\n",
+            placed(2, "PROPERTY"),
+        ),
+        (
+            "CONSTANTS\n    S = \"a\"INVARIANT X\nINVARIANTS TypeOK Safety\n",
+            placed(2, "INVARIANT"),
+        ),
+        (
+            "CONSTANTS\n    S = \"a\\\\*\" PROPERTY Live\nINVARIANTS TypeOK Safety\n",
+            placed(2, "PROPERTY"),
+        ),
+        (
+            "INVARIANTS TypeOK Safety \\* a note\rPROPERTY Live\n",
+            "the configuration holds a carriage return outside a CRLF line end".to_owned(),
+        ),
+        (
+            "CONSTANTS\n    S = \"abc\nINVARIANTS TypeOK Safety\n",
+            "the configuration's line 2 holds an unclosed string".to_owned(),
         ),
     ];
     for (text, reason) in cases {
-        let detail = configuration(text, "Safe")
-            .expect_err("a refused configuration")
-            .detail;
-        assert_eq!(detail, reason, "{text:?}");
+        let refused = configuration(text, "Safe").expect_err("a refused configuration");
+        assert_eq!(refused, refuse(reason), "{text:?}");
     }
+    for keyword in ["POSTCONDITIONS", "_PERIODIC", "_RL_REWARD", "_POSSIBLE"] {
+        let text = format!("INVARIANTS TypeOK Safety {keyword} Other\n");
+        let refused = configuration(&text, "Safe").expect_err("a refused configuration");
+        assert_eq!(refused, refuse(placed(1, keyword)), "{text:?}");
+    }
+}
+
+#[test]
+fn a_configuration_that_prunes_the_search_or_binds_a_checked_operator_is_refused() {
+    let pruning = [
+        "CONSTRAINT Bound",
+        "CONSTRAINTS Bound Other",
+        "ACTION_CONSTRAINT Step",
+        "ACTION_CONSTRAINTS Step Other",
+        "VIEW Seen",
+        "SYMMETRY Perms",
+        "CHECK_DEADLOCK FALSE",
+        "CHECK_DEADLOCK TRUE",
+    ];
+    for line in pruning {
+        let keyword = line.split(' ').next().expect("a keyword");
+        let text = format!("{DEVICE_CFG}{line}\n");
+        let refused = configuration(&text, "ServedWhereWritten").expect_err("a pruned search");
+        let reason = format!(
+            "the configuration holds a {keyword} section, which changes the search TLC runs"
+        );
+        assert_eq!(refused, refuse(reason), "{line}");
+    }
+    let binds = |name: &str| format!("the configuration binds {name}, which the judge checks");
+    let cases = [
+        (
+            "    ServedWhereWritten = TRUE\n",
+            binds("ServedWhereWritten"),
+        ),
+        (
+            "    ServedWhereWritten <- Safety\n",
+            binds("ServedWhereWritten"),
+        ),
+        ("    TypeOK <- Safety\n", binds("TypeOK")),
+        ("    TypeOK <- [Device] Other\n", binds("TypeOK")),
+        ("    N = 1 TypeOK=TRUE\n", binds("TypeOK")),
+        ("    TypeOK(x) = TRUE\n", binds("TypeOK")),
+    ];
+    for (binding, reason) in cases {
+        let text = DEVICE_CFG.replace("CONSTANTS\n", &format!("CONSTANTS\n{binding}"));
+        let refused = configuration(&text, "ServedWhereWritten").expect_err("a binding");
+        assert_eq!(refused, refuse(reason), "{binding}");
+    }
+}
+
+fn models_dir(root: &Path) -> PathBuf {
+    let dir = root.join("tla");
+    fs::create_dir_all(&dir).expect("the models' directory");
+    fs::write(dir.join("Device.cfg"), DEVICE_CFG).expect("the configuration");
+    dir
 }
 
 #[test]
 fn the_copy_gets_the_rewritten_configuration_beside_the_models() {
     let scratch = fresh();
-    let dir = scratch.path().join("tla");
-    std::fs::create_dir(&dir).expect("the models' directory");
-    std::fs::write(dir.join("Device.cfg"), DEVICE_CFG).expect("the configuration");
+    let dir = models_dir(scratch.path());
     let chosen = Selectors::parse(&selected(DEVICE), &declaration()).expect("the selectors");
     chosen
         .prepare(scratch.path())
         .expect("the rewritten configuration");
-    let written = std::fs::read_to_string(dir.join("Device.judge.cfg")).expect("its text");
+    let target = dir.join("Device.ServedWhereWritten.judge.cfg");
+    let written = fs::read_to_string(&target).expect("its text");
     assert_eq!(
         written,
         configuration(DEVICE_CFG, "ServedWhereWritten").expect("the rewrite")
@@ -209,14 +374,60 @@ fn the_copy_gets_the_rewritten_configuration_beside_the_models() {
         "{written}"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("Device.cfg")).expect("the original"),
+        fs::read_to_string(dir.join("Device.cfg")).expect("the original"),
         DEVICE_CFG
     );
+    fs::remove_file(&target).expect("the first rewrite removed");
+    fs::write(&target, "a sentinel\n").expect("a file in its place");
     let again = chosen
         .prepare(scratch.path())
-        .expect_err("an existing file")
-        .detail;
-    assert!(again.contains("Device.judge.cfg"), "{again}");
+        .expect_err("an existing file");
+    assert_eq!(again.outcome, Outcome::ToolFailure);
+    assert!(
+        again.detail.contains("Device.ServedWhereWritten.judge.cfg"),
+        "{}",
+        again.detail
+    );
+    assert_eq!(
+        fs::read_to_string(&target).expect("the sentinel"),
+        "a sentinel\n"
+    );
+}
+
+#[test]
+fn a_linked_models_directory_or_configuration_is_refused() {
+    let scratch = fresh();
+    let chosen = device("ServedWhereWritten");
+    let sibling = models_dir(&scratch.path().join("elsewhere"));
+    let linked = scratch.path().join("linked");
+    fs::create_dir(&linked).expect("a copy");
+    symlink(&sibling, linked.join("tla")).expect("a linked tla");
+    let refused = chosen.prepare(&linked).expect_err("a linked directory");
+    assert_eq!(refused, refuse("the copy's tla is no directory"));
+    assert!(!sibling.join(chosen.checked()).exists());
+    let leaf = scratch.path().join("leaf");
+    fs::create_dir_all(leaf.join("tla")).expect("a copy");
+    symlink(sibling.join("Device.cfg"), leaf.join("tla/Device.cfg")).expect("a linked file");
+    let refused = chosen.prepare(&leaf).expect_err("a linked configuration");
+    assert_eq!(
+        refused,
+        refuse("the copy's tla/Device.cfg is a link, a Java class or jar, or no regular file")
+    );
+    assert!(!leaf.join("tla").join(chosen.checked()).exists());
+    let mutant = ledger::Mutant {
+        path: "tla/Device.cfg".to_owned(),
+        old: "PredecessorEnded = TRUE".to_owned(),
+        new: "PredecessorEnded = FALSE".to_owned(),
+    };
+    let refused = crate::tree::mutate(&linked, &mutant).expect_err("a linked parent");
+    assert_eq!(
+        refused,
+        refuse("the mutant's path tla/Device.cfg passes through a link or no directory")
+    );
+    assert_eq!(
+        fs::read_to_string(sibling.join("Device.cfg")).expect("the sibling"),
+        DEVICE_CFG
+    );
 }
 
 pub const JAVA: &str = "openjdk version \"21.0.12.1\" 2026-08-18 LTS
@@ -260,6 +471,10 @@ fn the_manifest_gives_its_one_whole_implementation_version() {
     let cases = [
         "Manifest-Version: 1.0\n\nName: a\nImplementation-Version: 9\n",
         "Implementation-Version: 2.0\r\nImplementation-Version: 2.0\r\n",
+        "Implementation-Version: 2.0\nIMPLEMENTATION-VERSION: 2.0\n",
+        "implementation-version: \nImplementation-Version: 2.0\n",
+        "Implementation-Version: 2.0\rimplementation-Version:2.0\r",
+        "Implementation-Version:2.0\n",
         "Implementation-Version: \n",
         "Implementation-Version: 2.0\n  2026-10-06\n",
         "",
@@ -267,10 +482,34 @@ fn the_manifest_gives_its_one_whole_implementation_version() {
     for text in cases {
         assert_eq!(manifest_version(text), None, "{text:?}");
     }
+    let kept = [
+        (
+            "Manifest-Version: 1.0\r\nimplementation-version: 2.0 2026-10-06\r\n\r\n",
+            ("implementation-version: 2.0 2026-10-06", "2.0 2026-10-06"),
+        ),
+        (
+            "Manifest-Version: 1.0\rImplementation-Version: 2.0\r\rName: a\rImplementation-Version: 9\r",
+            ("Implementation-Version: 2.0", "2.0"),
+        ),
+        (
+            "Implementation-Version: 2.0\r\nX-Other: y\r\n",
+            ("Implementation-Version: 2.0", "2.0"),
+        ),
+    ];
+    for (text, found) in kept {
+        assert_eq!(manifest_version(text), Some(found), "{text:?}");
+    }
     assert_eq!(
-        extract("/jdk/bin/java", "/tools/tla2tools.jar").join(" "),
-        "/jdk/bin/java -m jdk.jartool/sun.tools.jar.Main --extract --file /tools/tla2tools.jar \
-         META-INF/MANIFEST.MF"
+        extract("/jdk dir/bin/java", "/tools dir/tla2tools.jar").expect("the extraction"),
+        [
+            "/jdk dir/bin/java",
+            "-m",
+            "jdk.jartool/sun.tools.jar.Main",
+            "--extract",
+            "--file",
+            "/tools dir/tla2tools.jar",
+            "META-INF/MANIFEST.MF",
+        ]
     );
 }
 
@@ -332,21 +571,42 @@ Could not parse module Bad from file Bad.tla
 #[test]
 fn sany_admits_a_processed_module_alone() {
     sany(0, SANY_PASSED, "", "DeviceMC").expect("a parsed module");
+    let pathed = format!(
+        "Parsing file /scratch/Fatal errors/java.lang.OutOfMemoryError/Device.tla{SANY_PASSED}"
+    );
+    sany(0, &pathed, "", "DeviceMC").expect("a parsed module under such a path");
+    let missing = "SANY exited 0 without the line `Semantic processing of module DeviceMC`";
     let cases = [
-        (0, SANY_SEMANTIC, "SANY refused DeviceMC: *** Errors: 1"),
-        (255, SANY_PARSE, "SANY refused DeviceMC: ***Parse Error***"),
-        (1, SANY_PASSED, "SANY exited 1 without processing DeviceMC"),
+        (0, SANY_SEMANTIC, "", "SANY refused DeviceMC: *** Errors: 1"),
+        (
+            255,
+            SANY_PARSE,
+            "",
+            "SANY refused DeviceMC: ***Parse Error***",
+        ),
+        (
+            1,
+            SANY_PASSED,
+            "",
+            "SANY exited 1 on DeviceMC with no error line",
+        ),
+        (0, "Semantic processing of module Device\n", "", missing),
         (
             0,
-            "Semantic processing of module Device\n",
-            "SANY exited 0 without processing DeviceMC",
+            SANY_PASSED,
+            "*** Errors: 1\n",
+            "SANY refused DeviceMC: *** Errors: 1",
+        ),
+        (
+            0,
+            SANY_PASSED,
+            "Fatal errors while parsing TLA+ spec in file Bad.tla\n",
+            "SANY refused DeviceMC: Fatal errors while parsing TLA+ spec in file Bad.tla",
         ),
     ];
-    for (code, out, reason) in cases {
-        let detail = sany(code, out, "", "DeviceMC")
-            .expect_err("a refused parse")
-            .detail;
-        assert_eq!(detail, reason);
+    for (code, out, err, reason) in cases {
+        let refused = sany(code, out, err, "DeviceMC").expect_err("a refused parse");
+        assert_eq!(refused, refuse(reason), "{err:?}");
     }
     let (out, err) = starved();
     let incomplete = Verdict::new(Outcome::Incomplete, "SANY ran out of Java heap memory");
@@ -497,13 +757,13 @@ fn run(body: &str) -> String {
 }
 
 fn judged(code: i32, body: &str) -> Verdict {
-    verdict(code, &run(body), "", "ServedWhereWritten")
+    verdict(code, &run(body), "", &device("ServedWhereWritten"))
 }
 
 #[test]
 fn a_completed_search_over_some_states_is_credited() {
     assert_eq!(
-        verdict(0, &checked(), "", "ServedWhereWritten"),
+        verdict(0, &checked(), "", &device("ServedWhereWritten")),
         Verdict::new(
             Outcome::Credited,
             "TLC checked TypeOK and ServedWhereWritten over 514544 distinct states"
@@ -514,7 +774,7 @@ fn a_completed_search_over_some_states_is_credited() {
 #[test]
 fn a_violated_conjunct_or_typeok_is_a_mismatch_naming_it() {
     assert_eq!(
-        verdict(12, &violated(), "", "ServedWhereWritten"),
+        verdict(12, &violated(), "", &device("ServedWhereWritten")),
         Verdict::new(
             Outcome::Mismatch,
             "TLC: invariant ServedWhereWritten is violated"
@@ -526,33 +786,61 @@ fn a_violated_conjunct_or_typeok_is_a_mismatch_naming_it() {
         Verdict::new(Outcome::Mismatch, "TLC: invariant TypeOK is violated")
     );
     assert_eq!(
-        verdict(12, &run(AT_INIT), "", "Safe"),
+        verdict(12, &run(AT_INIT), "", &device("Safe")),
         Verdict::new(Outcome::Mismatch, "TLC: invariant Safe is violated")
     );
     assert_eq!(
         judged(11, DEADLOCKED),
         Verdict::new(Outcome::Mismatch, "TLC: deadlock reached")
     );
-}
-
-#[test]
-fn a_search_over_no_state_is_an_unmet_witness() {
+    let valued = VIOLATED.replace(
+        "/\\ served = {}",
+        "/\\ served = {\"java.lang.OutOfMemoryError\"}",
+    );
     assert_eq!(
-        judged(0, EMPTY),
+        judged(12, &valued),
         Verdict::new(
             Outcome::Mismatch,
-            "TLC checked TypeOK and ServedWhereWritten over 0 distinct states"
+            "TLC: invariant ServedWhereWritten is violated"
         )
     );
 }
 
 #[test]
+fn a_search_over_no_state_is_an_unmet_witness() {
+    let found = judged(0, EMPTY);
+    assert_eq!(
+        found,
+        Verdict::new(
+            Outcome::Mismatch,
+            "unmet witness: TLC's search reached no distinct state"
+        )
+    );
+    assert!(!found.detail.contains("ServedWhereWritten"));
+    assert!(!found.detail.contains("TypeOK"));
+}
+
+#[test]
 fn java_out_of_memory_is_incomplete() {
     let incomplete = Verdict::new(Outcome::Incomplete, "TLC ran out of Java heap memory");
+    let chosen = device("ServedWhereWritten");
     let (out, err) = starved();
-    assert_eq!(verdict(1, &out, err, "ServedWhereWritten"), incomplete);
-    assert_eq!(verdict(1, &out, "", "ServedWhereWritten"), incomplete);
-    assert_eq!(verdict(1, &run(""), err, "ServedWhereWritten"), incomplete);
+    assert_eq!(verdict(1, &out, err, &chosen), incomplete);
+    assert_eq!(verdict(1, &out, "", &chosen), incomplete);
+    assert_eq!(verdict(1, &run(""), err, &chosen), incomplete);
+    assert_eq!(verdict(0, &checked(), err, &chosen), incomplete);
+    let copied = format!("{OUT_OF_MEMORY}\n");
+    assert_eq!(verdict(0, &checked(), &copied, &chosen), incomplete);
+    let initial = "Error: Out Of Memory. There are probably too many initial states.\n";
+    assert_eq!(verdict(255, &run(initial), "", &chosen), incomplete);
+    let general = "The exception was a java.lang.OutOfMemoryError: Java heap space\n";
+    assert_eq!(verdict(255, &run(general), "", &chosen), incomplete);
+    for err in [
+        "java.lang.OutOfMemoryError: Java heap space\n",
+        "Caused by: java.lang.OutOfMemoryError\n",
+    ] {
+        assert_eq!(verdict(255, &run(""), err, &chosen), incomplete, "{err}");
+    }
 }
 
 #[test]
@@ -567,53 +855,111 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
         "2410133 states generated, 514544 distinct states found, 0 states left on queue.\n\
          2410133 states generated",
     );
+    let queued = CHECKED.replace(
+        "The depth of",
+        "2410133 states generated, 514544 distinct states found, 10 states left on queue.\n\
+         The depth of",
+    );
+    let left = CHECKED.replace(", 0 states left on queue.", ", 10 states left on queue.");
+    let impossible = CHECKED.replace("2410133 states generated", "514543 states generated");
+    let grouped = CHECKED.replace("2410133 states generated", "2,410,133 states generated");
+    let uncompleted = CHECKED.replace(&format!("{COMPLETED}\n"), "");
+    let traced = CHECKED.replace(COMPLETED, &format!("{TRACE}\n{COMPLETED}"));
     let undefined = "Error: The invariant Gone specified in the configuration file is not \
                      defined in the specification.\n";
     let erred = format!("{CHECKED}Error: TLC threw an unexpected exception.\n");
-    let no_line = "TLC exited 0 with no verdict line: no error line";
+    let ended = |body: &str| format!("{body}{COMPLETED}\n");
+    let (dead_done, violated_done) = (ended(DEADLOCKED), ended(VIOLATED));
+    let no_line = "TLC exited 0 with output outside its decision lines: no error line";
     let cases = [
         (
             12,
             other.as_str(),
-            "TLC exited 12 with no verdict line: Error: Invariant SupersededNeverServed is violated.",
+            "TLC exited 12 with output outside its decision lines: Error: Invariant \
+             SupersededNeverServed is violated.",
         ),
         (
             1,
             CHECKED,
-            "TLC exited 1 with no verdict line: no error line",
+            "TLC exited 1 with output outside its decision lines: no error line",
         ),
         (
             12,
             CHECKED,
-            "TLC exited 12 with no verdict line: no error line",
+            "TLC exited 12 with output outside its decision lines: no error line",
         ),
         (
             0,
             VIOLATED,
-            "TLC exited 0 with no verdict line: Error: Invariant ServedWhereWritten is violated.",
+            "TLC exited 0 with output outside its decision lines: Error: Invariant \
+             ServedWhereWritten is violated.",
         ),
         (0, twice.as_str(), no_line),
         (
             0,
             erred.as_str(),
-            "TLC exited 0 with no verdict line: Error: TLC threw an unexpected exception.",
+            "TLC exited 0 with output outside its decision lines: Error: TLC threw an \
+             unexpected exception.",
         ),
         (0, counted.as_str(), no_line),
+        (0, queued.as_str(), no_line),
+        (0, left.as_str(), no_line),
+        (0, impossible.as_str(), no_line),
+        (0, grouped.as_str(), no_line),
+        (0, uncompleted.as_str(), no_line),
+        (0, traced.as_str(), no_line),
         (0, "", no_line),
         (
             150,
             undefined,
-            "TLC exited 150 with no verdict line: Error: The invariant Gone specified",
+            "TLC exited 150 with output outside its decision lines: Error: The invariant Gone",
         ),
         (
             11,
             VIOLATED,
-            "TLC exited 11 with no verdict line: Error: Invariant ServedWhereWritten",
+            "TLC exited 11 with output outside its decision lines: Error: Invariant \
+             ServedWhereWritten",
+        ),
+        (
+            12,
+            DEADLOCKED,
+            "TLC exited 12 with output outside its decision lines: Error: Deadlock reached.",
+        ),
+        (
+            0,
+            DEADLOCKED,
+            "TLC exited 0 with output outside its decision lines: Error: Deadlock reached.",
+        ),
+        (
+            11,
+            dead_done.as_str(),
+            "TLC exited 11 with output outside its decision lines: Error: Deadlock reached.",
+        ),
+        (
+            12,
+            violated_done.as_str(),
+            "TLC exited 12 with output outside its decision lines: Error: Invariant \
+             ServedWhereWritten",
         ),
     ];
     for (code, body, reason) in cases {
         let found = judged(code, body);
         assert_eq!(found.outcome, Outcome::ToolFailure, "{body}");
         assert!(found.detail.starts_with(reason), "{}", found.detail);
+    }
+}
+
+#[test]
+fn an_error_line_on_standard_error_refuses_a_decided_run() {
+    let chosen = device("ServedWhereWritten");
+    let copied = "Error: Invariant ServedWhereWritten is violated.\n";
+    for (code, out) in [(0, checked()), (12, violated())] {
+        assert_eq!(
+            verdict(code, &out, copied, &chosen),
+            refuse(
+                "TLC printed an error on standard error: Error: Invariant ServedWhereWritten is \
+                 violated."
+            )
+        );
     }
 }

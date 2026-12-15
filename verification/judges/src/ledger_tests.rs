@@ -85,9 +85,10 @@ fn json_with_a_repeated_key_or_trailing_text_is_refused() {
 fn the_tools_list_pins_each_wanted_tool_once() {
     let scratch = fresh();
     let path = scratch.path().join("project.yaml");
-    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  - rustc 1.99.0\n  - loom 0.7.2\n  - tla2tools 2.0 2026-10-06\nfrozen_paths:\n  - verification/judges/\n";
+    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  -  rustc\t1.99.0\n  - loom 0.7.2\t# a tab before the comment\n  - tla2tools 2.0 2026-10-06\n  - hashed 1.0#a # a hash inside the version\n  - attached 2.0 2026-10-06#x\nfrozen_paths:\n  - verification/judges/\n";
     fs::write(&path, pinned).expect("a project");
-    let found = pins(&path, &["cargo", "rustc", "tla2tools"]).expect("the pins");
+    let wanted = ["attached", "cargo", "hashed", "loom", "rustc", "tla2tools"];
+    let found = pins(&path, &wanted).expect("the pins");
     let wanted: Vec<(&str, &str)> = found
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -95,11 +96,15 @@ fn the_tools_list_pins_each_wanted_tool_once() {
     assert_eq!(
         wanted,
         [
+            ("attached", "2.0 2026-10-06#x"),
             ("cargo", "1.99.0"),
+            ("hashed", "1.0#a"),
+            ("loom", "0.7.2"),
             ("rustc", "1.99.0"),
             ("tla2tools", "2.0 2026-10-06")
         ]
     );
+    let spaced = "a tools item's version holds other space than one between its words";
     let cases = [
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\n  - cargo 1.99.0\n",
@@ -112,15 +117,24 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         (
             "tools:\n  - cargo 1.99.0  extra\n  - rustc 1.99.0\n",
-            "holds other space than one between its words",
-        ),
-        (
-            "tools:\n  - cargo  1.99.0\n  - rustc 1.99.0\n",
-            "holds other space than one between its words",
+            spaced,
         ),
         (
             "tools:\n  - cargo 1.99.0\textra\n  - rustc 1.99.0\n",
-            "holds other space than one between its words",
+            spaced,
+        ),
+        (
+            "tools:\n  -\u{a0}cargo 1.99.0\n  - rustc 1.99.0\n",
+            "is not `- <name> <version>`",
+        ),
+        (
+            "tools:\n  - cargo 1.99.0\u{a0}#x\n  - rustc 1.99.0\n",
+            spaced,
+        ),
+        ("tools:#x\n  - cargo 1.99.0\n", "holds 0 tools lists"),
+        (
+            "tools:\n  - cargo 1.99.0 # a\n  - rustc 2.0  2026\n",
+            spaced,
         ),
         (
             "tools:\n  -\n  - rustc 1.99.0\n",

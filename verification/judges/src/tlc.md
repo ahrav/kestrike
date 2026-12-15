@@ -4,48 +4,84 @@ The TLC lane checks one `Safety` conjunct of one TLA+ model on a scratch copy.
 
 ## Selectors
 
-`--model tla/<Model>MC.tla --config tla/<Model>.cfg --invariant NAME`, each once, in any
-order. NAME must be a conjunct that `verification/tlc/expected.json` lists under `models` for
-`<Model>.tla`. A model and a configuration of two models, a NAME outside that list (`TypeOK`
-or another model's operator among them), an unknown word and a missing selector are refused
-with exit 2.
+`--model tla/<Model>MC.tla --config tla/<Model>.cfg --invariant NAME`. A row lists each
+selector once, in any order; an invocation repeats the row's judge words in the row's order,
+as the crate's README states. NAME must be a conjunct that `verification/tlc/expected.json`
+lists under `models` for `<Model>.tla`, and a TLA+ identifier (letters, digits and `_`, with
+at least one letter) other than a section keyword of the configuration, `TRUE` and `FALSE`.
+A model and a configuration of two models, a NAME outside that list (`TypeOK` or another
+model's operator among them), an unknown word and a missing selector are refused with exit 2.
 
-## The copy and the commands
+## The copy and its configuration
 
-The judge writes `tla/<Model>.judge.cfg` in the copy: the configuration with its one
-`INVARIANT` or `INVARIANTS` line set to `INVARIANTS TypeOK NAME` and each `PROPERTY` or
-`PROPERTIES` line dropped, since a liveness property is another check. A configuration with no
-such line, with two, or with a targeted section that continues past its header line is refused:
-the next line that is neither blank nor a `\* ` comment must start a configuration keyword
-(`CONSTANTS`, `SPECIFICATION`, `INVARIANTS` and the others of TLC's grammar) at its first
-column. A configuration that holds a `(*` block comment is refused too. In
-`tla/` of the copy the judge then runs, as its build phase and its run phase,
+The judge writes `tla/<Model>.<NAME>.judge.cfg` in the copy, by exclusive create: the
+configuration with its one `INVARIANT` or `INVARIANTS` section set to `INVARIANTS TypeOK NAME`
+and each `PROPERTY` or `PROPERTIES` section dropped, since a liveness property is another
+check. The file name holds NAME, so the commands, and with them the receipt's key, differ from
+one conjunct to another. Before it writes, the judge requires `tla` of the copy to be a
+directory and refuses an entry of it that is a link, a Java `.class` or `.jar` file, or no
+regular file or directory, as it reads them at that moment.
+
+TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
+it the same way: runs of letters, digits and `_`, string literals with their escapes, and
+single other characters, with `\*` comments skipped. Before any tool starts it refuses (2):
+
+- a `(*` block comment, and a carriage return outside a CRLF line end;
+- a section keyword of TLC's grammar (the 22 words of `ModelConfig.ALL_KEYWORDS` in the pinned
+  jar) anywhere but the first column of a line, after punctuation or a string included;
+- a `CONSTRAINT`, `CONSTRAINTS`, `ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`, `VIEW`, `SYMMETRY`
+  or `CHECK_DEADLOCK` section, since each bounds, reduces or reshapes the search or switches
+  its deadlock check;
+- `TypeOK` or NAME followed by `=`, `<-` or `(`, a binding that replaces an operator the judge
+  checks;
+- a targeted header (`INVARIANT`, `INVARIANTS`, `PROPERTY`, `PROPERTIES`) with no name on its
+  line, and a targeted section that continues past its header line: the next line that holds
+  a token must open with a section keyword;
+- no `INVARIANT` or `INVARIANTS` section, or more than one.
+
+Every configuration under `tla/` rewrites. The binding refusal covers `TypeOK` and NAME
+themselves. A binding of an operator that either one uses changes what TLC checks as well;
+the receipt's sha256 of each file under `tla/` records such a binding, and this refusal does
+not.
+
+## The commands
+
+In `tla/` of the copy the judge runs, as its build phase and its run phase,
 
 ```text
 java -cp <jar> tla2sany.SANY <Model>MC.tla
-java -Xmx4g -XX:+UseParallelGC -cp <jar> tlc2.TLC -workers 1 -fp 0 -seed 1 -config <Model>.judge.cfg <Model>MC.tla
+java -Xmx4g -XX:+UseParallelGC -cp <jar> tlc2.TLC -workers 1 -fp 0 -seed 1 -config <Model>.<NAME>.judge.cfg <Model>MC.tla
 ```
 
-One worker makes a violation's state counts repeat from run to run.
+The jar must be one Java class path entry: a path that holds `:`, or whose file name is `*`,
+is refused (2). One worker makes a violation's state counts repeat from run to run.
 
 ## Decision lines
 
-The lines below were recorded from runs of Temurin 21.0.12.1 and the TLA+ tools on this
-lane's models on an aarch64 worker; the recorded cases of `tlc_tests.rs` hold them.
+The lines below were recorded with Temurin 21.0.12.1 and the TLA+ tools jar `2.0 2026-10-06`
+on an aarch64 worker: the completed search, the violation of `ServedWhereWritten` and Java's
+out of memory on `Device`; SANY's semantic error on `Device` with one conjunct renamed; and
+SANY's parse error, a violation by the initial state, a deadlock and a search over no state on
+small scratch models, whose lines the cases put after a `DeviceMC` banner. The other cases of
+`tlc_tests.rs` edit one recorded line each, a violated `TypeOK` among them. The judge reads
+the rows in this order.
 
 | Lines | Outcome |
 | --- | --- |
-| SANY exits 0 and prints `Semantic processing of module <Model>MC`, with no `*** Errors:` and no `Fatal errors` | TLC runs |
-| any other SANY run, such as `*** Errors: 1` after `Semantic errors:` at exit 0, or `***Parse Error***` at exit 255 | tool failure (2) |
-| `Error: Java ran out of memory.` on standard output, or `java.lang.OutOfMemoryError` on either stream, of SANY or TLC | incomplete (3) |
-| exit 0, `Model checking completed. No error has been found.` once, `G states generated, D distinct states found, 0 states left on queue.` once with D above 0, and no other line that starts `Error:` | credited (0) |
-| the same with D equal to 0 | mismatch (1): no state was checked |
-| exit 12 and the one error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
-| exit 11 and the one error line `Error: Deadlock reached.` | mismatch (1) |
+| SANY or TLC: a line of either stream that starts `Error: Java ran out of memory.` or equals `Error: Out Of Memory. There are probably too many initial states.`; or `java.lang.OutOfMemoryError` that opens a line or follows `Exception in thread "<name>" `, `Caused by: ` or `The exception was a ` | incomplete (3), before every row below |
+| SANY: a line of either stream that starts, after its indent, with `*** Errors:`, `***Parse Error***` or `Fatal errors` | tool failure (2) |
+| SANY: exit 0 and the standard output line `Semantic processing of module <Model>MC` | TLC runs |
+| SANY: any other run | tool failure (2) |
+| TLC: a standard error line that starts `Error:` | tool failure (2) |
+| TLC: exit 0; on standard output `Model checking completed. No error has been found.` once, no line that starts `Error:` (the trace heading included), and one count line `G states generated, D distinct states found, Q states left on queue.`, with Q equal to 0, D at most G and D above 0 | credited (0) |
+| the same with D equal to 0 | mismatch (1): an unmet witness, whose detail names neither `TypeOK` nor NAME |
+| TLC: exit 12, no completion line, and the one standard output error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
+| TLC: exit 11, no completion line, and the one standard output error line `Error: Deadlock reached.` | mismatch (1) |
 | any other output | tool failure (2) |
 
-The line `Error: The behavior up to this point is:` heads a trace; the decision reads it as no
-error of its own.
+The line `Error: The behavior up to this point is:` heads a trace, and the judge reads it as no
+error line of its own. A count line with Q other than 0, D above G or a count that is no plain
+decimal is no drained search, and a second count line refuses the credit.
 
 ## Pins
 
@@ -53,7 +89,10 @@ error of its own.
 | --- | --- | --- |
 | `java` | the quoted version on the first line of `java -version`'s standard error | `java` |
 | the jar | its sha256 | `jar.sha256` of `verification/tlc/expected.json` |
-| the jar | `Implementation-Version` of `META-INF/MANIFEST.MF`, which the JDK's own `jar` tool extracts: `java -m jdk.jartool/sun.tools.jar.Main --extract --file <jar> META-INF/MANIFEST.MF` | `tla2tools` |
+| the jar | `Implementation-Version` of `META-INF/MANIFEST.MF` (its name read without regard to ASCII case, its main section ending at the first blank line, lines ending in CR LF, LF or CR), which the JDK's own `jar` tool extracts: `java -m jdk.jartool/sun.tools.jar.Main --extract --file <jar> META-INF/MANIFEST.MF` | `tla2tools` |
+
+Each probe parser returns the line it read, for the receipt, and the version it compares with
+the pin, in that order.
 
 `JUDGE_JAVA` and `JUDGE_TLA_TOOLS_JAR` name the tools by absolute paths. Where one is unset,
 the judge takes the first executable `java`, or the first regular file `tla2tools.jar`, in an
@@ -61,7 +100,8 @@ absolute directory of `PATH`, and puts its absolute path into the commands; a re
 directory of `PATH` is skipped, and a `PATH` that is not UTF-8 is refused. With no tool found,
 the plan keeps the bare name, which a replay reads and which a live run refuses where it takes
 each tool's sha256. The probes, the build phase (SANY) and the run phase (TLC) all start the
-same `java` with the same jar, and the receipt records the sha256 of both. The probe
+same `java` with the same jar, and the receipt records the sha256 of both. The plan refuses a
+jar that Java would read as more than one class path entry before any phase starts. The probe
 `jar-manifest` runs in its own directory `jar-manifest.dir` of the evidence, which then holds
 the extracted manifest, so `--evidence` reads the same manifest again. A replay takes the same
 tool variables and `PATH` as the run it replays, since the command it compares holds the

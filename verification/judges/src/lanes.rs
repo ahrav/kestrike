@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::phase::Bounds;
+use crate::phase::{Bounds, Sink};
 use crate::words::{name, test_path};
 use crate::{Judged, Verdict, quint, refuse, tlc, verdict};
 
@@ -70,8 +70,15 @@ impl Check {
     pub fn verdict(&self, code: i32, out: &str, err: &str) -> Verdict {
         match self {
             Check::Libtest { stem, path } => verdict::libtest(out, err, code, stem, path),
-            Check::Tlc(selectors) => tlc::verdict(code, out, err, selectors.invariant()),
+            Check::Tlc(selectors) => tlc::verdict(code, out, err, selectors),
             Check::Quint(selectors) => quint::verdict(code, out, err, selectors),
+        }
+    }
+
+    pub fn sink(&self) -> Sink {
+        match self {
+            Check::Quint(_) => Sink::File,
+            Check::Libtest { .. } | Check::Tlc(_) => Sink::Pipe,
         }
     }
 }
@@ -127,7 +134,7 @@ pub struct Lane {
     pub plan: fn(&BTreeMap<String, String>, &Path, &Environ) -> Judged<Plan>,
 }
 
-fn words(text: &[&str]) -> Vec<String> {
+pub(crate) fn words(text: &[&str]) -> Vec<String> {
     text.iter().map(|word| word.to_string()).collect()
 }
 

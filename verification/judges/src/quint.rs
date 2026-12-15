@@ -1,6 +1,7 @@
 #![doc = include_str!("quint.md")]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use crate::lanes::{self, Check, Environ, Plan, Probe, Stream};
@@ -37,17 +38,30 @@ pub struct Selectors {
 
 fn name(word: &str) -> bool {
     let mut chars = word.chars();
-    chars
+    let named = chars
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    named && !["true", "false"].contains(&word)
 }
+
+/// `SAFE` caps `--max-samples` and `--max-steps` at JavaScript's `Number.MAX_SAFE_INTEGER`.
+const SAFE: u64 = (1 << 53) - 1;
 
 fn decimal(word: &str) -> Option<u64> {
     let canonical = !word.is_empty()
         && word.bytes().all(|b| b.is_ascii_digit())
         && (word == "0" || !word.starts_with('0'));
     canonical.then(|| word.parse().ok()).flatten()
+}
+
+fn bounded(option: &str, value: &str, most: u64) -> Judged<u64> {
+    decimal(value).filter(|number| *number <= most).ok_or_else(|| {
+        refuse(format!(
+            "{option} {value} is no decimal number from 0 to {most} without a sign or a leading \
+             zero"
+        ))
+    })
 }
 
 fn case_file(case: &str) -> bool {
@@ -76,6 +90,11 @@ impl Selectors {
                 "--case {case} is not a file {STATEMENTS}<name>.qnt"
             )));
         }
+        for dir in ["verification", STATEMENTS.trim_end_matches('/')] {
+            if !fs::symlink_metadata(root.join(dir)).is_ok_and(|meta| meta.is_dir()) {
+                return Err(refuse(format!("{dir} is no directory of the tree")));
+            }
+        }
         if !root
             .join(case)
             .symlink_metadata()
@@ -87,15 +106,14 @@ impl Selectors {
         }
         for (option, value) in [("--main", main), ("--invariant", invariant)] {
             if !name(value) {
-                return Err(refuse(format!("{option} {value} is no Quint name")));
+                return Err(refuse(format!(
+                    "{option} {value} is no Quint name other than a Boolean literal"
+                )));
             }
         }
-        let number = |option: &str, value: &str| {
-            decimal(value).ok_or_else(|| refuse(format!("{option} {value} is no decimal number")))
-        };
-        number("--seed", seed)?;
-        number("--max-steps", steps)?;
-        let samples = number("--max-samples", samples)?;
+        bounded("--seed", seed, u64::MAX)?;
+        bounded("--max-steps", steps, SAFE)?;
+        let samples = bounded("--max-samples", samples, SAFE)?;
         if samples == 0 {
             return Err(refuse("--max-samples 0 runs no sample"));
         }
@@ -109,17 +127,9 @@ impl Selectors {
         })
     }
 
-    pub fn case(&self) -> &str {
-        &self.case
-    }
-
-    pub fn invariant(&self) -> &str {
-        &self.invariant
-    }
-
     pub fn run(&self, quint: &str) -> Vec<String> {
         let samples = self.samples.to_string();
-        [
+        lanes::words(&[
             quint,
             "run",
             &self.case,
@@ -137,9 +147,7 @@ impl Selectors {
             &self.invariant,
             "--witnesses",
             &self.invariant,
-        ]
-        .map(str::to_owned)
-        .to_vec()
+        ])
     }
 }
 
@@ -154,28 +162,15 @@ pub fn search(node: &str, path: &str) -> Judged<String> {
     }
     let dir = Path::new(node)
         .parent()
+        .filter(|dir| dir.is_absolute())
         .and_then(Path::to_str)
-        .filter(|dir| !dir.is_empty() && !dir.contains(':'))
-        .ok_or_else(|| refuse(format!("{node} has no directory to put on PATH")))?;
+        .filter(|dir| !dir.contains(':'))
+        .ok_or_else(|| refuse(format!("{node} has no absolute directory to put on PATH")))?;
     Ok(if path.is_empty() {
         dir.to_owned()
     } else {
         format!("{dir}:{path}")
     })
-}
-
-fn one_line(out: &str) -> Option<&str> {
-    out.strip_suffix('\n')
-        .filter(|line| !line.is_empty() && !line.contains(char::is_whitespace))
-}
-
-pub fn node_version(out: &str) -> Option<(&str, &str)> {
-    let line = one_line(out)?;
-    Some((line, line.strip_prefix('v')?))
-}
-
-pub fn quint_version(out: &str) -> Option<(&str, &str)> {
-    one_line(out).map(|line| (line, line))
 }
 
 pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
@@ -216,13 +211,33 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
     })
 }
 
+fn one_line(out: &str) -> Option<&str> {
+    out.strip_suffix('\n')
+        .filter(|line| !line.is_empty() && !line.contains(char::is_whitespace))
+}
+
+pub fn node_version(out: &str) -> Option<(&str, &str)> {
+    let line = one_line(out)?;
+    Some((line, line.strip_prefix('v')?))
+}
+
+pub fn quint_version(out: &str) -> Option<(&str, &str)> {
+    one_line(out).map(|line| (line, line))
+}
+
+fn reported(line: &str) -> bool {
+    line.split_once(" was witnessed in ")
+        .is_some_and(|(head, _)| name(head))
+}
+
 fn witnessed(line: &str, invariant: &str) -> Option<(u64, u64)> {
     let rest = line
         .strip_prefix(invariant)?
         .strip_prefix(" was witnessed in ")?;
     let (hit, rest) = rest.split_once(" trace(s) out of ")?;
     let (explored, _) = rest.split_once(" explored (")?;
-    Some((decimal(hit)?, decimal(explored)?))
+    let (hit, explored) = (decimal(hit)?, decimal(explored)?);
+    (hit <= explored).then_some((hit, explored))
 }
 
 pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdict {
@@ -232,48 +247,55 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
         .chain(err.lines())
         .find(|line| line.trim_start().starts_with("Error [QNT"));
     if let Some(line) = typed {
-        return refuse(format!(
-            "Quint reported a parse or type error: {}",
-            line.trim()
-        ));
+        return refuse(format!("Quint reported an error: {}", line.trim()));
     }
-    let count = |prefix: &str| out.lines().filter(|line| line.starts_with(prefix)).count();
-    let violated = err.lines().any(|line| line == VIOLATED);
-    let witnesses: Vec<&str> = out
-        .lines()
-        .filter(|line| line.contains(" was witnessed in "))
-        .collect();
+    let count = |text: &str, prefix: &str| {
+        text.lines()
+            .filter(|line| line.starts_with(prefix))
+            .take(2)
+            .count()
+    };
+    let errors = |text| -> Vec<&str> {
+        let lines = str::lines(text);
+        lines
+            .filter(|line| line.starts_with("error:"))
+            .take(2)
+            .collect()
+    };
+    let (out_errors, err_errors) = (errors(out), errors(err));
+    let passed = (count(out, PASSED), count(err, PASSED));
+    let flagged = (count(out, "[violation]"), count(err, "[violation]"));
+    let witnesses: Vec<&str> = out.lines().filter(|line| reported(line)).take(2).collect();
     let counted = match witnesses[..] {
         [line] => witnessed(line, invariant),
         _ => None,
     };
-    match (code, count(PASSED), count(FOUND), violated, counted) {
-        (0, 1, 0, false, Some((hit, explored))) => {
-            if explored != samples {
-                Verdict::new(
-                    Outcome::Mismatch,
-                    format!("Quint explored {explored} traces of {samples}"),
-                )
-            } else if hit != samples {
-                Verdict::new(
-                    Outcome::Mismatch,
-                    format!("Quint: {invariant} was witnessed in {hit} traces of {samples}"),
-                )
-            } else {
-                Verdict::new(
-                    Outcome::Credited,
-                    format!(
-                        "Quint: {invariant} was witnessed in {samples} trace(s) out of {samples} explored"
-                    ),
-                )
-            }
+    let counted = counted.filter(|(_, explored)| *explored <= samples);
+    let found = count(out, FOUND);
+    let lines = (out_errors.as_slice(), err_errors.as_slice());
+    match (code, passed, flagged, found, lines, counted) {
+        (0, (1, 0), (0, 0), _, ([], []), Some((_, explored))) if explored != samples => {
+            Verdict::new(
+                Outcome::Mismatch,
+                format!("unmet witness: Quint explored {explored} traces of {samples}"),
+            )
         }
-        (1, 0, 1, true, _) => Verdict::new(
+        (0, (1, 0), (0, 0), _, ([], []), Some((hit, _))) if hit != samples => Verdict::new(
+            Outcome::Mismatch,
+            format!("unmet witness: Quint's witness count is {hit} of {samples} traces"),
+        ),
+        (0, (1, 0), (0, 0), _, ([], []), Some(_)) => Verdict::new(
+            Outcome::Credited,
+            format!(
+                "Quint: {invariant} was witnessed in {samples} trace(s) out of {samples} explored"
+            ),
+        ),
+        (1, (0, 0), (1, 0), 1, ([], [VIOLATED]), _) => Verdict::new(
             Outcome::Mismatch,
             format!("Quint: invariant {invariant} is violated"),
         ),
         _ => refuse(format!(
-            "Quint exited {code} with no verdict line: {}",
+            "Quint exited {code} with output outside its decision lines: {}",
             crate::verdict::first_error(err)
         )),
     }

@@ -1,16 +1,9 @@
-use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use super::*;
 use crate::phase::tests::{Scratch, fresh};
-
-pub fn words(text: &str) -> BTreeMap<String, String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    words
-        .chunks(2)
-        .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
-        .collect()
-}
+use crate::tlc::tests::selected as words;
 
 pub const CASE: &str = "verification/statements/keyops-safety.qnt";
 
@@ -41,20 +34,53 @@ fn refused(text: &str, reason: &str) {
 #[test]
 fn a_case_module_under_the_statements_is_selected_with_the_lanes_command() {
     let keyops = selected(KEYOPS);
-    assert_eq!(keyops.case(), CASE);
-    assert_eq!(keyops.invariant(), "safety");
+    assert_eq!(keyops.case, CASE);
+    assert_eq!(keyops.invariant, "safety");
+    let quint = "/npm dir/node_modules/.bin/quint";
     assert_eq!(
-        keyops.run("/npm/node_modules/.bin/quint").join(" "),
-        "/npm/node_modules/.bin/quint run verification/statements/keyops-safety.qnt --main \
-         keyopsSafety --backend typescript --seed 1 --max-samples 20 --max-steps 10 --invariant \
-         safety --witnesses safety"
+        keyops.run(quint),
+        [
+            quint,
+            "run",
+            CASE,
+            "--main",
+            "keyopsSafety",
+            "--backend",
+            "typescript",
+            "--seed",
+            "1",
+            "--max-samples",
+            "20",
+            "--max-steps",
+            "10",
+            "--invariant",
+            "safety",
+            "--witnesses",
+            "safety",
+        ]
     );
+    let bounded = KEYOPS
+        .replace("--max-samples 20", "--max-samples 9007199254740991")
+        .replace("--max-steps 10", "--max-steps 9007199254740991")
+        .replace("--seed 1", "--seed 18446744073709551615");
+    let widest = selected(&bounded);
+    assert_eq!(widest.samples, 9_007_199_254_740_991);
+    assert_eq!(widest.steps, "9007199254740991");
+    assert_eq!(widest.seed, "18446744073709551615");
+    let underscored = selected(&KEYOPS.replace("--invariant safety", "--invariant _safety"));
+    assert_eq!(underscored.invariant, "_safety");
 }
 
 #[test]
 fn a_case_outside_the_statements_or_a_malformed_selector_is_refused() {
     let with = |from: &str, to: &str| KEYOPS.replace(from, to);
     let outside = "is not a file verification/statements/<name>.qnt";
+    let decimal = |option: &str, value: &str, most: &str| {
+        format!(
+            "{option} {value} is no decimal number from 0 to {most} without a sign or a leading zero"
+        )
+    };
+    let safe = "9007199254740991";
     let cases = [
         (
             with(CASE, "quint/keyops.qnt"),
@@ -78,19 +104,31 @@ fn a_case_outside_the_statements_or_a_malformed_selector_is_refused() {
         ),
         (
             with("keyopsSafety", "keyops.Safety"),
-            "--main keyops.Safety is no Quint name".to_owned(),
+            "--main keyops.Safety is no Quint name other than a Boolean literal".to_owned(),
         ),
         (
             with("--invariant safety", "--invariant 1safety"),
-            "--invariant 1safety is no Quint name".to_owned(),
+            "--invariant 1safety is no Quint name other than a Boolean literal".to_owned(),
+        ),
+        (
+            with("--invariant safety", "--invariant true"),
+            "--invariant true is no Quint name other than a Boolean literal".to_owned(),
+        ),
+        (
+            with("--invariant safety", "--invariant false"),
+            "--invariant false is no Quint name other than a Boolean literal".to_owned(),
         ),
         (
             with("--seed 1", "--seed 0x1"),
-            "--seed 0x1 is no decimal number".to_owned(),
+            decimal("--seed", "0x1", "18446744073709551615"),
+        ),
+        (
+            with("--seed 1", "--seed 18446744073709551616"),
+            decimal("--seed", "18446744073709551616", "18446744073709551615"),
         ),
         (
             with("--max-samples 20", "--max-samples 020"),
-            "--max-samples 020 is no decimal number".to_owned(),
+            decimal("--max-samples", "020", safe),
         ),
         (
             with("--max-samples 20", "--max-samples 0"),
@@ -98,15 +136,22 @@ fn a_case_outside_the_statements_or_a_malformed_selector_is_refused() {
         ),
         (
             with("--max-steps 10", "--max-steps -1"),
-            "--max-steps -1 is no decimal number".to_owned(),
+            decimal("--max-steps", "-1", safe),
         ),
     ];
     for (text, reason) in cases {
         refused(&text, &reason);
     }
+    for value in ["9007199254740992", "9007199254740993"] {
+        for option in ["--max-samples", "--max-steps"] {
+            let current = if option == "--max-steps" { "10" } else { "20" };
+            let text = with(&format!("{option} {current}"), &format!("{option} {value}"));
+            refused(&text, &decimal(option, value, safe));
+        }
+    }
     let scratch = tree();
     let link = scratch.path().join("verification/statements/linked.qnt");
-    std::os::unix::fs::symlink(scratch.path().join(CASE), &link).expect("a link");
+    symlink(scratch.path().join(CASE), &link).expect("a link");
     let linked = with(CASE, "verification/statements/linked.qnt");
     let detail = Selectors::parse(&words(&linked), scratch.path())
         .expect_err("a linked case")
@@ -115,6 +160,35 @@ fn a_case_outside_the_statements_or_a_malformed_selector_is_refused() {
         detail,
         "--case verification/statements/linked.qnt is no regular file of the tree"
     );
+}
+
+#[test]
+fn a_linked_statements_directory_is_refused() {
+    let scratch = fresh();
+    let elsewhere = scratch.path().join("elsewhere");
+    fs::create_dir(&elsewhere).expect("a sibling");
+    fs::write(
+        elsewhere.join("keyops-safety.qnt"),
+        "module keyopsSafety {}\n",
+    )
+    .expect("a case");
+    let root = scratch.path().join("root");
+    fs::create_dir_all(root.join("verification")).expect("the verification directory");
+    symlink(&elsewhere, root.join(STATEMENTS.trim_end_matches('/'))).expect("a linked directory");
+    let detail = Selectors::parse(&words(KEYOPS), &root)
+        .expect_err("a linked directory")
+        .detail;
+    assert_eq!(
+        detail,
+        "verification/statements is no directory of the tree"
+    );
+    let linked = scratch.path().join("linked");
+    fs::create_dir(&linked).expect("a root");
+    symlink(root.join("verification"), linked.join("verification")).expect("a link");
+    let detail = Selectors::parse(&words(KEYOPS), &linked)
+        .expect_err("a linked parent")
+        .detail;
+    assert_eq!(detail, "verification is no directory of the tree");
 }
 
 #[test]
@@ -142,7 +216,16 @@ fn the_probes_read_one_version_line() {
         "/tools/node/bin/nodejs is not named node, the name quint's #! line starts"
     );
     let detail = search("/a:b/node", "/bin").expect_err("a colon").detail;
-    assert_eq!(detail, "/a:b/node has no directory to put on PATH");
+    assert_eq!(detail, "/a:b/node has no absolute directory to put on PATH");
+    for node in ["tools/node", "node"] {
+        let detail = search(node, "/usr/bin")
+            .expect_err("a relative node")
+            .detail;
+        assert_eq!(
+            detail,
+            format!("{node} has no absolute directory to put on PATH")
+        );
+    }
 }
 
 pub const EXAMPLE: &str = "An example execution:
@@ -191,19 +274,35 @@ const PARSE_ERROR: &str = "
 error: parsing failed
 ";
 
+const RUNTIME_OUT: &str = "[error] Runtime error (5ms at 200 traces/second).\n";
+
+const RUNTIME_ERR: &str = "
+ Error [QNT503]: Division by zero
+
+  at verification/statements/runtime.qnt:5:13
+  5:   val inv = 1 / x > 0
+                 ^^^^^
+
+error: Runtime error
+";
+
 fn judged(code: i32, out: &str, err: &str) -> Verdict {
     verdict(code, out, err, &selected(KEYOPS))
 }
 
 #[test]
 fn an_invariant_witnessed_in_every_sample_is_credited() {
-    assert_eq!(
-        judged(0, &format!("{EXAMPLE}{PASSED_RUN}"), ""),
-        Verdict::new(
-            Outcome::Credited,
-            "Quint: safety was witnessed in 20 trace(s) out of 20 explored"
-        )
+    let credited = Verdict::new(
+        Outcome::Credited,
+        "Quint: safety was witnessed in 20 trace(s) out of 20 explored",
     );
+    assert_eq!(judged(0, &format!("{EXAMPLE}{PASSED_RUN}"), ""), credited);
+    let quoted = EXAMPLE.replace(
+        "  keyopsSafety::keyops::turn: 0\n",
+        "  keyopsSafety::keyops::turn: 0,\n  keyopsSafety::keyops::msg: \"job was witnessed in \
+         staging\"\n",
+    );
+    assert_eq!(judged(0, &format!("{quoted}{PASSED_RUN}"), ""), credited);
 }
 
 #[test]
@@ -222,110 +321,158 @@ fn a_run_short_of_its_samples_is_an_unmet_witness() {
         "in 20 trace(s) out of 20 explored",
         "in 19 trace(s) out of 19 explored",
     );
-    assert_eq!(
-        judged(0, &explored, ""),
-        Verdict::new(Outcome::Mismatch, "Quint explored 19 traces of 20")
-    );
     let hit = PASSED_RUN.replace("in 20 trace(s)", "in 7 trace(s)");
-    assert_eq!(
-        judged(0, &hit, ""),
-        Verdict::new(
-            Outcome::Mismatch,
-            "Quint: safety was witnessed in 7 traces of 20"
-        )
-    );
+    let cases = [
+        (explored, "unmet witness: Quint explored 19 traces of 20"),
+        (
+            hit,
+            "unmet witness: Quint's witness count is 7 of 20 traces",
+        ),
+    ];
+    for (out, detail) in cases {
+        let found = judged(0, &out, "");
+        assert_eq!(found, Verdict::new(Outcome::Mismatch, detail));
+        assert!(!found.detail.contains("safety"), "{}", found.detail);
+    }
+    for counts in [
+        "in 21 trace(s) out of 20 explored",
+        "in 21 trace(s) out of 21 explored",
+    ] {
+        let out = PASSED_RUN.replace("in 20 trace(s) out of 20 explored", counts);
+        assert_eq!(
+            judged(0, &out, "").outcome,
+            Outcome::ToolFailure,
+            "{counts}"
+        );
+    }
 }
 
 #[test]
-fn a_parse_or_type_error_is_a_tool_failure_though_quint_exits_1() {
-    for (err, line) in [
-        (TYPE_ERROR, "Error [QNT000]: Incompatible tails"),
-        (PARSE_ERROR, "Error [QNT000]: mismatched input"),
-    ] {
-        let found = judged(1, "", err);
-        assert_eq!(found.outcome, Outcome::ToolFailure);
-        let expected = format!("Quint reported a parse or type error: {line}");
+fn a_quint_error_is_a_tool_failure_though_quint_exits_1() {
+    let passed = format!("{EXAMPLE}{PASSED_RUN}");
+    let cases = [
+        (1, "", TYPE_ERROR, "Error [QNT000]: Incompatible tails"),
+        (1, "", PARSE_ERROR, "Error [QNT000]: mismatched input"),
+        (
+            1,
+            RUNTIME_OUT,
+            RUNTIME_ERR,
+            "Error [QNT503]: Division by zero",
+        ),
+        (
+            1,
+            "[DEBUG] generating undefined expr to fill hole in: st.clock<\n",
+            PARSE_ERROR,
+            "Error [QNT000]: mismatched input",
+        ),
+        (
+            0,
+            &format!("{passed} Error [QNT000]: a typed line\n"),
+            "",
+            "Error [QNT000]: a typed line",
+        ),
+        (
+            1,
+            VIOLATION_RUN,
+            "error: Invariant violated\n Error [QNT000]: a typed line\n",
+            "Error [QNT000]: a typed line",
+        ),
+    ];
+    for (code, out, err, line) in cases {
+        let found = judged(code, out, err);
+        assert_eq!(found.outcome, Outcome::ToolFailure, "{out}");
+        let expected = format!("Quint reported an error: {line}");
         assert!(found.detail.starts_with(&expected), "{}", found.detail);
     }
-    let found = judged(
-        1,
-        "[DEBUG] generating undefined expr to fill hole in: st.clock<\n",
-        PARSE_ERROR,
-    );
-    assert_eq!(found.outcome, Outcome::ToolFailure);
 }
 
 #[test]
 fn output_outside_the_decision_lines_is_a_tool_failure() {
+    let passed = format!("{EXAMPLE}{PASSED_RUN}");
     let other = PASSED_RUN.replace("safety was witnessed", "broken was witnessed");
     let doubled =
         format!("{PASSED_RUN}safety was witnessed in 20 trace(s) out of 20 explored (100.00%)\n");
     let unpassed = PASSED_RUN.replace("[ok] No violation found (84ms at 238 traces/second).\n", "");
     let both = format!("{PASSED_RUN}[violation] Found an issue (19ms at 53 traces/second).\n");
+    let flagged = format!("{passed}[violation]\n");
+    let twice = format!("{passed}[ok] No violation found (1ms at 1 traces/second).\n");
+    let violated_twice = format!("{VIOLATION_RUN}[ok] No violation found (1ms).\n");
     let unknown = "error: [QNT404] Name 'safety' not found\nerror: Argument error\n";
+    let outside = |code: i32, line: &str| {
+        format!("Quint exited {code} with output outside its decision lines: {line}")
+    };
     let cases = [
-        (
-            0,
-            other.as_str(),
-            "",
-            "Quint exited 0 with no verdict line: no error line",
-        ),
-        (
-            0,
-            doubled.as_str(),
-            "",
-            "Quint exited 0 with no verdict line: no error line",
-        ),
-        (
-            0,
-            both.as_str(),
-            "",
-            "Quint exited 0 with no verdict line: no error line",
-        ),
-        (
-            0,
-            unpassed.as_str(),
-            "",
-            "Quint exited 0 with no verdict line: no error line",
-        ),
+        (0, other.as_str(), "", outside(0, "no error line")),
+        (0, doubled.as_str(), "", outside(0, "no error line")),
+        (0, both.as_str(), "", outside(0, "no error line")),
+        (0, flagged.as_str(), "", outside(0, "no error line")),
+        (0, twice.as_str(), "", outside(0, "no error line")),
+        (0, unpassed.as_str(), "", outside(0, "no error line")),
         (
             0,
             PASSED_RUN,
             "error: Invariant violated\n",
-            "Quint exited 0 with no verdict line: error: Invariant violated",
+            outside(0, "error: Invariant violated"),
         ),
         (
-            1,
-            PASSED_RUN,
-            "",
-            "Quint exited 1 with no verdict line: no error line",
+            0,
+            passed.as_str(),
+            unknown,
+            outside(0, "error: [QNT404] Name 'safety' not found"),
         ),
+        (
+            0,
+            &format!("{passed}error: [QNT404] Name 'safety' not found\n"),
+            "",
+            outside(0, "no error line"),
+        ),
+        (
+            0,
+            passed.as_str(),
+            "[violation]\n",
+            outside(0, "no error line"),
+        ),
+        (
+            0,
+            passed.as_str(),
+            "[ok] No violation found (1ms).\n",
+            outside(0, "no error line"),
+        ),
+        (1, PASSED_RUN, "", outside(1, "no error line")),
         (
             0,
             VIOLATION_RUN,
             "error: Invariant violated\n",
-            "Quint exited 0 with no verdict line: error: Invariant violated",
+            outside(0, "error: Invariant violated"),
+        ),
+        (1, VIOLATION_RUN, "", outside(1, "no error line")),
+        (
+            1,
+            violated_twice.as_str(),
+            "error: Invariant violated\n",
+            outside(1, "error: Invariant violated"),
+        ),
+        (
+            1,
+            &format!("{VIOLATION_RUN}error: Invariant violated\n"),
+            "",
+            outside(1, "no error line"),
         ),
         (
             1,
             VIOLATION_RUN,
-            "",
-            "Quint exited 1 with no verdict line: no error line",
+            "error: Invariant violated\nerror: Argument error\n",
+            outside(1, "error: Invariant violated"),
         ),
         (
             1,
             "",
             unknown,
-            "Quint exited 1 with no verdict line: error: [QNT404] Name 'safety' not found",
+            outside(1, "error: [QNT404] Name 'safety' not found"),
         ),
-        (
-            0,
-            "",
-            "",
-            "Quint exited 0 with no verdict line: no error line",
-        ),
+        (0, "", "", outside(0, "no error line")),
     ];
     for (code, out, err, reason) in cases {
-        assert_eq!(judged(code, out, err), refuse(reason), "{out}");
+        assert_eq!(judged(code, out, err), refuse(reason), "{out}\n{err}");
     }
 }

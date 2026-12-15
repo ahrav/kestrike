@@ -125,7 +125,12 @@ The lane sets `RUSTFLAGS="--cfg loom"` and
 
 `phase::run` starts one phase's program in a process group of its own, with
 `stdin` closed and `stdout` and `stderr` copied into `<name>.out` and
-`<name>.err`. It writes the group id into `<name>.pgid` and the phase's end
+`<name>.err`: through pipes that the judge copies (`Sink::Pipe`), or, for a
+phase that writes those files itself (`Sink::File`), straight into them, since
+a program such as Node.js writes a pipe without blocking and drops the output
+still queued when it exits. A `Sink::File` phase ends once its process group
+has no member left after the group's SIGKILL, so no member writes the files
+after the phase. It writes the group id into `<name>.pgid` and the phase's end
 into `<name>.status`, one line of `exit N`, `signal N` (a signal the judge did
 not send), `sent 124`, `sent 130`, `sent 143` or `unstarted`. The program gets
 `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
@@ -134,8 +139,8 @@ other variable is cleared. Its child has a parent-death SIGKILL.
 
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
 clock of Rust's `Instant` on Linux, which stops while the host is suspended.
-It runs from the spawn to the program's exit and the end of both its output
-streams. On expiry, or once the judge's stop flag holds SIGINT or SIGTERM,
+It runs from the spawn to the program's exit and, with `Sink::Pipe`, the end
+of both its output streams. On expiry, or once the judge's stop flag holds SIGINT or SIGTERM,
 the phase sends SIGTERM to the group, SIGKILL to the group a grace of whole
 seconds after that send, and records 124, 130 or 143. The program's exit is
 observed with `WNOWAIT` and reaped after the last signal to its group, so
@@ -147,10 +152,12 @@ the group id stays the program's while the phase signals it.
 rows, a row with no string `id`, and a row with no string `judge` are
 refused. A JSON key that occurs twice in an object and trailing text are
 refused. `ledger::pins` reads the one `tools` list of
-`verification/project.yaml`, each item `- <name> <version>`, where the
-version is every word after the name joined by one space, as
-`- tla2tools 2.0 2026-10-06`, and refuses a repeated tool, an item with no
-version, another item form and a wanted tool with no pin. A read
+`verification/project.yaml`, each item `- <name> <version>`: the dash, the
+name and the version are parted by whitespace, a `#` that opens the line or
+follows whitespace starts a comment, and the version is the rest of the item,
+whose words are parted by one space each, as `- tla2tools 2.0 2026-10-06`.
+It refuses a repeated tool, an item with no version, a version with other
+space between its words, another item form and a wanted tool with no pin. A read
 refuses what is no regular file, a FIFO included, and a file of more than
 64 MiB.
 
