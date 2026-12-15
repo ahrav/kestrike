@@ -14,7 +14,7 @@ use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported
 use super::super::cell::exercise::{
     Exercise, USAGE, composing, in_host_time, last_start, record_name,
 };
-use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
 };
@@ -48,15 +48,6 @@ pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder, Given::default())))
-}
-
-/// `crashing` is the kind of a start that reads the gated cases' own variables from `var`.
-///
-/// # Errors
-///
-/// `crashing` returns [`Given::read`]'s refusal, which `start` answers with exit 2 ahead of its launch.
-pub(crate) fn crashing(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    Ok(Box::new(Cased(binder, Given::read(var)?)))
 }
 
 impl Reads for Cased {
@@ -644,12 +635,6 @@ pub(crate) fn tenure_served(
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &|binder: Binder, _: Option<&str>| {
-        crashing(var, binder)
-    })
-}
-
-pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -661,7 +646,6 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     start_under(
         var,
         (0, (own_euid(), &host)),
-        kind,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
@@ -678,13 +662,12 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
 }
 
 /// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where the sizing refuses the pattern with the stream's refills, and where
-/// `kind`'s binder hands its unit another instant than `var` names. Behind a launch that returned 0 it publishes
-/// `cell-armed.<ordinal>` for a start that was given an instant, and exits 1 where that record is not written.
+/// [`Given::read`] refuses a variable and where the sizing refuses the pattern with the stream's refills. Its binder
+/// hands the owner's unit what `var` names. Behind a launch that returned 0 it publishes `cell-armed.<ordinal>` for a
+/// start that was given an instant, and exits 1 where that record is not written.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
-    kind: Kind<'_>,
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
@@ -692,18 +675,15 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
+    let kind =
+        |binder: Binder, _: Option<&str>| Ok(Box::new(Cased(binder, crash)) as Box<dyn Owner>);
     commands::start_by(
         var,
         caller,
-        kind,
+        &kind,
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
-            let handed = binder.passed();
-            let sized = carried(exercise, workload_sha256, &crash).and_then(|_| {
-                let whole = crash.passed().iter().all(|given| handed.contains(given));
-                Reader::held(instants::INSTANT, whole)
-            });
-            if let Err(why) = sized {
+            if let Err(why) = carried(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);
@@ -715,8 +695,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     )
 }
 
-/// `armed` publishes the armed record of the start that just launched, the state directory's last start. The
-/// record names the earlier start that [`instants::earlier`] finds, behind which the owner armed no hold.
+/// `armed` publishes the armed record of the start that just launched, the state directory's last start.
 pub(super) fn armed(exercise: &Exercise, (instant, crash): (Instant, &Given)) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()));
@@ -724,8 +703,7 @@ pub(super) fn armed(exercise: &Exercise, (instant, crash): (Instant, &Given)) ->
         if ordinal == 0 {
             return Err("the launch left no start record".to_owned());
         }
-        let behind = instants::earlier(dir, base, ordinal)?.map(|(before, _)| before);
-        let record = Armed::of((base, ordinal), (instant, crash), behind);
+        let record = Armed::of((base, ordinal), (instant, crash));
         let name = record_name("armed", ordinal);
         state::publish(dir, &name, instants::line(&record).as_bytes())
             .map_err(|error| format!("{name}: {:?}", error.kind()))

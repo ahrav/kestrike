@@ -44,7 +44,7 @@ fn largest() -> usize {
     shape().largest().unwrap()
 }
 
-fn asked(acts: &Acts, act: Act) -> Request {
+pub(super) fn asked(acts: &Acts, act: Act) -> Request {
     Request {
         op: act.op,
         key: act.key,
@@ -97,7 +97,7 @@ impl Drop for Raised<'_> {
 
 #[derive(Clone, Default)]
 pub(super) struct Held {
-    removals: Rc<Cell<bool>>,
+    pub(super) removals: Rc<Cell<bool>>,
     pub(super) killed: Rc<Cell<bool>>,
 }
 
@@ -109,11 +109,18 @@ impl Held {
             *watched.borrow_mut() = control.cloned();
         }));
         let held = self.clone();
+        let stalled = RefCell::new(Vec::new());
         let servicing = move || {
             let attached = attached.borrow();
             let Some(control) = attached.as_ref() else {
                 return;
             };
+            // A removal held while `removals` stood executes once the flag is lowered.
+            if !held.removals.get() && !held.killed.get() {
+                for token in stalled.borrow_mut().drain(..) {
+                    control.release(token);
+                }
+            }
             let stage = Stage::Execute;
             let ready = control
                 .ready(stage)
@@ -125,6 +132,7 @@ impl Held {
                 let removal = bytes[10] == 1 && region.contains(&start);
                 if held.killed.get() || (held.removals.get() && removal) {
                     control.hold(token);
+                    stalled.borrow_mut().push(token);
                 }
             }
         };
@@ -134,6 +142,14 @@ impl Held {
 
 pub(super) fn unhooked() {
     SERVICING.with(|hook| hook.borrow_mut().take());
+}
+
+/// The device units of the delta region that the sizing gives `acts`: the journal's blocks.
+pub(super) fn delta_region(acts: &Acts) -> std::ops::Range<u64> {
+    let pattern = super::commands::counted(acts);
+    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
+    let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
+    delta..layout.units
 }
 
 fn invalidations(acts: &Acts) -> Vec<Act> {
@@ -151,10 +167,8 @@ struct Killed {
 fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool) -> Killed {
     let acts = acts();
     let pattern = super::commands::counted(&acts);
-    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
-    let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     let held = Held::default();
-    held.hook(rig, delta..layout.units);
+    held.hook(rig, delta_region(&acts));
     let invalidated = invalidations(&acts);
     let gone = |act: &Act| acts.fate(act.key) == Fate::Invalidated;
     let first = invalidated
@@ -1040,7 +1054,6 @@ fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
     let started = super::commands::start_under(
         &cycle.var(),
         (super::super::cell::commands::own_euid(), (0, &host)),
-        &super::commands::ebs,
         |_| -> Lingering { panic!("a refused arm makes no units") },
         |_, _, _, _, _, _| {
             launched.set(launched.get() + 1);
@@ -2258,7 +2271,6 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let started = super::commands::start_under(
             &cycle.var(),
             (super::super::cell::commands::own_euid(), (0, &host)),
-            &super::commands::ebs,
             |_| {
                 made.set(made.get() + 1);
                 Lingering {
@@ -2467,16 +2479,6 @@ fn a_refusal_record_stands_in_the_locked_directory_where_its_path_names_another_
     assert_eq!(record["reason_code"], "local", "{record}");
 }
 
-fn crashing<'v>(
-    var: &'v dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> impl Fn(
-    super::super::cell::binding::Binder,
-    Option<&str>,
-) -> Result<Box<dyn super::super::cell::commands::Owner>, String>
-+ 'v {
-    move |binder, _| super::commands::crashing(var, binder)
-}
-
 #[test]
 fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
     let mut cycle = custody::Cycle::new();
@@ -2487,7 +2489,6 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
     let started = super::commands::start_under(
         &var,
         (super::super::cell::commands::own_euid(), (0, &host)),
-        &crashing(&var),
         |_| -> Lingering { panic!("a refused instant makes no units") },
         |_, _, _, _, _, _| {
             launched.set(launched.get() + 1);
@@ -2498,7 +2499,8 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
 }
 
 #[test]
-fn the_start_s_kind_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
+fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
+    use super::super::cell::commands::Owner;
     use super::instants::{Armed, Given, Instant, refilled};
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
@@ -2507,7 +2509,8 @@ fn the_start_s_kind_hands_its_unit_the_instant_and_the_stream_s_refills_size_the
     cycle.vars.extend(vars.map(named));
     let var = cycle.var();
     let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
-    let owner = super::commands::crashing(&var, binder).unwrap();
+    let given = Given::read(&var).unwrap();
+    let owner = super::commands::Cased(binder, given);
     let handed = [vars[0], vars[1], ("STREAM_PACE_MS", "5")].map(named);
     assert_eq!(
         owner.passed(),
@@ -2519,7 +2522,6 @@ fn the_start_s_kind_hands_its_unit_the_instant_and_the_stream_s_refills_size_the
         handed.iter().all(|(name, _)| unset.contains(name)),
         "{unset:?}"
     );
-    let given = Given::read(&var).unwrap();
     let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
     let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash);
@@ -2547,8 +2549,8 @@ fn the_start_s_kind_hands_its_unit_the_instant_and_the_stream_s_refills_size_the
         .unwrap()
         .unwrap();
     assert_eq!(
-        (armed.instant(), armed.rounds, armed.pace_ms, armed.behind),
-        (Some(Instant::Streaming), Some(2), Some(5), None)
+        (armed.instant, armed.rounds, armed.pace_ms),
+        (Instant::Streaming, Some(2), Some(5))
     );
     assert!(armed.holds(&given) && !armed.holds(&many) && !armed.holds(&Given::default()));
 }
@@ -2572,7 +2574,8 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     std::fs::write(&wc, manifest).unwrap();
     std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let word = Instant::PayloadWrite.word().to_owned();
-    cycle.vars.insert("KESTRIKE_CELL_INSTANT".to_owned(), word);
+    let handed = ("KESTRIKE_CELL_INSTANT".to_owned(), word);
+    cycle.vars.extend([handed.clone()]);
     let (var, base) = (cycle.var(), cycle.base());
     let caller = (super::super::cell::commands::own_euid(), (0, &host));
     let units = |_: &super::super::cell::inputs::Base| Lingering {
@@ -2590,36 +2593,17 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
             state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
             exit
         };
-        super::commands::start_under(
-            &var,
-            caller,
-            &crashing(&var),
-            units,
-            |exercise, _, _, _, _, _| launch(exercise),
-        )
+        super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
+            assert!(
+                binder.passed().contains(&handed),
+                "the start's binder hands the unit the word"
+            );
+            launch(exercise)
+        })
     };
     assert_eq!(started(1, 1), 1, "a launch that failed");
     assert_eq!(Armed::read(&cycle.state, &base, 1), Ok(None));
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
-    assert_eq!(
-        (armed.instant(), armed.behind),
-        (Some(Instant::PayloadWrite), None)
-    );
-    let launched = Cell::new(0);
-    let unhanded = super::commands::start_under(
-        &var,
-        caller,
-        &super::commands::ebs,
-        units,
-        |_, _, _, _, _, _| {
-            launched.set(launched.get() + 1);
-            0
-        },
-    );
-    assert_eq!(
-        (unhanded, launched.get()),
-        (2, 0),
-        "a kind that hands its unit no instant is refused ahead of the launch"
-    );
+    assert_eq!(armed.instant, Instant::PayloadWrite);
 }

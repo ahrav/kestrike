@@ -116,15 +116,14 @@ fn stated(
     }
 }
 
-/// `answer` publishes ask `number` for the owner of the start `at` names and waits for the record that states it.
+/// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it.
 ///
 /// # Errors
 ///
-/// `answer` returns an error where the ask cannot be published, and [`stated`]'s error.
-fn answer(at: At<'_>, number: u64, clock: Clock<'_>) -> Result<Record, String> {
+/// `answer` returns [`instants::ask`]'s error and [`stated`]'s.
+fn answer(at: At<'_>, clock: Clock<'_>) -> Result<Record, String> {
     let (dir, base, ordinal) = at;
-    instants::ask(dir, base, ordinal, number)
-        .map_err(|error| format!("{}: {:?}", record_name("ask", ordinal), error.kind()))?;
+    let number = instants::ask(dir, base, ordinal)?;
     stated(at, number, clock)
 }
 
@@ -157,10 +156,9 @@ impl<C: Call> Call for Relay<'_, C> {
                 noted.acked.set(noted.acked.get() + 1);
                 if let Some(((dir, base, ordinal), at)) = self.ask
                     && noted.acked.get() == at
-                    && let Err(error) = instants::ask(dir, base, ordinal, 1)
+                    && let Err(why) = instants::ask(dir, base, ordinal)
                 {
-                    let name = record_name("ask", ordinal);
-                    *noted.unasked.borrow_mut() = Some(format!("{name}: {:?}", error.kind()));
+                    *noted.unasked.borrow_mut() = Some(why);
                 }
             }
             Ok(_) => {}
@@ -255,10 +253,8 @@ fn streamed<C: Call>(exercise: &Exercise, given: &Given, noted: &Noted<C>) -> Re
 /// as owed.
 fn settled(at: At<'_>, acked: u64, clock: &mut dyn FnMut() -> Option<u64>) -> Result<(), String> {
     let limit_us = window(clock, at.1.limit_s)?;
-    let mut number = 0;
     loop {
-        number += 1;
-        let record = answer(at, number, (&mut *clock, limit_us))?;
+        let record = answer(at, (&mut *clock, limit_us))?;
         if (record.acked, record.owed) == (acked, acked) {
             return Ok(());
         }
@@ -399,7 +395,7 @@ impl Interrupted {
     }
 
     fn instant(&self) -> Option<Instant> {
-        self.armed.as_ref().and_then(Armed::instant)
+        self.armed.as_ref().map(|armed| armed.instant)
     }
 
     fn ranges(&self) -> u64 {
@@ -436,7 +432,6 @@ fn tried(
     tally: &mut Reused,
     mut covering: Option<(At<'_>, Clock<'_>)>,
 ) -> Result<(), String> {
-    let mut asks = 0;
     for &(key, version) in keys {
         tally.read += 1;
         let reply = call.call(asked(pattern, Op::Get, key, 0))?;
@@ -468,8 +463,7 @@ fn tried(
         }
         refill(call, book, pattern, (key, version), session)?;
         if let Some((at, (clock, limit_us))) = covering.as_mut() {
-            asks += 1;
-            let record = answer(*at, asks, (&mut **clock, *limit_us))?;
+            let record = answer(*at, (&mut **clock, *limit_us))?;
             tally.covered = record.reuse.map_or(0, |reuse| reuse.covered);
             if tally.covered >= tally.ranges {
                 return Ok(());
@@ -624,7 +618,7 @@ pub(super) fn unreached(
             record.instant
         ));
     }
-    if record.outstanding.held(instant) == Some(0) {
+    if record.outstanding.of_kind(instant) == Some(0) {
         return Some(format!(
             "the record of start {start} names 0 device operations outstanding at {word}"
         ));

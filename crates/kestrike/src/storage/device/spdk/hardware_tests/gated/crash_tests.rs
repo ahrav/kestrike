@@ -276,7 +276,7 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
             "{word}: a start behind an earlier one arms no hold: {second:?}"
         );
         let armed = Armed::read(cycle.dir(), cycle.base(), 2).unwrap().unwrap();
-        assert_eq!((armed.instant(), armed.behind), (Some(instant), Some(1)));
+        assert_eq!(armed.instant, instant);
         let (ranges, covered) = (named.ranges.len() as u64, record.ranges.len() as u64);
         let tally: Reused = recorded(cycle.dir(), "reuse", 2, cycle.base())
             .unwrap()
@@ -719,7 +719,7 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
 fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
-        "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5), "behind": null,
+        "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
     });
     serde_json::from_value(record).unwrap()
 }
