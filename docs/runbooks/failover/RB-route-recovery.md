@@ -366,30 +366,32 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   8. Ask `{escalation_owner}` for this step's escalation under the record's key, and note the references, the marks
      and the namings that the record holds at the question. The question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
-     escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. An answer that
-     acknowledges another reference than the record's current one, or that none stands, denies that current reference:
-     it stays in the record marked unverified and is its current reference no longer. Where `{escalation_owner}`
-     acknowledges one, write its reference into the record as the current reference, remove the unverified mark where
-     that reference carries one, and go on as behind a verified reference. Behind an answer that acknowledges none,
-     and behind no answer, the handler sends for the record only once the record names it: ahead of the reads it
-     writes into the record that this handler completes it, with the time. That naming is one conditional write, as
-     act 4's claim is: it names this handler only where no naming of another handler stands in the record and no other
-     handler has written a reference, a mark or a naming into it behind the question. Where the answer is that none
-     stands, the handler so named completes that record's reads and sends its escalation with each alarm record and
-     handoff record the record holds attached; the escalation names each reference the record marks unverified. Where
-     no answer comes, or the answer leaves open which escalation under the key is this record's, whether an earlier
-     escalation went out stays unknown, and the handler so named sends no second escalation: it completes that
-     record's reads, writes into the record that the outcome of an earlier send is unknown, and sends a follow-up
-     under the record's key, with the same attachments, each reference the record marks unverified and the words that
-     an earlier escalation may stand. The follow-up asks `{escalation_owner}` to attach it to the escalation of this
-     C1 record that stands under that key, or to take it as the record's escalation where none stands. The Deviation
-     writes the reference of the escalation into the record as its current reference, and the reference of the
-     follow-up beside it as evidence of that send. A handler whose naming fails has written none and sends nothing: it
-     waits while a naming of another handler stands and then takes acts 6 to 8 again, from the record as it stands. An
-     execution returns to acts 6 to 8 one time, from a naming of this act that fails or from the Deviation's read
-     ahead of a send. Where either would send it back again, it writes no more to the C1 record, completes this step's
-     reads for the entry and sends an escalation of its own, which says that another handler held the record's
-     completion, that an earlier escalation may stand and that it is the escalation of no C1 record.
+     escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. Each write of this act
+     behind its question is one conditional write, as act 4's claim is: it changes the record only where no other
+     handler has written a reference, a mark or a naming into it behind the question. So an answer marks and replaces
+     no reference that was written behind the question it answers. An answer that acknowledges another reference than
+     the record's current one, or that none stands, denies that current reference: it stays in the record marked
+     unverified and is its current reference no longer. Where `{escalation_owner}` acknowledges one, write its
+     reference into the record as the current reference, remove the unverified mark where that reference carries one,
+     and go on as behind a verified reference. Behind an answer that acknowledges none, and behind no answer, the
+     handler sends for the record only once the record names it: ahead of the reads it writes into the record that
+     this handler completes it, with the time. That write names this handler only where, beside this act's condition,
+     no naming of another handler stands. Where the answer is that none stands, the handler so named completes that
+     record's reads and sends its escalation with each alarm record and handoff record the record holds attached; the
+     escalation names each reference the record marks unverified. Where no answer comes, or the answer leaves open
+     which escalation under the key is this record's, whether an earlier escalation went out stays unknown, and the
+     handler so named sends no second escalation: it completes that record's reads, writes into the record that the
+     outcome of an earlier send is unknown, and sends a follow-up under the record's key, with the same attachments,
+     each reference the record marks unverified and the words that an earlier escalation may stand. The follow-up asks
+     `{escalation_owner}` to attach it to the escalation of this C1 record that stands under that key, or to take it
+     as the record's escalation where none stands. The Deviation writes the reference of the escalation into the
+     record as its current reference, and the reference of the follow-up beside it as evidence of that send. A handler
+     whose write of this act fails has changed nothing and sends nothing: it waits while a naming of another handler
+     stands and then takes acts 6 to 8 again, from the record as it stands. An execution returns to acts 6 to 8 one
+     time, from a write of this act that fails or from the Deviation's read ahead of a send. Where either would send
+     it back again, it writes no more to the C1 record, completes this step's reads for the entry and sends an
+     escalation of its own, which says that another handler held the record's completion, that an earlier escalation
+     may stand and that it is the escalation of no C1 record.
 - **Target proof:** the host whose report carries the entry, or for an uncorrelated alarm the writer host its series
   names, and, on it, the owner process of the entry's volume, or of the series' volume; its segment and its marker
   device, on the paths that owner process passes to `SegmentV2::open` (by default `DEFAULT_SEGMENT` and
@@ -563,13 +565,13 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   reference the record marks unverified; each follow-up's reference with the words that an earlier escalation may
   stand; where this execution claimed or joined no C1 record, or sent an escalation of its own behind an unread record
   or a second return, the reference of the escalation it sent; each return of this execution to acts 6 to 8, with its
-  time and what sent it back: a failed naming or the read ahead of a send; each escalation of the entry that another
-  step or another guide sent, or that this step sent as the escalation of no C1 record; for an uncorrelated alarm, in
-  the entry's place, the alarm record, its series, its time, the label of its row and the word uncorrelated, with the
-  entry, the four fields step G1 names (its refusal, its cause, its account and its tenure), the account's
-  `slot_withheld`, `unread_units` and `suffix_unread`, and the refused load's checkpoint, suffixes and lineage
-  recorded as unread; for an entry that gives no key, the words that the entry gives no key; where the Precondition's
-  act 3 or act 4 left the lookup unread, the words that the lookup is unread, with the entry's key; where the
-  Deviation's read ahead of a send left the record unread, that read with its time, the words that the record was
-  unread and that an earlier escalation may stand, and the entry's key; and the held bring-up's line recorded as
-  unread, or as missing, partial or ambiguous with its join.
+  time and what sent it back: a write of act 8 that failed or the read ahead of a send; each escalation of the entry
+  that another step or another guide sent, or that this step sent as the escalation of no C1 record; for an
+  uncorrelated alarm, in the entry's place, the alarm record, its series, its time, the label of its row and the word
+  uncorrelated, with the entry, the four fields step G1 names (its refusal, its cause, its account and its tenure),
+  the account's `slot_withheld`, `unread_units` and `suffix_unread`, and the refused load's checkpoint, suffixes and
+  lineage recorded as unread; for an entry that gives no key, the words that the entry gives no key; where the
+  Precondition's act 3 or act 4 left the lookup unread, the words that the lookup is unread, with the entry's key;
+  where the Deviation's read ahead of a send left the record unread, that read with its time, the words that the
+  record was unread and that an earlier escalation may stand, and the entry's key; and the held bring-up's line
+  recorded as unread, or as missing, partial or ambiguous with its join.
