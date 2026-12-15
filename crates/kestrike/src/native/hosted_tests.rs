@@ -697,9 +697,12 @@ fn a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line() {
         let state = scratch("early");
         let mut counts = VecDeque::from([free(10), free(6), free(10)]);
         let mut read = || {
-            // The first read stands under the guard, ahead of the first stage; the third stands behind the release, where the guard still holds the signal.
-            if counts.len() != 2 {
-                stop_the_unit();
+            // The first read stands under the guard, ahead of the first stage, and the start then waits for the stop's flag. The third stands behind the release, where the guard still holds the signal: it is raised on this thread, so that its handler has run before the guard ends.
+            match counts.len() {
+                3 => stop_the_unit(),
+                // SAFETY: `raise` takes a valid signal number and reads no memory; the guard's handler stands.
+                1 => assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0),
+                _ => {}
             }
             counts.pop_front().expect("a count the case scripted")
         };
