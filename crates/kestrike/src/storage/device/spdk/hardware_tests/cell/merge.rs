@@ -76,7 +76,8 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
-state that is an absolute path with no .. component, no : and no other unit's path, a
+state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
+directory stands, no directory that is the run's by device and inode, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
 count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
@@ -101,16 +102,20 @@ writes at the step its units and phases name: beside phases, failure notes alone
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
 with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
-the one-device and owner CPU rule over the listed units under the record's kind where that rule refuses them,
-and otherwise a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
+the one-device and owner CPU rule over the listed units under the record's kind or with the units after unit 1
+read as volumes, since the merge reads a pair of units as volumes where either unit is of a volume kind; where
+that rule under the record's kind refuses them and passes them with the units after unit 1 read as no volumes,
+a refusal of a unit after unit 1 at a compared key up to kind; where that rule under the record's kind passes
+them, a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
 bytes, hugepages, a load, the step rule, the merged file's limit or a sum past 64 bits; a load and a step refusal
 are read by their opening alone, since their figures stand in no such record), either one followed by such
 notes; and beside no unit, any text that is not empty; and whose exit is 0 where units lists a unit, with no
 refusal and a samples_sha256 of 64 lowercase
 hexadecimal digits, or 1 with a refusal and a samples_sha256 of null; with any other cell-record the run's
 directory is refused and
-nothing in it is removed. A cell-record that lists a unit is held to the bounds and rules of the build that
-runs the merge: where its executable_sha256 is not that build's digest, or the merge's read of its own
+nothing in it is removed. The merge reads a cell-record's executable_sha256 of 64 hexadecimal digits ahead of
+every rule above, and holds a cell-record that lists a unit to the bounds and rules of the build that runs the
+merge: where that executable_sha256 is not that build's digest, or the merge's read of its own
 executable fails, the run's directory is refused with a text that names both digests, or the failure, and
 nothing in it is removed; the operator clears such a record with a merge by the executable it names, or
 removes its cell-record and cell-samples by hand. The merge writes no cell-record above that length: a run whose record would pass it
@@ -927,7 +932,12 @@ impl Merged {
             return noted(cause);
         }
         let reading = |later| distinct(&self.devices(later)).err();
-        if [None, Some(true)].map(reading).iter().flatten().any(|why| why == cause) {
+        if [None, Some(true)]
+            .map(reading)
+            .iter()
+            .flatten()
+            .any(|why| why == cause)
+        {
             return true;
         }
         match (reading(None), reading(Some(false))) {
@@ -1748,15 +1758,22 @@ pub(crate) fn unmarked(
     let record = written(Some(earlier), RECORD).map_err(|_| foreign())?;
     // When `executable_sha256` is a 64-digit hex string, `unmarked` requires a matching executable digest before
     // interpreting the record as `Merged`.
-    if let Some(stated_by) = record["executable_sha256"].as_str().filter(|text| hex(text, 64)) {
+    if let Some(stated_by) = record["executable_sha256"]
+        .as_str()
+        .filter(|text| hex(text, 64))
+    {
         match built() {
             Ok(built) if built == stated_by => {}
-            Ok(built) => return Err(stated(format!(
-                "its {RECORD} is of another executable ({stated_by}) than the one that runs the merge ({built}), and the merge removes the files of its own build alone"
-            ))),
-            Err(why) => return Err(stated(format!(
-                "its {RECORD} is of the executable {stated_by}, and {why}"
-            ))),
+            Ok(built) => {
+                return Err(stated(format!(
+                    "its {RECORD} is of another executable ({stated_by}) than the one that runs the merge ({built}), and the merge removes the files of its own build alone"
+                )));
+            }
+            Err(why) => {
+                return Err(stated(format!(
+                    "its {RECORD} is of the executable {stated_by}, and {why}"
+                )));
+            }
         }
     }
     let merged = of_form(record, RECORD).ok();
@@ -1778,7 +1795,10 @@ pub(crate) fn unmarked(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let unread = format!("its device and inode: {:?}", error.kind());
-                return Err(stated(format!("its {RECORD} lists {}", named(k, dir)(unread))));
+                return Err(stated(format!(
+                    "its {RECORD} lists {}",
+                    named(k, dir)(unread)
+                )));
             }
         }
     }
