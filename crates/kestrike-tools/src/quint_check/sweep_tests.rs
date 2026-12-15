@@ -115,6 +115,15 @@ fn the_recorded_blob_stands_for_a_script_the_tree_does_not_hold_alone() {
         blob_of(&gone, "gone.py", opened, recorded),
         Ok("recorded".into())
     );
+    assert_eq!(
+        blob_of(
+            &scratch.0.join("model.qnt"),
+            "model.qnt",
+            Ok(Opened::Absent),
+            recorded
+        ),
+        Err("model.qnt: absent".into())
+    );
     // `read_blob` propagates `ENOTDIR` when a regular file appears as a parent path component.
     let below = io::Error::from_raw_os_error(libc::ENOTDIR);
     assert_eq!(
@@ -127,6 +136,17 @@ fn the_recorded_blob_stands_for_a_script_the_tree_does_not_hold_alone() {
     assert_eq!(
         source_blob(&scratch.0, "quint/put.qnt"),
         Err(format!("quint/put.qnt: {missing}"))
+    );
+}
+
+#[test]
+fn a_blob_of_more_than_a_mebibyte_is_hashed_whole() {
+    let scratch = Scratch::new("source-blob-long");
+    let long = vec![b'm'; (1 << 20) + 1];
+    fs::write(scratch.0.join("long.qnt"), &long).unwrap();
+    assert_eq!(
+        source_blob(&scratch.0, "long.qnt"),
+        Ok(blob_id::<sha1::Sha1>(&long))
     );
 }
 
