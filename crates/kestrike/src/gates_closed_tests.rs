@@ -940,7 +940,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 49] = [
+    let plants: [(&str, &str, &str, &str); 50] = [
         (
             GATE,
             "    #[cfg(test)]\n    pub fn qualified",
@@ -1198,6 +1198,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(test)]\n#[path = \"reconcile_supersession_tests.rs\"]\nmod supersession_tests;",
             "#[path = \"reconcile_supersession_tests.rs\"]\nmod supersession_tests;",
             "clause 1: crates/kestrike/src/failover/reconcile.rs declares the module supersession_tests outside #[cfg(test)]",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification;\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
         ),
         (
             ASSIGNMENT,
