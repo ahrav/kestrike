@@ -223,6 +223,14 @@ impl BatchLane {
             .run_within(self.command(profile, overrides), Duration::from_secs(300))
     }
 
+    pub(super) fn planned(&self, profile: &str) -> &[Vec<String>] {
+        if profile == "pr" {
+            &self.pr
+        } else {
+            &self.scheduled
+        }
+    }
+
     /// `PWD` lets Bash keep `start` as its logical working directory where `start` is a link.
     pub(super) fn run_at(&self, start: &Path, profile: &str, overrides: &[(&str, &str)]) -> Run {
         cleared(&self.lane.path("kani-runs.txt"));
@@ -291,9 +299,14 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+ended() {
+    for name in "${names[@]}"; do
+        if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
+        if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "$STUB_SIGNAL" "$$"; fi
+    done
+}
+[ -n "${STUB_WHOLE:-}" ] || ended
 for name in "${names[@]}"; do
-    if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
-    if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "$STUB_SIGNAL" "$$"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
         exec sleep 600
@@ -339,5 +352,6 @@ done
 echo 'Manual Harness Summary:'
 printf 'Complete - %d successfully verified harnesses, %d failures, %d total.\n' \
     "$((${#names[@]} - failed))" "$failed" "${#names[@]}"
+ended
 [ "$failed" -eq 0 ]
 "#;

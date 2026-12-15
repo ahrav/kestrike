@@ -549,20 +549,31 @@ fn assert_first_arm_ends_the_comparison(code: &str) {
 #[test]
 fn a_comparison_arm_that_exits_1_or_124_goes_on_to_the_second_arm() {
     for code in ["1", "124"] {
-        let (_lane, evidence, step) = compared_at(code);
-        assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
-        for arm in ["without", "with"] {
-            assert_eq!(
-                (
-                    read_file(&evidence.join(format!("compare-{arm}.txt"))),
-                    read_file(&evidence.join(format!("compare-{arm}.exit")))
-                ),
-                ("compared\n".to_owned(), format!("{code}\n")),
-                "{code}: the {arm} arm"
-            );
-        }
-        assert_refused_by_the_first_arm(&evidence, code);
+        assert_both_arms_ran(code);
     }
+}
+
+#[test]
+fn a_comparison_arm_that_exits_beside_a_stop_code_goes_on_to_the_second_arm() {
+    for code in ["126", "128", "131", "136", "138", "142", "144"] {
+        assert_both_arms_ran(code);
+    }
+}
+
+fn assert_both_arms_ran(code: &str) {
+    let (_lane, evidence, step) = compared_at(code);
+    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+    for arm in ["without", "with"] {
+        assert_eq!(
+            (
+                read_file(&evidence.join(format!("compare-{arm}.txt"))),
+                read_file(&evidence.join(format!("compare-{arm}.exit")))
+            ),
+            ("compared\n".to_owned(), format!("{code}\n")),
+            "{code}: the {arm} arm"
+        );
+    }
+    assert_refused_by_the_first_arm(&evidence, code);
 }
 
 fn compared_at(code: &str) -> (Lane, PathBuf, Run) {

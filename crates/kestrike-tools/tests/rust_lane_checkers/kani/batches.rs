@@ -20,7 +20,7 @@ use super::KANI;
 use super::fixture::{BatchLane, HANG};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
-use crate::pre_push_checks::push::{signal, which};
+use crate::pre_push_checks::push::{Run, signal, which};
 use crate::process_support::Stat;
 use crate::restart::executable;
 use crate::rust_lane::{Lane, pid_record};
@@ -578,43 +578,64 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
         ),
         ("143", None, (3, "timeout", "interrupted (exit 143)")),
     ] {
-        assert_first_batch_ends_the_run(code, signal, refusal);
+        assert_batch_ends_the_run(&BatchLane::new(), "scheduled", 0, code, signal, refusal);
     }
+    let fixture = BatchLane::new();
+    let before_last = fixture
+        .pr
+        .len()
+        .checked_sub(2)
+        .expect("the pr profile plans two batches");
+    assert!(before_last > 0, "the pr profile plans three batches");
+    assert_batch_ends_the_run(
+        &fixture,
+        "pr",
+        before_last,
+        "137",
+        Some("KILL"),
+        (2, "tool failure", NOT_MARKED_COMPLETE),
+    );
 }
 
-fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u64, &str, &str)) {
-    let (judged, completion, reason) = refusal;
-    let fixture = BatchLane::new();
-    let planned = &fixture.scheduled;
-    assert!(planned.len() > 1, "the scheduled profile plans two batches");
-    let first = planned[0][0].as_str();
-    let stop = match signal {
-        Some(signal) => [("STUB_KILLED", first), ("STUB_SIGNAL", signal)],
-        None => [("STUB_EXITED", first), ("STUB_EXIT_CODE", code)],
-    };
-    let step = fixture.run("scheduled", &stop);
-    assert_eq!(fixture.ran(), planned[..1], "{code}: {step:?}");
-    no_survivors(&fixture);
-    let stopped = format!("kani-1 exited {code}; the run stops at this batch");
+fn assert_batch_ends_the_run(
+    fixture: &BatchLane,
+    profile: &str,
+    at: usize,
+    code: &str,
+    signal: Option<&str>,
+    refusal: (u64, &str, &str),
+) {
+    let planned = fixture.planned(profile);
+    let through = at.checked_add(1).expect("the batch number fits");
+    assert!(
+        planned.len() > through,
+        "the {profile} profile plans a batch behind batch {through}"
+    );
+    let row = format!("{code} at batch {through} of {profile}");
+    let step = fixture.run(profile, &ending(planned[at][0].as_str(), code, signal));
+    assert_eq!(fixture.ran(), planned[..through], "{row}: {step:?}");
+    no_survivors(fixture);
+    let stopped = format!("kani-{through} exited {code}; the run stops at this batch");
     assert!(
         step.stdout.lines().any(|line| line == stopped),
-        "{code}: {step:?}"
+        "{row}: {step:?}"
     );
     let failure = fixture.lane.read("evidence/failure.txt");
     assert!(
         failure.starts_with("the Kani judgment refused: ")
             && failure.ends_with(&format!(" ({stopped})\n")),
-        "{code}: {failure}"
+        "{row}: {failure}"
     );
-    let report = fixture.report(&step);
+    assert_refused(fixture, &step, &row, refusal);
     assert_eq!(
-        listed_batches(&fixture),
-        expected_files(planned.len(), 1..=1),
-        "{code}"
+        listed_batches(fixture),
+        expected_files(planned.len(), 1..=through),
+        "{row}"
     );
     assert_eq!(
-        fixture.lane.read("evidence/kani-1.exit"),
-        format!("{code}\n")
+        fixture.lane.read(&format!("evidence/kani-{through}.exit")),
+        format!("{code}\n"),
+        "{row}"
     );
     let run = fixture.record(RECORD);
     assert_eq!(
@@ -623,9 +644,25 @@ fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u
             member(&run, "timeout"),
             member(&run, "complete")
         ),
-        (1, &Value::Null, &Value::Bool(false)),
-        "{code}"
+        (through, &Value::Null, &Value::Bool(false)),
+        "{row}"
     );
+}
+
+fn ending<'a>(
+    named: &'a str,
+    code: &'a str,
+    signal: Option<&'a str>,
+) -> [(&'static str, &'a str); 2] {
+    match signal {
+        Some(signal) => [("STUB_KILLED", named), ("STUB_SIGNAL", signal)],
+        None => [("STUB_EXITED", named), ("STUB_EXIT_CODE", code)],
+    }
+}
+
+fn assert_refused(fixture: &BatchLane, step: &Run, row: &str, refusal: (u64, &str, &str)) {
+    let (judged, completion, reason) = refusal;
+    let report = fixture.report(step);
     assert_eq!(
         (
             step.code,
@@ -639,11 +676,11 @@ fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u
             &object(vec![]),
             &count(judged)
         ),
-        "{code}: {report:?}"
+        "{row}: {report:?}"
     );
     assert!(
         string(member(&report, "reason")).contains(reason),
-        "{code}: {report:?}"
+        "{row}: {report:?}"
     );
     let receipt = fixture.record("receipt.json");
     assert_eq!(
@@ -652,8 +689,74 @@ fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u
             string(member(&receipt, "completion"))
         ),
         (&Value::Bool(false), completion.to_owned()),
-        "{code}: {receipt:?}"
+        "{row}: {receipt:?}"
     );
+}
+
+#[test]
+fn a_kani_batch_that_fails_behind_its_whole_output_is_refused_by_its_exit_code() {
+    let fixture = BatchLane::new();
+    let planned = &fixture.pr;
+    let last = planned
+        .len()
+        .checked_sub(1)
+        .expect("the pr profile plans a batch");
+    assert!(last > 0, "the pr profile plans two batches");
+    for (at, code, signal) in [
+        (0, "126", None),
+        (0, "128", None),
+        (0, "131", None),
+        (0, "136", None),
+        (0, "138", None),
+        (0, "142", None),
+        (0, "144", None),
+        (last, "137", Some("KILL")),
+    ] {
+        let mut ends = vec![("STUB_WHOLE", "1")];
+        ends.extend(ending(planned[at][0].as_str(), code, signal));
+        let step = fixture.run("pr", &ends);
+        assert_eq!(&fixture.ran(), planned, "{code}: {step:?}");
+        no_survivors(&fixture);
+        let number = at.checked_add(1).expect("the batch number fits");
+        let reason = format!(
+            "the run exited {code} (batch {number} of {})",
+            planned.len()
+        );
+        assert_refused(&fixture, &step, code, (2, "tool failure", &reason));
+        let stopped: Vec<_> = step
+            .stdout
+            .lines()
+            .filter(|line| line.ends_with("the run stops at this batch"))
+            .collect();
+        let suffix = if signal.is_some() {
+            let line = format!("kani-{number} exited {code}; the run stops at this batch");
+            assert_eq!(stopped, [line.as_str()], "{code}: {step:?}");
+            format!(" ({line})")
+        } else {
+            assert_eq!(stopped, [""; 0], "{code}: {step:?}");
+            String::new()
+        };
+        let failure = fixture.lane.read("evidence/failure.txt");
+        assert!(
+            failure.starts_with("the Kani judgment refused: ")
+                && failure.ends_with(&format!("{reason}{suffix}\n")),
+            "{code}: {failure}"
+        );
+        assert_eq!(
+            fixture.lane.read(&format!("evidence/kani-{number}.exit")),
+            format!("{code}\n")
+        );
+        let run = fixture.record(RECORD);
+        assert_eq!(
+            (
+                items(member(&run, "runs")).len(),
+                member(&run, "timeout"),
+                member(&run, "complete")
+            ),
+            (planned.len(), &Value::Null, &Value::Bool(true)),
+            "{code}"
+        );
+    }
 }
 
 fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
