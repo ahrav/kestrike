@@ -1,7 +1,9 @@
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::panic;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -358,11 +360,181 @@ fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_i
                 .unwrap_or_default();
             let premise = "premise: this thread reads its filter count ahead of the install: both status opens returned 0";
             assert_eq!(text, premise);
-            // SAFETY: `F_GETFD` requires only the descriptor and command
-            // arguments to `fcntl`.
-            let open = unsafe { libc::fcntl(0, libc::F_GETFD) };
-            assert!(open >= 0, "descriptor 0 stays open");
+            let identity = |number: libc::c_int| {
+                // SAFETY: `stat` holds integers alone, so all-zero bytes are
+                // a value of it.
+                let mut read: libc::stat = unsafe { std::mem::zeroed() };
+                // SAFETY: `fstat` takes `number` by value, and on success it
+                // writes one `stat` into `read`, storage sized for it.
+                let done = unsafe { libc::fstat(number, &raw mut read) };
+                (done == 0).then_some((read.st_dev, read.st_ino))
+            };
+            let (zero, held) = (identity(0), identity(status.as_raw_fd()));
+            assert!(
+                held.is_some() && zero == held,
+                "descriptor 0 still names the held status file: {zero:?} and {held:?}"
+            );
             assert_eq!(counted(), before, "the refused install adds no filter");
         },
     );
+}
+
+/// The listener answers the install's first count `read` with a status
+/// line and a byte count one greater than the length the `read` offered.
+#[test]
+fn a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_filter() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_filter",
+        CHILD_DEADLINE,
+        || {
+            let (text, filtered, offered) = std::thread::scope(|scope| {
+                let (give, take) = mpsc::channel();
+                let answers = scope.spawn(move || answer_reads(&take));
+                let case = scope.spawn(move || {
+                    let before = filters();
+                    let listener = listening(&answering_reads());
+                    give.send(listener)
+                        .expect("the answering thread takes the listener");
+                    let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+                    let refused = panic::catch_unwind(|| install(&allow, 0))
+                        .expect_err("the install refuses a count past its buffer");
+                    let text = refused
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .unwrap_or_default();
+                    (text, (before, filters()))
+                });
+                let (text, filtered) = case.join().expect("the case's thread");
+                (
+                    text,
+                    filtered,
+                    answers.join().expect("the answering thread"),
+                )
+            });
+            let Ok(Some(offered)) = offered else {
+                panic!("the listener answers the install's read: {offered:?}");
+            };
+            let premise = "premise: this thread reads its filter count ahead of the install";
+            let refusal = format!("a status read of {offered} bytes returned {}", offered + 1);
+            assert!(
+                text.starts_with(premise) && text.contains(&refusal),
+                "{text}"
+            );
+            let (before, after) = filtered;
+            assert_eq!(after, before + 1, "the listener's filter alone is added");
+        },
+    );
+}
+
+/// A filter that reports each `read` to its listener and allows every
+/// other call.
+fn answering_reads() -> Vec<libc::sock_filter> {
+    answering(&[(libc::SYS_read, libc::SECCOMP_RET_USER_NOTIF)])
+}
+
+fn listening(filter: &[libc::sock_filter]) -> OwnedFd {
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
+        filter: filter.as_ptr().cast_mut(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` reads no memory and takes its operands
+    // by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(unprivileged, 0, "premise: this thread sets no_new_privs");
+    let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
+    let flags = libc::c_long::try_from(LISTENER).expect("the listener flag fits a long");
+    let address = (&raw const program) as usize as libc::c_long;
+    // SAFETY: `program` and the statements it points at live through the
+    // call, during which the kernel reads and copies both.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, address, 0, 0, 0) };
+    let number = libc::c_int::try_from(installed).expect("a listener number fits an int");
+    assert!(number > 0, "premise: the filter installs with a listener");
+    // SAFETY: a `seccomp` call that installs a filter with a listener
+    // returns the listener's new descriptor.
+    let listener = unsafe { OwnedFd::from_raw_fd(number) };
+    assert!(listens(&listener), "premise: the filter's listener listens");
+    listener
+}
+
+/// Answers reports from the listener received through `take` until no
+/// filtered thread is left, and returns the byte count the first `read`
+/// offered. `answer_reads` writes a status line into that buffer and
+/// reports one more byte than requested; each later `read` runs as made.
+/// `answer_reads` returns an error if the listener reports a syscall other
+/// than `read`, or if neither a report nor the hang-up arrives within
+/// [`EXIT_DEADLINE`].
+fn answer_reads(take: &Receiver<OwnedFd>) -> Result<Option<u64>, String> {
+    let listener = take
+        .recv_timeout(CHILD_DEADLINE)
+        .map_err(|error| format!("no listener reaches the answers: {error}"))?;
+    let memory = fs::OpenOptions::new()
+        .write(true)
+        .open("/proc/self/mem")
+        .map_err(|error| format!("the process memory opens: {error}"))?;
+    let wait = libc::c_int::try_from(EXIT_DEADLINE.as_millis()).expect("the bound fits an int");
+    let mut offered = None;
+    loop {
+        let mut ready = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` provides storage for one `pollfd` through the call.
+        match unsafe { libc::poll(&raw mut ready, 1, wait) } {
+            1 => {}
+            0 => return Err("the listener reports nothing inside its bound".to_owned()),
+            _ => return Err(format!("the poll fails: {}", io::Error::last_os_error())),
+        }
+        if ready.revents & libc::POLLIN == 0 {
+            return Ok(offered);
+        }
+        // SAFETY: all-zero bytes form a valid report, which the kernel fills.
+        let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        // SAFETY: `report` is writable storage for one report.
+        let received = unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_RECV,
+                &raw mut report,
+            )
+        };
+        if received != 0 {
+            return Err(format!("no report arrives: {}", io::Error::last_os_error()));
+        }
+        if libc::c_long::from(report.data.nr) != libc::SYS_read {
+            return Err(format!("the listener reports call {}", report.data.nr));
+        }
+        let mut reply = libc::seccomp_notif_resp {
+            id: report.id,
+            val: 0,
+            error: 0,
+            flags: u32::from(u8::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).unwrap()),
+        };
+        if offered.is_none() {
+            let room = report.data.args[2];
+            let line = b"Seccomp_filters:\t0\n";
+            memory
+                .write_at(line, report.data.args[1])
+                .map_err(|error| format!("the reported buffer takes no line: {error}"))?;
+            reply.flags = 0;
+            reply.val = i64::try_from(room + 1).map_err(|error| error.to_string())?;
+            offered = Some(room);
+        }
+        // SAFETY: `reply` is one valid reply that lives through the call.
+        let sent = unsafe {
+            libc::ioctl(
+                listener.as_raw_fd(),
+                libc::SECCOMP_IOCTL_NOTIF_SEND,
+                &raw const reply,
+            )
+        };
+        if sent != 0 {
+            return Err(format!(
+                "the reply is refused: {}",
+                io::Error::last_os_error()
+            ));
+        }
+    }
 }

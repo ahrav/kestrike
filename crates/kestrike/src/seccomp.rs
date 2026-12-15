@@ -2,12 +2,15 @@
 //! thread that thread starts afterwards, for the rest of each thread's life.
 //! The caller owns the listener descriptor for the newly installed filter.
 
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
-use crate::bind::{Host, STATUS_BYTES};
+use crate::bind::STATUS_BYTES;
 
 /// Installs `filter` on the calling thread with `flags` and returns the
 /// listener if `flags` is `SECCOMP_FILTER_FLAG_NEW_LISTENER`.
@@ -102,7 +105,7 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
         }
         opened => opened,
     };
-    let before = first.and_then(|first| counted(&*first));
+    let before = first.and_then(|first| counted(&first));
     let (before, second) = match (before, second) {
         (Ok(before), Ok(second)) => (before, second),
         (before, second) => panic!(
@@ -122,7 +125,7 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             "premise: this thread installs a seccomp filter: {}",
             io::Error::last_os_error()
         );
-        let after = counted(&*second);
+        let after = counted(&second);
         drop(second);
         assert!(
             added(before, &after),
@@ -141,9 +144,9 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // can name a listener the process already holds. A call that installs
     // `filter` raises the thread's count of filters by one, and the link of
     // a listener's descriptor is `anon_inode:seccomp notify`.
-    let after = counted(&*second);
+    let after = counted(&second);
     drop(second);
-    let named = std::fs::read_link(format!("/proc/thread-self/fd/{listener}"));
+    let named = link_of(listener);
     let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
     if !added(before, &after) || !notifies {
         let premise = "premise: this seccomp call adds one filter and returns its listener";
@@ -238,14 +241,59 @@ fn closed(status: File) {
     unsafe { libc::close(number) };
 }
 
-pub(crate) fn counted(status: impl Read) -> io::Result<u64> {
-    let bytes = Host::bytes_within(status, STATUS_BYTES)?.ok_or_else(|| {
-        io::Error::new(
+pub(crate) fn counted(status: &File) -> io::Result<u64> {
+    let most = usize::try_from(STATUS_BYTES.saturating_add(1)).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    let mut block = [0_u8; 4096];
+    while bytes.len() < most {
+        let room = block.len().min(most - bytes.len());
+        let offered = &mut block[..room];
+        let read = Read::read(&mut &*status, offered)?;
+        if read == 0 {
+            break;
+        }
+        let taken = offered.get(..read).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a status read of {room} bytes returned {read}"),
+            )
+        })?;
+        bytes.extend_from_slice(taken);
+    }
+    if !u64::try_from(bytes.len()).is_ok_and(|length| length <= STATUS_BYTES) {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the status holds more than {STATUS_BYTES} bytes"),
+        ));
+    }
+    filter_count(&bytes)
+}
+
+/// The link of a seccomp listener's descriptor, `anon_inode:seccomp
+/// notify`, takes 25 bytes.
+const LINK_BYTES: usize = 64;
+
+fn link_of(listener: RawFd) -> io::Result<PathBuf> {
+    let path = CString::new(format!("/proc/thread-self/fd/{listener}"))?;
+    let mut link = [0_u8; LINK_BYTES];
+    // SAFETY: `readlinkat` reads the NUL-terminated `path` and writes at
+    // most `link.len()` bytes to `link`; both live through the call.
+    let length = unsafe {
+        libc::readlinkat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            link.as_mut_ptr().cast(),
+            link.len(),
+        )
+    };
+    let length = usize::try_from(length).map_err(|_| io::Error::last_os_error())?;
+    let named = link.get(..length).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a link read of {LINK_BYTES} bytes returned {length}"),
         )
     })?;
-    filter_count(&bytes)
+    Ok(PathBuf::from(OsString::from_vec(named.to_vec())))
 }
 
 pub(crate) fn filter_count(status: &[u8]) -> io::Result<u64> {
