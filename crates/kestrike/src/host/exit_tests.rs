@@ -191,50 +191,81 @@ fn prose(text: &str) -> Result<Vec<&str>, String> {
     }
 }
 
-/// `code_spans` pairs each opening backtick run with the next equal-length run in the same paragraph and converts
-/// each enclosed line break to one space.
-fn code_spans(lines: &[&str]) -> Vec<String> {
+/// `code_spans` passes a trimmed `line`. A list item, table row, or heading starts a block; an open backtick run in
+/// the preceding block causes an error.
+fn opens_block(line: &str) -> bool {
+    let ordered = line.trim_start_matches(|mark: char| mark.is_ascii_digit());
+    let item = if ordered.len() < line.len() {
+        ordered.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    line.starts_with(['#', '|'])
+        || item.is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
+}
+
+/// Each span carries the index in `lines` of the line that opens it. A block ends at a blank line and ahead of each
+/// line that `opens_block` accepts, and a heading or a table row is a block of one line. Within a block, a backtick
+/// run opens a span that the next run of equal length closes, a backslash outside a span makes the character after
+/// it plain text, and each line break inside a span reads as one space. A run that its block leaves unclosed is an
+/// error that names the run's line, counted from 1.
+fn code_spans(lines: &[&str]) -> Result<Vec<(usize, String)>, String> {
     let mut spans = Vec::new();
-    let mut paragraph: Vec<&str> = Vec::new();
-    for line in lines.iter().chain([&""]) {
-        if !line.trim().is_empty() {
-            paragraph.push(line.trim());
+    let mut block: Vec<(usize, &str)> = Vec::new();
+    for (index, line) in lines.iter().chain([&""]).enumerate() {
+        let line = line.trim();
+        let alone = (block.first()).is_some_and(|(_, opening)| opening.starts_with(['#', '|']));
+        if !(line.is_empty() || alone || opens_block(line)) {
+            block.push((index, line));
             continue;
         }
-        let text = paragraph.join("\n");
-        paragraph.clear();
-        let mut runs = Vec::new();
-        let mut index = 0;
-        while let Some(start) = text[index..].find('`').map(|offset| index + offset) {
-            let length = text[start..].len() - text[start..].trim_start_matches('`').len();
-            runs.push((start, length));
-            index = start + length;
-        }
-        let mut run = 0;
-        while let Some(&(start, length)) = runs.get(run) {
-            let Some(offset) = (runs[run + 1..].iter()).position(|&(_, other)| other == length)
-            else {
-                run += 1;
+        let joined: Vec<&str> = block.iter().map(|&(_, line)| line).collect();
+        let text = joined.join("\n");
+        let run = |from: usize| text[from..].len() - text[from..].trim_start_matches('`').len();
+        let mut at = 0;
+        while let Some(start) = text[at..].find(['`', '\\']).map(|offset| at + offset) {
+            let length = run(start);
+            if length == 0 {
+                at = start + 1 + text[start + 1..].chars().next().map_or(0, char::len_utf8);
                 continue;
-            };
-            let content = text[start + length..runs[run + 1 + offset].0].replace('\n', " ");
+            }
+            let opened = block[text[..start].matches('\n').count()].0;
+            let mut close = start + length;
+            loop {
+                close += text[close..].find('`').ok_or_else(|| {
+                    format!(
+                        "line {}: a backtick run of length {length} has no closer of equal length",
+                        opened + 1
+                    )
+                })?;
+                if run(close) == length {
+                    break;
+                }
+                close += run(close);
+            }
+            let content = text[start + length..close].replace('\n', " ");
             let stripped = content
                 .strip_prefix(' ')
                 .and_then(|inner| inner.strip_suffix(' '));
-            spans.push(match stripped {
+            let span = match stripped {
                 Some(inner) if !inner.trim().is_empty() => inner.to_owned(),
                 _ => content,
-            });
-            run += offset + 2;
+            };
+            spans.push((opened, span));
+            at = close + length;
+        }
+        block.clear();
+        if !line.is_empty() {
+            block.push((index, line));
         }
     }
-    spans
+    Ok(spans)
 }
 
-fn faults(lines: &[&str]) -> Vec<String> {
-    (code_spans(lines).into_iter())
-        .filter(|span| FAULT_PREFIXES.iter().any(|prefix| span.starts_with(prefix)))
-        .collect()
+fn faults(lines: &[&str]) -> Result<Vec<(usize, String)>, String> {
+    let mut spans = code_spans(lines)?;
+    spans.retain(|(_, span)| FAULT_PREFIXES.iter().any(|prefix| span.starts_with(prefix)));
+    Ok(spans)
 }
 
 /// `judged` requires each fault span of a runbook's prose to be one of `texts` and each of `texts` to be quoted in
@@ -248,30 +279,33 @@ fn judged(
     let mut quoted = Vec::new();
     for (name, text) in runbooks {
         let lines = prose(text).map_err(|error| format!("{name}: {error}"))?;
-        for span in faults(&lines) {
+        let found = faults(&lines).map_err(|error| format!("{name}: {error}"))?;
+        for (_, span) in &found {
             if !texts.contains(&span.as_str()) {
                 return Err(format!("{name}: `{span}` is no fault text of the code"));
             }
-            quoted.push(span);
+            quoted.push(span.clone());
         }
-        read.push((name.as_str(), lines));
+        read.push((name.as_str(), lines, found));
     }
     if let Some(text) = (texts.iter()).find(|text| !quoted.iter().any(|span| span == *text)) {
         return Err(format!("no failover runbook quotes `{text}`"));
     }
     for &(runbook, heading, text) in sites {
-        let (_, lines) = (read.iter())
-            .find(|(name, _)| *name == runbook)
+        let (_, lines, found) = (read.iter())
+            .find(|(name, _, _)| *name == runbook)
             .ok_or_else(|| format!("no runbook {runbook}"))?;
         let start = (lines.iter())
             .position(|line| line.trim_end() == heading)
             .ok_or_else(|| format!("{runbook}: no heading `{heading}`"))?;
-        let section: Vec<&str> = (lines[start + 1..].iter())
+        let below = (lines[start + 1..].iter())
             .take_while(|line| !line.starts_with('#'))
-            .copied()
+            .count();
+        let found: Vec<&str> = (found.iter())
+            .filter(|(opened, _)| (start + 1..start + 1 + below).contains(opened))
+            .map(|(_, span)| span.as_str())
             .collect();
-        let found = faults(&section);
-        if found.is_empty() || found.iter().any(|span| span != text) {
+        if found.is_empty() || found.iter().any(|span| *span != text) {
             return Err(format!(
                 "{runbook}: the section `{heading}` quotes {found:?} where it quotes `{text}`"
             ));
@@ -373,6 +407,91 @@ fn a_stale_fault_text_in_a_double_backtick_span_is_read() {
     );
     let text = format!("``{}`` and ``{}``\n", FAULT_TEXTS[0], FAULT_TEXTS[1]);
     assert_eq!(judged(&one(&text), &FAULT_TEXTS, &[]), Ok(()));
+}
+
+#[test]
+fn a_backtick_run_with_no_closer_in_its_block_is_refused_by_its_line() {
+    let lone = |line: usize, length: usize| {
+        format!(
+            "RB-control.md: line {line}: a backtick run of length {length} has no closer of equal length"
+        )
+    };
+    let stale = "RB-control.md: `duties: a stale text` is no fault text of the code".to_owned();
+    let around = |marker: &str| {
+        format!(
+            "{marker} an item that holds a lone backtick `\n{marker} `duties: a stale text`\n\
+             {marker} an item that holds a lone backtick `\n"
+        )
+    };
+    let rows = [
+        (
+            "A paragraph that ends in a lone backtick `\n- `duties: a stale text`\n".to_owned(),
+            lone(3, 1),
+        ),
+        (around("-"), lone(3, 1)),
+        (around("*"), lone(3, 1)),
+        (around("+"), lone(3, 1)),
+        (around("1."), lone(3, 1)),
+        (around("2)"), lone(3, 1)),
+        (around("|"), lone(3, 1)),
+        (
+            "## A heading that holds a lone backtick `\nIt reads `duties: a stale text` above a lone backtick `\n"
+                .to_owned(),
+            lone(3, 1),
+        ),
+        (
+            "| a row that holds a lone backtick ` |\nIt reads `duties: a stale text` above a lone backtick `\n"
+                .to_owned(),
+            lone(3, 1),
+        ),
+        (
+            "A line that holds a lone backtick `\n## A heading reads `duties: a stale text` and a lone backtick `\n"
+                .to_owned(),
+            lone(3, 1),
+        ),
+        (
+            "A line that holds a lone backtick `\n| `duties: a stale text` | a lone backtick ` |\n"
+                .to_owned(),
+            lone(3, 1),
+        ),
+        (
+            "A paragraph whose second line\nholds a lone backtick `\n".to_owned(),
+            lone(4, 1),
+        ),
+        (
+            "A paragraph that holds `` and no second run of two\n".to_owned(),
+            lone(3, 2),
+        ),
+        (
+            "A paragraph.\n\n- `duties: a stale text`\n".to_owned(),
+            stale,
+        ),
+    ];
+    let read = |text: &str| judged(&one(&format!("{}\n{text}", both())), &FAULT_TEXTS, &[]);
+    assert_eq!(
+        (rows.iter().map(|(text, _)| (text, read(text)))).collect::<Vec<_>>(),
+        (rows
+            .iter()
+            .map(|(text, refusal)| (text, Err(refusal.clone()))))
+        .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_stale_fault_text_between_two_escaped_backticks_is_read() {
+    let text = format!(
+        "{}\nAn escaped backtick \\` ahead of `duties: a stale text` and an escaped backtick \\` behind it.\n",
+        both()
+    );
+    assert_eq!(
+        judged(&one(&text), &FAULT_TEXTS, &[]),
+        Err("RB-control.md: `duties: a stale text` is no fault text of the code".to_owned())
+    );
+    assert_eq!(
+        judged(&one(&text.replace('\\', "")), &FAULT_TEXTS, &[]),
+        Ok(()),
+        "with no backslash each backtick pairs with one of the quote's, and the text between them is no span"
+    );
 }
 
 #[test]
