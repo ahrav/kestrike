@@ -1001,43 +1001,18 @@ fn measure_setters(
     found: &BTreeSet<String>,
     name: &str,
 ) -> Result<BTreeSet<String>, Error> {
-    let name = regex::escape(name);
-    let word = "[A-Za-z_][A-Za-z0-9_]*";
-    let commands = [
-        format!(r"unset(?:[ \t]+-[nvf]+)*(?:[ \t]+{word})+"),
-        format!(r#"set[ \t]+--(?:[ \t]+(?:{word}|"\$\{{!{word}@\}}"))+"#),
-        format!(r"env(?:[ \t]+-u[ \t]+{word})+"),
-        format!(r"(?:declare|typeset)[ \t]+-p(?:[ \t]+{word})+"),
-        r"printf[ \t]+'[^'\n]*'".to_owned(),
-        format!(r"\[\[(?:[ \t]+!)?[ \t]+-[Rv][ \t]+{name}\b"),
-    ]
-    .join("|");
-    let clearing = format!(r"(?m)(?:^|[;&|{{}}()!])[ \t]*(?:{commands})|\$\{{{name}\+{word}\}}");
-    let compiled = |pattern: &str| {
-        regex::bytes::Regex::new(&format!("(?-u){pattern}"))
-            .map_err(|error| fault(format!("{pattern}: {error}")))
-    };
-    let clearing = compiled(&clearing)?;
-    let named = compiled(&format!(r"\b{name}\b"))?;
+    let pattern = format!(r"(?-u)\$\{{{}\+[A-Za-z0-9_]*\}}", regex::escape(name));
+    let tested =
+        regex::bytes::Regex::new(&pattern).map_err(|error| fault(format!("{pattern}: {error}")))?;
     let mut setting = BTreeSet::new();
     for path in MEASURE_CLEARERS {
         if !found.contains(path) {
             continue;
         }
         let sets = match regular_bytes(&top.join(path))? {
-            Some(bytes) => {
-                let mut joined = Vec::with_capacity(bytes.len());
-                let mut at = 0;
-                while let Some(&byte) = bytes.get(at) {
-                    if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
-                        at += 2;
-                    } else {
-                        joined.push(byte);
-                        at += 1;
-                    }
-                }
-                named.is_match(&clearing.replace_all(&joined, &b" "[..]))
-            }
+            Some(bytes) => shell_commands(&bytes)
+                .iter()
+                .any(|command| !clears_only(command, name.as_bytes(), &tested)),
             None => true,
         };
         if sets {
@@ -1045,6 +1020,122 @@ fn measure_setters(
         }
     }
     Ok(setting)
+}
+
+/// `text` contains the word after quote and escape processing. `single` records whether the word has
+/// a single-quoted segment, and `other` whether it has a segment outside single quotes.
+#[derive(Default)]
+struct Word {
+    text: Vec<u8>,
+    single: bool,
+    other: bool,
+}
+
+fn shell_commands(bytes: &[u8]) -> Vec<Vec<Word>> {
+    let mut commands = Vec::new();
+    let mut command = Vec::new();
+    let mut word: Option<Word> = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        at += 1;
+        match byte {
+            b'\\' if bytes.get(at) == Some(&b'\n') => at += 1,
+            b'\\' => {
+                let held = word.get_or_insert_with(Word::default);
+                held.other = true;
+                if let Some(&next) = bytes.get(at) {
+                    held.text.push(next);
+                    at += 1;
+                }
+            }
+            b'\'' => {
+                let held = word.get_or_insert_with(Word::default);
+                held.single = true;
+                while let Some(&next) = bytes.get(at) {
+                    at += 1;
+                    if next == b'\'' {
+                        break;
+                    }
+                    held.text.push(next);
+                }
+            }
+            b'"' => {
+                let held = word.get_or_insert_with(Word::default);
+                held.other = true;
+                while let Some(&next) = bytes.get(at) {
+                    at += 1;
+                    match (next, bytes.get(at)) {
+                        (b'"', _) => break,
+                        (b'\\', Some(b'\n')) => at += 1,
+                        (b'\\', Some(&escaped @ (b'"' | b'\\' | b'$' | b'`'))) => {
+                            held.text.push(escaped);
+                            at += 1;
+                        }
+                        _ => held.text.push(next),
+                    }
+                }
+            }
+            b'#' if word.is_none() => {
+                while bytes.get(at).is_some_and(|&next| next != b'\n') {
+                    at += 1;
+                }
+            }
+            b' ' | b'\t' => command.extend(word.take()),
+            b';' | b'&' | b'|' | b'\n' | b'(' | b')' => {
+                command.extend(word.take());
+                if !command.is_empty() {
+                    commands.push(std::mem::take(&mut command));
+                }
+            }
+            _ => {
+                let held = word.get_or_insert_with(Word::default);
+                held.other = true;
+                held.text.push(byte);
+            }
+        }
+    }
+    command.extend(word.take());
+    if !command.is_empty() {
+        commands.push(command);
+    }
+    commands
+}
+
+fn clears_only(command: &[Word], name: &[u8], tested: &regex::bytes::Regex) -> bool {
+    const KEYWORDS: [&[u8]; 9] = [
+        b"if", b"then", b"do", b"else", b"elif", b"while", b"until", b"!", b"{",
+    ];
+    let start = command
+        .iter()
+        .position(|word| !KEYWORDS.contains(&word.text.as_slice()))
+        .unwrap_or(command.len());
+    let words = &command[start..];
+    let text = |at: usize| words.get(at).map(|word| word.text.as_slice());
+    let identifier =
+        |byte: Option<&u8>| byte.is_some_and(|&byte| byte == b'_' || byte.is_ascii_alphanumeric());
+    words.iter().enumerate().all(|(at, word)| {
+        let rest = tested.replace_all(&word.text, &b""[..]);
+        let named = rest.windows(name.len()).enumerate().any(|(from, window)| {
+            window == name
+                && !identifier(from.checked_sub(1).and_then(|before| rest.get(before)))
+                && !identifier(rest.get(from + name.len()))
+        });
+        if !named {
+            return true;
+        }
+        let exact = word.text == name;
+        match text(0) {
+            Some(b"unset") => exact && at > 0,
+            Some(b"set") => exact && at > 1 && text(1) == Some(b"--"),
+            Some(b"env") => exact && at > 0 && text(at - 1) == Some(b"-u"),
+            Some(b"declare" | b"typeset") => {
+                exact && at > 1 && (1..at).all(|option| text(option) == Some(b"-p"))
+            }
+            Some(b"[[") => exact && at > 0 && matches!(text(at - 1), Some(b"-R" | b"-v")),
+            Some(b"printf") => at == 1 && word.single && !word.other,
+            _ => false,
+        }
+    })
 }
 
 /// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
