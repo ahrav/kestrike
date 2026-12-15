@@ -57,7 +57,6 @@ impl From<&Metadata> for Identity {
 pub struct Opened {
     pub(super) file: File,
     identity: Identity,
-    mode: u32,
 }
 
 impl Opened {
@@ -73,12 +72,7 @@ impl Opened {
             return Err(Unreadable::NotRegular);
         }
         let identity = Identity::from(&status);
-        let mode = status.mode() & 0o7777;
-        Ok(Self {
-            file,
-            identity,
-            mode,
-        })
+        Ok(Self { file, identity })
     }
 
     /// The identity the file had when it was opened.
@@ -88,11 +82,6 @@ impl Opened {
 
     pub(crate) fn len(&self) -> u64 {
         self.identity.size
-    }
-
-    /// The file's permission bits when it was opened.
-    pub fn mode(&self) -> u32 {
-        self.mode
     }
 
     /// Fills `buffer` with the file's bytes from `offset`.
@@ -110,8 +99,7 @@ impl Opened {
     ///
     /// Returns the OS error if the status query fails.
     pub fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
 
     /// Pins the file for starts, with its descriptor numbered above
@@ -166,7 +154,11 @@ impl Pinned {
     /// `current_mode` reports the pinned file's permission bits even after
     /// another file replaces it at its original path.
     pub(crate) fn current_mode(&self) -> io::Result<u32> {
-        let status = step::call(Step::Stat, || self.file.metadata())?;
-        Ok(status.mode() & 0o7777)
+        mode_of(&self.file)
     }
+}
+
+fn mode_of(file: &File) -> io::Result<u32> {
+    let status = step::call(Step::Stat, || file.metadata())?;
+    Ok(status.mode() & 0o7777)
 }

@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 
-use super::fixture::{Case, bind, name, observed, scripted};
+use super::fixture::{Case, bind, name, observed, scripted, vanished};
 use super::{Error, Name, Store, Unreadable};
 use crate::exit::Supervisor;
 use crate::step::{Outcome, Step};
@@ -127,6 +127,72 @@ fn resolution_errors_map_to_their_refusals() {
     assert!(matches!(unreadable(libc::ELOOP), Unreadable::Symlink));
     assert!(matches!(unreadable(libc::EXDEV), Unreadable::CrossMount));
     assert!(matches!(unreadable(libc::ENOENT), Unreadable::Io(_)));
+}
+
+#[test]
+fn read_host_takes_the_open_s_enoent_alone_as_an_absent_file() {
+    let case = Case::new();
+    let path = case.root.join("file");
+    fs::write(&path, b"bytes").expect("the file is written");
+    let absent = super::read_host(&case.root.join("absent"), 64);
+    assert!(matches!(absent, Ok(None)), "{absent:?}");
+    let enoent = Outcome::Errno(libc::ENOENT);
+    let (opened, reached) = scripted([(0, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(opened, Some(Ok(None))),
+        "the open's ENOENT reads as an absent file: {opened:?}"
+    );
+    assert_eq!(reached, [Step::Open]);
+    let (status, reached) = scripted([(1, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(&status, Some(Err(error)) if vanished(error)),
+        "the status query's ENOENT is a host fault: {status:?}"
+    );
+    assert_eq!(reached, [Step::Open, Step::Stat]);
+    let (read, _) = scripted([], || super::read_host(&path, 64));
+    assert!(
+        matches!(&read, Some(Ok(Some(bytes))) if bytes == b"bytes"),
+        "{read:?}"
+    );
+}
+
+/// For both the opened file and its pinned descriptor, `current_mode`
+/// queries `Step::Stat` once and returns the mode masked with `0o7777`,
+/// preserving the set-user-ID bit. If the query fails, `current_mode`
+/// propagates its errno.
+#[test]
+fn the_current_mode_is_the_permission_bits_of_one_status_query() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let path = case.root.join("file");
+    fs::write(&path, b"bytes").expect("the file is written");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o4750)).expect("the mode is set");
+    let status = fs::metadata(&path).expect("the file has a status").mode();
+    assert_eq!(
+        (status & 0o7777, status & libc::S_IFMT),
+        (0o4750, libc::S_IFREG),
+        "premise: the status holds the set-user-ID bit and the file type"
+    );
+    let read = |mode: &dyn Fn() -> std::io::Result<u32>, fault: Option<i32>| {
+        let fault = fault.map(|errno| (0, Outcome::Errno(errno)));
+        let (mode, reached) = scripted(fault, mode);
+        let mode = mode.expect("the read returns");
+        (mode.map_err(|error| error.raw_os_error()), reached)
+    };
+    let opened = super::open_host(&path).expect("the file opens");
+    let mode = || opened.current_mode();
+    assert_eq!(read(&mode, None), (Ok(0o4750), vec![Step::Stat]));
+    assert_eq!(
+        read(&mode, Some(libc::EIO)),
+        (Err(Some(libc::EIO)), vec![Step::Stat])
+    );
+    let pinned = opened.pinned().expect("the file is pinned");
+    let mode = || pinned.current_mode();
+    assert_eq!(read(&mode, None), (Ok(0o4750), vec![Step::Stat]));
+    assert_eq!(
+        read(&mode, Some(libc::EIO)),
+        (Err(Some(libc::EIO)), vec![Step::Stat])
+    );
 }
 
 /// The confined open refuses a parent component, a mount crossing and a

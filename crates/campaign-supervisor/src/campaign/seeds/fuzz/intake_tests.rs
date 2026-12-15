@@ -261,6 +261,45 @@ fn the_file_a_key_rests_on_is_removed_last() {
     );
 }
 
+/// A filing removes the worker's files in the order of `Evidence::files`.
+/// The observer replaces the kept input with a directory at the filing's
+/// last step, so the input's removal fails: the filing returns
+/// `Error::Held` with the libFuzzer copy removed and the claim in place.
+#[test]
+fn a_removal_cut_at_the_input_has_removed_its_copy_and_keeps_the_claim() {
+    let files = [
+        ("crash-0", "i"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let last = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        filed.expect("the filing returns").unwrap();
+        assert!(names(&artifacts).is_empty());
+        reached.len() - 1
+    };
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let (mut step, input) = (0, artifacts.join("first-failure.input"));
+    let observe = move |_| {
+        if step == last {
+            std::fs::remove_file(&input).unwrap();
+            std::fs::create_dir(&input).unwrap();
+        }
+        step += 1;
+    };
+    let cut = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(matches!(cut, Err(Error::Held(_))), "{cut:?}");
+    assert_eq!(
+        names(&artifacts),
+        ["first-failure.claim", "first-failure.input"]
+    );
+    assert!(artifacts.join("first-failure.input").is_dir());
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+}
+
 /// Two bundles have one digest when they differ only in diagnostic and
 /// checkpoint records, which carry a run's timings, and another when a
 /// semantic record or the bytes after the last whole record differ.
@@ -533,6 +572,59 @@ fn a_corpus_that_cannot_be_listed_holds_intake_with_the_workers_files_kept() {
     let filed = filed(&session, &artifacts);
     assert!(matches!(filed, Err(Error::Held(_))), "{filed:?}");
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+}
+
+#[test]
+fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
+    use crate::step::{Outcome, Step};
+    let case = Case::new();
+    let discard = |leg: &str, at: Option<usize>| {
+        let (base, artifacts) = (case.root.join(leg), case.root.join(leg).join("artifacts"));
+        std::fs::create_dir_all(base.join("corpus")).unwrap();
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(base.join("corpus/same"), "the input").unwrap();
+        let input = artifacts.join("first-failure.input");
+        std::fs::write(&input, "the input").unwrap();
+        let at = at.map(|at| (at, Outcome::Errno(libc::ENOENT)));
+        let (discarded, reached) = crate::store::fixture::scripted(at, || {
+            discarded(&base, &artifacts, &[input.as_path()], Some(b"the input"))
+        });
+        let kept = (base.join("corpus/same").exists(), input.exists());
+        (discarded.expect("the discard returns"), reached, kept)
+    };
+    let (discarded, reached, kept) = discard("read", None);
+    discarded.expect("an entry with the input's bytes is discarded");
+    assert_eq!(
+        kept,
+        (false, false),
+        "the entry or the worker's input stays"
+    );
+    let read = reached.iter().position(|step| *step == Step::Read);
+    let read = read.expect("the entry's bytes are read");
+    assert_eq!(
+        reached[read - 2..=read],
+        [Step::Open, Step::Stat, Step::Read]
+    );
+    let (opened, _, kept) = discard("open", Some(read - 2));
+    assert!(
+        opened.is_ok(),
+        "the open's ENOENT reads as no file: {opened:?}"
+    );
+    assert_eq!(
+        kept,
+        (true, false),
+        "an entry that read as no file is removed"
+    );
+    let (status, _, kept) = discard("status", Some(read - 1));
+    assert!(
+        matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
+        "the status query's ENOENT holds intake: {status:?}"
+    );
+    assert_eq!(
+        kept,
+        (true, true),
+        "the held intake removes the entry or the worker's input"
+    );
 }
 
 /// A corpus entry that intake cannot read may be the failing input, so
@@ -1468,6 +1560,425 @@ fn each_failing_input_of_a_directory_gets_its_own_filing() {
     assert_eq!(names(&artifacts), ["slow-unit-0"]);
     assert!(names(&corpus).is_empty());
     assert_eq!(findings(&plan.root).len(), 2);
+}
+
+#[test]
+fn a_failed_comparison_of_a_workers_file_holds_intake_with_its_claim_in_place() {
+    use crate::step::{Outcome, Step};
+    let files = [
+        ("crash-1", "a"),
+        ("crash-2", "bb"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    let compared = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "merge", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        assert_eq!(filed.expect("the filing returns").unwrap().key, "a claim");
+        assert_eq!(names(&artifacts), ["crash-2"]);
+        let pair = [Step::Open, Step::Stat, Step::Open, Step::Stat, Step::Read];
+        let compared = reached.windows(pair.len()).position(|steps| steps == pair);
+        let compared = compared.expect("crash-2 is opened and crash-1 is read");
+        let written = reached.iter().position(|step| {
+            matches!(
+                step,
+                Step::Unlink | Step::Mkdir | Step::Write | Step::Rename
+            )
+        });
+        assert!(
+            written.is_some_and(|written| compared + pair.len() <= written),
+            "the comparisons precede the filing's first change: {reached:?}"
+        );
+        compared
+    };
+    for (at, errno) in [(compared + 3, libc::ENOENT), (compared + 4, libc::EIO)] {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "merge", &files);
+        let fault = [(at, Outcome::Errno(errno))];
+        let (held, _) = crate::store::fixture::scripted(fault, || filed(&session, &artifacts));
+        let held = held.expect("the filing returns");
+        assert!(
+            held.is_err(),
+            "{errno}: the comparison's fault holds intake: {held:?}"
+        );
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{errno}");
+        assert!(findings(&plan.root).is_empty(), "{errno}");
+        let directory = plan.root.join("failures").join(id("a claim"));
+        assert!(!directory.exists(), "{errno}");
+        let storing = session.filing.lock().unwrap().storing.clone();
+        assert!(storing.is_empty(), "{errno}: {storing:?}");
+        let again = filed(&session, &artifacts).unwrap();
+        assert_eq!(again.key, "a claim", "{errno}");
+        assert_eq!(count(&plan.root, "a claim"), Some(1), "{errno}");
+        assert_eq!(names(&artifacts), ["crash-2"], "{errno}");
+        let other = filed(&session, &artifacts).unwrap();
+        assert_eq!(other.key, "libfuzzer: crash", "{errno}");
+        let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
+        assert_eq!(
+            std::fs::read(stored.join("input")).unwrap(),
+            b"bb",
+            "{errno}"
+        );
+        assert!(names(&artifacts).is_empty(), "{errno}");
+        assert_eq!(findings(&plan.root).len(), 2, "{errno}");
+    }
+}
+
+#[test]
+fn a_workers_file_that_is_no_regular_file_holds_intake_with_the_files_kept() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    let artifacts = left(&session, "merge", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let filed = filed(&session, &artifacts);
+    assert!(
+        matches!(filed, Err(Error::Unreadable(Unreadable::NotRegular))),
+        "{filed:?}"
+    );
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+    assert!(findings(&plan.root).is_empty());
+    assert!(!plan.root.join("failures").join(id("a claim")).exists());
+}
+
+#[test]
+fn a_repeat_of_a_known_key_with_a_file_it_cannot_compare_is_held_uncounted() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let artifacts = left(&session, "w1", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(refused, Err(Error::Unreadable(Unreadable::NotRegular))),
+        "{refused:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+    std::fs::remove_dir(artifacts.join("crash-1")).unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
+fn a_counted_repeat_under_other_keeps_a_file_it_cannot_compare() {
+    session!(case, plan, worker, session);
+    for number in 0..KEYS {
+        let mut filing = session.filing.lock().unwrap();
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let first = [
+        ("first-failure.claim", "the first\n"),
+        ("first-failure.input", "a"),
+    ];
+    let first = filed(&session, &left(&session, "w0", &first)).unwrap();
+    assert_eq!(first.key, OTHER);
+    let files = [
+        ("first-failure.claim", "the second\n"),
+        ("first-failure.input", "b"),
+    ];
+    let artifacts = left(&session, "w1", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!(repeat.key, OTHER);
+    assert_eq!(count(&plan.root, OTHER), Some(2));
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+}
+
+/// At `KEYS - 1` recorded keys, a failed comparison leaves `storing`
+/// unchanged, so the next distinct failure can reserve its own key. For
+/// an already reserved key, `admitted` returns `Admitted::Staged` and
+/// preserves the pending fault.
+#[test]
+fn a_failed_comparison_reserves_no_key_toward_the_bound() {
+    {
+        let case = Case::new();
+        let mut filing = Filing {
+            record: super::super::Record::default(),
+            storing: BTreeSet::new(),
+        };
+        for number in 0..KEYS - 1 {
+            filing.record.keys.insert(format!("key {number}"), 1);
+        }
+        let fault = || Some(held(io::Error::from_raw_os_error(libc::EIO)));
+        let failed = filing.admitted(&case.root, true, "the failing", &mut fault());
+        assert!(matches!(failed, Err(Error::Held(_))), "{failed:?}");
+        assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+        let other = filing.admitted(&case.root, true, "the other", &mut None);
+        assert!(
+            matches!(&other, Ok(Admitted::Reserved(key)) if key == "the other"),
+            "{other:?}"
+        );
+        let mut kept = fault();
+        let staged = filing.admitted(&case.root, true, "the other", &mut kept);
+        assert!(matches!(staged, Ok(Admitted::Staged)), "{staged:?}");
+        assert!(kept.is_some());
+    }
+    session!(case, plan, worker, session);
+    for number in 0..KEYS - 1 {
+        let mut filing = session.filing.lock().unwrap();
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let failing = [
+        ("first-failure.claim", "the failing\n"),
+        ("first-failure.input", "a"),
+    ];
+    let failing = left(&session, "w0", &failing);
+    std::fs::create_dir(failing.join("crash-1")).unwrap();
+    let refused = filed(&session, &failing);
+    assert!(matches!(refused, Err(Error::Unreadable(_))), "{refused:?}");
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    let other = [
+        ("first-failure.claim", "the other\n"),
+        ("first-failure.input", "b"),
+    ];
+    let other = filed(&session, &left(&session, "w1", &other)).unwrap();
+    assert_eq!(other.key, "the other");
+    let failures = plan.root.join("failures");
+    assert!(failures.join(id("the other")).exists());
+    assert!(!failures.join(id(OTHER)).exists());
+    assert!(!failures.join(id("the failing")).exists());
+}
+
+#[test]
+fn a_full_key_table_sends_a_new_key_to_other_at_the_root_alone() {
+    let case = Case::new();
+    let mut filing = Filing {
+        record: super::super::Record::default(),
+        storing: BTreeSet::new(),
+    };
+    for number in 0..KEYS {
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let control = case.root.join("control");
+    let under = filing.admitted(&control, false, "a new key", &mut None);
+    assert!(
+        matches!(&under, Ok(Admitted::Reserved(key)) if key == "a new key"),
+        "{under:?}"
+    );
+    let rooted = filing.admitted(&case.root, true, "a new key", &mut None);
+    assert!(
+        matches!(&rooted, Ok(Admitted::Reserved(key)) if key == OTHER),
+        "{rooted:?}"
+    );
+}
+
+/// Dropping `Reserved` after `release` under the record lock preserves a
+/// later reservation for the same key in `storing`.
+#[test]
+fn a_released_reservation_keeps_a_later_reservation_of_its_key() {
+    session!(case, plan, worker, session);
+    let entry = (plan.root.clone(), "a claim".to_owned());
+    let mut reserved = Reserved {
+        session: &session,
+        entry: Some(entry.clone()),
+    };
+    {
+        let mut filing = session.filing.lock().unwrap();
+        filing.storing.insert(entry.clone());
+        reserved.release(&mut filing);
+        assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+        filing.storing.insert(entry.clone());
+    }
+    drop(reserved);
+    let filing = session.filing.lock().unwrap();
+    assert!(filing.storing.contains(&entry), "{:?}", filing.storing);
+}
+
+/// A failed intake releases its `(base, key)` reservation before
+/// returning, and the next intake of the key files it. The scripted `EIO`
+/// fails the first directory creation, which staging makes for a reserved
+/// key.
+#[test]
+fn a_staging_that_fails_frees_its_key_for_the_next_intake() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    crate::step::install(Some(Script {
+        nth: Some((Step::Mkdir, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let refused = filed(&session, &artifacts);
+    let reached = crate::step::install(None).unwrap().reached;
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+    let made = reached.iter().filter(|step| **step == Step::Mkdir);
+    assert_eq!(
+        (made.count(), reached.last()),
+        (1, Some(&Step::Mkdir)),
+        "premise: the intake ends at its first directory creation: {reached:?}"
+    );
+    let storing = session.filing.lock().unwrap().storing.clone();
+    assert!(storing.is_empty(), "{storing:?}");
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    let again = filed(&session, &artifacts).unwrap();
+    assert_eq!(again.key, "a claim");
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+    assert!(names(&artifacts).is_empty());
+}
+
+/// `release` notifies `stored`, which wakes an intake waiting for the
+/// released key. The waiter sends its signal while it holds the record
+/// lock, so the releasing thread acquires the lock after the waiter
+/// enters its wait.
+#[test]
+fn a_released_reservation_wakes_an_intake_that_waits_for_its_key() {
+    session!(case, plan, worker, session);
+    let entry = (plan.root.clone(), "a claim".to_owned());
+    let mut reserved = Reserved {
+        session: &session,
+        entry: Some(entry.clone()),
+    };
+    session.filing.lock().unwrap().storing.insert(entry.clone());
+    let (waiting, waits) = std::sync::mpsc::channel();
+    let (woken, wakes) = std::sync::mpsc::channel();
+    let woke = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut filing = session.filing.lock().unwrap();
+            waiting.send(()).unwrap();
+            while filing.storing.contains(&entry) {
+                filing = session.stored.wait(filing).unwrap();
+            }
+            woken.send(()).unwrap();
+        });
+        waits.recv().unwrap();
+        reserved.release(&mut session.filing.lock().unwrap());
+        let woke = wakes.recv_timeout(Duration::from_secs(10)).is_ok();
+        session.stored.notify_all();
+        woke
+    });
+    assert!(woke, "the release wakes the waiting intake");
+}
+
+/// If a corpus file grows after its status query, the discard keeps the
+/// file even when its prefix matches the failing input, and it removes
+/// an exact copy. If the end-of-file probe fails, the discard returns
+/// `Error::Held` and preserves both the corpus copy and the worker's
+/// input.
+#[test]
+fn a_corpus_entry_that_grows_after_its_status_query_stays() {
+    use crate::step::{Outcome, Step};
+    let case = Case::new();
+    let setup = |leg: &str| {
+        let base = case.root.join(leg);
+        let artifacts = base.join("artifacts");
+        std::fs::create_dir_all(base.join("corpus")).unwrap();
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(base.join("corpus/entry"), "the input").unwrap();
+        let input = artifacts.join("first-failure.input");
+        std::fs::write(&input, "the input").unwrap();
+        (base, artifacts, input)
+    };
+    let discard = |(base, artifacts, input): &(PathBuf, PathBuf, PathBuf)| {
+        discarded(base, artifacts, &[input.as_path()], Some(b"the input"))
+    };
+    let grown = setup("grown");
+    let mut grow = Some(grown.0.join("corpus/entry"));
+    let observe = move |step| {
+        if step == Step::Read
+            && let Some(entry) = grow.take()
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(entry)
+                .unwrap();
+            io::Write::write_all(&mut file, b" and more").unwrap();
+        }
+    };
+    let result = crate::store::fixture::observed(observe, || discard(&grown));
+    result.expect("the discard passes over the grown entry");
+    let entry = std::fs::read(grown.0.join("corpus/entry")).unwrap();
+    assert_eq!(entry, b"the input and more", "the grown entry stays");
+    assert!(!grown.2.exists(), "the worker's input is removed");
+    let exact = setup("exact");
+    let (result, reached) = crate::store::fixture::scripted([], || discard(&exact));
+    result.unwrap().expect("the exact copy is discarded");
+    assert!(
+        !exact.0.join("corpus/entry").exists(),
+        "the exact copy is removed"
+    );
+    let reads = reached
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| **step == Step::Read);
+    let after = reads.map(|(at, _)| at).nth(1);
+    let after = after.expect("the byte after the input's bytes is read");
+    let faulted = setup("faulted");
+    let fault = [(after, Outcome::Errno(libc::EIO))];
+    let (result, _) = crate::store::fixture::scripted(fault, || discard(&faulted));
+    let result = result.expect("the discard returns");
+    assert!(matches!(result, Err(Error::Held(_))), "{result:?}");
+    assert!(faulted.0.join("corpus/entry").exists());
+    assert!(faulted.2.exists());
+}
+
+/// Intake stops before filing if a worker entry is a symlink, whether it
+/// targets an exact copy, targets different contents, or dangles.
+#[test]
+fn a_symlink_among_the_compared_files_holds_intake() {
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    for target in [Some("a"), Some("b"), None] {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let named = case.root.join("named");
+        if let Some(bytes) = target {
+            std::fs::write(&named, bytes).unwrap();
+        }
+        std::os::unix::fs::symlink(&named, artifacts.join("crash-1")).unwrap();
+        let refused = filed(&session, &artifacts);
+        assert!(
+            matches!(refused, Err(Error::Unreadable(Unreadable::Symlink))),
+            "{target:?}: {refused:?}"
+        );
+        assert_eq!(
+            names(&artifacts),
+            ["crash-1", "first-failure.claim", "first-failure.input"],
+            "{target:?}"
+        );
+        assert!(findings(&plan.root).is_empty(), "{target:?}");
+        let directory = plan.root.join("failures").join(id("a claim"));
+        assert!(!directory.exists(), "{target:?}");
+        assert_eq!(count(&plan.root, "a claim"), None, "{target:?}");
+        assert_eq!(named.exists(), target.is_some(), "{target:?}");
+    }
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let named = case.root.join("named");
+    std::fs::write(&named, "a").unwrap();
+    let corpus = plan.root.join("corpus");
+    std::os::unix::fs::symlink(&named, corpus.join("linked")).unwrap();
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(refused, Err(Error::Unreadable(Unreadable::Symlink))),
+        "{refused:?}"
+    );
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    assert_eq!(names(&corpus), ["linked"]);
+    assert_eq!(std::fs::read(&named).unwrap(), b"a");
 }
 
 /// A claim is paired with the worker's kept input alone. A kill between
