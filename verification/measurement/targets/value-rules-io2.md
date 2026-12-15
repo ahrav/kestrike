@@ -96,7 +96,7 @@ All inputs are read from runs under the kind's first seal, in the order the run 
 - **M**, the noise median of a hit-latency row: the median of the row's values over the cell's first ten complete `noise` runs, five of one build of the start commit and five of a second build of the same source made in another directory. The median of an even count is the mean of its two middle values.
 - **F**, the noise floor of a hit-latency row: the largest distance of a value from M over those ten runs. Where F exceeds 0.10 × M, `noise` runs of the same two builds are ordered, one of each build in turn, until the row holds twenty lines, and M and F are computed over those twenty.
 - **F** of a row the start commit cannot produce (`fill-latency-p99`, `hit-throughput`, `fill-throughput`): ten complete `characterization` runs are ordered under the seal, the ceiling run the first of them. F is the largest distance of the row's figure from its median over the ten, plus C × (F ÷ M of `hit-latency-p99` for `fill-latency-p99`, of `hit-latency-p50` for the two throughput rows). The first term is the raw path's own run-to-run spread on the cell. The second carries the cache path's spread, read where the start commit can show it.
-- **The start-commit floor** of a hit-latency row: the median of the row's values over the cell's five complete `baseline` runs; a further run is ordered only in the place of a void one. It is the floor under the row: a judged median worse than the floor by more than F reads missed, whatever the row's value.
+- **The start-commit floor** of a hit-latency row: the median of the row's values over the cell's five complete `baseline` runs; a further run is ordered only in the place of a void one.
 
 ## The value of a row
 
