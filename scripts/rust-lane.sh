@@ -448,8 +448,6 @@ native_identity() {
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
   linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
-  # A record carrying the controlled build's lineage must name the pinned commits and what this install
-  # measures; the record's digest is the identity receipts and envelopes bind.
   grep -qE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
   case $status in
     0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;

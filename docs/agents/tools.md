@@ -574,6 +574,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
+| `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
@@ -2788,14 +2789,19 @@ binary Cargo built for the test executable.
 ## The tool native-install
 
 ```sh
+bash scripts/tool.sh native-install apply ROOT COPY TREE
+bash scripts/tool.sh native-install archives LIBDIR
 bash scripts/tool.sh native-install arm-part FILE
+bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
 ```
 
-`crates/spdk-sys/native/install.sh build` starts both words ahead of its clone and stops at a nonzero
-exit with that exit code. The script keeps the build's recipe and its pins, and the tool holds the two
-reads of the build host. `build` therefore needs `rustup` and the pinned stable toolchain before its
-first clone, as every caller of the launcher does. A `build` run as another user, root for a PREFIX
+`crates/spdk-sys/native/install.sh` starts the five words and stops at a nonzero exit with that exit
+code. `build` starts `prefix` and `arm-part` ahead of its clone and `apply` behind it. `measure`,
+which `build`, `record` and the lanes run, starts `patches` and `archives`. The script keeps the
+build's recipe and its pins, and the tool holds the two reads of the build host and the listing and
+hashing of the patch set and of an install's archives. `build`, `record` and `measure` therefore need
+`rustup` and the pinned stable toolchain, as every caller of the launcher does. A `build` run as another user, root for a PREFIX
 under `/opt` say, stops at the launcher with exit 127 where that user has no `rustup` or no pinned
 toolchain. Where that user has both, the launcher builds the binary as that user and leaves that
 user's files under `target/tools`, where a later call of the launcher by the checkout's owner can
@@ -2863,15 +2869,43 @@ The word judges one reading of the file system: an entry made under PREFIX betwe
 install is outside it. `access` answers for the real user and group. The byte list holds for the
 prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the caller wrote them.
 
+`archives LIBDIR` prints one line for each entry of LIBDIR whose name ends in `.a` and starts with
+another byte than `.`, in the byte order of the names: the SHA-256 of the entry's bytes, two spaces
+and the name, as `sha256sum` prints a file. A name that holds a backslash or a line feed gives a line
+that starts with a backslash and holds `\\` and `\n` in their places. `measure` writes the lines of
+the `libspdk_` and `librte_` archives to its file `native-archives.txt` and prints every line behind
+`Archive: `.
+
+`patches ROOT` prints the SHA-256 of the lines of the `.patch` entries of the directory `patches`
+under ROOT, selected and ordered the same way and each named by `patches/` and its name, and a line
+feed. For no patch it prints the SHA-256 of the empty text. `measure` prints the digest as its
+`Patches` line.
+
+`apply ROOT COPY TREE` makes the directory COPY and the directory `patches` in it, each at mode 0700
+by a create that fails on an entry of that name, and writes each patch of ROOT into a new file
+there. With every copy written it runs `git -C TREE apply --index` on each copy in the byte order of
+the names, and prints the digest `patches` prints for the bytes it copied. `build` compares that
+digest with the `Patches` line it measures behind the build.
+
+Each of the three words exits 1 with one line for a directory it cannot list, for a selected name
+that is not UTF-8 or holds a carriage return, and for a selected entry that it cannot open or read or
+that is no regular file by its opened descriptor. `apply` also exits 1 for a COPY it cannot make and
+for a `git apply` that fails, with the command and Git's standard error on its line.
+
 The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` and `prefix_tests.rs`
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
-the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
-`build` over stand-ins of `git`, `configure` and `make`, and the build case of
-`crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
+the line `arm-part` prints, the lines of `archives` and the digest of `patches` to the host's
+`sha256sum`, and `apply` to a Git tree of its own. The cases of
+`crates/kestrike-tools/src/tools/native_install/sums_tests.rs` hold the selection, the order, the
+line's form and each refusal; a listing that fails gives `selected` a failed open and a failed read
+as values. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
+`build` over stand-ins of `git`, `configure` and `make`, and the cases of
+`crates/kestrike-tools/tests/rust_lane_native.rs` that run its `build` or its `measure`, start the
+tool through the launcher: they fail on a
 host without the pinned toolchain, and the first of them starts the launcher once in the test
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte

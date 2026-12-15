@@ -621,23 +621,10 @@ const FAILING_MKTEMP: &str = concat!(
     "PATH=${PATH#*:} exec mktemp \"$@\"\n",
 );
 
-const SHORT_TEE: &str = concat!(
-    "#!/usr/bin/env bash\n",
-    "PATH=${PATH#*:}\n",
-    "[ \"${1##*/}\" = \"${STUB_CUT:-patches.list}\" ] || STUB_KEPT=-0\n",
-    "tee \"$1.whole\" && head -c \"$STUB_KEPT\" \"$1.whole\" > \"$1\"\n",
-);
-
 const CUT_CAT: &str = concat!(
     "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
     "case \"${1:-}\" in */lineage|*/record|'') head -c 20 \"$@\"; exit 1 ;; esac\n",
     "exec cat \"$@\"\n",
-);
-
-const SHORT_SUMS: &str = concat!(
-    "#!/usr/bin/env bash\n",
-    "PATH=${PATH#*:}\n",
-    "case \"$*\" in *.a) sha256sum \"$@\" | head -c \"$STUB_KEPT\" ;; *) exec sha256sum \"$@\" ;; esac\n",
 );
 
 fn stand_in(lane: &Lane, name: &str, program: &str, script: &str, behind: &[PathBuf]) -> OsString {
@@ -695,8 +682,11 @@ impl Rig {
                 "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
                 "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
                 "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
-                "[ \"$3\" != apply ] || {{ [ -z \"${{STUB_PATCH:-}}\" ] || echo changed >> \"$STUB_PATCH\"; ",
-                "(cd \"$2\" && cat \"${{!#}}\") >> \"${{STUB_APPLIED:-/dev/null}}\"; exit; }}\n",
+                "[ \"$3\" != apply ] || {{ patch=${{!#}}; ",
+                "[ -z \"${{STUB_PATCH:-}}\" ] || echo changed >> \"$STUB_PATCH\"; ",
+                "[ \"${{patch##*/}}\" != \"${{STUB_UNAPPLIED:-}}\" ] || ",
+                "{{ echo 'patch does not apply' >&2; exit 1; }}; ",
+                "(cd \"$2\" && cat \"$patch\") >> \"${{STUB_APPLIED:-/dev/null}}\"; exit; }}\n",
                 "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
                 "*) echo {spdk} ;; esac; }}\n",
             ),
@@ -968,32 +958,31 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     let digest = patch_set(&names.map(|name| (name, name)));
     let applied = lane.path("applied");
     let record = bytes(&rig.record);
-    let bin = [lane.bin()];
     let build_txt = rig.install.join("share/spdk-sys/build.txt");
-    let short = stand_in(&lane, "short", "tee", SHORT_TEE, &bin);
-    let step = rig.build(
-        &lane,
-        &[
-            ("PATH", short.as_os_str()),
-            ("STUB_KEPT", OsStr::new("0")),
-            ("STUB_APPLIED", applied.as_os_str()),
-        ],
-    );
-    refused(
-        &step,
-        "install.sh: read 0 of the 2 names in the listing of native/patches",
-    );
-    assert!(absent(&applied), "the refused build applied a patch");
-    assert!(absent(&rig.install), "the refused build installed");
     let entry = patches.join("0003-entry.patch");
     made(&entry);
     let step = rig.build(&lane, &[("STUB_APPLIED", applied.as_os_str())]);
     refused(
         &step,
-        "install.sh: native/patches/0003-entry.patch is no regular file",
+        "native-install: native/patches/0003-entry.patch cannot be hashed: the entry is no regular \
+         file",
     );
     assert!(absent(&applied), "the refused build applied a patch");
+    assert!(absent(&rig.install), "the refused build installed");
     fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    let step = rig.build(
+        &lane,
+        &[
+            ("STUB_UNAPPLIED", OsStr::new(names[1])),
+            ("STUB_APPLIED", applied.as_os_str()),
+        ],
+    );
+    refused(&step, "/0002-second.patch: patch does not apply");
+    let named = step.stderr.contains("native-install: git -C ");
+    assert!(named, "the refusal names no git command: {}", step.stderr);
+    assert_eq!(read(&applied), names[0], "git apply read other bytes");
+    assert!(absent(&rig.install), "the refused build installed");
+    fs::remove_file(&applied).unwrap_or_else(|error| panic!("{}: {error}", applied.display()));
     let first = patches.join(names[0]);
     let step = rig.build(
         &lane,
@@ -1038,72 +1027,12 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
 }
 
 #[test]
-fn measure_refuses_archive_names_and_digests_it_reads_short() {
+fn measure_refuses_a_failed_read_of_the_build_inputs() {
     let lane = Lane::new();
-    let names = [
-        "librte_e01.a",
-        "librte_e02.a",
-        "librte_e03.a",
-        "libspdk_n1.a",
-        "libspdk_n2.a",
-    ];
-    stand_in_install(&lane, &names);
+    stand_in_install(&lane, &ARCHIVES);
     let krate = scratch_crate(&lane);
     let script = krate.join("native/install.sh");
-    let whole = lineage_of(&lane, &script);
-    assert_eq!(whole.matches("Archive: ").count(), names.len(), "{whole}");
-    let name = names[0].len() + 1;
-    let line = 64 + 2 + names[0].len() + 1;
-    let tee = stand_in(&lane, "short", "tee", SHORT_TEE, &[]);
-    let tee = tee.to_str().expect("PATH is UTF-8");
-    let sums = stand_in(&lane, "sums", "sha256sum", SHORT_SUMS, &[]);
-    let sums = sums.to_str().expect("PATH is UTF-8");
-    let listing = "read 4 of the 5 names in the listing of the archives in";
-    let digests = "read 3 digests of the 5 archives in";
-    let rows = [
-        (tee, 5 * name, None),
-        (tee, 4 * name, Some(listing)),
-        (tee, 5 * name - 3, Some(listing)),
-        (sums, 2 * line, None),
-        (sums, line, Some(digests)),
-        (sums, 2 * line - 9, Some(digests)),
-        (sums, 2 * line - 1, Some(digests)),
-    ];
-    for (path, kept, reason) in rows {
-        let kept = kept.to_string();
-        let env = [
-            ("PATH", path),
-            ("STUB_CUT", "archives"),
-            ("STUB_KEPT", &kept),
-        ];
-        let step = measured(&lane, &script, &env);
-        match reason {
-            None => {
-                assert_eq!(step.code, Some(0), "{kept}: {}", step.stderr);
-                assert_eq!(step.stdout, whole, "{kept}");
-            }
-            Some(reason) => {
-                assert_eq!(step.code, Some(1), "{kept}: {}", step.stdout);
-                assert_eq!(step.stdout, "", "{kept}");
-                assert!(step.stderr.contains(reason), "{kept}: {}", step.stderr);
-            }
-        }
-    }
-    let install = lane.path("install");
-    let mut command = Command::new("bash");
-    command
-        .arg(&script)
-        .arg("measure")
-        .arg(install.join("lib"))
-        .arg(install.join("include"))
-        .arg(lane.dir())
-        .env_remove("BASH_ENV")
-        .env("TMPDIR", "../../tmp");
-    let output = bounded(command, LIMIT);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "a relative TMPDIR: {stderr}");
-    assert_eq!(text(output.stdout, "measure"), whole, "a relative TMPDIR");
-    recorded_inputs(&install);
+    recorded_inputs(&lane.path("install"));
     let recorded = lineage_of(&lane, &script);
     assert!(!recorded.contains("Build inputs: stale"), "{recorded}");
     let failing = "#!/usr/bin/env bash\nPATH=${PATH#*:} tr \"$@\"\nexit 1\n";
@@ -1115,30 +1044,7 @@ fn measure_refuses_archive_names_and_digests_it_reads_short() {
 }
 
 #[test]
-fn measure_refuses_without_its_scratch_directory() {
-    let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
-    let krate = scratch_crate(&lane);
-    let script = krate.join("native/install.sh");
-    let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[]);
-    let install = lane.path("install");
-    let count = lane.path("mktemp-calls");
-    let env = [
-        ("PATH", failing.to_str().expect("PATH is UTF-8")),
-        ("STUB_PREFIX", install.to_str().expect("the path is UTF-8")),
-        ("STUB_COUNT", count.to_str().expect("the path is UTF-8")),
-        ("STUB_FAILS", "1"),
-    ];
-    let step = measured(&lane, &script, &env);
-    refused(&step, "install.sh: making a scratch directory");
-    assert_eq!(step.stdout, "");
-    for name in ["native-archives.txt", "native-configure.txt"] {
-        assert!(absent(&lane.path(name)), "the refused measure wrote {name}");
-    }
-}
-
-#[test]
-fn the_controlled_build_refuses_a_measure_without_its_scratch_directory() {
+fn the_controlled_build_refuses_where_an_allocation_behind_its_install_fails() {
     let lane = Lane::new();
     let rig = Rig::new(&lane);
     if rig.refused_for_its_path(&lane) {
@@ -1148,16 +1054,25 @@ fn the_controlled_build_refuses_a_measure_without_its_scratch_directory() {
     let count = lane.path("mktemp-calls");
     let failing = stand_in(&lane, "failing", "mktemp", FAILING_MKTEMP, &[lane.bin()]);
     let build_txt = rig.install.join("share/spdk-sys/build.txt");
-    for (fails, built) in [("1", false), ("3", true)] {
+    let receipt = format!(
+        "install.sh: making a file in {}",
+        rig.install.join("share/spdk-sys").display()
+    );
+    for (fails, reason, built) in [
+        (1, receipt.as_str(), false),
+        (2, "install.sh: making a scratch directory", true),
+        (3, "install.sh: making a file in src/generated", true),
+    ] {
         let step = rig.build(
             &lane,
             &[
                 ("PATH", failing.as_os_str()),
                 ("STUB_COUNT", count.as_os_str()),
-                ("STUB_FAILS", OsStr::new(fails)),
+                ("STUB_FAILS", OsStr::new(&fails.to_string())),
             ],
         );
-        refused(&step, "install.sh: making a scratch directory");
+        refused(&step, reason);
+        assert_eq!(read(&count), "call\n".repeat(fails), "call {fails}");
         assert_eq!(!absent(&build_txt), built, "call {fails}");
         let kept = bytes(&rig.record) == record;
         assert!(kept, "call {fails}: the refused build changed the record");
@@ -1461,7 +1376,10 @@ fn measure_refuses_an_archive_entry_that_is_no_regular_file() {
         let step = measured(&lane, &script, &[]);
         assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
         assert_eq!(step.stdout, "", "{name}");
-        let reason = format!("install.sh: {} is no regular file", entry.display());
+        let reason = format!(
+            "native-install: {} cannot be hashed: the entry is no regular file",
+            entry.display()
+        );
         assert!(step.stderr.contains(&reason), "{name}: {}", step.stderr);
         let gone = match fifo {
             true => fs::remove_file(&entry),
@@ -1472,7 +1390,7 @@ fn measure_refuses_an_archive_entry_that_is_no_regular_file() {
 }
 
 #[test]
-fn measure_holds_a_digest_row_with_the_escape_mark_to_its_archive_s_escaped_name() {
+fn measure_escapes_an_archive_s_name_in_its_row_and_refuses_a_name_with_a_carriage_return() {
     let lane = Lane::new();
     stand_in_install(&lane, &ARCHIVES);
     let krate = scratch_crate(&lane);
@@ -1488,22 +1406,13 @@ fn measure_holds_a_digest_row_with_the_escape_mark_to_its_archive_s_escaped_name
     );
     assert!(step.stdout.contains(&row), "{}", step.stdout);
     fs::remove_file(&escaped).unwrap_or_else(|error| panic!("{}: {error}", escaped.display()));
-    let marked = r#"#!/usr/bin/env bash
-PATH=${PATH#*:}
-case "$*" in
-  *.a) sha256sum "$@" | sed "s/^\(.*\)  librte_eal\.a$/\\\\\1  $STUB_NAMED/" ;;
-  *) exec sha256sum "$@" ;;
-esac
-"#;
-    let marked = stand_in(&lane, "marked", "sha256sum", marked, &[]);
-    let marked = marked.to_str().expect("PATH is UTF-8");
-    for named in ["librte_eal.a", "libspdk_nvme.a"] {
-        let step = measured(&lane, &script, &[("PATH", marked), ("STUB_NAMED", named)]);
-        assert_eq!(step.code, Some(1), "{named}: {}", step.stdout);
-        assert_eq!(step.stdout, "", "{named}");
-        let reason = format!("  {named}` is not that of librte_eal.a in ");
-        assert!(step.stderr.contains(&reason), "{named}: {}", step.stderr);
-    }
+    let returned = lib.join("librte_c\rr.a");
+    copied(&lib.join("librte_eal.a"), &returned);
+    let step = measured(&lane, &script, &[]);
+    assert_eq!(step.code, Some(1), "{}", step.stdout);
+    assert_eq!(step.stdout, "");
+    let reason = "holds the entry `librte_c\\rr.a`, whose name holds a carriage return";
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
 }
 
 /// The ten archives hold distinct bytes, so a digest paired with the wrong name fails the case.
@@ -1589,8 +1498,7 @@ fn measure_lists_every_archive_once_in_byte_order_with_its_digest() {
 /// option and make variable stands on a line of its own, extra leading lines and a missing final
 /// line feed included. It prints `stale` where the file lacks any one of its lines, carries a
 /// trailing space on its first option or ends its lines with CRLF, and `unrecorded` where the file
-/// is absent. A `measure` whose `BASH_ENV` defines `trap` as a no-op function leaves its tree in
-/// `lane.path("tmp")`, the `TMPDIR` of its start.
+/// is absent.
 #[test]
 fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let lane = Lane::new();
@@ -1652,25 +1560,14 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
     let step = measured(&lane, &script, &[]);
     let line = "\nBuild inputs: unrecorded\n";
     assert!(step.stdout.contains(line), "{}", step.stdout);
-    let hook = lane.path("no-trap.sh");
-    written(&hook, "trap() { :; }\n");
-    let hook = hook.to_str().expect("the hook path is UTF-8");
-    let tmp = lane.path("tmp");
     let none: Vec<OsString> = Vec::new();
-    assert_eq!(entries(&tmp), none, "the lane's tmp holds an earlier tree");
-    let untrapped = [("BASH_ENV", "$STUB_HOOK"), ("STUB_HOOK", hook)];
-    let step = measured(&lane, &script, &untrapped);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let left = entries(&tmp);
-    assert!(
-        !left.is_empty(),
-        "the untrapped measure left no tree in the lane's tmp"
-    );
+    let left = entries(&lane.path("tmp"));
+    assert_eq!(left, none, "measure left an entry in its TMPDIR");
 }
 
 /// `measure` prints `Patches: ` followed by the digest of the `sha256sum` listing in the C locale's
 /// name order. `measure` exits with status 1 and empty stdout if any listed patch is not a regular
-/// file or if `patch_names` cannot list `native/patches`.
+/// file.
 #[test]
 fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let lane = Lane::new();
@@ -1688,33 +1585,14 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     assert_eq!(step.code, Some(0), "an inherited CDPATH: {}", step.stderr);
     let same = step.stdout.starts_with(&line);
     assert!(same, "an inherited CDPATH: {}", step.stdout);
-    let short = concat!(
-        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
-        "case \"$*\" in *.patch) sha256sum \"$@\" | head -c \"$STUB_KEPT\" ;; ",
-        "*) exec sha256sum \"$@\" ;; esac\n",
-    );
-    let short = stand_in(&lane, "short-row", "sha256sum", short, &[]);
-    let short = short.to_str().expect("PATH is UTF-8");
-    let whole = 64 + 2 + "patches/0002-readable.patch".len() + 1;
-    for (kept, cut) in [
-        (whole, false),
-        (whole - 1, true),
-        (64 + 2, true),
-        (63, true),
-        (0, true),
-    ] {
-        let bytes = kept.to_string();
-        let step = measured(&lane, &script, &[("PATH", short), ("STUB_KEPT", &bytes)]);
-        if cut {
-            assert_eq!(step.code, Some(1), "{kept} bytes: {}", step.stdout);
-            assert_eq!(step.stdout, "", "{kept} bytes");
-            let reason = "is not that of native/patches/0002-readable.patch";
-            assert!(step.stderr.contains(reason), "{kept}: {}", step.stderr);
-        } else {
-            assert_eq!(step.code, Some(0), "{kept} bytes: {}", step.stderr);
-            assert!(step.stdout.starts_with(&line), "{}", step.stdout);
-        }
-    }
+    let unhashed = |name: &str, row: &str| {
+        let step = measured(&lane, &script, &[]);
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{row}");
+        let reason = format!("native-install: native/patches/{name} cannot be hashed: ");
+        assert!(step.stderr.contains(&reason), "{row}: {}", step.stderr);
+        step.stderr
+    };
     for name in ["0001-entry.patch", "0003-entry.patch"] {
         let entry = patches.join(name);
         for fifo in [false, true] {
@@ -1722,15 +1600,10 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
                 true => drop(ran("mkfifo", &[entry.as_os_str()], None)),
                 false => made(&entry),
             }
-            let step = measured(&lane, &script, &[]);
-            assert_eq!(step.code, Some(1), "{name} {fifo}: {}", step.stdout);
-            assert_eq!(step.stdout, "", "{name} {fifo}");
-            let reason = "install.sh: hashing the patches under native/patches";
-            assert!(
-                step.stderr.contains(reason),
-                "{name} {fifo}: {}",
-                step.stderr
-            );
+            let row = format!("{name} {fifo}");
+            let stderr = unhashed(name, &row);
+            let reason = "the entry is no regular file";
+            assert!(stderr.contains(reason), "{row}: {stderr}");
             let gone = match fifo {
                 true => fs::remove_file(&entry),
                 false => fs::remove_dir(&entry),
@@ -1738,14 +1611,10 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
             gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
         }
     }
-    let listed = "#!/usr/bin/env bash\necho patches/0002-readable.patch\nexit 1\n";
-    let path = stand_in(&lane, "failing", "find", listed, &[]);
-    let path = path.to_str().expect("PATH is UTF-8");
-    let step = measured(&lane, &script, &[("PATH", path)]);
-    assert_eq!(step.code, Some(1), "a failed listing: {}", step.stdout);
-    assert_eq!(step.stdout, "", "a failed listing");
-    let reason = "install.sh: listing native/patches";
-    assert!(step.stderr.contains(reason), "{}", step.stderr);
+    let link = patches.join("0001-link.patch");
+    linked(Path::new("absent"), &link);
+    unhashed("0001-link.patch", "a link to no entry");
+    fs::remove_file(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
     let spaced = ["-extra.patch", "0004 spaced.patch"];
     for name in spaced {
         written(&patches.join(name), name);
@@ -1755,20 +1624,6 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let ordered = [(spaced[0], spaced[0]), readable, (spaced[1], spaced[1])];
     let line = format!("Patches: {}\n", patch_set(&ordered));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
-    let unhashed = concat!(
-        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
-        "[ \"${!#}\" != \"$STUB_UNHASHED\" ] || exit 1\nexec sha256sum \"$@\"\n",
-    );
-    let path = stand_in(&lane, "unhashed", "sha256sum", unhashed, &[]);
-    let path = path.to_str().expect("PATH is UTF-8");
-    for name in spaced {
-        let named = format!("patches/{name}");
-        let step = measured(&lane, &script, &[("PATH", path), ("STUB_UNHASHED", &named)]);
-        assert_eq!(step.code, Some(1), "{name} unhashed: {}", step.stdout);
-        assert_eq!(step.stdout, "", "{name} unhashed");
-        let reason = "install.sh: hashing the patches under native/patches";
-        assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
-    }
     removed(&patches);
     for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
         if let Some(contents) = layout {
@@ -1777,43 +1632,7 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
         let step = measured(&lane, &script, &[]);
         assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
         assert_eq!(step.stdout, "", "{name}");
-        let reason = "install.sh: native/patches is no directory this script can list";
+        let reason = "native-install: native/patches cannot be listed: ";
         assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
-    }
-}
-
-/// `measure` exits 1 with empty stdout when it reads fewer NUL-terminated names than the listing
-/// pipeline wrote: the stand-in `tee` cuts the listing file after the first name, inside the last
-/// name, before the last NUL byte, and to zero bytes. With the whole listing kept, `measure`
-/// exits 0 with the digest of both patches.
-#[test]
-fn measure_refuses_a_listing_of_patches_it_reads_short() {
-    let lane = Lane::new();
-    stand_in_install(&lane, &ARCHIVES);
-    let krate = scratch_crate(&lane);
-    let names = ["0001-first.patch", "0002-second.patch"];
-    for name in names {
-        written(&krate.join("native/patches").join(name), name);
-    }
-    let script = krate.join("native/install.sh");
-    let path = stand_in(&lane, "short", "tee", SHORT_TEE, &[]);
-    let path = path.to_str().expect("PATH is UTF-8");
-    let first = format!("patches/{}\0", names[0]).len();
-    let whole = first + format!("patches/{}\0", names[1]).len();
-    let kept = |bytes: usize| {
-        let bytes = bytes.to_string();
-        measured(&lane, &script, &[("PATH", path), ("STUB_KEPT", &bytes)])
-    };
-    let step = kept(whole);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let line = format!("Patches: {}\n", patch_set(&names.map(|name| (name, name))));
-    assert!(step.stdout.starts_with(&line), "{}", step.stdout);
-    for (bytes, read) in [(first, 1), (whole - 6, 1), (whole - 1, 1), (0, 0)] {
-        let step = kept(bytes);
-        assert_eq!(step.code, Some(1), "{bytes}: {}", step.stdout);
-        assert_eq!(step.stdout, "", "{bytes}");
-        let reason =
-            format!("install.sh: read {read} of the 2 names in the listing of native/patches");
-        assert!(step.stderr.contains(&reason), "{bytes}: {}", step.stderr);
     }
 }

@@ -12,7 +12,7 @@
 # crates/spdk-sys, where it reads native/patches and src/generated/installs.
 # `build` installs under PREFIX alone, so a `--prefix` or `--libdir` among the
 # CONFIGURE_OPTIONs is refused, and PREFIX starts absent or empty, so the
-# lineage measures this build's archives alone.
+# measurement covers this build's archives alone.
 # `build` validates PREFIX before cloning: the tool `native-install` holds the
 # rule, which docs/agents/tools.md states under "The tool native-install".
 # `build` configures, installs, measures and records under PREFIX with each
@@ -33,7 +33,7 @@
 # and, where PREFIX as spelled differs from its resolved path, both paths) as
 # PREFIX/share/spdk-sys/build-inputs.txt, writes
 # PREFIX/share/spdk-sys/build.txt (the `Source` line of the checked-out
-# commits and the lineage `measure` takes of the fresh install), and runs
+# commits and the measurement `measure` takes of the fresh install), and runs
 # `record`.
 #
 # `build` reads the build host's Arm implementer and part from cpu0's
@@ -66,8 +66,7 @@
 # accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
-# LIBDIR. The lanes measure the selected install with it and compare against
-# the record.
+# LIBDIR.
 #
 # `normalize` prints each target LINE with its first `-I` token other than
 # `-Inative` replaced by `-I<includedir>`, one per line.
@@ -105,40 +104,6 @@ absolute() {
   done
 }
 
-nul_count() {
-  local count=0 name
-  while IFS= read -r -d '' name; do count=$((count + 1)); done
-  echo "$count"
-}
-
-# `read_names LIST WRITTEN WHAT` exits 1 unless it reads WRITTEN NUL-terminated names from LIST into the caller's
-# array `names`.
-read_names() {
-  local list=$1 written=$2 what=$3 name
-  names=()
-  while IFS= read -r -d '' name; do
-    names+=("$name")
-  done < "$list" || die "reading the listing of $what"
-  [ "${#names[@]}" -eq "$written" ] || die "read ${#names[@]} of the $written names in the listing of $what"
-}
-
-read_rows() {
-  local row
-  local -n into=$2
-  while IFS= read -r row; do into+=("$row"); done < "$1" || die "reading $1"
-}
-
-sum_row() {
-  local row=$1 name=$2 mark=
-  [[ $name != *$'\r'* ]] || return 1
-  if [[ $name == *\\* || $name == *$'\n'* ]]; then
-    mark=\\
-    name=${name//\\/\\\\}
-    name=${name//$'\n'/\\n}
-  fi
-  [[ $row =~ ^(\\?)[0-9a-f]{64}\ \ (.*)$ && ${BASH_REMATCH[1]} == "$mark" && ${BASH_REMATCH[2]} == "$name" ]]
-}
-
 publish() {
   local file=$1 beside=$2 written
   written=$(mktemp "$beside/.written.XXXXXX") || die "making a file in $beside"
@@ -156,32 +121,6 @@ destinations() {
   done
 }
 
-# `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
-# reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
-patch_names() {
-  local root=$1 list=$2 written
-  [ -d "$root/patches" ] && [ -r "$root/patches" ] && [ -x "$root/patches" ] \
-    || die "native/patches is no directory this script can list"
-  written=$( (cd "$root" && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0) \
-    | LC_ALL=C sort -z | tee "$list" | nul_count) || die "listing native/patches"
-  read_names "$list" "$written" native/patches
-}
-
-# `patches ROOT DIR` prints the sha256 of the `sha256sum` lines of ROOT/patches/*.patch and writes
-# DIR/patches.list.
-patches() {
-  local root=$1 names patch row listing=
-  patch_names "$root" "$2/patches.list"
-  for patch in "${names[@]}"; do
-    [ -f "$root/$patch" ] && row=$(cd "$root" && sha256sum -- "$patch" && echo .) \
-      || die "hashing the patches under native/patches"
-    [[ $row == *$'\n'. ]] && sum_row "${row%$'\n'.}" "$patch" \
-      || die "the digest line \`${row%.}\` is not that of native/$patch"
-    listing+=${row%.}
-  done
-  printf '%s' "$listing" | sha256sum | cut -c1-64
-}
-
 build_inputs() {
   local inputs=$1 option text
   [ -f "$inputs" ] || { echo unrecorded; return; }
@@ -197,66 +136,21 @@ build_inputs() {
 }
 
 measure() (
-  local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines=() patchset inputs configure names name written
-  scratch=$(mktemp -d) || die "making a scratch directory"
-  trap 'wait; rm -rf "$scratch"' EXIT
-  (
-    { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
-        && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
-      > "$dir/native-configure.txt" || die "the install records no configure settings"
-    patchset=$(patches native "$scratch") || exit 1
-    inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") || die "hashing the install's build inputs"
-    configure=$(sha256sum < "$dir/native-configure.txt" | cut -c1-64) || die "hashing the configure settings"
-    printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Configure: $configure"
-  ) > "$scratch/digests" &
-  digests=$!
-  written=$( (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) | tee "$scratch/archives" | nul_count) \
-    || die "listing the archives in $libdir"
-  read_names "$scratch/archives" "$written" "the archives in $libdir"
-  archives=("${names[@]}")
-  for name in "${archives[@]}"; do
-    [ -f "$libdir/$name" ] || die "$libdir/$name is no regular file"
-  done
-  slice=$(((${#archives[@]} + 3) / 4))
-  for ((i = 0; i < ${#archives[@]}; i += slice)); do
-    files=("${archives[@]:i:slice}")
-    (cd "$libdir" && sha256sum -- "${files[@]}") > "$scratch/sums.$i" &
-    jobs+=($!)
-    (cd "$libdir" && readelf -p .comment "${files[@]/#/./}" 2>/dev/null | sed -n 's/^ *\[ *[0-9]*\] *//p') \
-      > "$scratch/comments.$i" &
-    jobs+=($!)
-  done
-  for job in "${jobs[@]}"; do
-    wait "$job" || die "measuring the static archives in $libdir"
-  done
-  for ((i = 0; i < ${#archives[@]}; i += slice)); do
-    read_rows "$scratch/sums.$i" sums
-  done
-  [ "${#sums[@]}" -eq "${#archives[@]}" ] \
-    || die "read ${#sums[@]} digests of the ${#archives[@]} archives in $libdir"
-  for i in "${!archives[@]}"; do
-    sum_row "${sums[i]}" "${archives[i]}" \
-      || die "the digest line \`${sums[i]}\` is not that of ${archives[i]} in $libdir"
-  done
-  for line in "${sums[@]}"; do
-    case ${line#*  } in
-      libspdk_*) spdk+=("$line") ;;
-      librte_*) rte+=("$line") ;;
-    esac
-  done
-  [ "${#spdk[@]}" -gt 0 ] && [ "${#rte[@]}" -gt 0 ] || die "hashing the archives in $libdir"
-  printf '%s\n' "${spdk[@]}" "${rte[@]}" > "$dir/native-archives.txt"
-  compilers=$(LC_ALL=C sort -u "$scratch"/comments.* | paste -sd';')
+  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers
+  { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
+      && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
+    > "$dir/native-configure.txt" || die "the install records no configure settings"
+  patchset=$(bash ../../scripts/tool.sh native-install patches native) || exit
+  inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") || die "hashing the install's build inputs"
+  configure=$(sha256sum < "$dir/native-configure.txt" | cut -c1-64) || die "hashing the configure settings"
+  archives=$(bash ../../scripts/tool.sh native-install archives "$libdir") || exit
+  { grep -E '^\\?[0-9a-f]{64}  libspdk_' <<<"$archives" && grep -E '^\\?[0-9a-f]{64}  librte_' <<<"$archives"; } \
+    > "$dir/native-archives.txt" || die "hashing the archives in $libdir"
+  compilers=$( (cd "$libdir" && readelf -p .comment ./*.a 2>/dev/null) | sed -n 's/^ *\[ *[0-9]*\] *//p' \
+    | LC_ALL=C sort -u | paste -sd';') || die "measuring the static archives in $libdir"
   [ -n "$compilers" ] || die "the native archives name no compiler"
-  wait "$digests" || exit 1
-  read_rows "$scratch/digests" lines
-  [ "${#lines[@]}" -eq 3 ] && [[ ${lines[0]} =~ ^Patches:\ [0-9a-f]{64}$ ]] \
-    && [[ ${lines[1]} =~ ^Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$ ]] \
-    && [[ ${lines[2]} =~ ^Configure:\ [0-9a-f]{64}$ ]] \
-    || die "reading the digests of the patches, the build inputs and the configure settings"
-  printf '%s\n' "${lines[0]}" "${lines[1]}" "Compilers: $compilers" "${lines[2]}"
-  printf 'Archive: %s\n' "${sums[@]}"
+  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure"
+  sed 's/^/Archive: /' <<<"$archives"
 )
 
 normalize_include_root() {
@@ -275,8 +169,8 @@ normalize_include_root() {
 
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
-  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch
-  local sources source found headers status=0 rows=()
+  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch measured
+  local sources source found headers patchset status=0
   local build=$prefix/share/spdk-sys/build.txt
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
   # The one Source line select.rs (lineage) requires of a record.
@@ -315,13 +209,15 @@ record() (
   scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'rm -rf "$scratch"' EXIT
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
-  read_rows "$scratch/measured" rows
-  cmp -s <(printf '%s\n' "$source" "${rows[@]}") "$build" \
+  measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
+  measured=${measured%.}
+  cmp -s <(printf '%s\n%s' "$source" "$measured") "$build" \
     || die "$prefix measures other than its controlled build recorded in $build"
-  [[ ! ${rows[1]:-} =~ ^Build\ inputs:\ (unrecorded|stale)$ ]] \
-    || die "$prefix holds no build-inputs.txt naming every input this script names"
-  [[ ${rows[0]:-} =~ ^Patches:\ [0-9a-f]{64}$ && ${rows[1]:-} =~ ^Build\ inputs:\ [0-9a-f]{64}$ ]] \
+  [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
+  patchset=${BASH_REMATCH[1]}
+  [[ ${BASH_REMATCH[2]} != unrecorded && ${BASH_REMATCH[2]} != stale ]] \
+    || die "$prefix holds no build-inputs.txt naming every input this script names"
   grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record" \
     || [ $? -eq 1 ] || die "reading $install"
   grep -qE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/record" || status=$?
@@ -330,7 +226,7 @@ record() (
     1) ;;
     *) die "reading the record assembled from $install" ;;
   esac
-  printf '%s\n' "$source" "${rows[0]}" >> "$scratch/record"
+  printf '%s\n' "$source" "$patchset" >> "$scratch/record"
   if cmp -s "$scratch/record" "$install"; then
     echo "install.sh: $install holds the lineage of $prefix"
   else
@@ -341,7 +237,7 @@ record() (
 
 build() (
   destinations
-  local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch applied
+  local spelled=$1 prefix part tree spdk dpdk option variable variables=() applied
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -368,16 +264,7 @@ build() (
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
   # `applied` is the digest of the copy that `git apply` reads.
-  patch_names native "$tree/patches.list"
-  mkdir -p "$tree/applied/patches"
-  for patch in "${names[@]}"; do
-    [ -f "native/$patch" ] || die "native/$patch is no regular file"
-    cp -- "native/$patch" "$tree/applied/$patch"
-  done
-  applied=$(patches "$tree/applied" "$tree") || exit
-  for patch in "${names[@]}"; do
-    git -C "$tree/spdk" apply --index "$tree/applied/$patch"
-  done
+  applied=$(bash ../../scripts/tool.sh native-install apply native "$tree/applied" "$tree/spdk") || exit
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
   mkdir -p "$prefix/share/spdk-sys"
