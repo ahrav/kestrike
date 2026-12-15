@@ -56,6 +56,64 @@ fn the_stand_admits_the_directory_its_owner_lock_holds_and_no_other() {
     assert!(capture.open.is_none() && volume.started.is_empty());
 }
 
+/// The stand refuses a name that leads to another directory than the one its owner lock holds, though the name's text is the one the lock resolved: behind a rename of the locked directory, with another private directory put at its name, the stand admits nothing and a capture tenure is cut there, ahead of its zeroing, with no entry made in the other directory.
+#[test]
+fn the_stand_refuses_its_directory_s_name_once_it_leads_to_another_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let (plan, dir) = (plan(), Dir::new());
+    let tape = Tape::parse(TAPE).unwrap();
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let moved = std::path::PathBuf::from(format!("{}.moved", dir.path().display()));
+    std::fs::rename(dir.path(), &moved).unwrap();
+    std::fs::create_dir(dir.path()).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let admitted = volume.admits(dir.path());
+    let capture = match &admitted {
+        Err(_) => Some(captured(&mut volume, dir.path(), &plan, &tape, || {
+            Some(FIRST_US)
+        })),
+        Ok(_) => None,
+    };
+    let entries = std::fs::read_dir(dir.path()).unwrap().count();
+    std::fs::remove_dir_all(dir.path()).unwrap();
+    std::fs::rename(&moved, dir.path()).unwrap();
+    let another =
+        Cut::new("the state directory's path names another directory than the locked one");
+    assert_eq!(admitted, Err(another.clone()));
+    let capture = capture.unwrap();
+    assert_eq!(capture.cut, Some(another));
+    assert!(capture.open.is_none() && volume.started.is_empty());
+    assert_eq!(entries, 0, "nothing is made in the other directory");
+}
+
+/// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
+#[test]
+fn the_stand_keeps_what_the_bench_left_of_its_drivers() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let figures = serde_json::json!({"reads": 7});
+    let seen = volume.benched(|bench| {
+        let seen = (bench.unstopped, bench.io.clone());
+        (bench.unstopped, bench.io) = (true, Some(figures.clone()));
+        seen
+    });
+    assert_eq!(
+        seen,
+        (false, None),
+        "the bench starts from the stand's state"
+    );
+    assert!(volume.unstopped);
+    assert_eq!(volume.io, Some(figures));
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    assert_eq!(volume.draw(), Err(unproven));
+}
+
 /// A stand that an unproven driver stop left refuses its draw and every stretch of the capture tenure, and hands the cell's bench the same state, so the five phases start no driver over the arena either; the state stands behind both.
 #[test]
 fn a_stand_behind_an_unproven_stop_starts_no_driver_in_either_arm() {

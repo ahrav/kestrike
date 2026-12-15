@@ -14,12 +14,50 @@ use super::pass::{Flight, Pass, Turn, Unit, Word, pace_us};
 use super::tenure::Paced;
 use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, plan};
 use crate::failover::records::UNIT_ENTRIES;
-use crate::storage::DeviceStatus;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::warm_cycle::Rig;
+use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
+use crate::storage::{DeviceStatus, ReadEvent, ServingAuthority, Storage};
 
 type Disk<'a> = <Sim<'a> as Rig<'a>>::Disk;
+
+/// A simulated rig that keeps, at each of its steps, the turn the pass stands at.
+struct Watched<'p, 'a, 's> {
+    sim: &'p mut Sim<'a>,
+    pass: &'p RefCell<Pass<'s>>,
+    seen: Vec<Turn>,
+}
+
+impl<'a> Rig<'a> for Watched<'_, 'a, '_> {
+    type Disk = Disk<'a>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'v>(
+        &mut self,
+        storage: &'v Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'v, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.seen.push(self.pass.borrow().turn());
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
 
 /// A tenure over `sim` behind a zeroing, a cold open and the tape's load, on a clock that gains [`STEP_US`] a reading.
 fn loaded<'s, 'a>(
@@ -145,7 +183,7 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
     );
     let again = pass.borrow_mut().start(now.get()).unwrap_err();
     assert_eq!(
-        again.what, "capture-start: no pass is due",
+        again.what, "capture-start: the pass has started",
         "one pass a tenure"
     );
 
@@ -181,14 +219,90 @@ fn the_pass_takes_its_transitions_in_order_one_a_step_at_its_pace() {
         );
     }
     let encoded = came_to(Turn::Unit(Unit::Write(0)));
-    assert_eq!(
-        staged(0),
-        encoded + STEP_US,
-        "the first write is due at the encode"
+    let first = staged(0) - encoded;
+    assert!(
+        (pace..pace + STEP_US).contains(&first),
+        "the first write is due one pace behind the encode: {first}"
     );
-    let pass = pass.into_inner();
+    assert!(
+        staged(units - 1) - encoded > outlast_us,
+        "the last write is staged past the time the units outlast"
+    );
+    let mut pass = pass.into_inner();
     assert!(pass.intact() && pass.ended_early().is_none());
+    assert_eq!(
+        pass.encode_us(),
+        Some(STEP_US),
+        "the step that encoded the cut, from its reading to the next step's"
+    );
     assert_eq!(pass.word(), Word::Out, "an ended pass is not in flight");
+    let again = pass.start(now.get()).unwrap_err();
+    assert_eq!(again.what, "capture-start: the pass has started");
+    assert!(
+        pass.ended() && pass.intact() && pass.word() == Word::Out,
+        "an ended pass starts no second pass and keeps what it read"
+    );
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A span counts the time up to a step under the word the pass held until that step: a pass in flight from its start to the step that ends it counts every step up to that one in flight, and none behind it.
+#[test]
+fn a_span_counts_a_pass_in_flight_up_to_the_step_that_ends_it() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    pass.borrow_mut().open(now.get());
+    let (_, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let left = Cell::new(3usize);
+    let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
+    stepped(&mut sim, &mut tenure, (&pass, &now), three);
+    let flown = Flight {
+        in_flight_us: steps as u64 * STEP_US,
+        released_us: 0,
+    };
+    assert_eq!(pass.borrow_mut().close(now.get()), flown);
+    assert!(pass.borrow().intact());
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A step of the paced rig makes the pass's transition ahead of the rig's own step, so the loop's reading behind the step follows the device's poll with no work of the pass between the two: at each of its steps the rig finds the pass at the turn that step's transition brought it to.
+#[test]
+fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let slots = tenure.volume().storage().pool().records().len();
+    assert!(
+        slots <= UNIT_ENTRIES as usize,
+        "premise: the walk takes one turn and a second that finds no slot: {slots}"
+    );
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let mut watched = Watched {
+        sim: &mut sim,
+        pass: &pass,
+        seen: Vec::new(),
+    };
+    let mut paced = Paced {
+        rig: &mut watched,
+        pass: &pass,
+        read_us: &now,
+    };
+    let mut ops = Local::new(&mut paced, &mut tenure, 6, &plan.shape.classes).unwrap();
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    ops.step(&mut ended);
+    drop(ops);
+    assert_eq!(watched.seen, [Turn::Walk, Turn::Save]);
+    drop(pass);
     stop(&mut sim, tenure).unwrap();
 }
 
@@ -203,7 +317,7 @@ fn an_unpaced_pass_writes_each_unit_at_the_step_behind_the_read_back_before_it()
     let layout = plan.shape.admitted().unwrap();
     let pass = RefCell::new(Pass::new(tenure.volume(), layout, u64::MAX / 2).unwrap());
     pass.borrow_mut().start(now.get()).unwrap();
-    let waits = |pass: &Pass<'_>| pass.turn() == Turn::Unit(Unit::Write(1));
+    let waits = |pass: &Pass<'_>| pass.turn() == Turn::Unit(Unit::Write(0));
     stepped(&mut sim, &mut tenure, (&pass, &now), waits);
     let left = Cell::new(100usize);
     let hundred = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
@@ -214,11 +328,11 @@ fn an_unpaced_pass_writes_each_unit_at_the_step_behind_the_read_back_before_it()
         "the write waits for its pace"
     );
     pass.borrow_mut().unpace();
-    let held = |pass: &Pass<'_>| pass.turn() != Turn::Unit(Unit::Write(1));
+    let held = |pass: &Pass<'_>| pass.turn() != Turn::Unit(Unit::Write(0));
     let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), held);
     assert_eq!(
         (turns.first().map(|turn| turn.0), steps),
-        (Some(Turn::Unit(Unit::Written(1))), 1)
+        (Some(Turn::Unit(Unit::Written(0))), 1)
     );
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     assert!(pass.borrow().intact());
@@ -265,7 +379,7 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
     );
     assert_eq!(
         pass.borrow().turn(),
-        Turn::Unit(Unit::Write(1)),
+        Turn::Unit(Unit::Write(0)),
         "premise: the pass waits for its pace"
     );
 
@@ -293,19 +407,19 @@ fn a_span_sums_the_time_in_flight_and_released_and_a_released_pass_ends_early() 
     pass.borrow_mut().open(now.get());
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let ended = pass.borrow_mut().close(now.get() + 1_000);
-    let one = Flight {
+    let two = Flight {
         in_flight_us: 0,
-        released_us: STEP_US,
+        released_us: 2 * STEP_US,
     };
     assert_eq!(
-        ended, one,
-        "released until the step that ended it, and neither once it ended"
+        ended, two,
+        "released up to the step that ended it, behind the step that ended it early, and neither once it ended"
     );
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
     assert_eq!(
         (cut, pass.intact()),
-        (Some("capture-unit 1: Released"), false)
+        (Some("capture-unit 0: Released"), false)
     );
     assert_eq!(pass.word(), Word::Out);
     stop(&mut sim, tenure).unwrap();
@@ -427,6 +541,113 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
     assert_eq!((cut, pass.intact()), (Some("capture-finish Idle"), false));
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// The walk takes `UNIT_ENTRIES` slots a step: over a pool of one slot more than a turn, and over a pool of exactly two turns, it takes two steps that copy slots and a third that finds none.
+#[test]
+fn the_walk_takes_a_turn_of_unit_entries_slots_a_step() {
+    let turn = UNIT_ENTRIES as usize;
+    for slots in [turn + 1, 2 * turn] {
+        let (mut plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+        plan.shape.keys = slots as u64 - 1;
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+        let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+        let pool = tenure.volume().storage().pool().records().len();
+        assert_eq!(pool, slots, "premise: the pool's slots");
+        let layout = plan.shape.admitted().unwrap();
+        let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+        pass.borrow_mut().start(now.get()).unwrap();
+        let walked = |pass: &Pass<'_>| pass.turn() != Turn::Walk;
+        let (_, walks) = stepped(&mut sim, &mut tenure, (&pass, &now), walked);
+        assert_eq!(walks, 3, "{slots} slots");
+        stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+        assert!(pass.borrow().intact(), "{slots} slots");
+        stop(&mut sim, tenure).unwrap();
+    }
+}
+
+/// A layout that admits the members and not their extent rows refuses the stage's reservation: the pass ends early there with that refusal, takes no unit turn, does not read intact and is not in flight behind its end.
+#[test]
+fn a_refused_reservation_ends_the_pass_early_with_no_unit_staged() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let mut layout = plan.shape.admitted().unwrap();
+    (layout.entries, layout.slot_units) = (8, 2);
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let (turns, _) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let taken: Vec<Turn> = turns.iter().map(|(turn, _)| *turn).collect();
+    assert_eq!(
+        taken,
+        [Turn::Save, Turn::Encode, Turn::Finish, Turn::Ended],
+        "no unit turn"
+    );
+    let pass = pass.into_inner();
+    let cut = pass.ended_early().map(|cut| cut.what.as_str());
+    assert!(
+        cut.is_some_and(|cut| cut.starts_with("capture-reserve Placement")),
+        "{cut:?}"
+    );
+    assert_eq!(
+        (pass.intact(), pass.units(), pass.word()),
+        (false, 0, Word::Out)
+    );
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A busy capture mutex keeps the pass at its walk, at its side list and at its proof, and reads as not in flight; with the mutex free again the pass runs intact to its end. A pass the storage abandons at its side list ends early there.
+#[test]
+fn a_busy_mutex_keeps_the_pass_at_its_turn_and_an_abandonment_at_the_side_list_ends_it() {
+    for at in [Turn::Walk, Turn::Save, Turn::Prove] {
+        let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+        let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+        let storage = tenure.volume().storage();
+        let layout = plan.shape.admitted().unwrap();
+        let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+        pass.borrow_mut().start(now.get()).unwrap();
+        let reached = |pass: &Pass<'_>| pass.turn() == at;
+        stepped(&mut sim, &mut tenure, (&pass, &now), reached);
+        let busy = storage.pool().capture_membership_lock().unwrap();
+        let left = Cell::new(3usize);
+        let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
+        let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), three);
+        assert_eq!((turns, steps), (Vec::new(), 3), "{at:?} waits");
+        assert_eq!(pass.borrow().word(), Word::Out, "{at:?}");
+        drop(busy);
+        stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+        let pass = pass.into_inner();
+        assert!(pass.intact() && pass.ended_early().is_none(), "{at:?}");
+        stop(&mut sim, tenure).unwrap();
+    }
+
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let storage = tenure.volume().storage();
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let saves = |pass: &Pass<'_>| pass.turn() == Turn::Save;
+    stepped(&mut sim, &mut tenure, (&pass, &now), saves);
+    storage.pool().capture_membership_lock().unwrap().abandon();
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let pass = pass.into_inner();
+    let cut = pass.ended_early().map(|cut| cut.what.as_str());
+    assert_eq!(
+        (cut, pass.intact()),
+        (Some("capture-saved Abandoned"), false)
+    );
     stop(&mut sim, tenure).unwrap();
 }
 

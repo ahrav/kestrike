@@ -4,9 +4,12 @@ use serde_json::{Value, json};
 
 use super::super::cell::owner::Cut;
 use super::super::cell::record::Ended;
-use super::super::cell::samples::Samples;
+use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
-use super::relay::{CAPTURED, Copies, NONE, SUFFIX, amended, copies, record, renamed};
+use super::relay::{
+    CAPTURED, Copies, NONE, SUFFIX, Saturated, amended, capture_withheld, copies, none_withheld,
+    record, renamed,
+};
 use super::tenure::{Captured, SHARE_PERCENT, Spanned};
 
 const TARGETS: &str = r#"{
@@ -35,9 +38,9 @@ fn judged(kind: &str) -> Vec<String> {
     ]
 }
 
-/// Each copy holds the file's kind. A row whose id ends with `-capture` stands in the capture arm's copy under its twin's id, with its other members as they were, and every other row stands unchanged in the arm "none"'s copy.
+/// Each copy holds the file's kind. A row of a capture measure with `-capture` behind its id stands in the capture arm's copy under its twin's id, with its other members as they were, and a row of a measure of the arm "none" stands unchanged in that arm's copy. A file that is no object of a kind and of rows, or that the judge's grammar refuses (a key twice in one object, at the root or in a row of either arm or of neither, or an integer past 64 bits), gives no copy.
 #[test]
-fn the_targets_copies_split_the_rows_by_the_capture_suffix_and_take_it_off() {
+fn the_targets_copies_hold_each_arm_s_rows_and_take_the_capture_suffix_off() {
     let Copies { none, capture } = copies(TARGETS.as_bytes()).unwrap();
     let file: Value = serde_json::from_str(TARGETS).unwrap();
     let rows = file["targets"].as_array().unwrap();
@@ -74,6 +77,11 @@ fn the_targets_copies_split_the_rows_by_the_capture_suffix_and_take_it_off() {
         r#"{"kind": "io2", "targets": [{"measure": "hit-throughput"}]}"#,
         r#"{"kind": "io2", "targets": [{"id": 7}]}"#,
         r#"{"kind": "io2", "targets": [], "notes": 1}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "value": 1}], "targets": []}"#,
+        r#"{"kind": "ebs", "kind": "io2", "targets": []}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "id": "io2.fill-throughput"}]}"#,
+        r#"{"kind": "io2", "targets": [{"id": "ebs.hit-throughput", "value": 1, "value": 2}]}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "value": 18446744073709551616}]}"#,
     ] {
         assert_eq!(
             copies(refused.as_bytes()),
@@ -133,6 +141,17 @@ fn the_capture_lines_are_the_three_measures_renamed_and_nothing_else() {
         CAPTURED,
         ["hit-latency-p50", "hit-latency-p99", "hit-throughput"]
     );
+    assert_eq!(
+        NONE,
+        [
+            "hit-latency-p50",
+            "hit-latency-p99",
+            "hit-throughput",
+            "fill-latency-p99",
+            "fill-throughput"
+        ],
+        "the measures of the arm none, by the judge's names"
+    );
     let capture = (&CAPTURED[..], SUFFIX);
     let renamed = renamed(&judged("io2"), "io2", capture);
     let line = |name: &str, value: &str| {
@@ -171,27 +190,40 @@ fn the_capture_lines_are_the_three_measures_renamed_and_nothing_else() {
     );
 }
 
-fn captured(cut: Option<&str>) -> Captured {
-    let span = |phase: &'static str, length_us: u64, in_flight_us: u64| Spanned {
+/// A capture tenure of two spans; the pass stood released for the saturation's last `released_us` microseconds.
+fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
+    let span = |phase: &'static str, length_us: u64, released_us: u64| Spanned {
         phase,
         length_us,
         flight: Flight {
-            in_flight_us,
-            released_us: length_us - in_flight_us,
+            in_flight_us: length_us - released_us,
+            released_us,
         },
+        completed: length_us / 20,
+        cpu_us: Some(length_us - 7),
     };
     Captured {
         samples: Samples::bounded(0),
         open: None,
         spans: vec![
-            span("steady", 300_000_100, 300_000_100),
-            span("saturation", 60_000_000, 59_999_000),
+            span("steady", 300_000_100, 0),
+            span("saturation", 60_000_000, released_us),
         ],
         units: 14_636,
         pace_us: 26_647,
+        encode_us: Some(41_000),
         intact: cut.is_none(),
         cut: cut.map(Cut::new),
     }
+}
+
+fn captured(cut: Option<&str>) -> Captured {
+    spanned(cut, 1_000)
+}
+
+/// A capture tenure that stands: no cut, an intact pass and two spans held whole.
+fn held() -> Captured {
+    spanned(None, 0)
 }
 
 fn ended(exit: i32, measures: &[&str]) -> Ended {
@@ -203,7 +235,7 @@ fn ended(exit: i32, measures: &[&str]) -> Ended {
     }
 }
 
-/// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the pass's units and pace, the working values and what kept the lines back.
+/// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the requests it completed and the serving thread's processor microseconds, the pass's units, pace and the microseconds of the poll that encoded its cut, the working values and what kept the lines back.
 #[test]
 fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
     let stated = record(&captured(None), Some("5a"), None, 1200);
@@ -211,10 +243,16 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
         "samples_sha256": "5a",
         "open": null,
         "spans": [
-            {"phase": "steady", "length_us": 300_000_100u64, "in_flight_us": 300_000_100u64, "released_us": 0},
-            {"phase": "saturation", "length_us": 60_000_000, "in_flight_us": 59_999_000, "released_us": 1000},
+            {
+                "phase": "steady", "length_us": 300_000_100u64, "in_flight_us": 300_000_100u64,
+                "released_us": 0, "completed": 15_000_005, "cpu_us": 300_000_093u64,
+            },
+            {
+                "phase": "saturation", "length_us": 60_000_000, "in_flight_us": 59_999_000,
+                "released_us": 1000, "completed": 3_000_000, "cpu_us": 59_999_993,
+            },
         ],
-        "pass": {"units": 14_636, "pace_us": 26_647, "intact": true},
+        "pass": {"units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true},
         "working": {"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 1200},
         "cut": null,
         "judge": null,
@@ -239,15 +277,28 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
     );
 }
 
-/// A run that ended with exit 0 prints the capture lines behind the arm "none"'s, each with the member, and the record's count states the lines of both arms. A run that ended otherwise prints no line. The capture arm's record stands in `RECORD` either way, as it was handed.
+/// A run that ended with exit 0 prints the capture lines behind the arm "none"'s, each with the member, and the record's count states the lines of both arms. A run that ended otherwise prints no line. The capture arm's record stands in `RECORD` wherever a capture tenure ran, and `arms` states for each arm whether its lines were printed and one word of why not.
 #[test]
 fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0() {
     let member = ", \"members\": {\"warm_install_run\": 1048576}}";
     let none = format!("MEASURE {{\"target\": \"io2.hit-throughput\", \"value\": 9{member}");
     let lines = renamed(&judged("io2"), "io2", (&CAPTURED[..], SUFFIX));
-    let stated = record(&captured(None), Some("5a"), None, 1200);
+    let (whole, judged_lines) = (held(), Ok(lines.clone()));
+    let arm = Some((&whole, Some("5a")));
+    let stated = record(&whole, Some("5a"), Some(&judged_lines), 1200);
+    let arms = |none: Option<&str>, capture: Option<&str>| {
+        json!({
+            "none": {"printed": none.is_none(), "withheld": none},
+            "capture": {"printed": capture.is_none(), "withheld": capture},
+        })
+    };
 
-    let both = amended(ended(0, &[&none]), &lines, stated.clone(), 1 << 20);
+    let both = amended(
+        ended(0, &[&none]),
+        arm,
+        Some(&judged_lines),
+        (None, 1200, 1 << 20),
+    );
     let membered: Vec<String> = (lines.iter())
         .map(|line| format!("{}{member}", line.strip_suffix('}').unwrap()))
         .collect();
@@ -255,8 +306,9 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
     assert_eq!(both.measures[1..], membered[..]);
     assert_eq!((both.exit, &both.record["measures"]), (0, &json!(4)));
     assert_eq!(both.record["capture"], stated);
+    assert_eq!(both.record["arms"], arms(None, None));
 
-    let alone = amended(ended(0, &[]), &lines, stated.clone(), 16);
+    let alone = amended(ended(0, &[]), arm, Some(&judged_lines), (None, 1200, 16));
     assert_eq!(
         alone.measures.len(),
         3,
@@ -267,21 +319,165 @@ fn the_capture_lines_follow_the_arm_none_s_only_in_a_run_that_ended_with_exit_0(
         (&json!(3), &Value::Null)
     );
     assert!(alone.measures[0].ends_with(", \"members\": {\"warm_install_run\": 16}}"));
+    assert_eq!(alone.record["arms"], arms(Some("lines"), None));
 
-    let down = amended(ended(0, &[&none]), &[], stated.clone(), 16);
+    let under = captured(None);
+    let down = amended(
+        ended(0, &[&none]),
+        Some((&under, Some("5a"))),
+        None,
+        (None, 1200, 16),
+    );
     assert_eq!(
         (down.measures, &down.record["measures"]),
         (vec![none.clone()], &json!(1))
     );
-    assert_eq!(down.record["capture"], stated);
-    let unjudged = amended(ended(0, &[]), &[], stated.clone(), 16);
-    assert_eq!(unjudged.record["verdict"], "none");
+    assert_eq!(
+        down.record["capture"],
+        record(&under, Some("5a"), None, 1200)
+    );
+    assert_eq!(down.record["arms"], arms(None, Some("share")));
 
-    let cut = amended(ended(1, &[]), &lines, stated.clone(), 16);
+    let refused = Err("measure-judge exited 3".to_owned());
+    let unjudged = amended(ended(0, &[]), arm, Some(&refused), (None, 1200, 16));
+    assert_eq!(unjudged.record["verdict"], "none");
+    assert_eq!(unjudged.record["arms"], arms(Some("lines"), Some("judge")));
+
+    let cut = amended(ended(1, &[]), arm, Some(&judged_lines), (None, 1200, 16));
     assert_eq!(
         (cut.exit, cut.measures.len(), &cut.record["measures"]),
         (1, 0, &json!(0))
     );
     assert_eq!(cut.record["capture"], stated);
+    assert_eq!(cut.record["arms"], arms(Some("exit"), Some("run")));
     assert_eq!(cut.record["kind"], "io2", "the cell's members stay");
+
+    let unrun = amended(ended(0, &[&none]), None, None, (None, 1200, 16));
+    assert_eq!(unrun.record.get("capture"), None);
+    assert_eq!(unrun.record["arms"], arms(None, Some("unrun")));
+    assert_eq!(unrun.measures, vec![none]);
+}
+
+/// Each arm's withheld word names the first cause that kept its lines back: for the arm "none" the cell's own members of the record in the order the cell's end takes them, and for the capture arm the tenure's cut, the pass, the samples file, the share rule, the judge, its lines and the run.
+#[test]
+fn each_arm_s_withheld_word_names_what_kept_its_lines_back() {
+    let line = "MEASURE {\"target\": \"io2.hit-throughput\", \"value\": 9}";
+    assert_eq!(none_withheld(&ended(0, &[line])), None);
+    assert_eq!(none_withheld(&ended(0, &[])), Some("lines"));
+    assert_eq!(none_withheld(&ended(1, &[])), Some("exit"));
+    let words = ["cut", "release", "teardown", "unstopped", "limit", "judge"];
+    for (at, word) in words.iter().enumerate() {
+        let mut refused = ended(1, &[]);
+        for later in &words[at..] {
+            refused.record[*later] = "stated".into();
+        }
+        assert_eq!(
+            none_withheld(&refused),
+            Some(*word),
+            "{word} and each later"
+        );
+    }
+
+    let (whole, lines) = (held(), Ok(vec!["a line".to_owned()]));
+    fn arm(captured: &Captured) -> Option<(&Captured, Option<&str>)> {
+        Some((captured, Some("5a")))
+    }
+    assert_eq!(capture_withheld(arm(&whole), Some(&lines), 0), None);
+    assert_eq!(capture_withheld(None, None, 0), Some("unrun"));
+    let cut = spanned(Some("capture-unit 1: Abandoned"), 1_000);
+    assert_eq!(capture_withheld(arm(&cut), Some(&lines), 0), Some("cut"));
+    let broken = Captured {
+        intact: false,
+        ..held()
+    };
+    assert_eq!(
+        capture_withheld(arm(&broken), Some(&lines), 0),
+        Some("pass")
+    );
+    assert_eq!(
+        capture_withheld(Some((&whole, None)), Some(&lines), 0),
+        Some("samples"),
+        "a samples file that was not published"
+    );
+    let mut open = held();
+    open.samples = Samples::bounded(FILE_LIMIT);
+    open.samples.begin("load", 1, None).unwrap();
+    assert_eq!(
+        capture_withheld(arm(&open), Some(&lines), 0),
+        Some("samples")
+    );
+    let released = spanned(None, 1);
+    assert_eq!(
+        capture_withheld(arm(&released), Some(&lines), 0),
+        Some("share")
+    );
+    let refused = Err("measure-judge exited 3".to_owned());
+    assert_eq!(
+        capture_withheld(arm(&whole), Some(&refused), 0),
+        Some("judge")
+    );
+    let no_line = Ok(Vec::new());
+    assert_eq!(
+        capture_withheld(arm(&whole), Some(&no_line), 0),
+        Some("lines")
+    );
+    assert_eq!(capture_withheld(arm(&whole), Some(&lines), 1), Some("run"));
+    assert_eq!(capture_withheld(arm(&whole), None, 0), Some("run"));
+}
+
+/// The record states the run's first recovered hit and its refill time as the arm "none"'s judge lines give them, null where the judge printed no such line, and the arm "none"'s saturation span as it was handed, or null.
+#[test]
+fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_saturation() {
+    let member = ", \"members\": {\"warm_install_run\": 16}}";
+    let line = |name: &str, value: &str| {
+        format!(
+            "MEASURE {{\"target\": \"io2.{name}\", \"value\": {value}, \"low\": 0, \"high\": 9{member}"
+        )
+    };
+    let lines = [
+        line("hit-throughput", "81920000"),
+        line("first-recovered-hit", "60.250000"),
+        line("refill-time", "412.5"),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let saturation = Saturated {
+        completed: 2_400_000,
+        length_us: 60_000_500,
+        cpu_us: Some(59_980_000),
+        cpu_grain_us: 10_000,
+    };
+    let stated = amended(ended(0, &lines), None, None, (Some(saturation), 1200, 16));
+    assert_eq!(stated.record["first_recovered_hit"], json!(60.25));
+    assert_eq!(stated.record["refill_time"], json!(412.5));
+    let span = json!({
+        "completed": 2_400_000, "length_us": 60_000_500, "cpu_us": 59_980_000,
+        "cpu_grain_us": 10_000,
+    });
+    assert_eq!(stated.record["saturation"], span);
+    let unread = Saturated {
+        cpu_us: None,
+        ..saturation
+    };
+    let stated = amended(ended(0, &lines), None, None, (Some(unread), 1200, 16));
+    let span = &stated.record["saturation"];
+    assert_eq!(
+        (&span["cpu_us"], &span["cpu_grain_us"], &span["completed"]),
+        (&Value::Null, &json!(10_000), &json!(2_400_000)),
+        "a span with fewer than two readings inside states null and its grain"
+    );
+
+    let other = amended(ended(0, &lines[..1]), None, None, (None, 1200, 16));
+    let nulls = (
+        &other.record["first_recovered_hit"],
+        &other.record["refill_time"],
+        &other.record["saturation"],
+    );
+    assert_eq!(nulls, (&Value::Null, &Value::Null, &Value::Null));
+    let ebs = "MEASURE {\"target\": \"ebs.first-recovered-hit\", \"value\": 3}";
+    let foreign = amended(ended(0, &[ebs]), None, None, (None, 1200, 16));
+    assert_eq!(
+        foreign.record["first_recovered_hit"],
+        Value::Null,
+        "another kind's line"
+    );
 }

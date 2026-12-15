@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
-use super::super::cell::inputs::{Inputs, Workload};
+use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us, published};
 use super::super::cell::owner::{Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
@@ -16,10 +16,11 @@ use super::super::cell::tape::Tape;
 use super::super::cell::tools::{Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
-    Arms, CAPTURE_SAMPLES, End, Judging, gate, published_capture, relayed, reread, reserved,
-    reserved_input, shed_capture, stale, standing_of,
+    Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, Judging, Metered, class_admitted, gate, identity,
+    published_capture, relayed, reread, resealed, reserved, reserved_input, saturated,
+    shed_capture, stale, standing_of, stepped,
 };
-use super::relay::{CAPTURED, SUFFIX, copies};
+use super::relay::{CAPTURED, SUFFIX, Saturated, copies};
 use super::tenure::Captured;
 use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, clocked, hooked, plan, played};
 use crate::storage::CpuSet;
@@ -189,6 +190,7 @@ impl Run {
             sealing: Some(&self.sealing),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            saturation: None,
         };
         let arm = capture.then_some((&self.capture, self.digests.1.as_deref()));
         let released = Ok("ok".to_owned());
@@ -256,11 +258,18 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
             (&span["length_us"], &json!(0))
         );
     }
-    let pass = json!({"units": run.capture.units, "pace_us": run.capture.pace_us, "intact": true});
+    let encode_us = run.capture.encode_us;
+    assert!(encode_us.is_some(), "the poll that encoded the cut");
+    let pass = json!({
+        "units": run.capture.units, "pace_us": run.capture.pace_us,
+        "encode_us": encode_us, "intact": true,
+    });
     assert_eq!(arm["pass"], pass);
     let working =
         json!({"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 3});
     assert_eq!(arm["working"], working);
+    let printed = json!({"printed": true, "withheld": null});
+    assert_eq!(record["arms"], json!({"none": printed, "capture": printed}));
 
     let state = run.state.path().display().to_string();
     let workload = inputs.workload.display();
@@ -294,7 +303,7 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert_eq!(String::from_utf8(seen), String::from_utf8(read));
 }
 
-/// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line.
+/// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line. A suffix with a byte that no target's name holds is refused ahead of the judge's run.
 #[test]
 fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffix() {
     let run = Run::new(None);
@@ -320,6 +329,18 @@ fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffi
     let line = r#"MEASURE {"target": "made.hit-latency-p90-journal", "value": 0.420, "low": 0.410, "high": 0.430}"#;
     assert_eq!(relayed_journal, Ok(vec![line.to_owned()]));
     assert_eq!(run.words().len(), 2, "one judge run a call");
+    for suffix in ["-jour\"nal", "-journal\n", "-Journal", " "] {
+        let refused = relayed(
+            capture,
+            "made",
+            &samples,
+            (&mut now, limit_us),
+            (&CAPTURED, suffix),
+        );
+        let no_part = format!("the suffix {suffix:?} is no part of a target's name");
+        assert_eq!(refused, Err(no_part));
+    }
+    assert_eq!(run.words().len(), 2, "no judge run on a refused suffix");
 }
 
 /// A targets file that holds the case's eight rows and two rows of another case's endings gives each judge run the same copy, and the run the same lines, as the file of the eight rows.
@@ -376,7 +397,10 @@ fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     let arm = &ended.record["capture"];
-    assert_eq!(arm["cut"], "capture-unit 1: Abandoned");
+    assert_eq!(arm["cut"], "capture-unit 0: Abandoned");
+    let withheld = json!({"printed": false, "withheld": "cut"});
+    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["none"]["printed"], true);
     assert_eq!(
         (&arm["pass"]["intact"], &arm["judge"]),
         (&json!(false), &Value::Null)
@@ -420,6 +444,8 @@ fn a_span_under_its_share_or_released_prints_the_arm_none_alone_with_no_cut() {
         );
         let arm = &ended.record["capture"];
         assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
+        let withheld = json!({"printed": false, "withheld": "share"});
+        assert_eq!(ended.record["arms"]["capture"], withheld, "{why}");
         let stated = &arm["spans"];
         let figures = (
             stated[0]["released_us"].as_u64(),
@@ -468,6 +494,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     let mut arms = Arms {
         capture,
         none: behind,
+        saturation: None,
     };
     assert_eq!(arms.last_session(), last);
     arms.none.opens.clear();
@@ -495,18 +522,18 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     assert!(whole.stands() && whole.samples.text_capacity() == 0);
 
     std::fs::remove_file(&named).unwrap();
-    let missing = Plan {
-        population: 10,
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
         ..plan()
     };
-    let (mut open, _) = played(&missing, &device);
+    let (mut open, _) = played(&limited, &device);
     let text = open.samples.text().to_owned();
     assert!(!open.samples.whole() && !text.is_empty());
     assert_eq!(shed_capture(Some(&lock), &mut open), None);
     assert!(open.samples.text() == text && !named.exists());
 }
 
-/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, and where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it. A path at another name, or at that name in another directory, is not.
+/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it, and where the input's path leads through a link whose own target passes that entry, though the path as given and the file it leads to both stand outside the state directory. A path of links with no end is held as reserved. A path at another name, or at that name in another directory, is not.
 #[test]
 fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
     let (state, other) = (Dir::new(), Dir::new());
@@ -550,6 +577,31 @@ fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
     std::os::unix::fs::symlink(elsewhere.path(), &at_name).unwrap();
     let below = at_name.join("workload.json");
     assert!(reserved(outward.path(), &below), "below a link at the name");
+
+    let (inward, aside) = (Dir::new(), Dir::new());
+    let staging = inward.path().join(format!("{CAPTURE_SAMPLES}.tmp"));
+    std::os::unix::fs::symlink(elsewhere.path(), &staging).unwrap();
+    let alias = aside.path().join("alias");
+    std::os::unix::fs::symlink(&staging, &alias).unwrap();
+    let through = alias.join("workload.json");
+    assert_eq!(
+        std::fs::canonicalize(&through).unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert!(
+        reserved(inward.path(), &through),
+        "through a link whose target passes the staging name"
+    );
+    assert!(
+        !reserved(outward.path(), &through),
+        "another state directory"
+    );
+    let round = aside.path().join("round");
+    std::os::unix::fs::symlink(&round, &round).unwrap();
+    assert!(
+        reserved(inward.path(), &round.join("below")),
+        "a path of links with no end"
+    );
 }
 
 /// Each of the six input variables is refused by its own name where its path stands at the capture samples' name, the targets path as the variable gives it and not as the checked inputs name its sealed copy; a run whose inputs stand elsewhere is not refused.
@@ -612,6 +664,167 @@ fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_re
     assert!(named.is_dir());
 }
 
+/// Behind a tenure that released its lock, the run takes the owner lock again by the state directory's name only where that name still leads to the directory it was admitted in: another private directory at the name, which the plain lock takes, is refused, and so is a run whose admitted directory was not read.
+#[test]
+fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = Dir::new();
+    let admitted = identity(&OwnerLock::acquire(state.path()).unwrap());
+    assert!(admitted.is_some());
+    let again = resealed(state.path(), admitted);
+    assert_eq!(again.as_ref().and_then(identity), admitted);
+    drop(again);
+    assert!(
+        resealed(state.path(), None).is_none(),
+        "no admitted directory"
+    );
+
+    let moved = std::path::PathBuf::from(format!("{}.moved", state.path().display()));
+    std::fs::rename(state.path(), &moved).unwrap();
+    std::fs::create_dir(state.path()).unwrap();
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let plain = OwnerLock::acquire(state.path()).ok();
+    let other = plain.as_ref().and_then(identity);
+    drop(plain);
+    let refused = resealed(state.path(), admitted).is_none();
+    std::fs::remove_dir_all(state.path()).unwrap();
+    std::fs::rename(&moved, state.path()).unwrap();
+    assert!(
+        other.is_some() && other != admitted,
+        "premise: the plain lock takes the other directory"
+    );
+    assert!(refused, "another directory at the admitted name");
+    assert!(
+        resealed(state.path(), admitted).is_some(),
+        "the admitted directory, back at its name"
+    );
+}
+
+/// A run that names a step gate is refused by the variable's name, whatever the variable holds, and a run that names none is not.
+#[test]
+fn a_run_that_names_a_step_gate_is_refused_by_the_variable_s_name() {
+    let refusal = Some("KESTRIKE_CELL_STEP: this entry takes no step gate");
+    for value in ["3,4", ""] {
+        let step = |name: &str| (name == "KESTRIKE_CELL_STEP").then(|| value.into());
+        assert_eq!(stepped(&step), refusal, "{value:?}");
+    }
+    assert_eq!(stepped(&unset), None);
+    let other = |name: &str| (name == "KESTRIKE_CELL_SHAPE").then(|| "3,4".into());
+    assert_eq!(stepped(&other), None);
+}
+
+/// The case runs under every class of the cell but `characterization`, which it refuses by the variable's name.
+#[test]
+fn the_class_characterization_is_refused_and_each_other_class_admitted() {
+    assert_eq!(
+        CLASSES,
+        ["baseline", "noise", "characterization", "candidate"]
+    );
+    for class in CLASSES {
+        let refused = class_admitted(class).err();
+        match class {
+            "characterization" => {
+                let named = refused.is_some_and(|why| why.starts_with("KESTRIKE_CELL_CLASS: "));
+                assert!(named, "{class}");
+            }
+            _ => assert_eq!(refused, None, "{class}"),
+        }
+    }
+}
+
+/// The five phases' clock hands every reading on, and reads the serving thread's processor clock at the first reading and at each reading a grain or more behind the last one it kept. The processor time of a span is the time between the first and the last kept reading inside it, and none where fewer than two lie inside.
+#[test]
+fn the_metered_clock_reads_the_processor_clock_once_a_grain_and_sums_inside_a_span() {
+    let (now, cpu, reads) = (Cell::new(1_000u64), Cell::new(500u64), Cell::new(0u32));
+    let clock = || {
+        now.set(now.get() + 2_500);
+        Some(now.get())
+    };
+    let processor = || {
+        reads.set(reads.get() + 1);
+        cpu.set(cpu.get() + 9_000);
+        Some(cpu.get())
+    };
+    let mut metered = Metered::over(clock, processor);
+    let readings: Vec<u64> = (0..13).map(|_| metered.reading().unwrap()).collect();
+    let all: Vec<u64> = (1..=13).map(|at| 1_000 + at * 2_500).collect();
+    assert_eq!(readings, all, "every reading is the clock's");
+    assert_eq!(CPU_GRAIN_US, 10_000);
+    assert_eq!(
+        reads.get(),
+        4,
+        "at 3,500, 13,500, 23,500 and 33,500 microseconds"
+    );
+    assert_eq!(metered.between(3_500, 33_500), Some(27_000));
+    assert_eq!(metered.between(3_501, 33_499), Some(9_000));
+    assert_eq!(
+        metered.between(13_500, 23_499),
+        None,
+        "one kept reading inside"
+    );
+    assert_eq!(metered.between(40_000, 50_000), None);
+
+    let mut unread = Metered::over(|| Some(7), || None);
+    assert_eq!(unread.reading(), Some(7));
+    assert_eq!(unread.between(0, 10), None);
+    let mut stopped = Metered::over(|| None, || Some(1));
+    assert_eq!(stopped.reading(), None);
+}
+
+/// The arm "none"'s saturation span states the rows the span sampled, the span's microseconds by its two readings, and the processor time it is handed for those two readings; samples with no closed saturation span state none.
+#[test]
+fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_processor_time() {
+    let none = five(&Dir::new());
+    let text = none.samples.text();
+    let mut inside = false;
+    let mut rows = 0u64;
+    let mut readings = Vec::new();
+    for line in text.lines().skip(1) {
+        let value: Value = serde_json::from_str(line).unwrap();
+        if value["phase"] == "saturation" {
+            inside = value.get("begin_us").is_some();
+            readings.extend(value["begin_us"].as_u64().or(value["end_us"].as_u64()));
+        } else if inside && value.is_array() {
+            rows += 1;
+        }
+    }
+    let [begin_us, end_us] = readings[..] else {
+        panic!("{readings:?}");
+    };
+    assert!(rows > 0 && end_us > begin_us);
+    let handed = Cell::new((0, 0));
+    let span = saturated(&none.samples, |begin, end| {
+        handed.set((begin, end));
+        Some(31)
+    });
+    let stated = Saturated {
+        completed: rows,
+        length_us: end_us - begin_us,
+        cpu_us: Some(31),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    assert_eq!(span, Some(stated));
+    assert_eq!(handed.get(), (begin_us, end_us));
+    let unread = saturated(&none.samples, |_, _| None);
+    let null = Saturated {
+        cpu_us: None,
+        ..stated
+    };
+    assert_eq!(
+        unread,
+        Some(null),
+        "fewer than two readings inside: no processor time, and the grain"
+    );
+
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
+        ..plan()
+    };
+    let (cut, _) = played(&limited, &Dir::new());
+    assert!(cut.cut.is_some(), "premise: a tenure cut inside its steady");
+    assert_eq!(saturated(&cut.samples, |_, _| Some(1)), None);
+}
+
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
 #[test]
 fn a_refusal_ahead_of_the_bind_leaves_the_cell_s_standing_for_its_step() {
@@ -639,6 +852,9 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!((ended.exit, &ended.measures), (0, &none));
     let arm = &ended.record["capture"];
     assert_eq!(arm["judge"], "measure-judge exited 3");
+    let withheld = json!({"printed": false, "withheld": "judge"});
+    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["none"]["printed"], true);
 
     stand_in(&inputs, &["MEASURE {}"], 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
@@ -671,6 +887,46 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
         "no judge run on samples that were not published"
     );
     assert_eq!(ended.record["capture"]["samples_sha256"], Value::Null);
+}
+
+/// The arm "none" is judged and checked ahead of the capture samples' judge run, so a check that fails behind that run is the capture arm's alone: where the state directory's name leads to another directory once the capture judge has run, the run still ends with exit 0 and the arm "none"'s lines, and `RECORD` states the refused check as the capture judge's.
+#[test]
+fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let state = run.state.path();
+    let moved = std::path::PathBuf::from(format!("{}.moved", state.display()));
+    let (here, there) = (quoted(state), quoted(&moved));
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let swapped = moved.is_dir();
+    if swapped {
+        std::fs::remove_dir(state).unwrap();
+        std::fs::rename(&moved, state).unwrap();
+    }
+    assert!(
+        swapped,
+        "premise: the capture judge ran and moved the directory"
+    );
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &membered(&NONE_LINES)),
+        "{}",
+        ended.record
+    );
+    let record = &ended.record;
+    assert_eq!(
+        (&record["judge"], &record["limit"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        record["capture"]["judge"],
+        "the state directory's path names another directory than the locked one"
+    );
 }
 
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
@@ -856,7 +1112,7 @@ fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
     assert_ne!(judging.none.targets, judging.capture.targets);
 }
 
-/// The capture samples are published under the owner lock at their own name, with the digest of their text; no lock, and an entry at the name that is no regular file, publish nothing.
+/// The capture samples are published under the owner lock at their own name, with the digest of their text; no lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link.
 #[test]
 fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
     let dir = Dir::new();
@@ -873,42 +1129,69 @@ fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
     std::fs::create_dir(&named).unwrap();
     assert_eq!(published_capture(Some(&lock), "text\n"), None);
     assert!(named.is_dir(), "another writer's entry stays");
+    std::fs::remove_dir(&named).unwrap();
+    let elsewhere = Dir::new();
+    let file = elsewhere.path().join("another");
+    std::fs::write(&file, "another writer's\n").unwrap();
+    std::os::unix::fs::symlink(&file, &named).unwrap();
+    assert_eq!(published_capture(Some(&lock), "text\n"), None);
+    assert!(named.is_symlink(), "another writer's link stays");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "another writer's\n"
+    );
 }
 
-/// The workload file is read again behind the input check: its bytes are taken where they parse to the workload the check read, and a file that changed, or cannot be read, is refused by the variable's name.
+/// The workload file is read ahead of the input check and again behind it: its bytes are taken where the two reads hold the same bytes and those parse to the workload the check read. A file that changed between the two reads is refused by the variable's name, also where both forms parse to one workload (another spacing, or another nonzero miss share, which makes another tape), as is a file that parses to another workload than the check's or cannot be read at either end.
 #[test]
-fn a_workload_file_that_changed_behind_the_input_check_is_refused() {
+fn a_workload_file_that_changed_around_the_input_check_is_refused() {
     let dir = Dir::new();
     let inputs = inputs(dir.path(), false);
     let golden = include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
     let checked = Workload::parse(golden.as_bytes()).unwrap();
-    let changed = "KESTRIKE_CELL_WORKLOAD: the file changed behind the input check";
-    assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
-        "no file"
-    );
+    let first = Some(golden.as_bytes());
+    let changed = Err("KESTRIKE_CELL_WORKLOAD: the file changed around the input check".to_owned());
+    assert_eq!(reread(&inputs, &checked, first), changed, "no file");
     std::fs::write(&inputs.workload, golden).unwrap();
-    assert_eq!(reread(&inputs, &checked), Ok(golden.as_bytes().to_vec()));
-    let spaced = golden.replace("\"steady_s\": 2", "\"steady_s\":  2");
-    std::fs::write(&inputs.workload, &spaced).unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Ok(spaced.into_bytes()),
-        "the same workload"
+        reread(&inputs, &checked, first),
+        Ok(golden.as_bytes().to_vec())
     );
+    assert_eq!(
+        reread(&inputs, &checked, None),
+        changed,
+        "no read ahead of the check"
+    );
+    let spaced = golden.replace("\"steady_s\": 2", "\"steady_s\":  2");
+    let shared = golden.replace("\"miss_share\": 0.25", "\"miss_share\": 0.75");
+    for (other, why) in [
+        (&spaced, "another spacing"),
+        (&shared, "another miss share"),
+    ] {
+        assert_ne!(other, golden, "{why}");
+        let parsed = Workload::parse(other.as_bytes()).unwrap();
+        assert_eq!(
+            format!("{parsed:?}"),
+            format!("{checked:?}"),
+            "premise: {why} parses to the workload the check read"
+        );
+        std::fs::write(&inputs.workload, other).unwrap();
+        assert_eq!(reread(&inputs, &checked, first), changed, "{why}");
+        let same = reread(&inputs, &checked, Some(other.as_bytes()));
+        assert_eq!(same, Ok(other.as_bytes().to_vec()), "{why} at both reads");
+    }
     let longer = golden.replace("\"steady_s\": 2", "\"steady_s\": 3");
     assert_ne!(longer, golden);
-    std::fs::write(&inputs.workload, longer).unwrap();
+    std::fs::write(&inputs.workload, &longer).unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
+        reread(&inputs, &checked, Some(longer.as_bytes())),
+        changed,
         "another steady span"
     );
     std::fs::write(&inputs.workload, "{").unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
+        reread(&inputs, &checked, Some(b"{")),
+        changed,
         "no workload"
     );
 }
