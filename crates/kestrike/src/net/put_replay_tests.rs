@@ -820,8 +820,10 @@ fn negative_control_a_value_outside_the_models_fails_by_its_field() {
         Err("ws key 0 repeated at 9".into())
     );
     assert_eq!(
-        edited(&|state| state["ws"]["#map"][0] = serde_json::json!([number(0)])),
-        Err("ws row [0] at 9".into())
+        edited(&|state| {
+            state["ws"]["#map"][0] = serde_json::json!([number(0), "written", number(0)]);
+        }),
+        Err(r#"ws row [0,"written",0] at 9"#.into())
     );
     assert_eq!(
         edited(&|state| state["ws"] = serde_json::json!({ "#set": [] })),
