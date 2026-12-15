@@ -1232,8 +1232,8 @@ fn two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix() {
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
-/// How a control alters the driver's expectation of one object that the first cycle of seed 1 changed.
-#[derive(Clone, Copy, PartialEq)]
+/// How a control alters the driver's expectation of one object that its first cycle changed.
+#[derive(Clone, Copy)]
 enum Altered {
     /// An object the cycle invalidated stays expected, with its warm bytes.
     Kept,
@@ -1261,7 +1261,12 @@ fn cycle_after_altered_expectation(how: Altered) -> (u8, String, Held, Held) {
         .unwrap_or_else(|failure| panic!("{failure}"));
         let (warm, left) = (warm_objects(), held.clone());
         let changed = (KEYS.clone())
-            .find(|n| left.get(n) != warm.get(n) && left.contains_key(n) != (how == Altered::Kept))
+            .find(|n| match how {
+                Altered::Kept => warm.contains_key(n) && !left.contains_key(n),
+                Altered::Dropped | Altered::Rewritten => left
+                    .get(n)
+                    .is_some_and(|filled| warm.get(n) != Some(filled)),
+            })
             .expect("the cycle changed an object in this direction");
         match how {
             Altered::Kept => {
