@@ -1235,10 +1235,6 @@
   {"case": "a_committed_held_wave_states_the_takeover_check_of_a_shard_the_directory_lists_again",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [],
-   "in": ["its baseline for one wave at most, so the tick that lists it again makes the same comparison.",
-          "stands while the gate holds an unfinished wave or an unreleased action.",
-          "release id or another color; a renewed authorization of the installed wave keeps it.",
-          "baselines of the [`MAX_SLOTS`] lowest-numbered omitted shards.",
-          "keeps && omitted <= MAX_SLOTS",
+   "in": ["keeps && omitted <= MAX_SLOTS",
           "(started.release.id, started.authorization.wave) != (release.id, wave)"]}
 ]}

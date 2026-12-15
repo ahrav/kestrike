@@ -25,24 +25,6 @@
 //!   `HostMoved` of that identity ends it. Until then the host counts in the flight and the gate admits, retries
 //!   and delivers no action on it, whatever the ticks read of it meanwhile; a reading against the move lapses its
 //!   evidence alone ([`Moving::read_us`]).
-//! - BASELINE: [`Gate::remember`] records each listed shard's owner and tenure as its takeover baseline. On a later
-//!   tick, [`Gate::halt_input`] compares the listed owner with the baseline owner. An owner mismatch that no
-//!   transfer of the gate explains can supply `Reason::Takeover` to [`Gate::latch`]. A shard the view omits keeps
-//!   its baseline for one wave at most, so the tick that lists it again makes the same comparison. The baseline
-//!   stands while the gate holds an unfinished wave or an unreleased action. It ends at the install of another
-//!   release id or another color; a renewed authorization of the installed wave keeps it. The gate keeps the
-//!   baselines of the [`MAX_SLOTS`] lowest-numbered omitted shards. Inside the bound, the comparison uses the
-//!   owner listed when the shard reappears: a different owner reads as a takeover unless the gate's own transfer
-//!   explains it, and the baseline's owner reads unchanged across any tenure changes in between. Past the bound,
-//!   the tick that lists the shard again takes its owner as a first reading, and a takeover during the omission
-//!   precedes that first reading. While a shard remains in `carried`, [`Gate::remember`] preserves its
-//!   pre-omission tenure. [`Gate::latch`] removes from `carried` each shard whose record its scan compared,
-//!   including the shard that triggers `Reason::Takeover`. A standing halt, an action's halt, a halt input the
-//!   scan meets ahead of the shard and an unread record leave the shard in `carried`. A gate that holds no
-//!   unfinished wave and no unreleased action compares the shards in `carried` alone, so the tick whose grading
-//!   releases the last action compares a shard it lists again. The install of another wave ends the baselines of
-//!   the shards in `carried` that the view omits or lists unread, and a shard in `carried` that the view lists
-//!   with its record keeps its baseline for the comparison of that tick.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;

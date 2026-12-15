@@ -1,5 +1,4 @@
-//! Under `rollout::gate`'s BASELINE rule, the gate retains takeover baselines for the `MAX_SLOTS` lowest-numbered
-//! omitted shards.
+//! The gate retains takeover baselines for the `MAX_SLOTS` lowest-numbered omitted shards.
 
 use super::gate::{admitted_pairs, solo, tick};
 use super::rules::{gate_with, handoff, logged};
