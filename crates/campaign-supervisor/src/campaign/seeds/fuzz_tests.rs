@@ -2763,6 +2763,17 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
             "link {link}: the refusal, the root's names, the record, the swap's renames and \
              the original at `corpus.old`"
         );
+        let left = std::fs::symlink_metadata(root.join("corpus")).unwrap();
+        let blocker = match link {
+            true => std::fs::read_link(root.join("corpus")).unwrap(),
+            false => PathBuf::from(std::fs::read_to_string(root.join("corpus")).unwrap()),
+        };
+        let put = PathBuf::from(if link { "corpus.old" } else { "file" });
+        assert_eq!(
+            (left.file_type().is_symlink(), blocker),
+            (link, put),
+            "link {link}: the entry at `corpus` behind the swap, as the fixture put it"
+        );
         std::fs::remove_file(root.join("corpus")).unwrap();
         std::fs::rename(root.join("corpus.new"), root.join("corpus")).unwrap();
         held_as_it_stood(&root, &format!("link {link}: the next start"));

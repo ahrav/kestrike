@@ -777,6 +777,9 @@ fn recovered(root: &Path) -> io::Result<()> {
 ///   `merged`.
 /// - If both `corpus.new` and `corpus` name `merged`: `InvalidData`, and
 ///   `replaced` attempts to record the merge.
+/// - If `corpus.new` names `merged` and a non-directory entry occupies
+///   `corpus`: `InvalidData` reading `corpus is no directory`, and
+///   `replaced` attempts to record the merge.
 /// - If `corpus.new` names `merged` and `corpus` is absent: `NotFound`,
 ///   and `replaced` attempts to record the merge.
 ///

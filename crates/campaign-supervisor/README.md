@@ -1260,7 +1260,8 @@ A run goes through these steps:
    that directory alone at `corpus/` is kept, and a directory at
    `corpus.new/` beside it ends the run with exit 4 with nothing written
    or removed: a swap writes that record with the merged directory at
-   `corpus.new/` only where `corpus/` is vacant, so a directory at
+   `corpus.new/` only where `corpus/` is vacant or holds an entry that
+   is no directory, so a directory at
    `corpus.new/` beside the merged directory at `corpus/` is one that
    another party put there. Under a record of one
    corpus alone, `original <inode>`, which a restore, a start that ends
