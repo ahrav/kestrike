@@ -58,9 +58,16 @@
 //! a stop or a drop that would signal by PID, behind a refused open or a
 //! refused signal through the descriptor, returns an error that says so,
 //! sends nothing, makes no wait behind it, and leaves the tool running.
-//! The runner reads the disposition once, ahead of the signal; a
-//! disposition changed between that read and the signal, and another
-//! waiter of the process, stay outside the check.
+//! After the wait reports the tool running, the runner reads the `SIGCHLD`
+//! disposition once before it signals by PID. The PID still names the tool
+//! at the signal if the tool stays running or waitable from that wait
+//! through the signal, which holds while the disposition keeps exited
+//! children waitable and only the runner's waits reap the tool.
+//! Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT` in
+//! that span, before or after the read, the kernel releases a tool that
+//! exits under that disposition. Another waiter in the same process can
+//! also reap the tool in that span. The PID can then name another process
+//! at the signal.
 //!
 //! A stopped tool may already have changed host state. The refusal leaves
 //! that state as the tool left it, and the caller reconciles it under the
@@ -892,15 +899,18 @@ const UNWAITABLE: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so the to
                           process: no signal is sent by PID";
 
 /// Sends `SIGKILL` to `child` by its PID where [`children_stay_waitable`]
-/// holds: the caller's wait just found the tool running, and the kernel
-/// then keeps the tool's PID for it until this process reaps it. Where the
-/// kernel releases exited children at once, the PID can name another
-/// process by the time of the signal, so the call sends none.
+/// holds: the caller's wait just found the tool running, and while the
+/// `SIGCHLD` disposition keeps exited children waitable, the kernel keeps
+/// the tool's PID for it until this process reaps it. Where the kernel
+/// releases exited children at once, the PID can name another process by
+/// the time of the signal, so the call sends none.
 ///
-/// The check reads the disposition once, ahead of the signal. A
-/// disposition that another thread changes between the check and the
-/// signal, and a second waiter of the process that reaps the tool there,
-/// stay outside it.
+/// The check reads the disposition once, after the caller's wait and
+/// before the signal. Where another thread ignores `SIGCHLD` or sets it
+/// with `SA_NOCLDWAIT` between that wait and the signal, the kernel
+/// releases a tool that exits under that disposition. Another waiter in
+/// the same process can also reap the tool between the wait and the
+/// signal. The PID can then name another process at the signal.
 ///
 /// # Errors
 ///

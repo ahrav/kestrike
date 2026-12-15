@@ -151,7 +151,19 @@
 //!   behind a wait that found it running, as for every refused open
 //!   (`tool`). The check refuses 0, which a seccomp filter's error answer
 //!   returns, and each value that `/proc` does not show as a process
-//!   descriptor of the tool's PID.
+//!   descriptor of the tool's PID. Before a signal by PID, the runner
+//!   reads the `SIGCHLD` disposition once, after the wait that found the
+//!   tool running. Where the `SIGCHLD` action is `SIG_IGN` or carries
+//!   `SA_NOCLDWAIT`, the runner refuses to signal the tool by PID and a
+//!   stop reports the refusal as an error. The PID still names the tool at
+//!   the signal if the tool stays running or waitable from that wait
+//!   through the signal, which holds while the disposition keeps exited
+//!   children waitable and only the runner's waits reap the tool.
+//!   Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT`
+//!   between the wait and the signal, the kernel releases a tool that
+//!   exits under that disposition. Another waiter in the same process can
+//!   also reap the tool between the wait and the signal. The PID can then
+//!   name another process at the signal (`tool`).
 
 mod authority;
 #[cfg(test)]
