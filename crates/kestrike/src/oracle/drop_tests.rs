@@ -3669,6 +3669,134 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    AheadOfTheEviction,
+    PublishedAheadOfTheRestore,
+    InsideTheEviction,
+    AheadOfAnExpiry,
+    Never,
+}
+
+fn restored_inside_a_removal_beside_a_fill(filled: Filled) -> (History, OpId) {
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let ahead = !matches!(filled, Filled::InsideTheEviction | Filled::Never);
+    let mut fill = ahead.then(|| s.fill(K, B, BODY));
+    let removal = if filled == Filled::AheadOfAnExpiry {
+        s.begin_expire(K, A, 1)
+    } else {
+        s.begin_evict(K, A)
+    };
+    if filled == Filled::InsideTheEviction {
+        fill = Some(s.fill(K, B, BODY));
+    }
+    if filled == Filled::PublishedAheadOfTheRestore {
+        publish(&mut s, fill.take());
+    }
+    s.restore(K, A, OTHER_CUT);
+    publish(&mut s, fill);
+    s.close(removal, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_ahead_of_it() {
+    let beside = |filled: Filled| {
+        let (served, hit) = restored_inside_a_removal_beside_a_fill(filled);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let [first, second] = restores[..] else {
+            panic!("two restores in the capturing tenure: {restores:?}");
+        };
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        assert_eq!(
+            removal.kind == ActionKind::Expire,
+            filled == Filled::AheadOfAnExpiry,
+            "{filled:?}"
+        );
+        assert!(removal.records_event() && !removal.evidence.is_recovery());
+        assert!(first.responded < removal.invoked, "{filled:?}");
+        assert!(removal.invoked < second.responded && second.responded < removal.responded);
+        assert!(removal.responded < capture.responded, "{filled:?}");
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            filled != Filled::Never,
+            "{filled:?}"
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{filled:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{filled:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(
+                (log.tag(fill), log.tag(publication)),
+                (T1_SECOND, T1_SECOND)
+            );
+            assert!(first.responded < fill.invoked && fill.responded < publication.invoked);
+            assert!(publication.responded < removal.responded, "{filled:?}");
+            assert_eq!(
+                fill.responded < removal.invoked,
+                filled != Filled::InsideTheEviction,
+                "{filled:?}"
+            );
+            assert_eq!(
+                second.responded < publication.invoked,
+                filled != Filled::PublishedAheadOfTheRestore,
+                "{filled:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = beside(Filled::AheadOfTheEviction);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("AheadOfTheEviction: {:?}", check(&served)));
+    }
+    for supplied in [
+        Filled::PublishedAheadOfTheRestore,
+        Filled::InsideTheEviction,
+        Filled::AheadOfAnExpiry,
+        Filled::Never,
+    ] {
+        let held = check(&beside(supplied).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{supplied:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// `T1` retains the entries from its activation of `CUT`.
 #[test]
 fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {

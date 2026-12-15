@@ -625,7 +625,7 @@ impl Residency {
 
 fn fits(
     rows: &[&Row],
-    before: &[u128],
+    (before, waits): (&[u128], &[u128]),
     (steps, goal): (u128, u128),
     start: Residency,
     budget: &mut SearchBudget,
@@ -640,9 +640,13 @@ fn fits(
             continue;
         }
         budget.expand()?;
+        let resident = matches!(residency, Residency::Held | Residency::Start);
         for (next, step) in rows.iter().enumerate() {
             let bit = 1_u128 << next;
             if steps & bit == 0 || placed & bit != 0 || before[next] & steps & !placed != 0 {
+                continue;
+            }
+            if resident && waits[next] & !placed != 0 {
                 continue;
             }
             if let Some(residency) = residency.after(step) {
@@ -1104,6 +1108,9 @@ impl Member<'_> {
         let behind = pick(0..restored, &|restore| {
             restore == held || follows(held, restore)
         });
+        let waits: Vec<u128> = (0..rows.len())
+            .map(|at| self.awaited(&rows, at, tenure) & (supplying | removing))
+            .collect();
         let (absent, resident): (&[Residency], &[Residency]) = if published {
             (
                 &[Residency::Held, Residency::Unheld],
@@ -1115,7 +1122,13 @@ impl Member<'_> {
         let mut budget = SearchBudget::new(limit);
         let mut some = |steps: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
             for &start in starts {
-                if fits(&rows, &before, (steps, removing), start, &mut budget)? {
+                if fits(
+                    &rows,
+                    (&before, &waits),
+                    (steps, removing),
+                    start,
+                    &mut budget,
+                )? {
                     return Ok(true);
                 }
             }
@@ -1127,6 +1140,51 @@ impl Member<'_> {
             resident
         };
         some((supplying & !behind) | removing, starts)
+    }
+
+    fn awaited(&self, rows: &[&Row], at: usize, tenure: Tenure) -> u128 {
+        let eviction = rows[at];
+        if !eviction.is_logical_eviction() {
+            return 0;
+        }
+        let key = self.entry.key();
+        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
+        let cleared = |fill: &Row| {
+            self.live.iter().any(|invalidation| {
+                invalidation.kind == ActionKind::Invalidate
+                    && invalidation.key() == key
+                    && invalidation.covers.is_none_or(|cover| cover == Cover::All)
+                    && self.effects(invalidation).contains(&tenure)
+                    && !ordered(invalidation, fill)
+                    && !ordered(eviction, invalidation)
+            })
+        };
+        let current = self.live.iter().filter(|fill| {
+            fill.kind == ActionKind::Fill
+                && fill.outcome == Some(Outcome::Acknowledged)
+                && fill.key() == key
+                && self.log.tag(fill) == tenure
+                && ordered(fill, eviction)
+                && !cleared(fill)
+        });
+        current.fold(0_u128, |mask, fill| {
+            let attempts: Vec<&Row> = (self.live.iter().copied())
+                .filter(|attempt| {
+                    matches!(attempt.kind, ActionKind::Publish | ActionKind::Replace)
+                        && attempt.op == fill.op
+                        && attempt.label == fill.label
+                })
+                .collect();
+            let ahead = |other: &usize| {
+                *other != at && (attempts.iter()).all(|attempt| ordered(rows[*other], attempt))
+            };
+            if attempts.is_empty() {
+                return mask;
+            }
+            (0..rows.len())
+                .filter(ahead)
+                .fold(mask, |mask, other| mask | 1 << other)
+        })
     }
 }
 
