@@ -2290,10 +2290,26 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
 }
 
-fn named_by(derived: bool) -> NamedCheckpoint {
-    let session = named().session - 2 * u64::from(derived);
-    NamedCheckpoint { session, ..named() }
+/// Each arm's boolean gives the expected `inherited` flag: either a checkpoint or a suffix from another session makes the record inherited.
+fn committed_arms(session: u64) -> [(&'static str, Committed, bool); 3] {
+    let earlier = Suffix {
+        session: session - 2,
+        start: 3,
+        certified: 4,
+        end: 4,
+    };
+    let checkpoint = NamedCheckpoint {
+        session: session - 2,
+        ..named()
+    };
+    [
+        ("its own checkpoint and suffix", (named(), None), false),
+        ("an earlier checkpoint", (checkpoint, None), true),
+        ("an earlier suffix", (named(), Some(earlier)), true),
+    ]
 }
+
+type Committed = (NamedCheckpoint, Option<Suffix>);
 
 fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
@@ -2302,16 +2318,18 @@ fn open_below_the_cut(
         (crate::net::ownership::Shard, u64),
         (crate::net::ownership::Shard, u64),
     ),
-    checkpoint: NamedCheckpoint,
+    (checkpoint, earlier): Committed,
 ) -> (Storage<TestPlatform>, Shared) {
     let storage = storage(1);
     storage.set_attached_pair(attached).unwrap();
     storage.set_block_write(write).unwrap();
+    let chain = Vec::from_iter(earlier.into_iter().chain([mine]));
     let records = restart_tests::store(
         ShardRecord {
             checkpoint: Some(checkpoint),
-            cut: 4,
-            ancestry: Ancestry::new(&[mine]).unwrap(),
+            // A stored ancestry's first suffix ends above the record's cut.
+            cut: earlier.map_or(4, |earlier| earlier.start),
+            ancestry: Ancestry::new(&chain).unwrap(),
             ..restart_tests::shard_record(4)
         },
         restart_tests::volume_record(),
@@ -2365,16 +2383,17 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         generation,
         tenure,
     ];
-    for ((write, logged, seeded), derived) in [BlockWrite::Atomic, BlockWrite::Sealed]
-        .into_iter()
-        .flat_map(|write| logs.map(|logged| (write, logged)))
-        .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
-        .flat_map(|arm| [false, true].map(|derived| (arm, derived)))
+    for ((write, logged, seeded), (source, committed, derived)) in
+        [BlockWrite::Atomic, BlockWrite::Sealed]
+            .into_iter()
+            .flat_map(|write| logs.map(|logged| (write, logged)))
+            .flat_map(|(write, logged)| [true, false].map(|seeded| (write, logged, seeded)))
+            .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
     {
-        let arm =
-            format!("{write:?}: the log of {logged:?}, inherited {seeded}, derived {derived}");
-        let checkpoint = named_by(derived);
-        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged), checkpoint);
+        let arm = format!(
+            "{write:?}: the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
+        );
+        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged), committed);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
@@ -2442,7 +2461,7 @@ fn a_held_store_step_over_an_unsettled_set_clears_the_flag_and_keeps_the_capacit
             write,
             mine,
             ((shard(), session), (shard(), session)),
-            named(),
+            (named(), None),
         );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         if !settled {
@@ -2507,7 +2526,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             write,
             mine,
             ((shard(), session), (shard(), session)),
-            named(),
+            (named(), None),
         );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
@@ -2596,7 +2615,7 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             write,
             full,
             ((shard(), session), (shard(), session)),
-            named(),
+            (named(), None),
         );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
@@ -2706,17 +2725,17 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         (generation, tenure),
         (tenure, tenure),
     ];
-    for ((write, (attached, logged), seeded), derived) in [BlockWrite::Atomic, BlockWrite::Sealed]
-        .into_iter()
-        .flat_map(|write| pairs.map(|pair| (write, pair)))
-        .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
-        .flat_map(|arm| [false, true].map(|derived| (arm, derived)))
+    for ((write, (attached, logged), seeded), (source, committed, derived)) in
+        [BlockWrite::Atomic, BlockWrite::Sealed]
+            .into_iter()
+            .flat_map(|write| pairs.map(|pair| (write, pair)))
+            .flat_map(|(write, pair)| [true, false].map(|seeded| (write, pair, seeded)))
+            .flat_map(|arm| committed_arms(session).map(|committed| (arm, committed)))
     {
         let arm = format!(
-            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, derived {derived}"
+            "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, a record of {source}, derived {derived}"
         );
-        let checkpoint = named_by(derived);
-        let (storage, records) = open_below_the_cut(write, mine, (attached, logged), checkpoint);
+        let (storage, records) = open_below_the_cut(write, mine, (attached, logged), committed);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
@@ -2780,22 +2799,25 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
         );
         let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
         if (attached, logged) == (tenure, tenure) {
-            let committed = Suffix {
+            let committed_suffix = Suffix {
                 certified: 5,
                 end: 11,
                 ..mine
             };
-            assert_eq!(stepped.value().ancestry.as_slice(), [committed], "{arm}");
+            let (_, earlier) = committed;
+            let chain = Vec::from_iter(earlier.into_iter().chain([committed_suffix]));
+            assert_eq!(stepped.value().ancestry.as_slice(), chain, "{arm}");
             let signals = SuffixDue {
                 handoff: true,
                 publication: false,
             };
             assert_eq!(due, Some(signals), "{arm}: the control samples the handoff");
             assert_eq!(requests(), [sent[0] + 2, sent[1]], "{arm}");
+            let floor = earlier.map_or(4, |earlier| earlier.start);
             let after = Flags {
                 inherited: derived,
-                capacity: 26,
-                recorded: committed,
+                capacity: 22 + floor,
+                recorded: committed_suffix,
                 ..premise
             };
             assert_eq!(state(), after, "{arm}");
