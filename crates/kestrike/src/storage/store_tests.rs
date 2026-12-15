@@ -4171,6 +4171,7 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
                 Ok(Watermark::default())
             }
         };
+        let displaced = std::fs::read(&aside).unwrap();
         let raised = owner.bump(&read).map(|_| ());
         if raised != Err(StoreError::Log) {
             unreported.push((case, raised, load()));
@@ -4180,6 +4181,11 @@ fn file_log_raise_into_a_file_the_path_no_longer_names_reports_not_found() {
         }
         withdrawn(&mut owner);
         assert_eq!(load(), survivor, "{case}: the path holds none of the raise");
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            displaced,
+            "{case}: the file under the other name holds none of the raise"
+        );
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&aside).unwrap();
     }

@@ -532,7 +532,8 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
 /// at most one new mark takes the next free slot, so a crash during the raise leaves each slot's previous or new
 /// bytes and the marks still fill a prefix of the slots. A raise replaces the file whole when it brings two or more
 /// new marks, when a new mark finds no free slot, and when the log holds no open file: before its first record or
-/// reload and after a failed record, reload or raise.
+/// reload and after a failed record, reload or raise. A whole replacement changes which file the path names, so
+/// every other name of the replaced file keeps its bytes.
 pub struct FileLog {
     path: PathBuf,
     table: Option<Table>,
@@ -592,7 +593,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
-        unshared(&table.file)?;
+        unshared(&self.path, &table.file)?;
         for &(entry, index, held) in &slots {
             let offset = SLOT * (1 + index);
             table
@@ -681,7 +682,11 @@ impl WatermarkLog for FileLog {
             .ok()
             .filter(|_| bytes.len() as u64 <= LOAD_LIMIT)
             .ok_or(io::ErrorKind::InvalidData)?;
-        unshared(&file)?;
+        #[cfg(test)]
+        if let Some(change) = DECODED.take() {
+            change();
+        }
+        unshared(&self.path, &file)?;
         file.write_all_at(&bytes, 0)?;
         file.sync_data()?;
         crate::bind::Mappings::sync_directory_of(&self.path)?;
@@ -714,15 +719,19 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-///
-/// # Errors
-///
-/// `InvalidData` for a count above one, or the metadata read's error.
-fn unshared(file: &File) -> io::Result<()> {
+fn unshared(path: &Path, file: &File) -> io::Result<()> {
     if file.metadata()?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
     }
+    if !names(path, file)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// `Linked::of` distinguishes a watermark file's hard-link refusal from other `InvalidData` errors.
