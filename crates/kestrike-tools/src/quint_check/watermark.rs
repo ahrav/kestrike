@@ -121,7 +121,26 @@ const PRESENCE_KEYS_ON_CAPTURE: forms::Mutation = (
 );
 
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 24] = [
+const DROP_REFUSED: &[&str] = &["other", "otherPublishes", "readPass", "bumpPass", "otherKeeps", "dropPass"];
+const DROP_REFUSED_OUTCOME: &str = concat!(
+    r#"ev == {act: "dropPass", res: "Refused"} and not(withdrawn) and hist.length() == 5 "#,
+    "and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and cks[4] == {at: 1, n: 1} and mark == {ver: 4, e: 2}"
+);
+
+#[rustfmt::skip]
+const UNACTIVATED_CLEAR: &[&str] =
+    &["otherPublishes", "readPass", "bumpPass", "restart", "otherClearsEarly", "readPass"];
+const UNACTIVATED_CLEAR_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 4, e: 1, ck: UNNAMED} "#,
+    "and floor == {ck: {at: 0, n: 1}, e: 1} and pres == UNSEEN and mark == {ver: 3, e: 1}"
+);
+const FLOOR_IGNORES_ACTIVATION: forms::Mutation = (
+    EARLY,
+    "val early = got.ck.n == 0 and not(sameGeneration(got.e, f.ck.at) and got.e > f.ck.at)",
+);
+
+#[rustfmt::skip]
+const RUNS: [(&str, &[&str], &str); 26] = [
     ("watermark-run-restart-keeps-the-mark", &["readPass", "bumpPass", "restart", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and withdrawn and mark == {ver: 2, e: 1}"#),
     ("watermark-run-lost-write", &["readPass", "bumpLost", "readPass", "restart", "readPass"],
@@ -152,7 +171,8 @@ const RUNS: [(&str, &[&str], &str); 24] = [
         &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"],
         r#"ev.res == "Ok" and floor == NOFLOOR and mark == {ver: 3, e: 0}"#),
     ("watermark-run-older-behind-the-clear",
-        &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_SECOND, "readPass"],
+        &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND,
+          "readPass"],
         r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 1, n: 1} and floor == {ck: {at: 1, n: 2}, e: 2}"#),
     ("watermark-run-dropped-named-again",
         &["other", "otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_THIRD, "readPass"],
@@ -187,9 +207,11 @@ const RUNS: [(&str, &[&str], &str); 24] = [
     ("watermark-run-clear-of-an-earlier-generations-capture-refused", FOREIGN_CLEAR, FOREIGN_CLEAR_OUTCOME),
     ("watermark-run-clear-of-an-observed-earlier-generations-capture-refused", PRESENCE_BEHIND_FLIP,
         PRESENCE_BEHIND_FLIP_OUTCOME),
+    ("watermark-run-drop-refused-behind-another-writers-fifth-version", DROP_REFUSED, DROP_REFUSED_OUTCOME),
+    ("watermark-run-clear-of-an-unactivated-capture-refused", UNACTIVATED_CLEAR, UNACTIVATED_CLEAR_OUTCOME),
 ];
 
-const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 6] = [
+const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 7] = [
     ("watermark-run-older-behind-the-clear", &[SEVEN_VERSIONS]),
     ("watermark-run-dropped-named-again", &[SEVEN_VERSIONS]),
     (
@@ -208,13 +230,17 @@ const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 6] = [
         "watermark-run-clear-of-an-observed-earlier-generations-capture-refused",
         &[SIX_VERSIONS],
     ),
+    (
+        "watermark-run-drop-refused-behind-another-writers-fifth-version",
+        &[SIX_VERSIONS],
+    ),
 ];
 
 const CLEARS: &str = "pure def clears(c: Ck, e: int): bool = activated(c.at) and sameGeneration(e, c.at) and e > c.at";
 
 /// Each mutant holds its name, the invariant that rejects it and its one mutation.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, forms::Mutation); 11] = [
+const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
     ("observe-accepts-any-result", "NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
     ("observe-ignores-version", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.e < m.e or reused")),
     ("observe-ignores-value", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.ver < m.ver or reused")),
@@ -231,10 +257,12 @@ const MUTANTS: [(&str, &str, forms::Mutation); 11] = [
     ("drop-bumps-value", "DropKeepsValue", ("val kept = held.e", "val kept = held.e + 1")),
     ("clears-ignores-activation", "DropClearsActivated",
         (CLEARS, "pure def clears(c: Ck, e: int): bool = sameGeneration(e, c.at) and e > c.at")),
+    ("other-drop-keeps-the-name", "DropClearsActivated",
+        (r#"otherNames("otherDrops", UNNAMED)"#, r#"otherNames("otherDrops", cks[hist.length() - 1])"#)),
 ];
 
 #[rustfmt::skip]
-const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 9] = [
+const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 10] = [
     ("floor-admits-any-clear", "ClearFollowsPresence", ANY_CLEAR,
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = true")]),
     ("clear-erases-floor", "NoAdoptionBelowFloor",
@@ -255,6 +283,9 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 9] = [
         &[SEVEN_VERSIONS, FLOOR_KEYS_ON_CAPTURE]),
     ("presence-keys-on-the-capture", "ClearFollowsPresence", PRESENCE_BEHIND_FLIP,
         &[SIX_VERSIONS, PRESENCE_KEYS_ON_CAPTURE]),
+    ("clears-ignores-the-generation", "DropClearsActivated",
+        &["other", "otherPublishes", "otherFlips", RENAMES_SECOND, "otherDrops"],
+        &[SIX_VERSIONS, (CLEARS, "pure def clears(c: Ck, e: int): bool = activated(c.at) and e > c.at")]),
 ];
 
 const FLOOR_IGNORES_UNNAMED: forms::Mutation = (EARLY, "val early = false");
@@ -395,6 +426,16 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         FOREIGN_CLEAR,
         &[SEVEN_VERSIONS, CLEARS_ACROSS_GENERATIONS],
         format!("  val runSafety = safety and (turn == {len} implies ({FOREIGN_CLEAR_OUTCOME}))\n"),
+    )?);
+    let len = UNACTIVATED_CLEAR.len();
+    cases.push(recipe_mutant(
+        "watermark-mutant-floor-ignores-activation",
+        "runSafety",
+        UNACTIVATED_CLEAR,
+        &[FLOOR_IGNORES_ACTIVATION],
+        format!(
+            "  val runSafety = safety and (turn == {len} implies ({UNACTIVATED_CLEAR_OUTCOME}))\n"
+        ),
     )?);
     let mut f = forms::reach(FAMILY_NAME, "witnessUnknownCommitted")?
         .fields()

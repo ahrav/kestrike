@@ -339,16 +339,17 @@ module watermark {
   /// activated. A refused call keeps the mark, so `mark` is the mark of that observation.
   val ClearIsAdmitted = ev.res == "Checkpoint" implies not(seen.ck.n == 0
     and (floor.ck.n == 0 or not(sameGeneration(seen.e, floor.e))
-      or (sameGeneration(seen.e, floor.ck.at) and activated(floor.ck.at) and seen.e > floor.ck.at))
+      or (sameGeneration(seen.e, floor.ck.at) and floor.ck.at != 0 and floor.ck.at != FLIPPED
+        and seen.e > floor.ck.at))
     and (pres.ck.n == 0 or (seen.ver > mark.ver and seen.e >= mark.e
       and (not(sameGeneration(seen.e, pres.e))
-        or (sameGeneration(seen.e, pres.ck.at) and activated(pres.ck.at) and seen.e > pres.ck.at
-          and seen.ver - mark.ver > seen.e - mark.e)))))
+        or (sameGeneration(seen.e, pres.ck.at) and pres.ck.at != 0 and pres.ck.at != FLIPPED
+          and seen.e > pres.ck.at and seen.ver - mark.ver > seen.e - mark.e)))))
   /// Within one process, an admitted record that names no checkpoint behind an observed record of its generation
   /// that named one holds a value above the capturing session's, which is of that generation and which a tenure
   /// activated, at a version that rose above that observation's mark by more than its value did.
   val ClearFollowsPresence = (ev.res == "Ok" and seen.ck.n == 0 and was.ck.n > 0 and sameGeneration(seen.e, was.e))
-    implies (activated(was.ck.at) and sameGeneration(seen.e, was.ck.at) and seen.e > was.ck.at
+    implies (was.ck.at != 0 and was.ck.at != FLIPPED and sameGeneration(seen.e, was.ck.at) and seen.e > was.ck.at
       and seen.ver - under.ver > seen.e - under.e)
   /// Within one process, an admitted record that names a checkpoint above an observed record that named none
   /// names a capture of that record's value or a later one.
@@ -360,16 +361,16 @@ module watermark {
   val DropKeepsValue = ((ev.act == "dropPass" or ev.act == "dropTimeoutCommit") and grew) implies (
     cks[hist.length() - 1].n == 0
     and hist[hist.length() - 1] == (if (ev.res == "Ok") under.e else held.e))
-  /// A drop commits a clear: the record a drop's write appended holds a value above the capturing session's value
-  /// of the checkpoint the client held before the call, at that session's generation, and a tenure activated that
-  /// session. The record of another tenure's drop holds such a value for the checkpoint the version before it
-  /// named.
+  /// A drop commits a clear: the record a drop's write appended names no checkpoint and holds a value above the
+  /// capturing session's value of the checkpoint the client held before the call, at that session's generation,
+  /// and a tenure activated that session. The record of another tenure's drop names no checkpoint and holds such
+  /// a value for the checkpoint the version before it named.
   val DropClearsActivated = {
     val own = (ev.act == "dropPass" or ev.act == "dropTimeoutCommit") and grew
     val e = hist[hist.length() - 1]
     (own or ev.act == "otherDrops") implies {
       val c = if (not(own)) cks[hist.length() - 2] else if (ev.res == "Ok") was.ck else held.ck
-      c.at != 0 and c.at != FLIPPED and sameGeneration(e, c.at) and e > c.at
+      cks[hist.length() - 1].n == 0 and c.at != 0 and c.at != FLIPPED and sameGeneration(e, c.at) and e > c.at
     }
   }
   val safety = NoAdoptionBelowMark and RefusalWithdraws and WithdrawnIsSilent and MarkIsDurable
@@ -408,20 +409,26 @@ module watermark {
   /// The client's drop is acknowledged, and its floor stays the dropped checkpoint.
   val witnessDropped = ev.act == "dropPass" and ev.res == "Ok" and floor.ck.n > 0
   val witnessDropRefused = ev.act == "dropPass" and ev.res == "Refused"
-  /// The drop's reply is lost after its commit: the record names no checkpoint at the held value.
-  val witnessDropUnknownCommitted = ev.act == "dropTimeoutCommit" and ev.res == "Unknown"
+  /// The drop's reply is lost after its commit: the drop's own write appended the record, which names no
+  /// checkpoint at the held value.
+  val witnessDropUnknownCommitted = ev.act == "dropTimeoutCommit" and ev.res == "Unknown" and grew
     and cks[hist.length() - 1].n == 0 and hist[hist.length() - 1] == held.e
   /// A client that adopted a checkpoint reads a record of the floor's generation that names none and keeps its
   /// floor.
   val witnessClearAdmitted = ev.act == "readPass" and ev.res == "Ok" and seen.ck.n == 0 and floor.ck.n > 0
     and sameGeneration(seen.e, floor.e)
-  /// A record that names no checkpoint one version and one value above an observed named record is refused.
+  /// A record that names no checkpoint one version and one value above an observed named record is refused. A
+  /// tenure activated the observed checkpoint's capturing session, the record is of that session's generation
+  /// and the floor passes it, so the step alone refuses it.
   val witnessUnsteppedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.ck.n > 0
     and seen.ver == mark.ver + 1 and seen.e == mark.e + 1 and seen.e > pres.ck.at
+    and pres.ck.at != 0 and pres.ck.at != FLIPPED and sameGeneration(seen.e, pres.ck.at)
+    and not(beneath(seen, floor))
   /// A record that names no checkpoint at the marked version and value is refused against the observed named
-  /// checkpoint.
+  /// checkpoint. A tenure activated that checkpoint's capturing session, and the floor passes the record.
   val witnessMarkedClearRefused = ev.res == "Checkpoint" and seen.ck.n == 0 and pres.ck.n > 0
     and seen.ver == mark.ver and seen.e == mark.e
+    and pres.ck.at != 0 and pres.ck.at != FLIPPED and not(beneath(seen, floor))
   /// A record that names no checkpoint at or below the floor's capturing value, at the floor's generation, is
   /// refused for its checkpoint.
   val witnessUnnamedBeneathFloor = ev.res == "Checkpoint" and seen.ck.n == 0 and floor.ck.n > 0

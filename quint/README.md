@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,713 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,720 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -5790,9 +5790,9 @@ Abstractions:
 | `ClearFollowsPresence` | Within one process, an admitted record that names no checkpoint behind an observed record of its generation that named one holds a value above the capturing session's, which is of that generation and which a tenure activated, at a version that rose above that observation's mark by more than its value did. |
 | `DropKeepsValue` | The record a drop's write appended names no checkpoint and holds the value the client held before the call: the value of the mark before an admitted result, and the value the client still holds behind a refused or lost reply. It reads the appended version of the store's history. |
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
-| `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the clear out and calls no helper of the guard. |
+| `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the clear out and calls no helper of the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 125 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 132 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
@@ -5802,6 +5802,8 @@ of the generation of the record that adopted the floor that names no
 checkpoint, admitted by a client that adopted one, an early clear refused against the observed
 checkpoint, a record with no checkpoint refused one version and one value
 above an observed named record, one refused at the marked version and value,
+each behind an observed capture of a session a tenure activated and with a
+floor that passes the record,
 one refused beneath the floor at the floor's capturing value, a capture of a
 value below an observed unnamed record's refused by a process that adopted
 nothing, each other
@@ -5816,13 +5818,15 @@ outcome is witnessed at the second step, where the record is at the held
 version and the bump's append is the second version. A drop commits at the
 fifth version at the earliest: a bump, the capture of that bump's value, a
 second bump and the drop each take one. An older checkpoint
-refused beneath the floor needs two published checkpoints, the client's
-adoption and a later naming, more than five versions hold, so a directed run
-at seven versions reaches it. Twenty-four directed runs are
+refused beneath the floor fits five versions where the captures are of
+value 0: two published checkpoints, the client's adoption and a later
+naming. No witness asks it. Directed runs hold it behind the client's drop
+of a capture of value 1 and behind a flip, each at seven versions.
+Twenty-six directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
 another writer's commit, appends nothing and does not meet that witness.
-Seventeen runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
+Nineteen runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
 in which the client adopts a capture of value 1 by its bump and drops it, and
 the next process admits the cleared record from the log and keeps the dropped
 checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
@@ -5856,7 +5860,8 @@ process admits the capture the flipped record's own value publishes;
 an observed record of value 0 that names no checkpoint sets a floor every
 capture meets; and, at seven versions, over two captures of value 1,
 `watermark-run-older-behind-the-clear`,
-in which the floor refuses the older checkpoint named behind the client's
+in which the next process, which holds the floor and no observation,
+refuses the older checkpoint named behind the client's
 own drop, `watermark-run-dropped-named-again`, in which the process that
 observed its own drop's record refuses the dropped one named again, and
 `watermark-run-restarted-reader-admits-the-dropped-name`, in which the next
@@ -5873,7 +5878,18 @@ capturing session's generation; and
 `watermark-run-clear-of-an-observed-earlier-generations-capture-refused`, at
 six versions, in which a process that adopted nothing observes such a
 flipped record and refuses the record that then loses the checkpoint, since
-its observation holds the generation of the observed record. Nine recipe mutations break the checkpoint invariants,
+its observation holds the generation of the observed record;
+`watermark-run-drop-refused-behind-another-writers-fifth-version`, at six
+versions, in which the client adopts a capture of value 1 by its bump,
+another writer's replace commits the fifth version, and the client's drop is
+refused for its version while the record keeps its checkpoint: the model's
+cap on versions guards a refused write of the client as it guards a
+committed one, so at five versions no drop is offered behind the fifth; and
+`watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
+adopts by its bump a capture of value 0, which no tenure activated, the
+record then loses that checkpoint one value above the capturing session's,
+and the next process, which holds the floor and no observation, refuses the
+record. Ten recipe mutations break the checkpoint invariants,
 each first at the last step of its recipe: `floor-admits-any-clear`, a rule
 that takes every record without a checkpoint as a clear, under which another
 tenure's drop clears a capture at the capturing session's own value, breaks
@@ -5903,19 +5919,24 @@ generation from the capturing session's value, admits the record of
 `NoAdoptionBelowFloor`; `presence-keys-on-the-capture`, an observation that
 reads its generation from the capturing session's value, admits the record
 of `watermark-run-clear-of-an-observed-earlier-generations-capture-refused`
-and breaks `ClearFollowsPresence`.
-Eleven free-scheduler mutations each break the invariant the table names for
+and breaks `ClearFollowsPresence`; `clears-ignores-the-generation`, a clear
+that asks no generation, at six versions, under which another tenure drops
+behind a flip a capture of value 1 that the flipped record names again,
+breaks `DropClearsActivated`.
+Twelve free-scheduler mutations each break the invariant the table names for
 them: `raise-floor-without-record` breaks `MarkIsDurable`,
 `drop-bumps-value`, a drop that writes the next attempt, breaks
 `DropKeepsValue` by the record it appended, read from the store's history,
-and `clears-ignores-activation`, a clear that asks no activation, breaks
-`DropClearsActivated` by a drop of a capture of value 0;
+`clears-ignores-activation`, a clear that asks no activation, breaks
+`DropClearsActivated` by a drop of a capture of value 0, and
+`other-drop-keeps-the-name`, another tenure's drop whose record keeps the
+checkpoint, breaks `DropClearsActivated` by the record it appended;
 `observe-accepts-any-result`, `observe-ignores-version`,
 `observe-ignores-value` and `observe-ignores-reuse` break
 `NoAdoptionBelowMark`; `refusal-keeps-serving` breaks `RefusalWithdraws`;
 `withdrawn-issues-request`, a `readPass` that reads the store without the
 withdrawn refusal, breaks `WithdrawnIsSilent`; `raise-without-record` and
-`restart-from-empty-mark` break `MarkIsDurable`. Five more cases check a
+`restart-from-empty-mark` break `MarkIsDurable`. Six more cases check a
 mutation through the conjunctions the positive cases use:
 `observe-accepts-any-result` through `safety`, `restart-from-empty-mark`
 through the `runSafety` of the run `watermark-run-restart-keeps-the-mark`,
@@ -5926,16 +5947,21 @@ and `floor-ignores-unnamed`, a floor that admits every record with no
 checkpoint, through the `runSafety` of the run
 `watermark-run-unnamed-beneath-the-floor-refused`, whose read then ends as a
 regression of the mark: no invariant tells the two refusals apart, so the
-run's outcome holds the floor's; and `floor-clears-across-generations`, a
+run's outcome holds the floor's; `floor-clears-across-generations`, a
 floor that takes a record of another generation than the capturing
 session's as a clear, through the `runSafety` of the run
 `watermark-run-clear-of-an-earlier-generations-capture-refused`, whose read
-then ends admitted with every invariant held.
+then ends admitted with every invariant held; and
+`floor-ignores-activation`, a floor that takes a record above a capture no
+tenure activated as a clear, through the `runSafety` of the run
+`watermark-run-clear-of-an-unactivated-capture-refused`, whose read then
+ends admitted with every invariant held.
 Five runs with their reachability cases and three mutations,
 `clear-erases-floor`, `floor-keys-on-the-capture` and
 `floor-clears-across-generations`, take the seven-version copy of the model,
-one run with its reachability case and one mutation,
-`presence-keys-on-the-capture`, the six-version copy,
+two runs with their reachability cases and two mutations,
+`presence-keys-on-the-capture` and `clears-ignores-the-generation`, the
+six-version copy,
 and every other case the five versions of the model's text.
 `watermark-uncommitted-timeout-is-unwitnessed` checks the committed-timeout
 witness itself: with a `bumpTimeoutCommit` that never commits, no state
