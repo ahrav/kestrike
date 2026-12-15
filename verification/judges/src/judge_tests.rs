@@ -1026,3 +1026,58 @@ fn a_tracked_file_outside_crates_that_changes_makes_the_inputs_differ() {
     }
     assert_eq!(first.len(), 2, "the manifest and the fixture: {first:?}");
 }
+
+const COPY_HELPER: &str = "KESTRIKE_JUDGES_COPY_HELPER";
+
+#[test]
+fn copy_helper() {
+    let Some(scratch) = std::env::var_os(COPY_HELPER) else {
+        return;
+    };
+    let scratch = PathBuf::from(scratch);
+    let evidence = scratch.join("evidence");
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: &evidence,
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    match copier.copy(&scratch.join("root")) {
+        Ok(copied) => println!("helper: copied {} inputs", copied.inputs.len()),
+        Err(verdict) => println!("helper: refused: {}", verdict.detail),
+    }
+}
+
+#[test]
+fn a_global_git_configuration_leaves_the_copys_listing_unchanged() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a home");
+    fs::write(home.join(".gitconfig"), "[core\n\tbroken = \n").expect("a broken configuration");
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", "judge::tests::copy_helper", "--nocapture"])
+        .env(COPY_HELPER, scratch.path())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("helper: copied 1 inputs"), "{printed}");
+}

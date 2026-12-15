@@ -91,7 +91,9 @@ A live or a mutant run:
    symbolic link and a tracked path under `target/` exit 2;
 2. writes `identity.json` (the row, mode, command and tool digests) into the
    new directory `FILE.evidence/` before the copy and `record.json`, which
-   adds the inputs, after it; the copy's Git steps write their streams,
+   adds the inputs, after it, each with the copy's Git variables
+   (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, so the Git steps
+   read the repository's own configuration alone); the Git steps write their streams,
    status and group id there too, and a stop during the copy writes
    `copy.status`. A replay of evidence with no record checks the row and
    command of `identity.json` and reads a stop of the copy as incomplete,
@@ -243,6 +245,8 @@ names, the programs the judge starts: the first executable regular file
 of that name in an absolute `PATH` entry; a relative or empty entry exits 2.
 Under rustup that file is rustup's proxy, so the digest names the proxy,
 and the toolchain stands named by the version pins and the `+1.99.0` word.
+The judge's stated limit here: a program that replaces that file on the
+grader's own `PATH` between the digest and a phase's spawn runs undigested.
 
 ## Deadlines and bounds
 

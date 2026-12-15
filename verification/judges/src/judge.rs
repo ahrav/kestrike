@@ -261,8 +261,14 @@ fn identity(prepared: &Prepared) -> Value {
         "row": prepared.words.row,
         "mode": prepared.words.mode.name(),
         "command": prepared.plan.command(),
+        "copy": copy_env(),
         "starts": json!(prepared.starts),
     })
+}
+
+fn copy_env() -> Value {
+    let env: BTreeMap<&str, &str> = tree::GIT_ENV.into_iter().collect();
+    json!({ "env": env })
 }
 
 fn same(prepared: &Prepared, record: &Value) -> Judged<()> {
@@ -320,6 +326,7 @@ fn live(
         "row": prepared.words.row,
         "mode": prepared.words.mode.name(),
         "command": prepared.plan.command(),
+        "copy": copy_env(),
         "inputs": ran.inputs,
         "starts": ran.starts,
     });

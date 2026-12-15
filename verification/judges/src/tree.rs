@@ -81,6 +81,12 @@ pub(crate) fn copy_one(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// The copy's Git steps read the repository's own configuration alone.
+pub const GIT_ENV: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 pub(crate) fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) -> Judged<Vec<u8>> {
     let argv: Vec<String> = ["git"]
         .iter()
@@ -88,11 +94,15 @@ pub(crate) fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) ->
         .map(|word| word.to_string())
         .collect();
     let name = format!("git-{}", args[0]);
+    let env: Vec<(String, String)> = GIT_ENV
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
     let step = Phase {
         name: &name,
         argv: &argv,
         cwd,
-        env: &[],
+        env: &env,
         seconds,
     };
     let status = phase::run(&step, context, &mut Clock::default())?;
