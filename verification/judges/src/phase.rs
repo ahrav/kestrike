@@ -447,6 +447,10 @@ impl Owned {
         }
     }
 
+    /// The unreaped child reserves its PID and keeps its process group ID stable during the
+    /// probe. `emptied` treats the group as empty once a signal 0 to it through the child's
+    /// descriptor returns `ESRCH`, or once `/proc` lists at least one member and every listed
+    /// member is dead.
     fn emptied(&self, grace: u64, name: &str) -> Judged<()> {
         let pid = self.pid;
         let Some(pin) = &self.pin else {
@@ -465,7 +469,7 @@ impl Owned {
                 }
                 Ok(()) => {}
             }
-            if zombies(pid) == Some(true) {
+            if members(Path::new("/proc"), pid) == Some(Members::Dead) {
                 return Ok(());
             }
             if until.is_none_or(|until| Instant::now() >= until) {
@@ -478,31 +482,78 @@ impl Owned {
     }
 }
 
-fn zombies(group: libc::pid_t) -> Option<bool> {
-    let mut only = true;
-    for entry in std::fs::read_dir("/proc").ok()? {
-        let entry = entry.ok()?;
-        let named = entry.file_name();
-        let Some(pid) = named
-            .to_str()
-            .filter(|pid| pid.bytes().all(|b| b.is_ascii_digit()))
-        else {
-            continue;
-        };
-        let line = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Members {
+    Dead,
+    Live,
+    Unlisted,
+}
+
+fn dead(state: &[u8]) -> bool {
+    matches!(state, b"Z" | b"X")
+}
+
+/// `fields` locates the final `)` because the command name can contain spaces and `)` bytes.
+fn fields(line: &[u8]) -> Option<(&[u8], libc::pid_t)> {
+    let end = line.iter().rposition(|&byte| byte == b')')?;
+    let mut fields = line.get(end + 2..)?.split(|&byte| byte == b' ');
+    let (state, _, group) = (fields.next()?, fields.next()?, fields.next()?);
+    let group = std::str::from_utf8(group).ok()?.parse().ok()?;
+    Some((state, group))
+}
+
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+fn threads(process: &Path) -> Option<bool> {
+    let listed = match std::fs::read_dir(process.join("task")) {
+        Ok(listed) => listed,
+        Err(error) if gone(&error) => return Some(true),
+        Err(_) => return None,
+    };
+    for task in listed {
+        let line = match std::fs::read(task.ok()?.path().join("stat")) {
             Ok(line) => line,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(error) if gone(&error) => continue,
             Err(_) => return None,
         };
-        let (_, fields) = line.rsplit_once(") ")?;
-        let mut fields = fields.split(' ');
-        let (state, _, pgrp) = (fields.next()?, fields.next()?, fields.next()?);
-        if pgrp.parse::<libc::pid_t>().ok()? == group {
-            only &= ["Z", "X"].contains(&state);
+        if !dead(fields(&line)?.0) {
+            return Some(false);
         }
     }
-    Some(only)
+    Some(true)
+}
+
+/// A listed member of `group` is dead when its state and the state of each of its threads is `Z`
+/// or `X`. `members` skips vanished processes and threads and returns `None` on other read
+/// errors or malformed `stat` fields.
+fn members(proc: &Path, group: libc::pid_t) -> Option<Members> {
+    let mut listed = 0_usize;
+    for entry in std::fs::read_dir(proc).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let line = match std::fs::read(entry.path().join("stat")) {
+            Ok(line) => line,
+            Err(error) if gone(&error) => continue,
+            Err(_) => return None,
+        };
+        let (state, member) = fields(&line)?;
+        if member != group {
+            continue;
+        }
+        listed += 1;
+        if !dead(state) || !threads(&entry.path())? {
+            return Some(Members::Live);
+        }
+    }
+    Some(if listed == 0 {
+        Members::Unlisted
+    } else {
+        Members::Dead
+    })
 }
 
 impl Drop for Owned {
@@ -543,6 +594,7 @@ struct Seams {
     start: fn(usize) -> io::Result<()>,
     opened: fn(),
     signal: Signaller,
+    process: fn() -> u32,
 }
 
 fn started(_: usize) -> io::Result<()> {
@@ -557,6 +609,7 @@ const SEAMS: Seams = Seams {
     start: started,
     opened,
     signal: signalled,
+    process: std::process::id,
 };
 
 fn masked() {
@@ -788,6 +841,12 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
         .is_none()
     {
         return Err(range());
+    }
+    if (seams.process)() == 1 {
+        return Err(refuse(
+            "the judge runs as PID 1, which takes the system's orphans and ignores each signal it \
+             has no handler for",
+        ));
     }
     waitable()?;
     for suffix in ["out", "err", "pgid", "status", "status.partial"] {

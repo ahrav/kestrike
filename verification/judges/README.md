@@ -158,13 +158,17 @@ the grace the phase is refused and writes no status. The probe runs while
 the exited program stays unreaped, so the program's PID and its group id
 name that program alone; it reads the group as empty once a signal 0 to the
 group through the program's descriptor finds no member (`ESRCH`), or once
-each member of the group that `/proc` lists is a zombie (`Z` or `X`). A
+`/proc` lists at least one member of the group and each listed member, with
+each of its threads, is a zombie (`Z` or `X`). It reads each `stat` line as
+bytes, so a command name of any bytes leaves the listing readable, and a
+zombie leader with a live thread is a live member. A
 descendant that moved to
 another process group holds the files open and can write into them after the
 phase: the judge decides on the bytes it reads at the phase's end, a replay
 reads the files as they stand then, and the receipt holds no digest of them.
 So can a process that rejoins the group after the probe's last reading. Those
-are stated limits of `Sink::File`.
+are stated limits of `Sink::File`. The runner refuses to run as PID 1, which
+takes the system's orphans and ignores each signal it has no handler for.
 A thread writes the group id into
 `<name>.pgid` while the phase runs, and the phase writes its end into
 `<name>.status`, one line of `exit N`, `signal N` (a signal the judge did not

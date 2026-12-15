@@ -2211,3 +2211,132 @@ fn each_group_probe_of_a_file_sink_runs_while_its_ended_child_is_unreaped() {
     );
     assert_eq!(reaped, 0, "a probe ran after the child's reap");
 }
+
+fn listed(proc: &Path, pid: u32, line: &[u8], tasks: &[(u32, &[u8])]) {
+    let process = proc.join(pid.to_string());
+    std::fs::create_dir_all(process.join("task")).expect("a process directory");
+    std::fs::write(process.join("stat"), line).expect("a stat line");
+    for (tid, line) in tasks {
+        let task = process.join("task").join(tid.to_string());
+        std::fs::create_dir_all(&task).expect("a task directory");
+        std::fs::write(task.join("stat"), line).expect("a task's stat line");
+    }
+}
+
+#[test]
+fn a_group_that_proc_lists_no_member_of_is_unlisted_and_never_dead() {
+    let scratch = fresh();
+    assert_eq!(super::members(scratch.path(), 700), Some(Members::Unlisted));
+    listed(scratch.path(), 100, b"100 (other) S 1 800 800 0\n", &[]);
+    assert_eq!(super::members(scratch.path(), 700), Some(Members::Unlisted));
+}
+
+#[test]
+fn a_command_name_of_other_bytes_than_utf_8_leaves_the_listing_readable() {
+    let scratch = fresh();
+    listed(scratch.path(), 100, b"100 (\xff) x) S 1 800 800 0\n", &[]);
+    let zombie: &[u8] = b"200 (sh) Z 1 700 700 0\n";
+    listed(scratch.path(), 200, zombie, &[(200, zombie)]);
+    assert_eq!(super::members(scratch.path(), 700), Some(Members::Dead));
+    assert_eq!(super::members(scratch.path(), 800), Some(Members::Live));
+}
+
+#[test]
+fn a_zombie_leader_whose_thread_runs_is_a_live_member() {
+    let scratch = fresh();
+    let leader: &[u8] = b"200 (java) Z 1 700 700 0\n";
+    let thread: &[u8] = b"201 (java) S 1 700 700 0\n";
+    listed(scratch.path(), 200, leader, &[(200, leader), (201, thread)]);
+    assert_eq!(super::members(scratch.path(), 700), Some(Members::Live));
+    std::fs::remove_dir_all(scratch.path().join("200/task/201")).expect("the thread's end");
+    assert_eq!(super::members(scratch.path(), 700), Some(Members::Dead));
+}
+
+extern "C" fn lingering(_: *mut libc::c_void) -> libc::c_int {
+    let pause = libc::timespec {
+        tv_sec: 30,
+        tv_nsec: 0,
+    };
+    // SAFETY: `pause` remains readable until `SYS_nanosleep` returns.
+    unsafe {
+        libc::syscall(
+            libc::SYS_nanosleep,
+            &pause,
+            std::ptr::null_mut::<libc::timespec>(),
+        );
+        libc::syscall(libc::SYS_exit_group, 0);
+    }
+    0
+}
+
+const STACK: usize = 256 << 10;
+
+#[test]
+fn a_zombie_leader_whose_thread_runs_reads_live_on_this_kernel() {
+    let flags = libc::CLONE_VM
+        | libc::CLONE_FS
+        | libc::CLONE_FILES
+        | libc::CLONE_SIGHAND
+        | libc::CLONE_THREAD
+        | libc::CLONE_SYSVSEM;
+    // SAFETY: the forked child runs `clone` and system calls alone; the new thread runs
+    // `lingering` on the child's copy of the private mapping.
+    let pid = unsafe {
+        let stack = libc::mmap(
+            std::ptr::null_mut(),
+            STACK,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
+            -1,
+            0,
+        );
+        assert_ne!(stack, libc::MAP_FAILED);
+        let pid = libc::fork();
+        if pid == 0 {
+            libc::setpgid(0, 0);
+            let top = stack.cast::<u8>().add(STACK).cast::<libc::c_void>();
+            if libc::clone(lingering, top, flags, std::ptr::null_mut()) == -1 {
+                libc::_exit(3);
+            }
+            libc::syscall(libc::SYS_exit, 0);
+        }
+        libc::munmap(stack, STACK);
+        libc::setpgid(pid, pid);
+        pid
+    };
+    assert!(pid > 0);
+    let tasks = || std::fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+    let began = Instant::now();
+    while !(zombie(pid) && tasks() == 2) {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the leader ends alone"
+        );
+        thread::sleep(POLL);
+    }
+    let read = super::members(Path::new("/proc"), pid);
+    let mut status = 0;
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        libc::waitpid(pid, &mut status, 0);
+    }
+    assert_eq!(read, Some(Members::Live));
+}
+
+#[test]
+fn a_judge_that_runs_as_pid_1_is_refused_before_any_file() {
+    fn first() -> u32 {
+        1
+    }
+    let (status, _, scratch) = with_seams(
+        "exit 0",
+        60,
+        Seams {
+            process: first,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(detail.contains("the judge runs as PID 1"), "{detail}");
+    assert_eq!(entries(&scratch), 0);
+}
