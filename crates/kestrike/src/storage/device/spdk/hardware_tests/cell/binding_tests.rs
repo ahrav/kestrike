@@ -9736,7 +9736,7 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     let bound = Bound::on("nvme");
     let aside = bound.state.with_file_name("aside");
     let planted = bound.scratch.path().join("planted");
-    let other = bound.other_at(&planted.join(HANDOFF));
+    let other = clearable(&bound, &planted.join(HANDOFF));
     let mut moved = re_point(&bound.state, &aside, move |path| {
         std::fs::rename(&planted, path).unwrap();
     });
@@ -9830,7 +9830,7 @@ fn re_pointed_ahead_of_the_clear() {
     super::owner_tests::private(&planted);
     std::fs::write(planted.join("cell-unstopped"), boot).unwrap();
     let record = bound.other_at(&planted);
-    let other = bound.other_at(&planted.join(HANDOFF));
+    let other = clearable(&bound, &planted.join(HANDOFF));
     let mut moved = re_point(&bound.state, &aside, move |path| {
         std::fs::rename(&planted, path).unwrap();
     });
