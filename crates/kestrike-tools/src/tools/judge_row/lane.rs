@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::command::Selection;
 use super::copy::{Copy, WORKFLOW};
-use super::decide::{Capture, LIMIT, pinned};
+use super::decide::{Capture, Ended, LIMIT, pinned};
 use crate::environ::{Environ, set};
 use crate::process::{self, GroupStop, GroupStopped, INTERRUPT, Leader, POLL};
 use crate::test_run::start_leader;
@@ -37,9 +37,9 @@ const UNSTARTED: i32 = 127;
 /// `cargo test --locked -p kestrike --lib -- --exact` and the tests, with `--test` and the target
 /// in the place of `--lib` for a target other than the library.
 pub(super) fn command(selection: &Selection) -> Vec<String> {
-    let target: &[&str] = match selection.target.as_str() {
-        "lib" => &["--lib"],
-        target => &["--test", target],
+    let target: &[&str] = match selection.library() {
+        true => &["--lib"],
+        false => &["--test", &selection.target],
     };
     let words = ["cargo", "test", "--locked", "-p", "kestrike"].iter();
     let words = words.chain(target).chain(&["--", "--exact"]);
@@ -57,14 +57,6 @@ pub(super) fn pin(workflow: &str) -> Result<String, String> {
         [pin] => Ok(pin.to_owned()),
         _ => Err(format!("{WORKFLOW} pins no single STABLE toolchain")),
     }
-}
-
-/// How a started command ended.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ended {
-    Status(i32),
-    Limit,
-    Signal(i32),
 }
 
 /// `ended` starts `argv` in `cwd` as the leader of a new session with exactly `environ`, its
@@ -162,22 +154,18 @@ pub(super) fn captured(
     let mut capture = Capture::default();
     let probe = ["cargo", "--version"].map(str::to_owned);
     match run(&probe, "probe", PROBE)? {
-        (Ended::Signal(signal), ..) => capture.signal = Some(signal),
+        (signal @ Ended::Signal(_), ..) => capture.ended = Some(signal),
         (Ended::Status(0), printed, _) => {
             capture.probe = printed.lines().next().unwrap_or_default().to_owned();
         }
         _ => {}
     }
-    if capture.signal.is_some() || !pinned(&capture.probe, pin) {
+    if capture.ended.is_some() || !pinned(&capture.probe, pin) {
         return Ok(capture);
     }
     let (ended, stdout, stderr) = run(command, "test", LIMIT)?;
     (capture.stdout, capture.stderr) = (stdout, stderr);
-    match ended {
-        Ended::Status(status) => capture.status = Some(status),
-        Ended::Signal(signal) => capture.signal = Some(signal),
-        Ended::Limit => {}
-    }
+    capture.ended = Some(ended);
     Ok(capture)
 }
 

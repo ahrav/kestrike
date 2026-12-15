@@ -16,8 +16,8 @@
 //! need Linux.
 //!
 //! Invariants: the tool writes inside its scratch directory and at the receipt's path alone, so a
-//! run leaves the tree, its index and its worktree list as it found them; exit 0 rests on the `ok`
-//! line of every selected test under one summary of the selected target with status 0; and a
+//! run leaves the tree, its index and its worktree list as it found them; a credit rests on the
+//! `ok` line of every selected test under one summary of the selected target with status 0; and a
 //! receipt's `key` holds no absolute path and no text the tracker-reference rule fails.
 
 pub const NAME: &str = "judge-row";
@@ -36,10 +36,6 @@ mod steps;
 mod tests;
 
 pub use command::{Request, Selection, TARGETS, ending, request, run};
-pub use decide::{
-    CREDITED, Capture, FAILURE, INCOMPLETE, LIMIT, MISMATCH, Verdict, decide, outcome, pinned,
-};
+pub use decide::{Capture, Ended, LIMIT, Outcome, Verdict, decide, pinned};
 pub use ledger::{Mutant, Row, row};
 pub use receipt::{Key, Run, detail, rendered};
-#[cfg(target_os = "linux")]
-pub use steps::judged;

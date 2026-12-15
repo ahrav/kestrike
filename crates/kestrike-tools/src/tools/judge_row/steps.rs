@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use super::command::request;
 use super::copy::{Copy, WORKFLOW, git_in};
-use super::decide::{Verdict, decide, outcome, pinned};
+use super::decide::{Outcome, Verdict, decide, pinned};
 use super::lane::{captured, command, pin};
 use super::receipt::{Key, Run, detail, rendered};
 use crate::chaos_judges::core::receipt::stamp_now;
@@ -23,7 +23,7 @@ use crate::git::{REPOSITORY_VARIABLES, caller_environ};
 /// The ledger a row is read from, in the tree of the judged commit.
 const LEDGER: &str = "verification/ledger.json";
 
-/// `judged` runs the steps of a run on the repository at `top` and returns its exit code with
+/// `judged` runs the steps of a run on the repository at `top` and returns its outcome with
 /// the line `<row>: <mode>: <outcome>: <detail>` for standard output, behind a written receipt.
 ///
 /// # Errors
@@ -32,7 +32,7 @@ const LEDGER: &str = "verification/ledger.json";
 /// ledger of `HEAD` does not hold, a failed Git, copy, digest or mutant step, a run whose
 /// command's group cannot be stopped, a detail that holds an absolute path or a tracker
 /// reference, a copy that cannot be removed, and a receipt that cannot be written.
-pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
+pub(super) fn judged(top: &Path, args: &[OsString]) -> Result<(Outcome, String), String> {
     let request = request(args)?;
     crate::process::install_handlers()
         .map_err(|error| format!("the signal handlers cannot be installed: {error}"))?;
@@ -59,7 +59,10 @@ pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
     }
     let command = command(&request.selection);
     let capture = captured(&copy, &environ, &pin, &command)?;
-    let Verdict { exit, detail: raw } = decide(&request.selection, &pin, &capture);
+    let Verdict {
+        outcome,
+        detail: raw,
+    } = decide(&request.selection, &pin, &capture);
     let detail = detail(&raw, &copy.tree())?;
     copy.close()?;
     let mode = if request.mutant { "mutant" } else { "live" };
@@ -69,7 +72,7 @@ pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
         command: &command,
         inputs: &inputs,
         version: pinned(&capture.probe, &pin).then_some(pin.as_str()),
-        outcome: outcome(exit),
+        outcome: outcome.word(),
         detail: &detail,
     };
     let run = Run {
@@ -84,6 +87,6 @@ pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
             receipt.display()
         )
     })?;
-    let line = format!("{}: {mode}: {}: {detail}\n", request.row, outcome(exit));
-    Ok((exit, line))
+    let line = format!("{}: {mode}: {}: {detail}\n", request.row, outcome.word());
+    Ok((outcome, line))
 }

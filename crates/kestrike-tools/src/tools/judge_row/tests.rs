@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::{
-    Capture, Key, Run, Selection, Verdict, decide, detail, ending, outcome, rendered, request, row,
+    Capture, Ended, Key, Outcome, Run, Selection, Verdict, decide, detail, ending, rendered,
+    request, row,
 };
 use crate::json::{self, Object, Value};
 
@@ -32,11 +34,19 @@ fn text(case: &Object, name: &str) -> String {
     }
 }
 
-fn number(case: &Object, name: &str) -> Option<i32> {
-    match case.get(name) {
-        Some(Value::Integer(number)) => Some(number.to_string().parse().expect("a small number")),
-        Some(Value::Null) | None => None,
-        other => panic!("{name} is {other:?}"),
+/// The member `ended` of a row: a status, `limit`, a signal to the judge, or null for a command
+/// that did not start.
+fn ended(case: &Object) -> Option<Ended> {
+    let small = |number: &crate::json::Integer| number.to_string().parse().expect("a small number");
+    match case.get("ended") {
+        Some(Value::Integer(status)) => Some(Ended::Status(small(status))),
+        Some(Value::String(limit)) if *limit == "limit" => Some(Ended::Limit),
+        Some(Value::Object(signal)) => match signal.get("signal") {
+            Some(Value::Integer(signal)) => Some(Ended::Signal(small(signal))),
+            other => panic!("a signal is {other:?}"),
+        },
+        Some(Value::Null) => None,
+        other => panic!("ended is {other:?}"),
     }
 }
 
@@ -59,6 +69,9 @@ fn cases() -> Vec<Case> {
             Value::String(id) => id.to_str().expect("text").to_owned(),
             other => panic!("{other:?} is no test id"),
         };
+        let Some(Value::Integer(exit)) = case.get("exit") else {
+            panic!("a case states no exit");
+        };
         Case {
             name: text(case, "name"),
             selection: Selection {
@@ -69,20 +82,22 @@ fn cases() -> Vec<Case> {
                 probe: text(case, "probe"),
                 stdout: text(case, "stdout"),
                 stderr: text(case, "stderr"),
-                status: number(case, "status"),
-                signal: number(case, "signal"),
+                ended: ended(case),
             },
-            exit: u8::try_from(number(case, "exit").expect("an exit")).expect("an exit code"),
+            exit: exit.to_string().parse().expect("an exit code"),
             detail: text(case, "detail"),
         }
     };
     cases.iter().map(case).collect()
 }
 
-/// The exit and the detail a run of `case` writes: its decision's, with the copy's path cut.
-fn decided(case: &Case) -> (u8, Result<String, String>) {
-    let Verdict { exit, detail: raw } = decide(&case.selection, PIN, &case.capture);
-    (exit, detail(&raw, &Path::new(SCRATCH).join("tree")))
+/// The outcome and the detail a run of `case` writes: its decision's, with the copy's path cut.
+fn decided(case: &Case) -> (Outcome, Result<String, String>) {
+    let Verdict {
+        outcome,
+        detail: raw,
+    } = decide(&case.selection, PIN, &case.capture);
+    (outcome, detail(&raw, &Path::new(SCRATCH).join("tree")))
 }
 
 /// A tracker word made of two pieces, so the word stands whole in no line of this file.
@@ -118,9 +133,9 @@ fn each_recorded_case_decides_as_its_row_states() {
         );
     }
     for case in &cases {
-        let (exit, detail) = decided(case);
+        let (outcome, detail) = decided(case);
         let stated = (case.exit, Ok(case.detail.as_str()));
-        assert_eq!((exit, detail.as_deref()), stated, "{}", case.name);
+        assert_eq!((outcome.exit(), detail.as_deref()), stated, "{}", case.name);
     }
 }
 
@@ -135,15 +150,14 @@ fn an_ignored_selected_test_is_a_mismatch() {
         probe: format!("cargo {PIN} (0123abcd 2026-01-01)"),
         stdout: format!("\nrunning 1 test\ntest a::b ... ignored\n\n{summary}\n"),
         stderr: format!("{header}\n"),
-        status: Some(0),
-        signal: None,
+        ended: Some(Ended::Status(0)),
     };
     let selection = Selection {
         target: "storage_unit".to_owned(),
         tests: vec!["a::b".to_owned()],
     };
     let stated = Verdict {
-        exit: 1,
+        outcome: Outcome::Mismatch,
         detail: "a::b: not run".to_owned(),
     };
     assert_eq!(decide(&selection, PIN, &capture), stated);
@@ -157,7 +171,7 @@ fn a_detail_with_an_absolute_path_or_a_tracker_reference_is_refused_with_exit_2(
     let tree = Path::new(SCRATCH).join("tree");
     let run = |said: &str| {
         let cut = detail(&format!("a::b: failed: {said}"), &tree);
-        ending(cut.map(|detail| (1, format!("{detail}\n"))))
+        ending(cut.map(|detail| (Outcome::Mismatch, format!("{detail}\n"))))
     };
     let cut = run(&format!(
         "{SCRATCH}/tree/crates/kestrike/src/lib.rs is short"
@@ -229,8 +243,11 @@ fn a_detail_with_an_absolute_path_or_a_tracker_reference_is_refused_with_exit_2(
         );
         assert!(!refused.stderr.contains('\n'), "{said}: {}", refused.stderr);
     }
+    let mut cut = 0;
     for case in cases() {
-        let (exit, detail) = decided(&case);
+        let raw = decide(&case.selection, PIN, &case.capture).detail;
+        cut += usize::from(raw.contains(SCRATCH));
+        let (outcome, detail) = decided(&case);
         let detail = detail.expect("a recorded detail is clean");
         let inputs = BTreeMap::from([("Cargo.lock".to_owned(), "0".repeat(64))]);
         let key = Key {
@@ -239,7 +256,7 @@ fn a_detail_with_an_absolute_path_or_a_tracker_reference_is_refused_with_exit_2(
             command: &case.selection.tests,
             inputs: &inputs,
             version: Some(PIN),
-            outcome: outcome(exit),
+            outcome: outcome.word(),
             detail: &detail,
         };
         let run = Run {
@@ -250,6 +267,92 @@ fn a_detail_with_an_absolute_path_or_a_tracker_reference_is_refused_with_exit_2(
         let receipt = rendered(&key, &run).expect("a receipt");
         assert!(!receipt.contains(SCRATCH), "{}: {receipt}", case.name);
     }
+    assert!(
+        cut > 0,
+        "no recorded detail holds the copy's path ahead of its cut"
+    );
+}
+
+#[test]
+fn a_receipt_is_its_key_and_its_run_as_one_indented_object() {
+    let digests = ["1".repeat(64), "2".repeat(64)];
+    let inputs = BTreeMap::from([
+        ("Cargo.toml".to_owned(), digests[1].clone()),
+        ("Cargo.lock".to_owned(), digests[0].clone()),
+    ]);
+    let command = ["cargo", "test"].map(str::to_owned);
+    let mut key = Key {
+        row: "d-row",
+        mode: "mutant",
+        command: &command,
+        inputs: &inputs,
+        version: None,
+        outcome: Outcome::Mismatch.word(),
+        detail: "a::b: failed: said \"so\"",
+    };
+    let run = Run {
+        started: "2026-12-15T00:00:00Z",
+        seconds: 1.5,
+        commit: "0123",
+    };
+    let lines = [
+        "{",
+        "  \"key\": {",
+        "    \"row\": \"d-row\",",
+        "    \"mode\": \"mutant\",",
+        "    \"command\": [",
+        "      \"cargo\",",
+        "      \"test\"",
+        "    ],",
+        "    \"inputs\": {",
+        &format!("      \"Cargo.lock\": \"{}\",", digests[0]),
+        &format!("      \"Cargo.toml\": \"{}\"", digests[1]),
+        "    },",
+        "    \"tool\": {",
+        "      \"name\": \"cargo-test\",",
+        "      \"version\": null,",
+        "      \"sha256\": null",
+        "    },",
+        "    \"outcome\": \"mismatch\",",
+        "    \"detail\": \"a::b: failed: said \\\"so\\\"\"",
+        "  },",
+        "  \"run\": {",
+        "    \"started\": \"2026-12-15T00:00:00Z\",",
+        "    \"seconds\": 1.5,",
+        "    \"commit\": \"0123\"",
+        "  }",
+        "}",
+        "",
+    ];
+    assert_eq!(rendered(&key, &run), Ok(lines.join("\n")));
+    key.version = Some(PIN);
+    let pinned = rendered(&key, &run).expect("a receipt");
+    assert!(pinned.contains("\"version\": \"1.99.0\","), "{pinned}");
+    let named = format!("d-{} 12", word("P", "R"));
+    key.row = &named;
+    let refused = rendered(&key, &run).expect_err("a refusal");
+    assert!(
+        refused.starts_with("the receipt holds a tracker reference: "),
+        "{refused}"
+    );
+}
+
+/// A run that selects no test, or whose command did not start, gives no credit whatever its
+/// streams hold.
+#[test]
+fn a_capture_of_no_selected_test_is_no_credit() {
+    let cases = cases();
+    let credit = cases.iter().find(|case| case.name == "credit");
+    let credit = credit.expect("the credited case");
+    let selection = Selection {
+        target: credit.selection.target.clone(),
+        tests: Vec::new(),
+    };
+    let stated = Verdict {
+        outcome: Outcome::Failure,
+        detail: "no test of the row ran".to_owned(),
+    };
+    assert_eq!(decide(&selection, PIN, &credit.capture), stated);
 }
 
 #[test]
@@ -288,6 +391,23 @@ fn a_command_line_in_the_grammar_reads_as_its_row_its_selection_its_receipt_and_
     let mutant = mutant.expect("a request");
     assert!(mutant.mutant);
     assert_eq!(mutant.selection.executable(), "net_unit");
+
+    let file = OsString::from_vec(b"out-\xff.json".to_vec());
+    let mut bytes = words(&[
+        "d-row",
+        "--lane",
+        "workspace",
+        "--test",
+        "a::b",
+        "--receipt",
+    ]);
+    bytes.push(file.clone());
+    let kept = request(&bytes).expect("a request");
+    assert_eq!(
+        kept.receipt,
+        Path::new(&file),
+        "a path that is no UTF-8 is kept as given"
+    );
 }
 
 #[test]
@@ -346,6 +466,14 @@ fn a_command_line_outside_the_grammar_is_refused_with_its_reason() {
         (
             [&workspace[..], &rest, &["--replay"]].concat(),
             "unrecognized arguments: --replay",
+        ),
+        (
+            [&workspace[..], &rest, &["b\nc"]].concat(),
+            "unrecognized arguments: b\nc",
+        ),
+        (
+            [&workspace[..], &rest, &["--mutant", "--mutant"]].concat(),
+            "--mutant stands 2 times, not once",
         ),
     ];
     let others = others.map(|(words, said)| (words, said.to_owned()));
