@@ -48,6 +48,8 @@ pub(crate) const SILENT: &str = "a shard neither serves with a standby nor repor
 pub(crate) const NO_RECONCILER: &str = "no reconciler runs to settle the fleet";
 pub(crate) const LATE: &str = "a recovery passed the settle bound";
 pub(crate) const WITHDRAWN: &str = "a tenure that no fault deposed stopped serving";
+pub(crate) const SETTLE_ROWS: &str =
+    "the settle rows of a run with no reconciler are not one for each shard of its shape";
 
 pub(crate) const ROLES: &str = "a host's roles exceed the owners its recovery share divides over";
 pub(crate) const READS: &str = "a host's recovery reads passed twice its share";

@@ -685,6 +685,106 @@ fn each_hostile_profiles_alteration_of_the_legal_report_fails_or_reads_unrun_thr
     }
 }
 
+#[test]
+fn a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_its_credit() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let judged = |legal: &Report, edit: Edit<'_>| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let unrostered = |held: &[u32], shards: u32| {
+        let at = format!("settle rows of shards {held:?} in a shape of {shards}");
+        Verdict::Fail(oracles::SETTLE_ROWS, at)
+    };
+
+    let restarts = passing(&Config::six(1));
+    assert_eq!(restarts.config.scenario, hosts::Scenario::Restarts);
+    assert_eq!(restarts.verdicts.settles, Verdict::Pass);
+    let silent: Edit<'_> = &|report| {
+        let settle = &mut report.evidence.settle[2];
+        (settle.serving, settle.blockers) = (false, 0);
+    };
+    let unsettled = Verdict::Fail(oracles::SILENT, "shard 3".to_string());
+    assert_eq!(judged(&restarts, silent).credit(), unsettled);
+    let removed: Edit<'_> = &|report| {
+        silent(report);
+        report.evidence.settle.remove(2);
+    };
+    let copied: Edit<'_> = &|report| {
+        silent(report);
+        report.evidence.settle[2] = report.evidence.settle[3].clone();
+    };
+    let doubled: Edit<'_> = &|report| {
+        let row = report.evidence.settle[2].clone();
+        report.evidence.settle.push(row);
+    };
+    let emptied: Edit<'_> = &|report| report.evidence.settle.clear();
+    let rows = restarts.evidence.settle.len();
+    assert_eq!(judged(&restarts, copied).evidence.settle.len(), rows);
+    let altered: [(&str, Edit<'_>, &[u32]); 4] = [
+        (
+            "a silent shard's settle row removed",
+            removed,
+            &[1, 2, 4, 5, 6],
+        ),
+        (
+            "a copy of shard 4's row in the silent shard's place",
+            copied,
+            &[1, 2, 4, 4, 5, 6],
+        ),
+        ("shard 3's row twice", doubled, &[1, 2, 3, 3, 4, 5, 6]),
+        ("no settle row", emptied, &[]),
+    ];
+    for (name, edit, held) in altered {
+        let report = judged(&restarts, edit);
+        let failed = unrostered(held, 6);
+        assert_eq!(verdict(&report, "settle or blocker"), &failed, "{name}");
+        assert_eq!(report.credit(), failed, "{name}");
+    }
+    let beside: Edit<'_> = &|report| {
+        silent(report);
+        report.evidence.settle.remove(0);
+    };
+    assert_eq!(
+        judged(&restarts, beside).credit(),
+        unsettled,
+        "a present row's failure beside a missing row"
+    );
+    let reordered = judged(&restarts, &|report| report.evidence.settle.reverse());
+    assert_eq!(
+        reordered.verdicts, restarts.verdicts,
+        "one row a shard in another order"
+    );
+    assert_eq!(reordered.credit(), Verdict::Pass);
+
+    let hosted = passing(&Config::host_loss(1));
+    assert!(hosted.config.scenario.hosted() && hosted.recon.incarnations.is_empty());
+    let unrun = Verdict::Unrun(oracles::NO_RECONCILER);
+    assert_eq!(hosted.verdicts.settles, unrun);
+    let withdrawn: Edit<'_> = &|report| report.evidence.settle[3].withdrawals = 1;
+    let stopped = judged(&hosted, withdrawn);
+    assert_eq!(stopped.verdicts.settles.rule(), Some(oracles::WITHDRAWN));
+    assert_eq!(stopped.credit().rule(), Some(oracles::WITHDRAWN));
+    let cut: Edit<'_> = &|report| {
+        withdrawn(report);
+        report.evidence.settle.remove(3);
+    };
+    let shards = hosted.config.shape.shards;
+    let held: Vec<u32> = (1..=shards).filter(|&shard| shard != 4).collect();
+    let report = judged(&hosted, cut);
+    let failed = unrostered(&held, shards);
+    assert_eq!(
+        report.verdicts.settles, failed,
+        "a withdrawn tenure's settle row removed from a host run"
+    );
+    assert_eq!(report.credit(), failed);
+    let reordered = judged(&hosted, &|report| report.evidence.settle.reverse());
+    assert_eq!(reordered.verdicts.settles, unrun);
+    assert_eq!(reordered.credit(), Verdict::Pass);
+}
+
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
 /// root is refused before a run. Each plant fails or reads `Unrun` through its named check, and the credit and the
 /// summary name it.

@@ -2989,6 +2989,7 @@
             "net::takeover_history_tests::fleet::tests::a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_active",
             "net::takeover_history_tests::fleet::tests::a_recorded_decision_replayed_among_other_candidates_returns_no_value",
             "net::takeover_history_tests::fleet::tests::a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies",
+            "net::takeover_history_tests::fleet::tests::a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_its_credit",
             "net::takeover_history_tests::fleet::tests::a_request_count_past_one_peers_allowance_is_refused_before_any_draw",
             "net::takeover_history_tests::fleet::tests::a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery",
             "net::takeover_history_tests::fleet::tests::a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep",
