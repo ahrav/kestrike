@@ -4,6 +4,7 @@
 
 use super::action::ActionKind;
 use super::checker::check;
+use super::coverage::Cover;
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, CutId, OpId, Tenure};
@@ -1645,6 +1646,113 @@ fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_u
     assert!(revived_at(&served, hit), "{:?}", check(&served));
     let unordered = check(&retried_across_an_expired_lookup(2, 2).0);
     assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
+/// The retry publishes `A` at version 2. `AnotherVersion` leaves that version uncovered, `BehindTheHit` covers
+/// it after the hit responds, and `TimedOut` is an invalidation whose landing is unknown. Each other variant is
+/// an acknowledged invalidation that covers version 2 before the hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Covering {
+    BehindTheRetry,
+    AheadOfTheRetry,
+    InTheFirstTenure,
+    AnotherVersion,
+    BehindTheHit,
+    TimedOut,
+}
+
+fn retried_under_a_cover(covering: Covering) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(match covering {
+            Covering::AnotherVersion => Cover::Range { lo: 3, hi: 3 },
+            _ => Cover::Range { lo: 2, hi: 2 },
+        });
+        if covering == Covering::TimedOut {
+            s.close_custody(open, timed_out);
+        } else {
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    if covering == Covering::InTheFirstTenure {
+        invalidate(&mut s);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if covering == Covering::AheadOfTheRetry {
+        invalidate(&mut s);
+    }
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    let behind = !matches!(
+        covering,
+        Covering::AheadOfTheRetry | Covering::InTheFirstTenure | Covering::BehindTheHit
+    );
+    if behind {
+        invalidate(&mut s);
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if covering == Covering::BehindTheHit {
+        invalidate(&mut s);
+    }
+    (s.finish(), hit)
+}
+
+/// An acknowledged invalidation that covers version 2 before the hit makes that version ineligible at the hit,
+/// whether the retry lands before the invalidation or after it, so the retry cannot account for the hit on
+/// `(K, A)`.
+#[test]
+fn a_retry_whose_version_an_acknowledged_invalidation_covers_before_the_hit_leaves_it_unexplained()
+{
+    let mut unexpected = Vec::new();
+    for covering in [
+        Covering::BehindTheRetry,
+        Covering::AheadOfTheRetry,
+        Covering::InTheFirstTenure,
+    ] {
+        let (served, hit) = retried_under_a_cover(covering);
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let invalidation = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(retry.version, Some(2), "{covering:?}");
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert!(
+            invalidation
+                .covers
+                .is_some_and(|cover| cover.contains(retry.version))
+        );
+        assert!(invalidation.responded < lookup.invoked, "{covering:?}");
+        assert!(!invalidation.evidence.is_recovery(), "{covering:?}");
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covering:?}: {:?}", check(&served)));
+        }
+    }
+    for covering in [
+        Covering::AnotherVersion,
+        Covering::BehindTheHit,
+        Covering::TimedOut,
+    ] {
+        let explained = check(&retried_under_a_cover(covering).0);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{covering:?}: {explained:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };
