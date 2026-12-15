@@ -847,33 +847,17 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     drop(joiner);
 }
 
-/// `timed_polls_fail` adds to `command` a hook that installs a seccomp filter under which each
-/// `ppoll` of one descriptor with a timeout fails with `ENOMEM`; every other call runs.
-fn timed_polls_fail(command: &mut Command) {
-    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+fn statement(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,
         jf,
         k,
-    };
-    let args = std::mem::offset_of!(libc::seccomp_data, args);
-    let word = |at: usize, half: usize| u32::try_from(args + at * 8 + half * 4).expect("an offset");
-    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
-    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
-    let ppoll = u32::try_from(libc::SYS_ppoll).expect("a call number");
-    let failed = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOMEM).expect("an error number");
-    let mut filter = vec![
-        statement(load, 0, 0, 0),
-        statement(equal, 0, 7, ppoll),
-        statement(load, 0, 0, word(1, 0)),
-        statement(equal, 0, 5, 1),
-        statement(load, 0, 0, word(2, 0)),
-        statement(equal, 0, 2, 0),
-        statement(load, 0, 0, word(2, 1)),
-        statement(equal, 1, 0, 0),
-        statement(libc::BPF_RET, 0, 0, failed),
-        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-    ];
+    }
+}
+
+/// The child installs `filter` as its seccomp filter before `exec`.
+fn filtered(command: &mut Command, mut filter: Vec<libc::sock_filter>) {
     let len = u16::try_from(filter.len()).expect("a filter length");
     // SAFETY: Between `fork` and `exec`, the hook calls the async-signal-safe `prctl` and
     // `syscall`; `filter` was allocated before the fork and lives in the hook.
@@ -895,6 +879,46 @@ fn timed_polls_fail(command: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// The child's seccomp filter returns `EPERM` for `pidfd_send_signal` and allows all other system
+/// calls.
+fn descriptor_signals_fail(command: &mut Command) {
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let send = u32::try_from(libc::SYS_pidfd_send_signal).expect("a call number");
+    let failed = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an error number");
+    let filter = vec![
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 1, send),
+        statement(libc::BPF_RET, 0, 0, failed),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    filtered(command, filter);
+}
+
+/// `timed_polls_fail` adds to `command` a hook that installs a seccomp filter under which each
+/// `ppoll` of one descriptor with a timeout fails with `ENOMEM`; every other call runs.
+fn timed_polls_fail(command: &mut Command) {
+    let args = std::mem::offset_of!(libc::seccomp_data, args);
+    let word = |at: usize, half: usize| u32::try_from(args + at * 8 + half * 4).expect("an offset");
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let ppoll = u32::try_from(libc::SYS_ppoll).expect("a call number");
+    let failed = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOMEM).expect("an error number");
+    let filter = vec![
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 7, ppoll),
+        statement(load, 0, 0, word(1, 0)),
+        statement(equal, 0, 5, 1),
+        statement(load, 0, 0, word(2, 0)),
+        statement(equal, 0, 2, 0),
+        statement(load, 0, 0, word(2, 1)),
+        statement(equal, 1, 0, 0),
+        statement(libc::BPF_RET, 0, 0, failed),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    filtered(command, filter);
 }
 
 #[test]
@@ -931,4 +955,40 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
     assert!(gone, "the child {child} outlives the SIGKILL");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125));
+}
+
+#[test]
+fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_the_start_returns() {
+    own_proc();
+    let case = Case::new();
+    let leased = case.path("leased");
+    fs::copy(program("sleep"), &leased).expect("a copy of sleep");
+    let lease = Lease::taken(&leased);
+    let err = File::create(case.path("err")).expect("the log");
+    let words = ["--group", "3", "4", text(&leased), "30"];
+    let mut hold = Hold::started_with(&case, &words, false, err.into(), descriptor_signals_fail);
+    assert!(
+        within(PROMPT, || lease.breaking()),
+        "premise: the launch waits in execve on the lease"
+    );
+    let leader = only_child(hold.tool.id(), "the tool");
+    let began = Instant::now();
+    hold.stop();
+    let line = hold.line_within(REAP + PROMPT);
+    let took = began.elapsed();
+    let runs = state(leader).is_some_and(|state| state != b'Z');
+    let held = lease.breaking();
+    drop(lease);
+    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
+    assert!(
+        runs && held,
+        "the child {leader} left its execve ahead of the start's return: {log}"
+    );
+    assert!(
+        took >= REAP - LOOK,
+        "the status line came {took:?} after the stop"
+    );
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125), "{log}");
 }

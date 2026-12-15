@@ -10,6 +10,8 @@
 //! launch. A stop request that the tool reads before launch prevents the tool from starting the
 //! command. If the tool reads a stop request during launch handoff, it sends SIGKILL to the child
 //! in both direct and group modes, and it reaps the child if the launch returns within [`REAP`].
+//! The tool sends a signal by process ID or process-group ID only while it holds the child
+//! unreaped, so the ID names that child or the group that the child leads.
 //!
 //! After launch, the tool answers the first stop request with the stop signal and SIGCONT. It
 //! sends them to the child through its process descriptor, or with `--group` to the process group
@@ -330,12 +332,6 @@ fn launched(
         pin = pin.take().or_else(|| pinned(report, &mut id));
         if let Some(child) = pin.as_ref().filter(|_| killed.is_none()) {
             let running = id.and_then(|pid| runs(child, pid, open)) == Some(true);
-            if running
-                && group
-                && let Some(leader) = id
-            {
-                let _ = by_id(leader, true, libc::SIGKILL);
-            }
             if running && process::killed_through(child).is_ok() {
                 killed = Some(Instant::now());
             }
