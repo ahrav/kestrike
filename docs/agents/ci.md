@@ -1056,6 +1056,10 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
+  `regenerate.sh` writes a record as its target line, header digest and
+  output alone, so it takes the lineage out of a record that held one;
+  `crates/spdk-sys/native/install.sh record`, run behind it on an install
+  that `install.sh build` made, writes the three lineage lines again.
 - The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
   program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
   and a qemu receipt names its harness scripts/guest-binder.py in
