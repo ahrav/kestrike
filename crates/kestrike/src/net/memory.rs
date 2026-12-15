@@ -6,7 +6,8 @@
 //!
 //! - The arena already maps and charges the packet backing, its alignment
 //!   padding, the pool records and the device reference counts; the endpoint
-//!   charges only what it allocates itself, its request tables. The
+//!   charges only what it allocates itself, its request tables and the
+//!   source slots of [`sources`]. The
 //!   transport's constructors charge their own state, the payload
 //!   descriptor pool its descriptor memory, so each byte is charged by the
 //!   one that allocates it.
@@ -22,8 +23,8 @@
 //!   only after every allocation, so a refusal leaves the caller's budget,
 //!   and its configuration, unchanged.
 //! - Every table is charged when it is built, and nothing is returned when
-//!   it drops: [`EngineBudget`] only grows, so a caller that builds a table
-//!   again holds budget for each build.
+//!   it drops: an [`EngineBudget`] has no refund, so a caller that builds a
+//!   table again holds budget for each build.
 //! - The receive pool's control reserve covers a whole batch, so while no
 //!   control lease or posting from an earlier batch holds them, a receive
 //!   finds its buffers even when data leases hold every buffer data may take.
@@ -187,14 +188,30 @@ impl<T> ValidEndpointConfig<T> {
 
     /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.
     ///
-    /// The table comes from the validated configuration alone, so the call may be repeated. Each call charges, and nothing is returned to `budget` when the table drops: [`EngineBudget`] only grows, so a caller that builds again holds budget for each build.
+    /// The table comes from the validated configuration alone, so the call may be repeated. Each call charges, and nothing is returned to `budget` when the table drops: an [`EngineBudget`] has no refund, so a caller that builds again holds budget for each build.
     ///
     /// A table is one part of a client's memory. A client built again over the arena of an earlier [`initialize`](Self::initialize) also takes:
     ///
-    /// - that call's receive view, by reference. A pool gives one view for each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the pool's whole data cap, and its transport's receive ring plus its batch against the pool's whole control reserve, so the caller sizes both for the sum over the clients that live together.
-    /// - a release board ([`Releases`](super::Releases)). A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped.
-    /// - source slots of its own, from [`sources`].
+    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together.
+    /// - a release board ([`Releases`](super::Releases)). A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped. On the earlier client's board, the fragment leases the application still holds from it stay counted against the successor's fetch boxes until they drop; for a client on another board, the caller leaves room for them in the view's data cap.
+    /// - source slots of its own for the PUT data it streams, from [`sources`], which charges them to the budget it is given; a client that streams none takes an empty slice.
     /// - the application's one [`ShardRoutes`](super::ShardRoutes) table, which all its clients share.
+    ///
+    /// Every table starts its slots' generations anew, so a [`RequestId`](super::RequestId) of an earlier build can name another request of a later one: the caller discards a closed client's ids with it.
+    ///
+    /// Code outside `net` builds a client's table through this method:
+    ///
+    /// ```
+    /// use kestrike::net::{ClientRequest, RequestTable, ValidEndpointConfig};
+    /// use kestrike::storage::{EngineBudget, EngineBudgetExceeded};
+    ///
+    /// fn rebuild(
+    ///     valid: &ValidEndpointConfig<ClientRequest>,
+    ///     budget: &mut EngineBudget,
+    /// ) -> Result<RequestTable<ClientRequest>, EngineBudgetExceeded> {
+    ///     valid.request_table(budget)
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
@@ -211,14 +228,17 @@ impl<T> ValidEndpointConfig<T> {
         Ok(table)
     }
 
-    /// Builds the receive pool over `arena`, which must be the arena this
-    /// configuration was validated against, and takes the request table from
-    /// [`request_table`](Self::request_table) over a copy of `budget`, which
-    /// it writes back once the receive view stands.
+    /// Builds the receive pool over `arena`, whose configuration must equal
+    /// the one this configuration was validated against, and takes the
+    /// request table from [`request_table`](Self::request_table), which
+    /// charges `budget`, once the receive view stands.
     ///
-    /// The receive view is the pool's one view of its kind, so one call
-    /// serves an arena while that view lives; a later build shares the view
-    /// and takes its table from [`request_table`](Self::request_table).
+    /// The charge is checked ahead of the view, so a budget that cannot hold
+    /// it is refused first. The receive view is the arena's one view of its
+    /// kind: a call while an earlier call's view lives panics on the refusal
+    /// `InUse`, with `budget` unchanged and no table built. A later build
+    /// shares the view and takes its table from
+    /// [`request_table`](Self::request_table).
     ///
     /// # Errors
     ///
@@ -237,12 +257,13 @@ impl<T> ValidEndpointConfig<T> {
             self.arena,
             "an endpoint initializes over the arena its configuration was validated against"
         );
-        let mut staged = *budget;
-        let requests = self.request_table(&mut staged)?;
+        // The refusal of the charge stands ahead of the view; the copy is dropped, and `request_table` charges `budget`.
+        let mut fits = *budget;
+        fits.charge(self.charge)?;
         let config = &self.config;
         let receive = PacketPool::new(arena, PoolKind::PacketReceive, config.receive_reserve)
             .expect("the validated arena's receive pool, viewed once");
-        *budget = staged;
+        let requests = self.request_table(budget)?;
         Ok(EndpointMemory {
             config: *config,
             receive,
@@ -251,14 +272,23 @@ impl<T> ValidEndpointConfig<T> {
     }
 }
 
+/// Why [`sources`] refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourcesError {
+    /// `count` exceeds the arena's `ReadResponse` buffers or 65,536.
     Count,
+    /// A `ReadResponse` buffer is shorter than one fragment, for a `count` above zero.
     Capacity,
+    /// Fewer than `count` `ReadResponse` buffers are free.
     Exhausted,
     Budget(EngineBudgetExceeded),
 }
 
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots, held until the slots drop, after charging `count * size_of::<SourceSlot>()` bytes to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned when the slots drop.
+///
+/// # Errors
+///
+/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`. Each leaves `budget` unchanged and holds no buffer.
 pub fn sources<'a, P: Platform>(
     arena: &'a BufferArena<P>,
     count: u32,
