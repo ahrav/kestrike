@@ -2085,6 +2085,98 @@ fn an_invalidation_that_cannot_cover_the_retry_ahead_of_the_expiry_end_excuses_n
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+fn retried_beside_a_pending_cover(covered: bool, evicted: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if covered {
+        let mut pending = s.begin_invalidate(K);
+        pending.set_covers(Cover::Range { lo: 2, hi: 2 });
+        s.close_custody(pending, timed_out);
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if evicted {
+        s.activate(RECOVERED, Some(T1_THIRD), None);
+        s.evict(K, A);
+    }
+    (s.finish(), hit)
+}
+
+/// The timed-out invalidation can explain early expiry only if it and the retry can both land in the same
+/// history. The later eviction requires `A` to remain uncovered.
+#[test]
+fn a_pending_cover_that_lands_only_beside_another_publication_excuses_no_expiry_end() {
+    let beside = |covered: bool, evicted: bool| {
+        let (served, hit) = retried_beside_a_pending_cover(covered, evicted);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(first.pending_effect() && retry.pending_effect());
+        assert_eq!(
+            (log.tag(first), log.tag(retry)),
+            (Tenure::INITIAL, T1_SECOND)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        assert!(lookup.responded < ended.responded);
+        let cover = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(cover.is_some(), covered);
+        if let Some(cover) = cover {
+            assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(cover.pending_effect() && !cover.evidence.is_recovery());
+            assert!(lookup.responded < cover.invoked && cover.custody_end < ended.responded);
+            assert_eq!(log.tag(cover), T1_SECOND);
+        }
+        let eviction = (rows.iter()).find(|row| row.kind == ActionKind::Evict);
+        assert_eq!(eviction.is_some(), evicted);
+        if let Some(eviction) = eviction {
+            assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+            assert_eq!((eviction.key(), eviction.label), (Some(K), Some(A)));
+            assert_eq!(log.tag(eviction), T1_THIRD);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (covered, evicted) in [(true, true), (false, true), (false, false)] {
+        let (served, hit) = beside(covered, evicted);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covered} {evicted}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(true, false).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!(
+            "a cover that may land beside the retry: {landing:?}"
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 #[test]
 fn a_use_behind_the_hit_that_the_retrys_deadline_contradicts_leaves_the_hit_unexplained() {
     let mut unexpected = Vec::new();

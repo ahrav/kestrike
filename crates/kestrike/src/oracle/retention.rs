@@ -714,6 +714,29 @@ impl Member<'_> {
         }
     }
 
+    /// The segments in which `invalidation` may take effect and cover the
+    /// member's landed `publication`. A hit, an expired lookup, a restore,
+    /// an expiry or an eviction of the member selects its label uncovered.
+    /// For a cancelled or timed-out invalidation, such a use rules out a
+    /// candidate landing tenure if the use occurs in a later tenure or
+    /// starts in the same tenure after the invalidation's landing window
+    /// ends.
+    fn covering(&self, invalidation: &Row, publication: &Row) -> Vec<Tenure> {
+        let pending = invalidation.outcome != Some(Outcome::Acknowledged);
+        let ended = invalidation.interval().1;
+        let selected = |segment: Tenure| {
+            self.live.iter().any(|used| {
+                let used_in = self.log.tag(used);
+                selects_published(used, publication.key())
+                    && used.label == publication.label
+                    && (used_in > segment || (used_in == segment && ended < used.interval().0))
+            })
+        };
+        let mut landings = self.effects(invalidation);
+        landings.retain(|&segment| !(pending && selected(segment)));
+        landings
+    }
+
     /// Whether an acknowledged invalidation of the member's key covers
     /// `publication` at the hit in every legal order in which the
     /// publication lands in `landing` before the hit. A cover that names
@@ -835,7 +858,9 @@ impl Member<'_> {
     /// names the publication's version covers it when it may take effect in
     /// `tenure` or below. An unversioned invalidation covers it when it may
     /// take effect in `tenure` and some legal order places the publication
-    /// before it. The key model accepts a visibility
+    /// before it. [`Member::covering`] gives the tenures in which an
+    /// invalidation may take effect with the publication landed. The key
+    /// model accepts a visibility
     /// end of a label that such a removal or cover already took out,
     /// whatever the label's deadline.
     fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
@@ -865,10 +890,11 @@ impl Member<'_> {
                 && match row.covers {
                     Some(cover) => {
                         cover.contains(publication.version)
-                            && self.effects(row).iter().any(|&landed| landed <= tenure)
+                            && (self.covering(row, publication).iter())
+                                .any(|&landed| landed <= tenure)
                     }
                     None => {
-                        self.effects(row).contains(&tenure)
+                        self.covering(row, publication).contains(&tenure)
                             && !precedes(self.live, row, publication, tenure, self.log)
                     }
                 };
