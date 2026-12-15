@@ -648,7 +648,8 @@ fn a_read_or_a_copy_refused_ahead_of_any_of_its_steps_starts_none_from_there() {
     };
     fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
     for steps in 0..=7_u32 {
-        (calls.set(0), allowed.set(steps));
+        calls.set(0);
+        allowed.set(steps);
         let read = state.read(SAMPLES, 10, &go);
         if steps == 7 {
             assert_eq!(read, Ok(b"0123456789".to_vec()));
@@ -669,7 +670,8 @@ fn a_read_or_a_copy_refused_ahead_of_any_of_its_steps_starts_none_from_there() {
     }
     fs::remove_file(path.join(SAMPLES)).expect("the samples go");
     for steps in 0..=12_u32 {
-        (calls.set(0), allowed.set(steps));
+        calls.set(0);
+        allowed.set(steps);
         let copied = state.copy(WORKLOAD, b"bytes\n", &go);
         if steps == 12 {
             assert_eq!(copied, Ok(sha256::hex(b"bytes\n")));
