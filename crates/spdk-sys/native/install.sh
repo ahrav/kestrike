@@ -88,7 +88,7 @@ patches() {
   local listing
   listed_patches
   listing=$(shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do
-    sha256sum -- "$patch" || exit 1
+    [ -f "$patch" ] && sha256sum -- "$patch" || exit 1
   done) || die "hashing the patches under native/patches"
   [ -z "$listing" ] || listing+=$'\n'
   printf '%s' "$listing" | sha256sum | cut -c1-64
@@ -241,6 +241,7 @@ build() (
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
   listed_patches
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
+    [ -f "native/$patch" ] || die "native/$patch is no regular file"
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${MAKE_VARIABLES[@]}" \

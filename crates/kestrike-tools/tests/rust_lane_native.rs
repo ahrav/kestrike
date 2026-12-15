@@ -825,8 +825,8 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
 }
 
 /// `measure` prints `Patches: ` followed by the digest of the `sha256sum` listing for a readable
-/// patch set. It exits with status 1 and empty stdout if a patch fails to hash, regardless of sort
-/// order, or if `native/patches` is missing or names a regular file.
+/// patch set. It exits with status 1 and empty stdout if a patch is a directory or a FIFO with no
+/// writer, regardless of sort order, or if `native/patches` is missing or names a regular file.
 #[test]
 fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     let lane = Lane::new();
@@ -844,15 +844,28 @@ fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
     );
     let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
     assert!(step.stdout.starts_with(&line), "{}", step.stdout);
-    for name in ["0001-directory.patch", "0003-directory.patch"] {
+    for name in ["0001-entry.patch", "0003-entry.patch"] {
         let entry = patches.join(name);
-        made(&entry);
-        let step = measured(&lane, &script, &[]);
-        assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
-        assert_eq!(step.stdout, "", "{name}");
-        let reason = "install.sh: hashing the patches under native/patches";
-        assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
-        fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+        for fifo in [false, true] {
+            match fifo {
+                true => drop(ran("mkfifo", &[entry.as_os_str()], None)),
+                false => made(&entry),
+            }
+            let step = measured(&lane, &script, &[]);
+            assert_eq!(step.code, Some(1), "{name} {fifo}: {}", step.stdout);
+            assert_eq!(step.stdout, "", "{name} {fifo}");
+            let reason = "install.sh: hashing the patches under native/patches";
+            assert!(
+                step.stderr.contains(reason),
+                "{name} {fifo}: {}",
+                step.stderr
+            );
+            let gone = match fifo {
+                true => fs::remove_file(&entry),
+                false => fs::remove_dir(&entry),
+            };
+            gone.unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+        }
     }
     removed(&patches);
     for (name, layout) in [("absent", None), ("a file", Some(PATCH))] {
