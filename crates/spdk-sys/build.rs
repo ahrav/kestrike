@@ -38,6 +38,7 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -149,6 +150,7 @@ fn main() {
         .and_then(|symbols| metadata::check_env_init_log(&env_archive, &symbols))
         .unwrap_or_else(|reason| fail(&installed(reason)));
     println!("cargo::rustc-link-search=native={}", linked.display());
+    println!("cargo::rustc-link-search=native={}", libdir.display());
     let mut recorded = String::new();
     for archive in &plan.archives {
         println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={archive}");
@@ -203,8 +205,15 @@ fn linked_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> Path
     fs::create_dir(&linked).unwrap_or_else(|e| fail(&format!("making {}: {e}", linked.display())));
     for archive in plan.archives.iter().chain(&plan.bundled) {
         let name = format!("lib{archive}.a");
-        fs::copy(libdir.join(&name), linked.join(&name))
-            .unwrap_or_else(|e| fail(&format!("copying {name} from {}: {e}", libdir.display())));
+        let (installed, copy) = (libdir.join(&name), linked.join(&name));
+        fs::copy(&installed, &copy)
+            .unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
+        let mut opening = [0; 8];
+        fs::File::open(&copy)
+            .and_then(|mut file| file.read_exact(&mut opening))
+            .unwrap_or_else(|e| fail(&format!("reading the copy of {}: {e}", installed.display())));
+        metadata::check_archive_members(&installed, &opening)
+            .unwrap_or_else(|reason| fail(&reason));
     }
     linked
 }

@@ -156,6 +156,7 @@ fn probe(plain: Option<&str>) -> String {
             _ => panic!("unknown link-plan line {line}"),
         };
         rustc
+            .arg(format!("-Lnative={}", out.join("archives").display()))
             .arg(format!("-Lnative={}", path.parent().unwrap().display()))
             .arg(format!("-l{modifier}={name}"));
     }

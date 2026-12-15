@@ -16,7 +16,10 @@ use std::string::{String, ToString};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
-use crate::metadata::{LinkPlan, SPDK_VERSION, check_env_init_log, check_spdk_version, link_plan};
+use crate::metadata::{
+    LinkPlan, SPDK_VERSION, check_archive_members, check_env_init_log, check_spdk_version,
+    link_plan,
+};
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
 /// then the same libraries offered dynamically and the system libraries.
@@ -584,4 +587,22 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
     );
+}
+
+#[test]
+fn an_archive_that_opens_with_another_magic_than_ar_s_is_refused_by_its_path() {
+    let archive = Path::new("/opt/spdk/lib/librte_eal.a");
+    assert_eq!(check_archive_members(archive, b"!<arch>\n"), Ok(()));
+    for opening in [
+        b"!<thin>\n".as_slice(),
+        b"\x7fELF\x02\x01\x01\0",
+        b"!<arch>",
+    ] {
+        let refused = check_archive_members(archive, opening).unwrap_err();
+        let named = std::format!(
+            "/opt/spdk/lib/librte_eal.a opens with {:?}, not the `!<arch>` magic",
+            String::from_utf8_lossy(opening)
+        );
+        assert!(refused.starts_with(&named), "{refused}");
+    }
 }

@@ -220,6 +220,23 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A thin archive stores member paths, so relocating the archive can break relative paths.
+///
+/// # Errors
+///
+/// If `opening` differs from `b"!<arch>\n"`, the error reports `archive` and renders `opening` as lossy UTF-8.
+pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), String> {
+    if opening == b"!<arch>\n" {
+        return Ok(());
+    }
+    Err(std::format!(
+        "{} opens with {:?}, not the `!<arch>` magic of an archive that holds its members; the \
+         build links a copy of each archive, so it refuses a thin archive",
+        archive.display(),
+        String::from_utf8_lossy(opening)
+    ))
+}
+
 /// Checks `symbols`, the `nm --format=posix` listing of the install's
 /// `libspdk_env_dpdk.a` at `archive`, member by member. The check requires
 /// at least one member with a `T` record for `spdk_env_init`, and it rejects
