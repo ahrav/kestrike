@@ -4,10 +4,10 @@
 //! closed loops hold `concurrency` requests in flight and never more.
 
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, POPULATION, Rig, Sample, UNIX_US,
-    WORKLOAD, content, drive, owner,
+    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
+    UNIX_US, WORKLOAD, content, drive, owner,
 };
-use super::{Decision, TURN_US};
+use super::{Client, Decision, TURN_US};
 use crate::measure::sha256;
 
 /// A row of a closed loop: its intended time and its first attempt are its start.
@@ -279,16 +279,43 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     assert!(ended.is_ok(), "{ended:?}");
     let file = File::read(&String::from_utf8(slow.out).expect("the samples file is UTF-8"));
     assert_eq!(file.spans.len(), 3);
-    for span in &file.spans {
+    // The turns of each loop, from the tape and the plan. A closed loop whose requests the
+    // stand-in decides a turn behind their admission takes a turn for each `concurrency` of them.
+    // The last steady request hits, so the steady phase ends in the turn behind that request's
+    // first. The saturation phase takes a turn for each turn of its span.
+    let closed = |requests: usize| requests.div_ceil(CONCURRENCY);
+    let last = case.steady.len() - 1;
+    assert!(case.steady[last].key < POPULATION, "the last request hits");
+    let offered = (last as u64 * 1_000_000 / RATE).div_ceil(TURN_US) as usize;
+    let missed = |asked: &&Asked| asked.key >= POPULATION;
+    let read_back = closed(case.steady.iter().filter(missed).count());
+    let load = closed(case.load.len());
+    let steady = load + offered + 1;
+    let saturation = steady + read_back + (case.saturation_us / TURN_US) as usize;
+    assert_eq!(rig.turn_ends.len(), saturation, "the turns of the run");
+    // The clock where the writer has taken each phase's rows and its end line, less the turns
+    // of the read-back behind the steady phase.
+    let behind_steady = file.spans[2].begin_us - read_back as u64 * TURN_US;
+    let written_us = [
+        file.spans[1].begin_us,
+        behind_steady,
+        rig.now_us() - ORIGIN_US,
+    ];
+    let last_turns = [load, steady, saturation];
+    for ((span, turns), written_us) in file.spans.iter().zip(last_turns).zip(written_us) {
         let end_us = span.end_us.expect("each phase closes");
-        assert!(!span.rows.is_empty(), "phase {} writes rows", span.name);
-        // The phase's last turn is the last that ends by the phase's end stamp.
-        let turns = rig.turn_ends.iter().rev();
-        let last = turns.copied().find(|ended_us| *ended_us <= end_us);
         assert_eq!(
-            Some(end_us),
-            last,
+            end_us,
+            rig.turn_ends[turns - 1],
             "phase {} ends where its last turn ends",
+            span.name
+        );
+        // The writer takes its time for the phase's rows behind that stamp: a microsecond a row
+        // at the least.
+        let rows = span.rows.len() as u64;
+        assert!(
+            rows > 0 && written_us - end_us >= rows,
+            "phase {}",
             span.name
         );
     }
