@@ -141,34 +141,27 @@ pub fn ci_of(variable: impl Fn(&str) -> Option<OsString>) -> Object {
     ci
 }
 
-/// `declared_lanes` returns the names of the inventory's `qualified` lanes whose declaration
-/// holds a `target` where `targeted`, and of those that hold none otherwise, in the inventory's
-/// order. A lane with a `target` is a qualified test lane; a lane with none is a fuzz lane.
-///
 /// # Errors
 ///
 /// `declared_lanes` returns a fault where the inventory holds no `qualified` object or a lane's
 /// declaration is no object.
-pub fn declared_lanes(inventory: &Value, targeted: bool) -> Result<Vec<&Text>, Fault> {
+pub fn declared_lanes(inventory: &Value, targeted: bool) -> Result<Vec<Text>, Fault> {
     let Value::Object(lanes) = member(inventory, "qualified")? else {
         return Err(Fault::new(
             "AttributeError",
             "the inventory's qualified lanes are no object",
         ));
     };
-    let mut names = Vec::new();
     for (name, declared) in lanes.iter() {
-        let Value::Object(declared) = declared else {
+        if !matches!(declared, Value::Object(_)) {
             return Err(Fault::new(
                 "TypeError",
                 text!("the qualified lane ", name.repr(), " is no object"),
             ));
-        };
-        if declared.get("target").is_some() == targeted {
-            names.push(name);
         }
     }
-    Ok(names)
+    let lanes = selector::qualified_lanes(inventory);
+    Ok(if targeted { lanes.tests } else { lanes.fuzz })
 }
 
 /// `selection_args` returns the `--cfg` and `--module` words under which the selection judge
@@ -184,7 +177,7 @@ pub fn selection_args(
     job: &Text,
     module: Option<&Text>,
 ) -> Result<Option<Vec<Text>>, Fault> {
-    if declared_lanes(inventory, true)?.contains(&job) {
+    if declared_lanes(inventory, true)?.contains(job) {
         return Ok(Some(vec![
             Text::from("--cfg=qualified"),
             text!("--module=", job.clone()),
@@ -527,7 +520,7 @@ fn digests(lane: &LaneRun<'_>, evidence: &Path, fuzz: bool) -> Result<Object, Fa
 /// rule reads, and where a committed file cannot be read.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
     let (job, module) = (lane.job, lane.module);
-    let fuzz = declared_lanes(lane.inventory, false)?.contains(&job);
+    let fuzz = declared_lanes(lane.inventory, false)?.contains(job);
     let report_path = named(evidence, "report.json");
     let report = match ownership::status(&report_path)? {
         None => None,

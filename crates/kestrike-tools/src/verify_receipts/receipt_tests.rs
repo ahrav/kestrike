@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{COMMITTED, LaneRun, build_receipt, ci_of, selection_args};
+use super::{COMMITTED, LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -453,4 +453,38 @@ fn a_completed_lane_is_judged_again_from_its_raw_files_in_the_checkout() {
     );
     assert_eq!(line(&receipt, &["selection", "report", "credited"]), "true");
     assert_eq!(line(&receipt, &["bounds", "exit"]), "0");
+}
+
+#[test]
+fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_entry() {
+    let inventory = r#"{"qualified": {"zeta": {"target": "unit"}, "alpha": {}, "mid": {"target": null}, "beta": {"rows": []}}}"#;
+    let inventory = json::parse(inventory).unwrap();
+    let names = |targeted: bool| -> Vec<String> {
+        let lanes = declared_lanes(&inventory, targeted).unwrap();
+        lanes.iter().map(|lane| lane.to_string()).collect()
+    };
+    let listed = |lanes: &[Text]| -> Vec<String> { lanes.iter().map(Text::to_string).collect() };
+    let lanes = crate::selector::qualified_lanes(&inventory);
+    assert_eq!(names(true), ["zeta", "mid"]);
+    assert_eq!(names(false), ["alpha", "beta"]);
+    assert_eq!(names(true), listed(&lanes.tests));
+    assert_eq!(names(false), listed(&lanes.fuzz));
+    for (inventory, fault) in [
+        ("[]", "TypeError: a list holds no member 'qualified'"),
+        ("{}", "KeyError: 'qualified'"),
+        (
+            r#"{"qualified": []}"#,
+            "AttributeError: the inventory's qualified lanes are no object",
+        ),
+        (
+            r#"{"qualified": {"a": {}, "b": 1, "c": 2}}"#,
+            "TypeError: the qualified lane 'b' is no object",
+        ),
+    ] {
+        let inventory = json::parse(inventory).unwrap();
+        for targeted in [true, false] {
+            let refused = declared_lanes(&inventory, targeted).map(|_| ());
+            assert_eq!(refused.unwrap_err().to_string(), fault, "{targeted}");
+        }
+    }
 }
