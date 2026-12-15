@@ -1673,6 +1673,18 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
             &["actual"],
         );
     }
+    for local in [
+        "fn run() { wrap!([tag] static RULE_TEXT: &str = \"local\";); Failure::Violation(0, RULE_TEXT); }",
+        "wrap!([tag] static mut RULE_TEXT: &str = \"local\";);\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        let report = ast_fixture(&[("fixture.rs", local), ("remote.rs", remote)], false).scan();
+        assert!(report.rules.is_empty(), "{local}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{local}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"),
+            "{local}: {report:?}"
+        );
+    }
 }
 
 #[test]

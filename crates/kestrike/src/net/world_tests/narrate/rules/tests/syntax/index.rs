@@ -1134,13 +1134,18 @@ impl Index {
                     TokenTree::Punct(_) => {}
                 }
             }
-            for sequence in tokens.windows(3) {
-                if let [
-                    TokenTree::Ident(keyword),
-                    TokenTree::Ident(ident),
-                    TokenTree::Punct(colon),
-                ] = sequence
-                    && keyword == "const"
+            for (index, token) in tokens.iter().enumerate() {
+                let TokenTree::Ident(keyword) = token else {
+                    continue;
+                };
+                let header = match &tokens[index + 1..] {
+                    [TokenTree::Ident(word), rest @ ..] if keyword == "static" && word == "mut" => {
+                        rest
+                    }
+                    rest if keyword == "const" || keyword == "static" => rest,
+                    _ => continue,
+                };
+                if let [TokenTree::Ident(ident), TokenTree::Punct(colon), ..] = header
                     && colon.as_char() == ':'
                 {
                     constants.insert(name(ident));
