@@ -1002,6 +1002,21 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         .split_once("\nset -Eeuo pipefail\n")
         .expect("the lane script sets its options");
     let bodies = cut(&script, &["on_signal", "deadline"]);
+    let unread = bodies
+        .replace("/proc/self/status", "/dev/null")
+        .replace("/proc/$CHILD/stat", "/dev/null");
+    assert_eq!(
+        (
+            bodies.matches("/proc/").count(),
+            unread.matches("/proc/").count()
+        ),
+        (2, 0),
+        "{bodies}"
+    );
+    let views = [
+        ("the host's /proc", &bodies),
+        ("records that read empty", &unread),
+    ];
     let rows = [
         ("a tool that exits 125", "", 125, 125, false, false),
         (
@@ -1038,7 +1053,11 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
             true,
         ),
     ];
-    for (name, pause, code, ended, monitor, second) in rows {
+    let passes = views
+        .iter()
+        .flat_map(|view| rows.iter().map(move |row| (view, row)));
+    for (&(view, bodies), &(row, pause, code, ended, monitor, second)) in passes {
+        let name = &format!("{row}, on {view}");
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
         let ready = lane.path("ready");
