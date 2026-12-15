@@ -12,7 +12,8 @@ use crate::tools::json_field::document::{Stop, finish, get, members, parse, prin
 
 pub const USAGE: &str = "\
 usage: reach-measure campaign-executable
-       reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD";
+       reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD
+       reach-measure hold [--group] STOP STATUS COMMAND [ARGUMENT ...]";
 
 /// The one executable that the messages of `lines`, each line one JSON message, name for the
 /// target `campaign`, on a line. A message counts where its reason is `compiler-artifact`, its
@@ -94,5 +95,11 @@ pub fn answer<Lines: IntoIterator<Item = Result<String, Stop>>>(
 /// `run` ends as [`finish`] ends [`answer`] on `args`, the working directory and this process's
 /// standard input.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    #[cfg(target_os = "linux")]
+    if let Some((word, rest)) = args.split_first()
+        && word == "hold"
+    {
+        return super::hold(rest);
+    }
     finish(NAME, || answer(args, Path::new("."), input))
 }

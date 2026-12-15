@@ -572,8 +572,9 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it) and `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
-| `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
+| `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit as `reach-measure hold` writes it on its status line: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps keep for the same signals; behind a signal to the script, the script ends with that signal's code where the status line holds another code than 125, and with 125 where it holds 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
+| `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the coprocess of the script's `held` gives the tool as `3<&0 4>&1`, each a pipe end of its side; `--group` for the batch pool alone; a stop at the close of the stop end or a byte on it; one status line of decimal digits behind the reap of the tool's child, which the script reads with `builtin read` and takes as 125 with `measure.sh: reach-measure hold gave no status` where the line is missing or holds no number from 0 to 255; the tool's exit at the close of the stop end behind its status line. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome; they run in no lane. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
@@ -2068,6 +2069,7 @@ bash scripts/tool.sh hardware-gate admission JOBS
 bash scripts/tool.sh hardware-gate revision (hardware | fis)
 bash scripts/tool.sh reach-measure campaign-executable
 bash scripts/tool.sh reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD
+bash scripts/tool.sh reach-measure hold [--group] STOP STATUS COMMAND [ARGUMENT ...]
 bash scripts/tool.sh genmc-record PREFIX RECIPE COMMIT TOOLCHAIN NAME LLVM_CONFIG CLANG CXX
 ```
 
@@ -2402,7 +2404,7 @@ which can name a program that is no Bash. The supervisor searches no `PATH` for 
 path with an entry of `PATH_MAX` bytes or more ahead of its last starts both words, where the
 supervisor's search for a bare name refuses such a path with 126. At its entry the script takes the
 export attribute off `SHELLOPTS` and `BASHOPTS` (`export -n`), so a Bash that the script starts takes
-no option from the script's shell: under an exported `SHELLOPTS` that held `monitor`, each batch's
+no option from the script's `SHELLOPTS` or `BASHOPTS`: under an exported `SHELLOPTS` that held `monitor`, each batch's
 shell started with job control on and put its worker in a process group apart from the pool's, which
 the script's signal to the pool's group did not reach. The script turns job control off at
 its entry (`set +m`), so the supervisor stays in the script's process group, also where Bash started
@@ -2414,71 +2416,70 @@ build that the supervisor's own launcher makes ahead of the supervisor stands un
 lane; where the tools are stale it is the build that compiles them, and the launcher under the bound
 then finds them built. At the bound the supervisor clears the start's group, with SIGTERM, up to 30
 seconds for the end of the group's members and SIGKILL, and exits 124 once a pass finds no running
-member, so a member that outlasts SIGTERM ends ahead of the script's exit. The script starts each
-supervisor as a background command and waits for it with `wait`, which returns when a trapped signal
-arrives. The script's `HUP`, `INT` and `TERM` traps are set over both starts. Over a start each trap
-reads the status of that `wait` in `$?`, sets the three signals to ignored and exits with 129, 130 or
-143, or with 125 where the supervisor had returned 125 by itself as the signal arrived. The exit trap
-that stands over a start then stops the supervisor: where the record `/proc/<ID>/stat` of the ID in
-`$!` names the script's shell as its parent, it sends SIGTERM to the job whose command text holds
-`lane-supervise` (`kill -TERM "%?lane-supervise"`), waits for that ID with the three
-signals ignored, and ends the script with 125 where that wait returns 125, the supervisor's code for a
-stop that did not complete. Bash 5.2 signals the process of a job that it started with job control
-off only while its job table holds that process as running, with SIGCHLD blocked from that look
-through the `kill` call, and it records in that table each child that its SIGCHLD handler reaps. So
-a supervisor that Bash reaps behind the read of the record gets no signal, whichever process has its
-ID by then. The read of the record holds the one state in which that table names a reaped ID as
-running, the dropped exit among the limits below: the shell starts no child between that exit and
-the read, so the record is gone or names another parent, and the trap sends nothing. A shell that
-the kernel gives orphans to, as the first process of a PID namespace, can read there the record of
-a process it did not start. The supervisor clears the start's group as at the bound and exits 128
-plus the number of the first signal it got. So a SIGHUP, SIGINT or SIGTERM to the script alone stops a
-start, as one to the script's process group does, a terminal's interrupt among them, and the script
-ends with the code of the signal it took once the supervisor has ended, inside the supervisor's grace
-of 30 seconds and its reap of 10 seconds. A SIGHUP, SIGINT or SIGTERM to the group reaches the
-supervisor as well, a member of that group. Bash starts a background command with SIGINT and SIGQUIT
-ignored while job control is off, so each start is a background group that sets SIGQUIT to ignored
-(`trap "" QUIT`) and replaces its subshell with the supervisor's launcher through `exec`. Bash 5.2
-starts a command of such a group with the dispositions the script inherited and keeps ignored a
-signal the group set to ignored. The supervisor, its launcher and the build that launcher makes
-ahead of the supervisor therefore take SIGINT as the script inherited it, as they did as a
-foreground command, and the supervisor and the start ignore SIGQUIT. The supervisor leaves ignored
-a signal it inherits as ignored. Bash also gives a background command the null device as its standard input, which the
-`batches` start now reads; the `campaign-executable` start reads the build's messages as before. A
-signal that Bash reads ahead of a start's line ends the script with its code and starts no
-supervisor, and `$!` names the supervisor from that line on, so a signal that Bash reads behind the
-line stops it. Six limits stand. A SIGTERM that reaches the supervisor's launcher ahead of its `exec`
-of the tool ends the launcher's shell alone: the build check it started runs on to its end and no
-command starts, as in a lane. Where the record at the ID cannot be read or names another parent, as
-under a `/proc` of another PID namespace, the exit trap sends no signal and waits for the supervisor's
-own end, so the script ends behind the start's end or its bound. Where the script inherited SIGTERM
-as ignored, the supervisor ignores the exit trap's SIGTERM: a SIGHUP or SIGINT to the script's group
-still reaches the supervisor, except a SIGINT ahead of the group's `exec`, which the group's subshell
-ignores, and a signal to the script alone stops no start until the start's end or
-its bound. Bash leaves a `wait` for a trapped
-signal by a jump out of its signal handler, and where the kernel had just ended that `wait` with the
-supervisor's exit, Bash drops the exit: the script then ends with the signal's code, also where the
-supervisor had returned 125. The exit trap's wait has no clock of its own and ignores the three
-signals: the supervisor's end bounds it, and a supervisor that hangs holds the script. The sixth limit
-is Bash's own:
-while Bash 5.2 waits for a foreground command or for a command substitution it keeps a SIGINT in a
-flag of that wait, and a SIGINT that arrives behind its last read of the flag queues no trap, so the
-script goes on as if that signal had not come. The capture of `mktemp`'s answer is such a wait under
-the traps of the first start; the script builds the argument of `batches` ahead of its traps, with
-no command substitution. The exit trap over a start sets the three signals to ignored as its first
-command and, behind its wait for the supervisor, to `:`, a handler that does nothing; `reap`, the
-exit trap over the batch pool, sets `:` as its first command. So a signal that arrives behind an exit
-trap's first command leaves the status the script was ending with,
-the supervisor's 125 among them. The exit trap's `rm` starts with the three signals at their default
-action, unless the script inherited them as ignored, so a signal to the script's group ends a removal
-that blocks. One limit stands: where no signal's trap made the exit, a signal that Bash reads behind
-the script's decision to exit and ahead of the exit trap's first command runs its trap inside the
-exit trap, where `$?` holds the status the script was ending with. The script then ends at once,
-with 125 where it was ending with the supervisor's 125 and with
-the signal's code elsewhere, and the answer's directory stays. The answer of
+member, so a member that outlasts SIGTERM ends ahead of the script's exit. The script runs each
+supervisor, and the batch pool, as the command of `reach-measure hold` in a coprocess, through its
+function `held`: the coprocess gives the tool the read end of a stop pipe as descriptor 3 and the
+write end of a status pipe as descriptor 4, the script moves its own two ends to descriptors of its
+own, and it reads one status line from the status end with `builtin read`. The tool checks that both
+descriptors are pipe ends of the right side, marks them close-on-exec, starts its command as its child
+with the tool's standard streams and holds the child by a process descriptor from its start to its
+reap. At the first of these it sends the child one stop signal: the close of the stop end, a byte on
+it, or a SIGHUP, SIGINT or SIGTERM to the tool. The stop signal is the first of SIGTERM, SIGHUP and
+SIGINT that the tool did not inherit as ignored. With `--group`, which the pool's start passes, the
+command leads a process group of its own, which takes the stop signal, and the group takes the stop
+signal again at the command's end, ahead of the reap; `timeout --foreground` leaves each batch worker
+in that group. Behind the reap the tool writes the command's status and a line feed to the status end,
+128 plus the signal's number for a command that a signal ended and 125 for an end it did not read,
+waits for the close of the stop end and exits with that status. A stop that comes ahead of the
+command's start starts no command. The script's `HUP`, `INT` and `TERM` traps call `signalled`.
+While a start runs, `signalled` keeps the code of the first signal, 129, 130 or 143, and closes the
+stop end. Outside POSIX mode Bash runs a trap inside `read` and resumes the read behind it, so the
+script turns POSIX mode off at its entry (`set +o posix`) and ends with 2 where it stays on. Behind the
+status line the script ends with 125 where the start ended with 125, with the kept code where a signal
+came, and with the start's status where that is other than 0. Outside a start `signalled` calls `leave`, which
+sets the three signals to ignored and exits with the signal's code, or with 125 behind a start's 125.
+The script itself signals no process and waits for no process ID: the stop goes to the supervisor
+through the tool's process descriptor, and the read of the status ends at the tool's status line or
+at the end of the status pipe, which the script reads as 125 with
+`measure.sh: reach-measure hold gave no status`. So a SIGHUP, SIGINT or SIGTERM to the script alone
+stops a start, as one to the script's process group does, a terminal's interrupt among them, and the
+script ends with the code of the signal it took once the supervisor has ended, inside the
+supervisor's grace of 30 seconds and its reap of 10 seconds, or with 125 where the supervisor ended
+with 125. A second signal changes neither the stop nor the status. A SIGHUP, SIGINT or SIGTERM to the
+group reaches the supervisor and the tool as well, members of that group. Bash starts a coprocess
+with SIGQUIT ignored while job control is off, so the coprocess sets SIGQUIT to ignored
+(`trap "" QUIT`) and replaces its subshell with the tool's launcher through `exec`; the tool, its
+command and the build each launcher makes take SIGINT as the script inherited it and ignore SIGQUIT.
+The supervisor leaves ignored a signal it inherits as ignored. The `campaign-executable` start takes
+the build's messages as its standard input, and the `batches` start and the pool take the null device
+as theirs. A signal that Bash
+reads ahead of a start's `held` ends the script with its code and starts no tool. Four limits stand.
+The stop signal of `reach-measure hold` goes to the supervisor's launcher alone, by its process
+descriptor, and where it arrives ahead of the launcher's `exec` of the tool it ends the
+launcher's shell alone: the build check it started runs on to its end and no command starts, as in
+a lane; a SIGTERM to the script's group reaches that build check as well. A signal that the script inherited as ignored reaches no trap, so that signal to the script
+alone stops no start; where the tool inherited all three as ignored, its stop signal is SIGTERM,
+which its command ignores too, and the script ends behind the start's end or its bound. The read of
+the status has no clock of its own: the supervisor's end bounds it, and a supervisor that hangs
+holds the script. The fourth limit is Bash's own: while Bash 5.2 waits for a foreground command or
+for a command substitution it keeps a SIGINT in a flag of that wait, and a SIGINT that arrives behind
+its last read of the flag queues no trap, so the script goes on as if that signal had not come. The
+capture of `mktemp`'s answer is such a wait under the traps of the first start; the script builds
+the argument of `batches` ahead of its traps, with no command substitution. The exit trap, which
+stands from the creation of the answer's directory to its removal, sets the three signals to `:`, a
+handler that does nothing, as its first command and then attempts the removal. Its `rm` starts with
+the three signals at their default action, unless the script inherited them as ignored, so a signal
+to the script's group ends a removal that blocks. Each exit that a trap makes, and each exit behind a
+start, goes through `leave`, which ignores the three signals ahead of its `exit`, so a second signal
+leaves the exit trap whole. One limit stands: where errexit ends the script while the answer's
+directory stands, a signal that Bash reads behind that decision and ahead of the exit trap's first
+command runs its trap inside the exit trap, `leave` ends the script there with the signal's code,
+and the answer's directory stays. The answer of
 `campaign-executable` goes to a file in a directory that `mktemp` makes with mode 0700 under `TMPDIR`,
-ahead of `STATE` and `SCRATCH`. The script waits for the supervisor alone, reads the file behind a
-supervisor's exit of 0 and attempts the removal of the directory at each exit it makes, so a process that holds the
+ahead of `STATE` and `SCRATCH`. `mktemp` runs with the three signals ignored, so a signal to the
+script's group leaves it to print the name of the directory it made, which the exit trap then
+removes. The script reads the status line of the tool alone, reads the file behind a
+status of 0 and attempts the removal of the directory at each exit it makes, so a process that holds the
 start's standard output holds no script behind the supervisor's exit. The exit's removal is an
 attempt: where it fails, `rm`'s line stands on standard error, the directory stays and the script
 ends with the status it was ending with. The removal behind the read is checked, and the script ends
