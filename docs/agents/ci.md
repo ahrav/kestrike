@@ -830,17 +830,26 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
-  writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
+  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
+  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
+  for batch N. The tool `lane-supervise` writes the end file, which states
+  the batch's end apart from the exit the lane's wait returned. Behind an
+  exit of 137 the lane starts `lane-read killed` on that file, which prints
+  what the file states: a file that holds `exit 137` or `signal 9` states
+  the batch's end, and an empty or cut file states none
+  ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
+  reads the other three files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
-  argument omitted and once under it, each with `--export-json`, records
-  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
-  runs. The
+  argument omitted and, where that run exits with a code outside 125, 129,
+  130, 137 and 143, once under it, each with `--export-json`, records the
+  command and exit code of each run it starts and has
+  `bash scripts/tool.sh judge-kani compare` compare the two runs; the judge
+  refuses a comparison whose first run exited nonzero by that run's code. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
