@@ -214,7 +214,12 @@ struct Ran {
 /// `scratch::owned` refuses.
 fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
     let home = tree.join(home);
-    scratch::owned(&home)?;
+    scratch::owned(&home).map_err(|verdict| {
+        refuse(format!(
+            "{}; set CARGO_HOME to a directory of the grader's own",
+            verdict.detail
+        ))
+    })?;
     let above = tree
         .ancestors()
         .skip(1)

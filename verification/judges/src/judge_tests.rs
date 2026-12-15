@@ -1111,6 +1111,10 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
             .expect("a refused base")
             .detail;
         assert!(detail.contains("is writable by another user"), "{detail}");
+        assert!(
+            detail.ends_with("; set TMPDIR to a directory of the grader's own"),
+            "{detail}"
+        );
     };
     if shared(scratch.path()) {
         refused(&base);
@@ -1140,6 +1144,10 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
         .expect_err("a Cargo home a group may write")
         .detail;
     assert!(detail.contains("is writable by another user"), "{detail}");
+    assert!(
+        detail.ends_with("; set CARGO_HOME to a directory of the grader's own"),
+        "{detail}"
+    );
     let open = base.join("open");
     fs::create_dir(&open).expect("a directory");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("its mode");

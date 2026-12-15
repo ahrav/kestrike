@@ -80,11 +80,17 @@ pub(crate) fn scratch_in(root: &Path, base: &Path) -> Judged<Scratch> {
             base.display()
         )));
     }
+    let cure = |verdict: crate::Verdict| {
+        refuse(format!(
+            "{}; set TMPDIR to a directory of the grader's own",
+            verdict.detail
+        ))
+    };
     for dir in base.ancestors() {
-        private(dir)?;
+        private(dir).map_err(cure)?;
         let cargo = dir.join(".cargo");
         if fs::symlink_metadata(&cargo).is_ok() {
-            owned(&cargo)?;
+            owned(&cargo).map_err(cure)?;
         }
     }
     let nanos = SystemTime::now()
