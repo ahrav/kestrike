@@ -1723,11 +1723,16 @@ fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
 /// the call. `named` turns either into an `Unsupported` error whose text names that refusal and the path `state`.
 /// `named` preserves all other errors.
 fn named(error: io::Error, state: &Path) -> io::Error {
-    if !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
-        return error;
-    }
     let state = state.display();
-    let what = format!("the filesystem of {state} refuses renameat2(RENAME_EXCHANGE): {error}");
+    let what = match error.raw_os_error() {
+        Some(libc::EINVAL) => {
+            format!("the filesystem of {state} refuses renameat2(RENAME_EXCHANGE): {error}")
+        }
+        Some(libc::ENOSYS) => {
+            format!("the kernel refuses renameat2(RENAME_EXCHANGE) for {state}: {error}")
+        }
+        _ => return error,
+    };
     io::Error::new(io::ErrorKind::Unsupported, what)
 }
 
@@ -1871,7 +1876,7 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
 }
 
 #[test]
-fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_leaves_the_state_directory_and_no_other()
+fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
  {
     use std::os::unix::fs::MetadataExt;
     let setup = owner_setup();
@@ -1891,11 +1896,18 @@ fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_l
     };
     let (beside, before) = (listed(&setup.state), stood());
     assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
-    let named = format!(
-        "the filesystem of {} refuses renameat2(RENAME_EXCHANGE): ",
-        state.display()
-    );
-    for errno in [libc::EINVAL, libc::ENOSYS] {
+    let at = state.display();
+    let rows = [
+        (
+            libc::EINVAL,
+            format!("the filesystem of {at} refuses renameat2(RENAME_EXCHANGE): "),
+        ),
+        (
+            libc::ENOSYS,
+            format!("the kernel refuses renameat2(RENAME_EXCHANGE) for {at}: "),
+        ),
+    ];
+    for (errno, named) in rows {
         let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, Some(errno))));
         let failed = failed.expect_err("a refused exchange fails the case");
         let said = failed.downcast_ref::<String>().expect("the panic's text");
