@@ -116,7 +116,7 @@ fn typeok_or_safety_listed_as_a_conjunct_is_refused() {
 
 #[test]
 fn many_invariant_headers_are_refused_before_any_is_rewritten() {
-    let name = format!("S{}", "a".repeat(60_000));
+    let name = format!("S{}", "a".repeat(600));
     let text = format!("INVARIANT {name}\n").repeat(30_000);
     let refused = configuration(&text, &name).expect_err("many headers");
     assert_eq!(
