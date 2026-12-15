@@ -875,10 +875,7 @@ fn an_attach_whose_identity_kernel_driver_or_device_lock_fails_leaves_no_driver_
                 bind_driver(host, &bdf, "nvme");
                 None
             }
-            2 => Some(
-                DeviceLock::acquire(&host.under_root(std::path::Path::new(DEVICE_LOCKS)), &bdf)
-                    .unwrap(),
-            ),
+            2 => Some(super::connect_tests::held_device_lock(&setup, &bdf)),
             _ => None,
         };
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
