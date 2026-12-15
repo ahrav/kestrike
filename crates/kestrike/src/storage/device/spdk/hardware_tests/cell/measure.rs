@@ -22,7 +22,7 @@ use super::owner::{Cpus, Shape, cpus, recover_held_store, recover_store, startab
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
-use super::shape::Record;
+use super::shape::{Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -859,6 +859,24 @@ pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) ->
     wrote.map_or(probed, Recorded::serial)
 }
 
+pub(crate) const UNHELD_BIND: &str =
+    "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
+
+pub(crate) fn unwound(
+    device: &Device,
+    standing: Standing,
+    binder: &dyn Steps,
+    limit_us: u64,
+) -> Released {
+    handed_back(standing, |wrote| {
+        let Some(whole) = held_to(device.step, device.bound.as_ref(), wrote) else {
+            return Err(UNHELD_BIND.to_owned());
+        };
+        let serial = handed_serial(&device.serial, wrote);
+        release(serial, Some(whole), binder, || limit_us)
+    })
+}
+
 fn standing_of(step: Binding) -> Standing {
     match step {
         Binding::Reuse => Standing::Unrestored,
@@ -940,6 +958,7 @@ pub(crate) fn mark_written(
         if !std::mem::replace(&mut printed, true) {
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
             super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
+            binding::HeldLog::aside();
         }
         pause();
     }
@@ -1840,7 +1859,6 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
-const HUGEPAGE_BYTES: usize = 2 << 20;
 
 fn free_pages(count: &Path) -> Option<u64> {
     let count = shown_attribute(Path::new("/sys"), count)?;
@@ -1859,7 +1877,7 @@ pub(crate) fn hugepaged(
         return Ok(None);
     };
     let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
-    let arena = pools.backing_len().div_ceil(HUGEPAGE_BYTES) as u64;
+    let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(
             "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
@@ -1976,15 +1994,31 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+pub(crate) fn kind_gate(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    host: Host,
+    state: &Path,
+    word: &str,
+    kind: Kind<'_>,
+) -> Result<Box<dyn Steps>, i32> {
+    binding::without_eni(var)
+        .and_then(|()| kind(Binder::new(host, state.to_owned())))
+        .and_then(|binder| binder.attached(word).map(|()| binder))
+        .map_err(|reason| usage(&reason))
+}
+
 /// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
 pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     let _said = super::said::Deferred::begin();
     run()
 }
 
-/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
-    queued(|| measured(var, kind))
+    // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
+    let held = unsafe { binding::HeldLog::begin() };
+    let exit = queued(|| measured(var, kind));
+    drop(held);
+    exit
 }
 
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
@@ -2013,12 +2047,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let binder = binding::without_eni(var)
-        .and_then(|()| kind(Binder::new(host, inputs.state.clone())))
-        .and_then(|binder| binder.attached(&workload.kind).map(|()| binder));
-    let binder = match binder {
+    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {
         Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
+        Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {
@@ -2059,11 +2090,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: handed_back(standing, |wrote| {
-            let whole = held_to(device.step, device.bound.as_ref(), wrote);
-            let serial = handed_serial(&device.serial, wrote);
-            release(serial, whole, &*binder, || limit_us)
-        }),
+        released: unwound(&device, standing, &*binder, limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
