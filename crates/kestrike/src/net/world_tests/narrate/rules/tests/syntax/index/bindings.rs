@@ -179,9 +179,24 @@ impl Index {
             self.mark_place_written(expr);
         }
         for (ident, mutable, value) in found {
-            self.bind(&ident, Binding::rule(value, mutable));
+            if conditional {
+                // The name holds this binding in some builds and the outer
+                // one in the rest.
+                let outer = self.outer_callable(&name(&ident));
+                self.bind(&ident, Binding::Undetermined(outer, Hiding::Conditional));
+            } else {
+                self.bind(&ident, Binding::rule(value, mutable));
+            }
         }
         self.bind_possible(possible);
+    }
+
+    pub(super) fn outer_callable(&self, key: &str) -> Option<usize> {
+        match self.lookup(key) {
+            Some(Binding::Callable(id, _)) => Some(*id),
+            Some(Binding::Undetermined(id, _)) => *id,
+            _ => None,
+        }
     }
 
     pub(super) fn condition(&mut self, expr: &Expr) {
@@ -278,6 +293,9 @@ impl Index {
                         }
                         Binding::Undetermined(_, Hiding::MacroPattern) => {
                             Value::Unknown("a macro pattern can bind the rule")
+                        }
+                        Binding::Undetermined(_, Hiding::Conditional | Hiding::ConditionalItem) => {
+                            Value::Unknown("conditional rule binding")
                         }
                     };
                 }

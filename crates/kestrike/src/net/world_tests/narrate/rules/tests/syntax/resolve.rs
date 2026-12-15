@@ -479,6 +479,7 @@ impl<'a> Solver<'a> {
                     words,
                     item,
                     block,
+                    wide,
                     ..
                 } => {
                     let local = path.len() == 1 && other == file && at.inline == site.inline;
@@ -499,7 +500,7 @@ impl<'a> Solver<'a> {
                             opaque_group == group || globs.contains(&Some(opaque_group.clone())),
                         ),
                     };
-                    if (block.is_none() || shadows)
+                    if (block.is_none() || *wide || shadows)
                         && (declares && constants.contains(name)
                             || *item && names && words.contains(name))
                     {

@@ -1388,9 +1388,11 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
     );
     let loop_pattern = ast_scan("fn run() { for box Failure::Violation(_, _) in values {} }");
     assert_ast_refusal(&loop_pattern, "opaque unparsed syntax can hide a rule sink");
-    assert_ast_rules(
-        ast_scan(r#"fn run() { wrap!(Wrapper::<Failure>::Violation(0, "unrelated variant")); }"#),
-        &[],
+    // Opaque tokens that hold `Failure` with `Violation` can build a sink
+    // in any arrangement, a generic argument's included.
+    assert_ast_refusal(
+        &ast_scan(r#"fn run() { wrap!(Wrapper::<Failure>::Violation(0, "unrelated variant")); }"#),
+        "opaque wrap can hide a rule sink",
     );
     let qualified =
         ast_scan(r#"fn run() { wrap!(<crate::Failure>::Violation(0, "hidden variant")); }"#);
@@ -3727,4 +3729,136 @@ fn a_block_module_is_named_inside_its_block_alone() {
     let child = "pub fn raise() { Failure::Violation(0, \"child\"); }";
     let report = ast_fixture(&[("lib.rs", root), ("inner/child.rs", child)], false).scan();
     assert_ast_rules(report, &["child"]);
+}
+
+/// Opaque tokens that hold `Failure` with `Violation` or with `type`, or
+/// `Violation` with `type`, can build or rename a rule sink in an
+/// arrangement the positional readers do not model, so they fail the
+/// scan. A forwarded attribute beside `mod` can carry a `path`, and a `use`
+/// item the parser keeps verbatim fails the scan inside opaque tokens too.
+#[test]
+fn opaque_markers_fail_closed_whatever_their_arrangement() {
+    for (source, ending) in [
+        (
+            r#"pub fn run() { wrap!(Failure, Option<u8>, Violation, "hidden"); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { raise!([Failure], [Violation], "hidden"); }"#,
+            "opaque raise can hide a rule sink",
+        ),
+        (
+            r#"macro_rules! wrap { ($o:ident => $v:ident) => { $o::$v(0, "lost") }; } pub fn run() { wrap!(Failure => Violation); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"macro_rules! wrap { () => { impl Failure { pub fn make() -> Self { Self::Violation(0, "lost") } } }; } wrap!();"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { wrap!(<(Failure)>::Violation(0, "hidden")); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { wrap!(tag, type F = (Failure);); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { wrap!(match <Failure>::Violation(0, "hidden") { _ => () }); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { wrap!([tag] <Failure>::Violation(0, "hidden")); }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            r#"pub fn run() { wrap!(tag, type Hidden = (crate::oracle::Violation);); Hidden { rule: "x" }; }"#,
+            "opaque wrap can hide a rule sink",
+        ),
+        (
+            "macro_rules! load { ($(#[$attr:meta])* $name:ident) => { $(#[$attr])* pub mod $name; }; }",
+            "opaque load can hide a module declaration",
+        ),
+        (
+            "macro_rules! load { (#[$attr:meta] $name:ident) => { #[$attr] #[allow(dead_code)] pub mod $name; }; }",
+            "opaque load can hide a module declaration",
+        ),
+        (
+            "pub fn run() { pass!(use {crate::rules::SAVED, ::core::fmt::Debug};); }",
+            "unsupported use form",
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(source), ending);
+    }
+}
+
+/// A marker's declarations bind where its expansion writes them: an
+/// attribute's in its block and across its module, and those of an opaque
+/// macro nested in parsed macro input in the outer invocation's block. A
+/// header after `let`, or with its colon joined to a `::` type, is read.
+#[test]
+fn opaque_declarations_reach_the_block_their_expansion_writes() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for (source, ending) in [
+        (
+            "pub fn raise() { outer! { fn inner() { wrap! { Kind, const RULE_TEXT: &str = \"hidden\"; } } } Failure::Violation(0, RULE_TEXT); }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"module\";\npub fn raise() { #[declare(const RULE_TEXT: &str = \"x\";)] struct Marker; Failure::Violation(0, RULE_TEXT); }",
+            "opaque attribute declare can declare rule constant RULE_TEXT",
+        ),
+        (
+            "pub fn raise() { wrap!([tag] let RULE_TEXT: ::text::Rule = \"actual\";); Failure::Violation(0, RULE_TEXT); }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
+            "pub fn raise() { wrap!([tag] static RULE_TEXT:::text::Rule = \"local\";); Failure::Violation(0, RULE_TEXT); }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", source), remote], false).scan();
+        assert_ast_refusal(&report, ending);
+    }
+    let other = "const RULE_TEXT: &str = \"module\";\npub fn other() { #[declare(const RULE_TEXT: &str = \"x\";)] struct Marker; }\npub fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_rules(ast_scan(other), &["module"]);
+}
+
+/// A block function or a `let` under an undecided `cfg` binds its name in
+/// some builds alone. A call of a scanned helper through a conditional
+/// `let` reports at the call; a call through a conditional block function
+/// fails the scan, since no source of the crate calls one.
+#[test]
+fn a_conditional_block_binding_leaves_the_outer_helper_reported() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for (block, ending) in [
+        (
+            "#[cfg(feature = \"x\")] fn send(_: &'static str) {} send(\"outer\");",
+            "send may name a conditional item",
+        ),
+        (
+            "#[cfg(feature = \"x\")] let send = |_: &'static str| {}; send(\"outer\");",
+            "send may name a conditional binding",
+        ),
+    ] {
+        let source = format!("{helper}\npub fn run() {{ {block} }}");
+        assert_ast_refusal(&ast_scan(&source), ending);
+    }
+    for (block, rules) in [
+        (
+            "#[cfg(any())] fn send(_: &'static str) {} send(\"outer\");",
+            &["outer"][..],
+        ),
+        (
+            "#[cfg(all())] fn send(_: &'static str) {} send(\"outer\");",
+            &[],
+        ),
+        (
+            "let pending = |_: u32| true; #[cfg(feature = \"x\")] let pending = |_: u32| false; pending(0);",
+            &[],
+        ),
+    ] {
+        let source = format!("{helper}\npub fn run() {{ {block} }}");
+        assert_ast_rules(ast_scan(&source), rules);
+    }
 }

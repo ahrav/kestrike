@@ -92,6 +92,12 @@ pub(super) enum Hiding {
     Import,
     /// A macro pattern, whose expansion decides which of its names it binds.
     MacroPattern,
+    /// A `let` under a `cfg` predicate the scan cannot decide, which binds
+    /// the name in some builds alone.
+    Conditional,
+    /// A block function under such a predicate. No source of the crate
+    /// calls one, so a call of its name fails the scan.
+    ConditionalItem,
 }
 
 impl fmt::Display for Hiding {
@@ -99,6 +105,8 @@ impl fmt::Display for Hiding {
         out.write_str(match self {
             Self::Import => "a block import",
             Self::MacroPattern => "a macro pattern's binding",
+            Self::Conditional => "a conditional binding",
+            Self::ConditionalItem => "a conditional item",
         })
     }
 }
@@ -130,6 +138,9 @@ pub(super) enum Event {
         module: bool,
         item: bool,
         block: Option<(Place, Place)>,
+        /// Whether the marker's declarations reach past its block, as an
+        /// attribute's do. A marker shadows inside its block either way.
+        wide: bool,
     },
     Error(String),
 }

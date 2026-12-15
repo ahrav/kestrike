@@ -1135,7 +1135,18 @@ impl<'ast> Visit<'ast> for Index {
                         .segments
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
-                let shadowed = matches!(binding, Some(Binding::Rule(..)));
+                let conditional = matches!(
+                    binding,
+                    Some(Binding::Undetermined(_, Hiding::ConditionalItem))
+                );
+                let shadowed = conditional || matches!(binding, Some(Binding::Rule(..)));
+                if conditional {
+                    self.error(
+                        callee.span(),
+                        format!("{} may name {}", path[0], Hiding::ConditionalItem),
+                    );
+                }
+                let undetermined = undetermined.filter(|_| !conditional);
                 let min_arity = args.min_arity;
                 let args = self.call_values(&args);
                 self.push(
@@ -1590,6 +1601,7 @@ impl Index {
             module: false,
             item: false,
             block: self.macro_block,
+            wide: false,
         };
         self.push(ident.span(), event);
     }
@@ -1821,12 +1833,27 @@ impl Index {
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
                     self.block_imports(&item.tree, &block_values)
                 }
-                Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
+                Stmt::Item(Item::Fn(item)) => {
+                    let Some(attrs) = self.checked_attrs(&item.attrs) else {
+                        continue;
+                    };
                     let id =
                         self.register(&item.sig, !matches!(item.vis, Visibility::Inherited), false);
                     let offset = item.sig.ident.span().byte_range().start;
                     self.block_functions.insert(offset, id);
-                    self.bind(&item.sig.ident, Binding::Callable(id, true));
+                    if attrs.conditional {
+                        // The name holds this function in some builds and
+                        // the outer binding in the rest.
+                        let key = name(&item.sig.ident);
+                        let outer = self.outer_callable(&key);
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope
+                                .items
+                                .insert(key, Binding::Undetermined(outer, Hiding::ConditionalItem));
+                        }
+                    } else {
+                        self.bind(&item.sig.ident, Binding::Callable(id, true));
+                    }
                 }
                 _ => {}
             }
@@ -2081,11 +2108,16 @@ impl Index {
         )];
         let mut sink = false;
         let mut module = false;
+        let mut forwarded = false;
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
             let imports = if names {
-                opaque_imports(&tokens)
+                let (imports, unsupported) = opaque_imports(&tokens);
+                for span in unsupported {
+                    self.error(span, "unsupported use form");
+                }
+                imports
             } else {
                 BTreeSet::new()
             };
@@ -2093,11 +2125,7 @@ impl Index {
             for (index, token) in tokens.iter().enumerate() {
                 match token {
                     TokenTree::Group(group) => {
-                        module |= possible_module_attribute(
-                            &tokens[..index],
-                            group,
-                            &tokens[index + 1..],
-                        );
+                        forwarded |= forwarded_attribute(&tokens[..index], group);
                         groups.push((
                             group.stream(),
                             names
@@ -2175,7 +2203,15 @@ impl Index {
                 }
             }
         }
-        module |= words.contains("mod") && words.contains("path");
+        // A forwarded attribute can carry a `path` to any `mod` the tokens
+        // write.
+        module |= (forwarded || words.contains("path")) && words.contains("mod");
+        // The positional readers above name the marker's place. Beside them
+        // the scan reads the marker's words: tokens that hold `Failure` with
+        // `Violation` or with `type`, or `Violation` with `type`, can build
+        // or rename a rule sink in a shape the readers do not model.
+        sink |= words.contains("type") && words.contains("Violation")
+            || words.contains("Failure") && (words.contains("Violation") || words.contains("type"));
         self.push(
             span,
             Event::Opaque {
@@ -2185,62 +2221,54 @@ impl Index {
                 sink,
                 module,
                 item: matches!(source, OpaqueSource::Macro { item: true }),
-                block: if matches!(source, OpaqueSource::Attribute) {
-                    None
-                } else {
+                // Inside a macro's parsed input the invocation's block holds
+                // what the expansion writes.
+                block: if self.macro_names.is_empty() {
                     self.block
+                } else {
+                    self.macro_block
                 },
+                wide: matches!(source, OpaqueSource::Attribute),
             },
         );
     }
 }
 
-fn opaque_imports(tokens: &[TokenTree]) -> BTreeSet<usize> {
+/// The starts of the `use` items in opaque tokens, and the place of each
+/// `use` item the parser keeps as verbatim tokens.
+fn opaque_imports(tokens: &[TokenTree]) -> (BTreeSet<usize>, Vec<Span>) {
     let mut starts = BTreeSet::new();
+    let mut unsupported = Vec::new();
     let mut candidate = None;
     for (index, token) in tokens.iter().enumerate() {
         match token {
             TokenTree::Ident(ident) if ident == "use" => candidate = Some(index),
             TokenTree::Punct(punct) if punct.as_char() == ';' => {
-                if let Some(start) = candidate.take()
-                    && syn::parse2::<syn::ItemUse>(tokens[start..=index].iter().cloned().collect())
-                        .is_ok()
-                {
-                    starts.insert(start);
+                if let Some(start) = candidate.take() {
+                    let item: TokenStream = tokens[start..=index].iter().cloned().collect();
+                    if syn::parse2::<syn::ItemUse>(item.clone()).is_ok() {
+                        starts.insert(start);
+                    } else if verbatim_use(&item) {
+                        starts.insert(start);
+                        unsupported.push(tokens[start].span());
+                    }
                 }
             }
             _ => {}
         }
     }
-    starts
+    (starts, unsupported)
 }
 
 fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
     a.as_char() == ':' && b.as_char() == ':' && a.spacing() == proc_macro2::Spacing::Joint
 }
 
-fn possible_module_attribute(
-    prefix: &[TokenTree],
-    group: &proc_macro2::Group,
-    tail: &[TokenTree],
-) -> bool {
-    if group.delimiter() != proc_macro2::Delimiter::Bracket
-        || !matches!(prefix.last(), Some(TokenTree::Punct(hash)) if hash.as_char() == '#')
-        || !matches!(group.stream().into_iter().next(), Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$')
-    {
-        return false;
-    }
-    match tail {
-        [TokenTree::Ident(kw), ..] if kw == "mod" => true,
-        [TokenTree::Ident(vis), TokenTree::Ident(kw), ..]
-        | [
-            TokenTree::Ident(vis),
-            TokenTree::Group(_),
-            TokenTree::Ident(kw),
-            ..,
-        ] => vis == "pub" && kw == "mod",
-        _ => false,
-    }
+/// Whether a bracket group is an attribute a macro forwards, `#[$meta]`.
+fn forwarded_attribute(prefix: &[TokenTree], group: &proc_macro2::Group) -> bool {
+    group.delimiter() == proc_macro2::Delimiter::Bracket
+        && matches!(prefix.last(), Some(TokenTree::Punct(hash)) if hash.as_char() == '#')
+        && matches!(group.stream().into_iter().next(), Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$')
 }
 
 fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter) -> bool {
