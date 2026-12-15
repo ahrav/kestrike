@@ -98,3 +98,33 @@ fn a_tools_path_that_is_no_executable_regular_file_is_refused() {
         "{reason}"
     );
 }
+
+#[test]
+fn a_taken_copy_holds_its_bytes_sealed_and_a_child_reads_them_under_the_same_name() {
+    let bytes = b"the bytes of a run's samples\n";
+    let taken = Taken::of(bytes.to_vec()).expect("the copy is made");
+    assert_eq!(taken.bytes(), bytes);
+    assert_eq!(fs::read(taken.path()).expect("the copy reads"), bytes);
+    let written = taken
+        .sealed
+        .write_at(b"x", 0)
+        .expect_err("a write is refused");
+    assert_eq!(written.raw_os_error(), Some(libc::EPERM));
+    let resized = taken
+        .sealed
+        .set_len(0)
+        .expect_err("a new length is refused");
+    assert_eq!(resized.raw_os_error(), Some(libc::EPERM));
+    let child = std::process::Command::new("cat")
+        .arg(taken.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the child runs");
+    assert!(child.status.success(), "{child:?}");
+    assert_eq!(
+        child.stdout, bytes,
+        "the child inherits the descriptor and reads the copy under the parent's name for it"
+    );
+    let empty = Taken::of(Vec::new()).expect("the copy of no byte is made");
+    assert_eq!(fs::read(empty.path()).expect("the copy reads"), b"");
+}
