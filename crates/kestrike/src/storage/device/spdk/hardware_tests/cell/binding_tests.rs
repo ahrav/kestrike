@@ -1617,7 +1617,7 @@ const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \\",
-    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \\",
+    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \\",
     "  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
@@ -1654,7 +1654,7 @@ const INSTALLED: [&str; 2] = [
     r#"  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
 ];
 const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
-const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
+const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const PAIRED: [&str; 2] = [
     r#"cmp -s -- /dev/fd/6 - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \"#,
     r#"  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }"#,
@@ -2123,7 +2123,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &measured,
         MEASURED_TAIL,
         &named,
-        "staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=",
+        "staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=",
         "trap undo EXIT",
     ]);
     keys.extend(measure_copy);
@@ -2677,13 +2677,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
-            " made= mated= aside= filed= tallied=\n",
-            " made= mated= filed= tallied=\n",
+            " made= mated= aside= blank= filed= tallied=\n",
+            " made= mated= blank= filed= tallied=\n",
             key,
         ),
         (
-            " made mated aside filed tallied \\\n",
-            " made mated filed tallied \\\n",
+            " made mated aside blank filed tallied \\\n",
+            " made mated blank filed tallied \\\n",
             key,
         ),
         (format!("\n{PRINTED}\n").as_str(), "\n", key),
@@ -3198,7 +3198,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             later,
             false,
-            " aside filed tallied \\\n",
+            " aside blank filed tallied \\\n",
             " aside \\\n",
             key,
         ),
@@ -3632,7 +3632,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "    earlier=",
             "  fi",
             r#"  case "$copy_read:$kept_read" in *2*) earlier= ;; esac"#,
-            r#"  owned "$earlier" "$aside" || earlier="#,
+            r#"  owned "$earlier" "$aside" || owned "$earlier" "$blank" || earlier="#,
             r#"  owned "$staged" "$made" || staged="#,
             r#"  owned "$paired" "$mated" || paired="#,
             r#"  owned "$summed" "$filed" || summed="#,
@@ -11099,6 +11099,15 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 "",
                 &both,
                 entries(&[staged, ("measure.XXXXXX", "standing")]),
+            ),
+            (
+                "unlinked",
+                "the keep's link refused, behind the file `mktemp` made at the fresh name",
+                true,
+                "ln() { return 1; }\n".to_owned(),
+                "",
+                &both,
+                entries(&[standing]),
             ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
