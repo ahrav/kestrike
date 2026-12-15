@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -1728,6 +1729,44 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
     );
 }
 
+#[test]
+fn a_serving_end_with_no_drain_leaves_no_socket_in_the_locked_directory() {
+    use std::os::unix::fs::FileTypeExt;
+    let setup = owner_setup();
+    let socket = setup.state.join(super::super::cell::channel::SOCKET);
+    let bound =
+        || std::fs::symlink_metadata(&socket).is_ok_and(|entry| entry.file_type().is_socket());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (stop, at_open) = (AtomicBool::new(false), Cell::new(None));
+    let unwinds = |_: &Setup| {
+        at_open.set(Some(bound()));
+        panic!("the hook fails");
+    };
+    let stops = |_: &Setup| {
+        at_open.set(Some(bound()));
+        stop.store(true, Ordering::Release);
+    };
+    let unwound = Run {
+        opened: &unwinds,
+        ..Run::of(1)
+    };
+    let stopped = Run {
+        opened: &stops,
+        stop: Some(&stop),
+        stops_at_open: false,
+        ..Run::of(2)
+    };
+    for (what, run) in [("a hook that unwinds", unwound), ("a raised stop", stopped)] {
+        at_open.set(None);
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        assert_eq!(tenured.stopped, undrained(), "{what}: {tenured:?}");
+        assert_eq!(at_open.get(), Some(true), "{what}: the socket at the open");
+        assert!(absent(&socket), "{what}: the server's drop: {tenured:?}");
+    }
+}
+
 fn names_a_publish(name: &str, bytes: &[u8]) -> bool {
     let turn = |start: serde_json::Value| start["first_publish"]["turn_us"].is_u64();
     name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(turn)
@@ -2441,6 +2480,23 @@ fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
     }
 }
 
+/// `renameat2` answers `EINVAL` on a filesystem that lacks `RENAME_EXCHANGE` and `ENOSYS` on a kernel that lacks
+/// the call. `named` turns either into an `Unsupported` error whose text names that refusal and the path `state`.
+/// `named` preserves all other errors.
+fn named(error: io::Error, state: &Path) -> io::Error {
+    let state = state.display();
+    let what = match error.raw_os_error() {
+        Some(libc::EINVAL) => {
+            format!("the filesystem of {state} refuses renameat2(RENAME_EXCHANGE): {error}")
+        }
+        Some(libc::ENOSYS) => {
+            format!("the kernel refuses renameat2(RENAME_EXCHANGE) for {state}: {error}")
+        }
+        _ => return error,
+    };
+    io::Error::new(io::ErrorKind::Unsupported, what)
+}
+
 /// After placement, `path` names the empty stand-in and `held` names the locked directory. The two change places
 /// in one atomic step, so `path` holds an entry throughout the placement.
 struct StandIn<'s> {
@@ -2450,18 +2506,24 @@ struct StandIn<'s> {
 
 impl<'s> StandIn<'s> {
     fn new(state: &'s std::path::Path) -> Self {
-        Self::placed(state).unwrap()
+        Self::by(state, None)
     }
 
-    /// A failed exchange preserves `state`. `placed` returns the exchange's error if the reserved directory's
-    /// removal succeeds and the removal's error otherwise.
-    fn placed(state: &'s std::path::Path) -> io::Result<Self> {
+    fn by(state: &'s std::path::Path, refusal: Option<i32>) -> Self {
+        Self::placed(state, refusal).unwrap_or_else(|refused| panic!("{refused}"))
+    }
+
+    fn placed(state: &'s std::path::Path, refusal: Option<i32>) -> io::Result<Self> {
         let held = crate::scratch::own_dir(state.parent().unwrap(), "held", 0o700);
-        match exchanged(state, &held) {
+        let exchange = match refusal {
+            None => exchanged(state, &held),
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+        };
+        match exchange {
             Ok(()) => Ok(Self { path: state, held }),
             Err(error) => {
                 std::fs::remove_dir(&held)?;
-                Err(error)
+                Err(named(error, state))
             }
         }
     }
@@ -2499,42 +2561,63 @@ impl Drop for StandIn<'_> {
     }
 }
 
+/// `WITNESSED` sets the minimum number of placements in which the watcher completes a whole lookup between the two
+/// `reads` loads. Those loads bracket the sibling's reservation, both exchanges, the identity read and the stand-in's
+/// removal.
+const WITNESSED: u64 = 64;
+
+const PLACED: u64 = 256;
+
 #[test]
 fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exchange_leaves_no_directory()
  {
     let setup = owner_setup();
     let path = setup.state.as_path();
     let done = AtomicBool::new(false);
-    let (read, first) = std::sync::mpsc::channel();
-    let (held, (reads, vacant)) = std::thread::scope(|threads| {
+    let reads = AtomicU64::new(0);
+    let started = Instant::now();
+    let ((held, placed, witnessed, expired), vacant) = std::thread::scope(|threads| {
         let watcher = threads.spawn(|| {
-            let read = read;
-            let (started, mut reads, mut vacant) = (Instant::now(), 0_u64, 0_u64);
+            let mut vacant = 0_u64;
             while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
                 vacant += u64::from(std::fs::symlink_metadata(path).is_err());
-                reads += 1;
-                if reads == 1 {
-                    read.send(()).expect("the case holds the receiver");
-                }
+                reads.fetch_add(1, Ordering::AcqRel);
             }
-            (reads, vacant)
+            vacant
         });
-        let held = {
+        let placements = {
             let _done = Done(&done);
-            let first = first.recv_timeout(WATCHDOG);
-            first.expect("the watcher's first read ahead of the placements");
-            (0..256).all(|_| StandIn::new(path).holds(&setup.lock))
+            let (mut held, mut placed, mut witnessed) = (true, 0_u64, 0_u64);
+            // Two lookups that end inside one placement include one that also began inside it, since the watcher
+            // runs one lookup at a time.
+            while held && (placed < PLACED || witnessed < WITNESSED) && started.elapsed() < WATCHDOG
+            {
+                let before = reads.load(Ordering::Acquire);
+                held = StandIn::new(path).holds(&setup.lock);
+                placed += 1;
+                let ended = reads.load(Ordering::Acquire).saturating_sub(before);
+                witnessed += u64::from(ended >= 2);
+            }
+            // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
+            // behind the last placement shows that the watcher outlasted every placement.
+            let expired = started.elapsed() >= WATCHDOG;
+            (held, placed, witnessed, expired)
         };
-        (held, watcher.join().expect("the watcher"))
+        (placements, watcher.join().expect("the watcher"))
     });
     assert!(
         held,
         "each stand-in's reserved name holds the locked directory"
     );
-    assert!(reads > 0, "the watcher's reads of the state path");
+    let reads = reads.into_inner();
     assert_eq!(
         vacant, 0,
         "of {reads} reads, those that found no entry at the state path"
+    );
+    assert!(
+        !expired && placed >= PLACED && witnessed >= WITNESSED,
+        "{placed} placements of {PLACED}, a lookup of the watcher begun and ended inside {witnessed} of \
+         {WITNESSED}, the placements ended by the watchdog of {WATCHDOG:?}: {expired}"
     );
     let held = std::fs::metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
@@ -2547,9 +2630,66 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
     };
     let before = listed();
     let missing = path.join("no-directory");
-    let refused = StandIn::placed(&missing).err().map(|error| error.kind());
+    let refused = StandIn::placed(&missing, None).err();
+    let refused = refused.map(|error| error.kind());
     assert_eq!(refused, Some(io::ErrorKind::NotFound));
     assert_eq!(listed(), before, "the entries beside the refused name");
+}
+
+#[test]
+fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuser_s_name_and_leaves_the_state_directory_and_no_other()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let setup = owner_setup();
+    let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
+    std::fs::write(state.join("kept"), b"the state's file").unwrap();
+    let listed = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let stood = || {
+        let directory = std::fs::symlink_metadata(&state).ok();
+        let directory = directory.map(|directory| (directory.dev(), directory.ino()));
+        let file = std::fs::read(state.join("kept")).ok();
+        (directory, file)
+    };
+    let (beside, before) = (listed(&setup.state), stood());
+    assert!(before.0.is_some() && before.1.is_some(), "{before:?}");
+    let at = state.display();
+    let rows = [
+        (
+            libc::EINVAL,
+            format!("the filesystem of {at} refuses renameat2(RENAME_EXCHANGE): "),
+        ),
+        (
+            libc::ENOSYS,
+            format!("the kernel refuses renameat2(RENAME_EXCHANGE) for {at}: "),
+        ),
+    ];
+    for (errno, named) in rows {
+        let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, Some(errno))));
+        let failed = failed.expect_err("a refused exchange fails the case");
+        let said = failed.downcast_ref::<String>().expect("the panic's text");
+        let os = io::Error::from_raw_os_error(errno).to_string();
+        assert_eq!(said, &format!("{named}{os}"), "errno {errno}");
+        assert_eq!(
+            listed(&setup.state),
+            beside,
+            "errno {errno}: the entries beside the state"
+        );
+        assert_eq!(
+            stood(),
+            before,
+            "errno {errno}: the state directory's device and inode and its file"
+        );
+        assert_eq!(
+            listed(&state),
+            ["kept"],
+            "errno {errno}: the state's entries"
+        );
+    }
 }
 
 fn kept(dir: &std::path::Path, name: &str, limit: usize) -> Option<Vec<u8>> {

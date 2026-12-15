@@ -903,14 +903,14 @@ const FIELDS: [Rewrite; 7] = [
     }),
 ];
 
-fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
+pub(super) fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
     let locks = setup
         .host()
         .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
     crate::bind::DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock")
 }
 
-fn lock_entry_stands(setup: &Setup, bdf: &str) -> bool {
+pub(super) fn lock_entry_stands(setup: &Setup, bdf: &str) -> bool {
     let entry = setup
         .host()
         .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS))
