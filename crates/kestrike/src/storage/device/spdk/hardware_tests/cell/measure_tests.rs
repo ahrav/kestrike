@@ -9,8 +9,8 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    Checked, SHIPPED_INSTALL_RUN, checked, clock_us, finished, guarded, load_figures, published,
-    sealed, sealed_by, shed,
+    Checked, SHIPPED_INSTALL_RUN, Stopped, checked, clock_us, concluded, finished, guarded,
+    load_figures, published, sealed, sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
@@ -22,7 +22,7 @@ use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
-use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
+use super::tools::{MEASURES_BYTES, Tools, judged, sha256_of, sha256_through, taped};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -693,9 +693,26 @@ pub(crate) fn provenance() -> Provenance {
         shape: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
         install_run: 1 << 20,
-        generator: serde_json::Value::Null,
+        generator: stated_generator(),
         hugepages: None,
     }
+}
+
+fn stated_generator() -> serde_json::Value {
+    generator_of(4160, 100_000, 1_000_000)
+}
+
+fn generator_of(compared_bytes: u64, pattern_us: u64, span_us: u64) -> serde_json::Value {
+    use super::measure::{PATTERN_BYTES, share_ppm};
+    let share = share_ppm(compared_bytes, pattern_us, span_us).unwrap();
+    serde_json::json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": pattern_us,
+        "hit_bytes": compared_bytes.min(4096),
+        "compared_bytes": compared_bytes,
+        "span_us": span_us,
+        "share_ppm": share,
+    })
 }
 
 pub(crate) fn unjudged(why: String) -> Unjudged {
@@ -742,7 +759,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         .map_err(unjudged)
     };
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
-    let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
+    let made = generator_of(9, 7, 1_000);
     let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
     let run = Provenance {
         samples_sha256: stored,
@@ -901,6 +918,320 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let words = logged(&scratch.path().join("words"));
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
+}
+
+/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0, with `hit_bytes` and `compared_bytes` 0, or with `hit_bytes` above `i64::MAX`. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator of that form those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field. Each record that skips the judge holds the samples digest it is given.
+#[test]
+fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let mut ran = whole(&scratch);
+    assert!(ran.cut.is_none() && ran.drained_hit().is_none() && ran.samples.whole());
+    let line = r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#;
+    let judge = || Ok::<_, Unjudged>(vec![line.to_owned()]);
+    let null = Some(&serde_json::Value::Null);
+    let zero = generator_of(4096, 1, 1_000_000);
+    assert_eq!(zero["share_ppm"], 0);
+    let idle = generator_of(0, 100_000, 1_000_000);
+    let counts = (&idle["hit_bytes"], &idle["compared_bytes"]);
+    assert_eq!(counts, (&0.into(), &0.into()));
+    let mut wide = stated_generator();
+    wide["hit_bytes"] = (u64::MAX - 1).into();
+    assert!(wide["hit_bytes"].as_i64().is_none());
+    let names: Vec<String> = (stated_generator().as_object().unwrap().keys().cloned()).collect();
+    assert_eq!(names.len(), 6);
+    let counts = names.iter().map(|name| (name.clone(), u64::MAX.into()));
+    let full = serde_json::Value::Object(counts.collect());
+    for generator in [stated_generator(), zero, idle, wide, full.clone()] {
+        let measured = Provenance {
+            generator: generator.clone(),
+            ..provenance()
+        };
+        let end = ended((&inputs, "made"), Ok(&ran), released(), judge, measured);
+        assert_eq!((end.exit, end.measures.len()), (0, 1));
+        let record = &end.record;
+        assert_eq!((record.get("cut"), &record["exit"]), (null, &0.into()));
+        assert_eq!(record["generator"], generator);
+    }
+
+    let unmeasured = Provenance {
+        generator: serde_json::Value::Null,
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let ends = |provenance: Provenance, ran: Result<&Ran, String>, released: Released| {
+        let supplied = serde_json::json!(provenance.samples_sha256);
+        let end = ended((&inputs, "made"), ran, released, unstarted, provenance);
+        assert_eq!(end.record["samples_sha256"], supplied);
+        end
+    };
+    let end = ends(unmeasured.clone(), Ok(&ran), released());
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let record = &end.record;
+    assert_eq!(record["cut"], "generator");
+    assert_eq!(
+        (&record["exit"], &record["measures"], &record["kernel_read"]),
+        (&1.into(), &0.into(), &"ok".into())
+    );
+    let unset = [
+        "generator",
+        "judge",
+        "verdict",
+        "teardown",
+        "limit",
+        "unstopped",
+        "release",
+    ];
+    for key in unset {
+        assert_eq!(record.get(key), null, "{key}");
+    }
+    let freed = shed(whole(&scratch));
+    assert!(freed.samples.whole() && freed.samples.spanned("saturation").is_none());
+    assert_eq!(ends(unmeasured.clone(), Ok(&freed), released()), end);
+    let member = |name: &str, value: Option<serde_json::Value>| {
+        let mut generator = stated_generator();
+        let members = generator.as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(members.insert(name.to_owned(), value)),
+            None => drop(members.remove(name).unwrap()),
+        }
+        generator
+    };
+    let mut renamed = member("share_ppm", None);
+    let members = renamed.as_object_mut().unwrap();
+    assert!(
+        members
+            .insert("cost_ppm".to_owned(), serde_json::json!(0))
+            .is_none()
+    );
+    assert_eq!(members.len(), 6);
+    let shapes = [
+        serde_json::json!(false),
+        serde_json::json!(0),
+        serde_json::json!("generator"),
+        serde_json::json!([stated_generator()]),
+        serde_json::json!({}),
+        member("share_ppm", None),
+        member("share_ppm", Some(serde_json::json!(-1))),
+        member("share_ppm", Some(serde_json::json!(0.5))),
+        member("pattern_us", Some(serde_json::json!("100000"))),
+        member("cost_ppm", Some(serde_json::json!(0))),
+        renamed,
+    ];
+    let foreign = names.iter().map(|name| {
+        let mut generator = full.clone();
+        let members = generator.as_object_mut().unwrap();
+        let count = members.remove(name).unwrap();
+        assert!(members.insert("cost_ppm".to_owned(), count).is_none());
+        generator
+    });
+    let shapes: Vec<serde_json::Value> = shapes.into_iter().chain(foreign).collect();
+    assert_eq!(shapes.len(), 17);
+    for generator in &shapes {
+        let unshaped = Provenance {
+            generator: generator.clone(),
+            ..provenance()
+        };
+        let mut checked = end.clone();
+        checked.record["generator"] = generator.clone();
+        let shaped = ends(unshaped, Ok(&freed), released());
+        assert_eq!(shaped, checked, "{generator}");
+    }
+    let usage = USAGE.replace('\n', " ");
+    let sentences = [
+        "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
+        "A run whose five phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
+        "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
+        "a step of the teardown failed or left a driver or the environment standing,",
+        "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
+        "the command's clock read at or past the limit, or its reading failed,",
+        "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
+        "or at the reading behind the judging step, which a run takes where its samples file was published and none of the ends named ahead of it stands,",
+        "the samples file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's head form the state directory's path did not name the locked directory at the judge (the start commit's build makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed, it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that run ends with exit 0 where no other end of exit 1 stands.",
+    ];
+    for sentence in sentences {
+        assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
+    }
+
+    let beside = |key: &str, stated: Provenance, stopped: Provenance, released: Released| {
+        let supplied = stated.generator.clone();
+        let control = ends(stated, Ok(&freed), released.clone()).record;
+        assert_eq!(control["generator"], supplied, "{key}");
+        let end = ends(stopped, Ok(&freed), released);
+        assert_eq!((end.exit, end.measures.len()), (1, 0), "{key}");
+        let cuts = (control.get("cut"), &end.record["cut"]);
+        assert_eq!(cuts, (null, &"generator".into()), "{key}");
+        let mut record = end.record;
+        assert_eq!(record.get("generator"), null, "{key}");
+        record["generator"] = control["generator"].clone();
+        record["cut"] = serde_json::Value::Null;
+        assert_eq!(record, control, "{key}");
+        control
+    };
+    let refused: Released = Err("release: refused".to_owned());
+    let control = beside("release", provenance(), unmeasured.clone(), refused);
+    assert_eq!(control["release"], "release: refused");
+    let unkept = Provenance {
+        samples_sha256: None,
+        ..unmeasured.clone()
+    };
+    let mut checked = end.clone();
+    checked.record["samples_sha256"] = serde_json::Value::Null;
+    assert_eq!(ends(unkept, Ok(&freed), released()), checked);
+    let unpublished = Provenance {
+        samples_sha256: None,
+        ..provenance()
+    };
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let held = [
+        "    provenance.samples_sha256 = digest;\n",
+        "    let kept = provenance.samples_sha256.is_some();\n",
+        "    let judge = || {\n        let judge = || {\n",
+        "        guarded(kept, judge, &mut after, limit_us)\n    };\n    let ended = ended(\n",
+        "        judge,\n        provenance,\n    );\n",
+    ];
+    let places = held.map(|step| command.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    for (word, count) in [("kept", 2), ("guarded", 1), ("samples_sha256", 3)] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
+    let mut after = || Some(0);
+    let unrun = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = {
+        let provenance = unpublished;
+        let kept = provenance.samples_sha256.is_some();
+        let judge = || guarded(kept, unrun, &mut after, 1);
+        ended((&inputs, "made"), Ok(&freed), released(), judge, provenance)
+    };
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let record = &end.record;
+    let unset = (record.get("cut"), record.get("samples_sha256"));
+    assert_eq!(unset, (null, null));
+    assert_eq!(record["judge"], "the samples file was not published");
+    let stated = (&record["exit"], &record["measures"], &record["generator"]);
+    assert_eq!(stated, (&1.into(), &0.into(), &stated_generator()));
+    type Stop = fn(&mut Provenance);
+    let stops: [(&str, Stop); 2] = [
+        ("teardown", |run| {
+            run.teardown = Some("the environment stands".to_owned())
+        }),
+        ("limit", |run| run.limit_reached = true),
+    ];
+    for (key, stop) in stops {
+        let (mut stated, mut stopped) = (provenance(), unmeasured.clone());
+        stop(&mut stated);
+        stop(&mut stopped);
+        let control = beside(key, stated, stopped, released());
+        assert!(control[key].is_string(), "{key}");
+        if key == "teardown" {
+            assert_eq!(control[key], "the environment stands");
+        }
+    }
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let unreleased = || panic!("a release ran behind an unproven stop");
+    let marked = concluded(Ok((whole(&scratch), unproven)), unreleased);
+    let stop = |generator: serde_json::Value| Provenance {
+        teardown: marked.teardown.clone(),
+        unstopped: marked.unstopped,
+        generator,
+        ..provenance()
+    };
+    let (stated, stopped) = (stop(stated_generator()), stop(serde_json::Value::Null));
+    let control = beside("unstopped", stated, stopped, marked.released.clone());
+    let fields = (&control["teardown"], &control["release"]);
+    let written = "no release behind an unproven driver stop";
+    assert_eq!(
+        fields,
+        (&"a driver's stop is unproven".into(), &written.into())
+    );
+    assert!(control["unstopped"].is_string());
+
+    let unchanged = |ran: Result<&Ran, String>| {
+        let stated = ends(provenance(), ran.clone(), released());
+        assert_eq!(stated.record["generator"], stated_generator());
+        let given = std::iter::once(serde_json::Value::Null).chain(shapes.iter().cloned());
+        for generator in given {
+            let unstated = Provenance {
+                generator: generator.clone(),
+                ..provenance()
+            };
+            let mut checked = stated.clone();
+            checked.record["generator"] = generator.clone();
+            let end = ends(unstated, ran.clone(), released());
+            assert_eq!(end, checked, "{generator}");
+        }
+        (stated.record)
+            .get("cut")
+            .cloned()
+            .expect("the record states its cut")
+    };
+    ran.cut = Some(Cut::new("refill-cap"));
+    assert_eq!(unchanged(Ok(&ran)), "refill-cap");
+    assert_eq!(unchanged(Err("tape: refused".to_owned())), "tape: refused");
+    ran.cut = None;
+    let drained = ran.drained.clone();
+    let hit = super::ops::Drained { hit: 1, other: 0 };
+    ran.drained = vec![("saturation", hit)];
+    let reported = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(unchanged(Ok(&ran)), reported);
+    ran.drained = drained;
+    ran.samples.begin("load", 1, None).unwrap();
+    assert!(!ran.samples.whole());
+    assert!(unchanged(Ok(&ran)).is_null());
+}
+
+/// `ended` receives the probe's `generator` result through `provenance.generator`.
+#[test]
+fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let run = concat!(
+        "                let generated = &mut provenance.generator;\n",
+        "                let run = |bench: &mut Bound<'_, '_>| {\n",
+        "                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());\n",
+        "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
+        "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
+        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n",
+        "                    ran\n",
+        "                };\n",
+    );
+    let order = [
+        "        generator: serde_json::Value::Null,\n",
+        run,
+        "                tenures(&of, &mut provenance.io, &mut custody, run, last)\n",
+        "    let ended = ended(\n",
+        "        judge,\n        provenance,\n    );\n",
+    ];
+    let places = order.map(|step| command.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    let counts = [
+        (run, 1),
+        ("let run = ", 1),
+        ("generator", 3),
+        ("generated", 2),
+    ];
+    for (word, count) in counts {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
+    let named: Vec<&str> = (command.lines())
+        .filter(|line| line.contains("provenance"))
+        .collect();
+    let lines = [
+        "    let mut provenance = Provenance {",
+        "                let generated = &mut provenance.generator;",
+        "                tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "    (provenance.teardown, provenance.unstopped) = (teardown, unstopped);",
+        "    provenance.samples_sha256 = digest;",
+        "    provenance.load_end = load();",
+        "    provenance.limit_reached = !inside(clock_us(), limit_us);",
+        "    let kept = provenance.samples_sha256.is_some();",
+        "        provenance,",
+    ];
+    assert_eq!(named, lines);
 }
 
 fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
@@ -1067,7 +1398,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     assert_eq!(end.record["kernel_read"], "Uncategorized");
     let null = Some(&serde_json::Value::Null);
     let shares = (end.record.get("generator"), end.record.get("hugepages"));
-    assert_eq!(shares, (null, null));
+    assert_eq!(shares, (Some(&stated_generator()), null));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&0.into(), &1.into())
@@ -1210,7 +1541,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
 }
 
-/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
+/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the first five start no judge. Judge output that is not UTF-8 or longer than `MEASURES_BYTES`, the bound the usage text names, ends so with its refusal under `judge`, and output of exactly `MEASURES_BYTES` bytes is relayed. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
 #[test]
 fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() {
     let scratch = Scratch::new();
@@ -1359,6 +1690,39 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
             (&1.into(), &0.into())
         );
         assert!(end.record["judge"].is_string());
+    }
+
+    let judged_by = |body: &str| {
+        stand_in(&inputs, body);
+        let judge = || {
+            judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged)
+        };
+        ended((&inputs, "made"), Ok(&ran), released(), judge, provenance())
+    };
+    let end = judged_by(&format!("echo '{line}'; printf 'MEASURE \\377\\n'"));
+    assert_eq!((end.exit, &end.measures), (1, &Vec::new()));
+    assert_eq!(end.record["judge"], "cell-measures: not UTF-8");
+    let usage = USAGE.replace('\n', " ");
+    let named = format!("(past {MEASURES_BYTES} bytes, not UTF-8, or a line it refuses)");
+    assert_eq!(usage.matches(&named).count(), 1);
+    let bound = usize::try_from(MEASURES_BYTES).unwrap();
+    let framing = r#"MEASURE {"target": "made.", "value": 1, "low": 1, "high": 1}"#.len() + 1;
+    let output = scratch.path().join("output");
+    for bytes in [bound, bound + 1] {
+        let name = "a".repeat(bytes - framing);
+        let text = format!("{}\n", line.replacen("origin-load", &name, 1));
+        assert_eq!(text.len(), bytes);
+        std::fs::write(&output, &text).unwrap();
+        let end = judged_by(&format!("cat {}", shell_word(&output)));
+        let over = format!("cell-measures: printed more than {MEASURES_BYTES} bytes");
+        let open = text.strip_suffix("}\n").unwrap();
+        let relayed = format!("{open}, \"members\": {{\"warm_install_run\": 1048576}}}}");
+        let (exit, measures, judge) = match bytes == bound {
+            true => (0, vec![relayed], serde_json::Value::Null),
+            false => (1, Vec::new(), over.into()),
+        };
+        assert_eq!((end.exit, &end.measures), (exit, &measures), "{bytes}");
+        assert_eq!(end.record["judge"], judge, "{bytes}");
     }
 }
 
@@ -2501,6 +2865,12 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
     let exact = spanned(1 << 48, &[1 << 63], 0, [Some(0), Some(1 << 48)]);
     assert_eq!(exact["share_ppm"], 137_438_953_472_000_000_u64);
     assert!(spanned(1, &[u64::MAX, 1], 0, [Some(0), Some(1)]).is_null());
+    let full = [Some(0), Some(1)];
+    assert!(spanned(1, &[u64::MAX], 0, full).is_null());
+    assert_eq!(
+        spanned(1, &[u64::MAX - 1], 0, full)["hit_bytes"],
+        u64::MAX - 1
+    );
     let members = |figures: serde_json::Value| {
         let member = |name: &str| figures[name].as_u64().unwrap();
         (
@@ -3083,8 +3453,9 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
     let workload = digest();
+    let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":null,"#
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
