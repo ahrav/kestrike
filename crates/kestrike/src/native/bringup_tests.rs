@@ -22,7 +22,7 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, StartupReport, allowed_devices, current, stations, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
 };
 use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
@@ -134,12 +134,18 @@ enum Plant {
     SettledBack,
     /// The caller's stop returns `None` and retains any held lease.
     NoProof,
+    /// The caller's stop refuses, and the driver's stop fails where the
+    /// port, dropped unstopped behind that refusal, stops itself.
+    UnprovenDrop,
     /// The script builds the header pool over the caller's device id.
     ForeignPool,
 }
 
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
+
+/// The bus-master enable of a PCI function's command register.
+const BUS_MASTER: u16 = 0x0004;
 
 /// The mapping [`Plant::KeptMapping`] reports kept.
 const KEPT: RetainedMapping = RetainedMapping {
@@ -158,6 +164,8 @@ struct Script {
     log: RefCell<Vec<Step>>,
     /// The device the caller's stage leased.
     caller: Cell<Option<DeviceId>>,
+    /// This host's station and the peers', as the last wire stage got them.
+    addressed: RefCell<Option<(Station, Vec<Station>)>>,
 }
 
 impl Script {
@@ -356,9 +364,12 @@ impl Stages<TestPlatform> for Scripted {
             return Err(DataplaneError::NoEni);
         }
         assert_eq!(receive, config().receive, "the receive ring's bound");
-        let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop));
+        let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
+            || self.script.plants(Plant::UnprovenDrop);
         let function = Function::open(&self.pci.0).unwrap();
-        let port = EnaPort::detached(function, None, registration.id(), false, supervisor);
+        // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
+        let receive = Some(std::ptr::NonNull::dangling());
+        let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
@@ -500,6 +511,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Wire) {
             return Err(WireError::Ports);
         }
+        *self.script.addressed.borrow_mut() = Some((local, peers.to_vec()));
         Wire::new(local, peers, budget)
     }
 
@@ -692,7 +704,7 @@ impl CallerStage<TestPlatform> for Caller {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Refused> {
-        if self.script.down(ReleaseStage::CallerStop) {
+        if self.script.down(ReleaseStage::CallerStop) || self.script.plants(Plant::UnprovenDrop) {
             return Err(Refused);
         }
         if self.script.plants(Plant::NoProof) {
@@ -1322,6 +1334,12 @@ fn each_refused_release_stage_ends_the_release_there() {
             1,
         ),
         (Plant::KeptPool, ReleaseStage::ArenaRelease, blocked, 0),
+        (
+            Plant::UnprovenDrop,
+            ReleaseStage::CallerStop,
+            Cause::Caller(Refused),
+            1,
+        ),
     ];
     for (plant, stage, cause, contained) in rows {
         let mut process = Process::new();
@@ -1351,6 +1369,11 @@ fn each_refused_release_stage_ends_the_release_there() {
         let watched = u32::from(Some(at) >= undo);
         assert_eq!(process.stages.armed, watched, "{plant:?}: one watchdog");
         assert_eq!(process.supervisor.requests(), contained, "{plant:?}");
+        assert_eq!(
+            process.stages.pci.command() & BUS_MASTER,
+            0,
+            "{plant:?}: a port the release did not stop stops as its drop stops it"
+        );
     }
 }
 
@@ -1499,8 +1522,8 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
 
 /// A body that unwinds runs no release stage: the caller's stage gets
 /// neither its stop nor its detach and the arena makes no unmap call. The
-/// scripted port was never started, so its drop runs no stop and nothing
-/// asks for containment.
+/// port stops as its drop stops it, which the function's cleared bus
+/// mastering shows, and its proven stop asks for no containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1526,6 +1549,11 @@ fn a_body_that_unwinds_runs_no_release_stage() {
     assert_eq!(downs(&log), []);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+    assert_eq!(
+        process.stages.pci.command() & BUS_MASTER,
+        0,
+        "the dropped port cleared bus mastering"
+    );
 }
 
 /// The port's stop is callable apart from the release: a body that takes
@@ -1574,6 +1602,16 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
     assert_eq!(released(ended.release), down, "no burst gave the port back");
     let called: Vec<_> = down.iter().copied().filter(unstopped).collect();
     assert_eq!(downs(&log), called, "the stopped port is not stopped again");
+    assert_eq!(process.supervisor.requests(), 0);
+
+    // A port handed back running is stopped by the release, at its stage.
+    let mut process = Process::new();
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        (Returned::Port(dataplane.transport.into_port()), ())
+    });
+    ended.body.expect("the start reached its body");
+    assert_eq!(released(ended.release), down, "no burst gave the port back");
+    assert_eq!(downs(&log), down, "the release stops the running port");
     assert_eq!(process.supervisor.requests(), 0);
 }
 
@@ -1688,6 +1726,53 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
     let own = |stage: &Stage| !matches!(stage, Stage::CallerAttach | Stage::CallerCheck);
     let log = process.script.log.take();
     assert_eq!(ups(&log), UP.into_iter().filter(own).collect::<Vec<_>>());
+    let (_, peers) = process.script.addressed.take().expect("the wire stage ran");
+    assert_eq!(peers, [], "no configured peer, no peer of the wire");
+}
+
+/// The wire gets this host's station at the configuration's base port and
+/// each peer's station in the configuration's order, which is the order of
+/// their `PeerId`s: a base port other than the fixture's, and two peers in
+/// an order that sorting by address, by port or by next-hop MAC would
+/// change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
+    let far = (Ipv4Addr::new(10, 0, 2, 9), 9400, [0x0a, 0, 0, 0, 1, 9]);
+    let near = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let mut process = Process::new();
+    let eni = process.inventory.eni.as_mut().expect("the fixture's ENI");
+    eni.next_hops.push((far.0, far.2));
+    let (ip, mac) = (eni.eni.ipv4, eni.eni.mac);
+    let peers = [(far.0, far.1), (near.0, near.1)];
+    let ordered = DataplaneConfig {
+        port: 7411,
+        peers: &peers,
+        ..config()
+    };
+    let (ended, _) = process.start(None, None, &ordered, |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    ended.body.expect("the start reached its body");
+    released(ended.release);
+    let station = |ip: Ipv4Addr, port, mac, ports| Station {
+        mac,
+        ip: ip.octets(),
+        port,
+        ports,
+    };
+    let addressed = process.script.addressed.take();
+    let expected = (
+        station(ip, 7411, mac, SOURCE_PORTS),
+        vec![
+            station(far.0, far.1, far.2, SOURCE_PORTS),
+            station(near.0, near.1, near.2, SOURCE_PORTS),
+        ],
+    );
+    assert_eq!(addressed, Some(expected));
 }
 
 /// A peer with no recorded next hop fails the start at the stations stage,
