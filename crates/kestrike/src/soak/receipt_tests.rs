@@ -6,18 +6,19 @@
 //! and a receipt that is another file beside one opens.
 
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
 use super::super::store::tests::{Held, remove, state};
 use super::*;
+use crate::bind::fixture::quiet_noting;
 
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
 /// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
-/// acquisition returns `WouldBlock` until the child closes its inherited descriptor.
+/// acquisition returns `WouldBlock` until the child closes it.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
     let lock = Held::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
@@ -1788,4 +1789,112 @@ fn fifo_or_socket_answers_false_where_its_lookup_fails() {
     });
     remove(&state);
     assert_eq!(answers, [Some(false), Some(false)]);
+}
+
+/// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
+fn noted(notes: &mut impl Read) -> Result<char, std::io::ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// While [`open`] holds the owner lock, its hook starts a thread that waits for the quiet guard and then spawns a
+/// child. The child stops at a `pre_exec` hook, after its fork and before its `execve`, and the case then takes
+/// the same owner lock again. The pipe carries `w` each time the thread's wait finds a membership live and `c`
+/// from the child at its hook. Reading `w` under the owner lock confirms that the spawning thread observed a live
+/// membership. If the child forks while `open` holds the lock, it inherits the lock descriptor, so the second
+/// acquisition returns `WouldBlock`.
+#[test]
+fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock() {
+    in_child(
+        "soak::receipt::tests::a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock",
+        || {
+            use std::os::unix::process::CommandExt;
+            let state = state("receipt-beside-a-spawn");
+            let (notes, note) = std::io::pipe().unwrap();
+            let (gate, mut go) = std::io::pipe().unwrap();
+            let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+            let mut command = std::process::Command::new("true");
+            // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+            // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack
+            // buffer, on descriptors the child inherited; its error carries a raw number and allocates nothing.
+            // The spawning thread holds `note` and `gate` open until `Command::spawn` returns, and this case
+            // keeps `go` open while waiting for the child's `c` note, so each number names an open pipe end at
+            // the fork. The hook closes its copy of the gate's write end first, so its read ends when this
+            // process exits with the gate unwritten.
+            unsafe {
+                command.pre_exec(move || {
+                    let mut byte = [0_u8];
+                    let let_go = libc::close(go_fd) == 0
+                        && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                        && libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) == 1;
+                    if let_go {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from_raw_os_error(libc::ECANCELED))
+                    }
+                });
+            }
+            let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+            let told = std::rc::Rc::clone(&seen);
+            BEHIND_PARENT.set(Some(Box::new(move || {
+                let mut notes = notes;
+                let spawner = std::thread::spawn(move || {
+                    let expired = std::sync::atomic::AtomicBool::new(false);
+                    let quiet = quiet_noting(Duration::from_secs(10), &expired, || {
+                        (&note).write_all(b"w").unwrap();
+                    });
+                    let child = command.spawn();
+                    drop((quiet, note, gate));
+                    child
+                });
+                told.set(Some((noted(&mut notes), notes, spawner)));
+            })));
+            let opened = open(&state.join("receipt"), &state).map(drop);
+            BEHIND_PARENT.take();
+            let Some((under_the_lock, mut notes, spawner)) = seen.take() else {
+                remove(&state);
+                panic!("premise: the open runs its hook under the owner lock: {opened:?}");
+            };
+            let mut last = under_the_lock;
+            while last == Ok('w') {
+                last = noted(&mut notes);
+            }
+            let (free, let_go) = match last {
+                Ok('c') => (
+                    Some(
+                        OwnerLock::acquire(&state)
+                            .map(drop)
+                            .map_err(|error| format!("owner lock: {error}")),
+                    ),
+                    go.write_all(b"g").map_err(|error| error.kind()),
+                ),
+                _ => (None, Ok(())),
+            };
+            drop(go);
+            let exited = match spawner.join() {
+                Ok(spawned) => spawned
+                    .and_then(|mut child| child.wait())
+                    .map_err(|error| error.to_string()),
+                Err(_) => Err("the spawning thread panicked".to_owned()),
+            };
+            remove(&state);
+            assert_eq!(opened, Ok(()), "the control: the receipt opens");
+            assert!(
+                exited.as_ref().is_ok_and(|status| status.success()),
+                "the spawn's child runs `true` once let go: {exited:?}, behind notes that end in {last:?} and \
+                 a gate write of {let_go:?}"
+            );
+            assert_eq!(
+                free,
+                Some(Ok(())),
+                "the owner lock is free while the child spawned beside the open stands short of its exec"
+            );
+            assert_eq!(
+                under_the_lock,
+                Ok('w'),
+                "the spawn waits for the open to end, where `c` is a child cloned under the owner lock"
+            );
+        },
+    );
 }

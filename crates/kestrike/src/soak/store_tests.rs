@@ -1625,3 +1625,186 @@ fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standar
         remove(&state);
     });
 }
+
+const NO_LOCK: i32 = 20;
+const SAME_MOUNT_REFUSED: i32 = 21;
+const NO_STORE_DIRECTORY: i32 = 22;
+const TMPFS_ADMITTED: i32 = 23;
+const BIND_ADMITTED: i32 = 24;
+const OTHER_REFUSAL: i32 = 25;
+const ONE_MOUNT: i32 = 26;
+const SECOND_MOUNT_REFUSED: i32 = 27;
+const STORE_ON_THE_PATHS_MOUNT: i32 = 28;
+const SPLIT_VIEW_ADMITTED: i32 = 29;
+
+/// The forked process uses `root` as its filesystem root.
+fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
+    use crate::bind::configfs_pin_tests::{NO_CHROOT, mount_code, own_user_namespace};
+    use std::os::unix::ffi::OsStrExt;
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let binds = libc::MS_BIND | libc::MS_REC;
+    mount_code(Path::new("/proc"), &root.join("proc"), c"", binds)?;
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return Err(NO_CHROOT);
+    }
+    OwnerLock::acquire(Path::new("/state")).map_err(|_| NO_LOCK)
+}
+
+fn refused_on_another_mount(lock: &OwnerLock, admitted: i32) -> Result<(), i32> {
+    match store_dir(lock) {
+        Ok(_) => Err(admitted),
+        Err(refusal) if refusal.ends_with("stands on another mount than the state directory") => {
+            Ok(())
+        }
+        Err(_) => Err(OTHER_REFUSAL),
+    }
+}
+
+fn stores_on_other_mounts(root: &Path) -> Result<(), i32> {
+    use crate::bind::configfs_pin_tests::mount_code;
+    let lock = locked_under(root)?;
+    store_dir(&lock).map_err(|_| SAME_MOUNT_REFUSED)?;
+    let store = Path::new("/state").join(STORE_DIR);
+    if !fs::symlink_metadata(&store).is_ok_and(|meta| meta.is_dir()) {
+        return Err(NO_STORE_DIRECTORY);
+    }
+    mount_code(Path::new("none"), &store, c"tmpfs", 0)?;
+    refused_on_another_mount(&lock, TMPFS_ADMITTED)?;
+    mount_code(Path::new("/beside"), &store, c"", libc::MS_BIND)?;
+    refused_on_another_mount(&lock, BIND_ADMITTED)
+}
+
+fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Result<(), i32> {
+    use crate::bind::configfs_pin_tests::mount_code;
+    let lock = locked_under(root)?;
+    let state = Path::new("/state");
+    mount_code(state, state, c"", libc::MS_BIND)?;
+    let named = HeldDir::open(state).unwrap();
+    if lock.directory().shares_mount(&named.0).unwrap() {
+        return Err(ONE_MOUNT);
+    }
+    let (store, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
+    if !lock.directory().shares_mount(&store.0).unwrap() {
+        return Err(STORE_ON_THE_PATHS_MOUNT);
+    }
+    mount_code(
+        Path::new("/beside"),
+        &state.join(STORE_DIR),
+        c"",
+        libc::MS_BIND,
+    )?;
+    refused_on_another_mount(&lock, SPLIT_VIEW_ADMITTED)
+}
+
+fn skipped(copy: &str, code: i32) -> bool {
+    use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT};
+    let failed = match code {
+        0 => return false,
+        NO_MOUNT => return true,
+        MOUNT_FAILED => "premise: a mount fails with an error other than a refusal",
+        NO_LOCK => "premise: the owner lock of `/state` is taken in the namespace",
+        SAME_MOUNT_REFUSED => "a store directory on the state directory's mount is refused",
+        NO_STORE_DIRECTORY => "premise: the first call leaves a directory at the store's path",
+        TMPFS_ADMITTED => "a tmpfs mounted at the store directory is admitted",
+        BIND_ADMITTED => {
+            "a directory of the state directory's file system bound at the store directory is admitted"
+        }
+        OTHER_REFUSAL => "a store directory on another mount is refused for another reason",
+        ONE_MOUNT => {
+            "premise: behind a bind of the state directory over itself, its path leads to another mount \
+             than the lock's descriptor stands on"
+        }
+        SECOND_MOUNT_REFUSED => {
+            "the store is refused where the state path leads to a second mount of the locked directory"
+        }
+        STORE_ON_THE_PATHS_MOUNT => {
+            "the returned store stands on another mount than the lock's descriptor"
+        }
+        SPLIT_VIEW_ADMITTED => {
+            "a directory bound at the store's path in the state path's view alone is admitted"
+        }
+        _ => panic!("{copy} exited {code}"),
+    };
+    panic!("{copy}: {failed}");
+}
+
+/// A dedicated child isolates the fork from the test runner.
+#[test]
+fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
+    use crate::bind::configfs_pin_tests::in_a_copy;
+    let id = "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let root = state("mounts");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, mode) in [("state", 0o700), ("beside", 0o700), ("proc", 0o755)] {
+            DirBuilder::new()
+                .mode(mode)
+                .create(root.join(name))
+                .unwrap();
+        }
+        let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
+        let other = in_a_copy(|| code(stores_on_other_mounts(&root)));
+        let made = fs::symlink_metadata(root.join("state").join(STORE_DIR))
+            .map(|meta| meta.is_dir())
+            .map_err(|error| error.kind());
+        let behind = in_a_copy(|| {
+            code(stores_behind_a_bind_of_the_state_directory_over_itself(
+                &root,
+            ))
+        });
+        fs::remove_dir(root.join("proc")).unwrap();
+        fs::remove_dir(root.join("beside")).unwrap();
+        remove(&root.join("state"));
+        fs::remove_dir(&root).unwrap();
+        let skips = [
+            skipped("the copy with mounts at the store's path", other),
+            skipped("the copy behind a bind of the state directory", behind),
+        ];
+        if other == 0 {
+            assert_eq!(
+                made,
+                Ok(true),
+                "the store directory the same-mount call made stands in the state directory"
+            );
+        }
+        if skips.contains(&true) {
+            crate::bind::fixture::not_run(
+                "this host refuses a mount in a user and mount namespace",
+            );
+        }
+    });
+}
+
+#[test]
+fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
+    use crate::bind::record_step::{SCRIPT, Script};
+    let state = state("no-mount-id");
+    let lock = lock(&state);
+    let read = store_dir(&lock).map(drop);
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let unread = behind_step(
+        Admission::Store,
+        || crate::bind::UNREPORTED.set(libc::STATX_MNT_ID),
+        || store_dir(&lock).map(drop),
+    );
+    crate::bind::UNREPORTED.set(0);
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    assert_eq!(
+        (read, unread, reached),
+        (
+            Ok(()),
+            Err("soak store: unsupported".to_owned()),
+            Vec::new()
+        ),
+        "(the store with each mount ID read, the store where the answers behind its open hold no mount ID, \
+         the directory steps that call reached)"
+    );
+    drop(lock);
+    remove(&state);
+}
