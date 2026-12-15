@@ -435,6 +435,10 @@ fn helper() {
         let lowered = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
         assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
     }
+    if case == "xfsz" {
+        // SAFETY: `signal` takes integer operands, and the helper process runs one case.
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    }
     let storm = (case == "interrupted").then(interrupting);
     let words: &[&str] = match case.as_str() {
         "environment" => &["env"],
@@ -444,6 +448,7 @@ fn helper() {
             "-c",
             "for i in 1 2 3 4 5 6 7 8; do echo x; sleep 0.3; done",
         ],
+        "xfsz" => &["sh", "-c", "grep SigIgn /proc/$$/status"],
         _ => &["sleep", "30"],
     };
     let argv: Vec<String> = words.iter().map(|word| word.to_string()).collect();
@@ -455,11 +460,11 @@ fn helper() {
         env: &env,
         seconds: 60,
     };
-    let stop = AtomicI32::new(0);
+    let stop = &HELPER_STOP;
     let context = Context {
         dir: &dir,
         grace: 10,
-        stop: &stop,
+        stop,
     };
     let ran = run(&phase, &context, &mut Clock::default());
     if let Some((halt, storm)) = storm {
@@ -475,8 +480,11 @@ fn helper() {
 
 extern "C" fn noted(_: libc::c_int) {}
 
+static HELPER_STOP: AtomicI32 = AtomicI32::new(0);
+
 /// Installs a SIGUSR1 handler without `SA_RESTART` and starts a thread that sends SIGUSR1 to
-/// each other thread of the process every millisecond until the returned flag is set.
+/// each other thread of the process every millisecond until the returned flag is set; after a
+/// second it sets the helper's stop flag to SIGTERM.
 fn interrupting() -> (
     Arc<std::sync::atomic::AtomicBool>,
     thread::JoinHandle<usize>,
@@ -492,8 +500,11 @@ fn interrupting() -> (
     let storm = thread::spawn(move || {
         // SAFETY: `getpid` and `gettid` take no operands.
         let (process, own) = unsafe { (libc::getpid(), libc::gettid()) };
-        let mut sent = 0;
+        let (mut sent, began) = (0, Instant::now());
         while !seen.load(Ordering::SeqCst) {
+            if began.elapsed() >= Duration::from_secs(1) {
+                HELPER_STOP.store(libc::SIGTERM, Ordering::SeqCst);
+            }
             for task in std::fs::read_dir("/proc/self/task").expect("the thread list") {
                 let tid: libc::pid_t = task
                     .expect("a thread")
@@ -659,7 +670,7 @@ fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
 
 fn with_seams(script: &str, seconds: u64, seams: Seams) -> (Judged<Status>, Duration, Scratch) {
     let scratch = fresh();
-    let (status, took) = with_seams_in(&scratch, script, seconds, seams);
+    let (status, took) = with_seams_in(&scratch, script, seconds, seams, 0);
     (status, took, scratch)
 }
 
@@ -668,6 +679,7 @@ fn with_seams_in(
     script: &str,
     seconds: u64,
     seams: Seams,
+    stop: i32,
 ) -> (Judged<Status>, Duration) {
     let argv: Vec<String> = ["sh", "-c", script]
         .iter()
@@ -680,7 +692,7 @@ fn with_seams_in(
         env: &[],
         seconds,
     };
-    let stop = AtomicI32::new(0);
+    let stop = AtomicI32::new(stop);
     let context = Context {
         dir: scratch.path(),
         grace: 10,
@@ -1026,6 +1038,7 @@ fn a_status_that_cannot_sync_is_removed() {
     let detail = status.expect_err("a refused phase").detail;
     assert!(detail.contains("a failed sync of the status"), "{detail}");
     assert!(!scratch.path().join("stand-in.status").exists());
+    assert!(!scratch.path().join("stand-in.status.partial").exists());
 }
 
 #[test]
@@ -1418,11 +1431,28 @@ fn a_handled_signal_on_the_runners_threads_leaves_the_copies_whole() {
         .output()
         .expect("the helper");
     let printed = String::from_utf8_lossy(&output.stdout);
-    assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join("stand-in.out")).expect("the stream"),
-        "x\n".repeat(8)
+    assert!(printed.contains("helper: ran: Sent(143)"), "{printed}");
+    let out = std::fs::read_to_string(scratch.path().join("stand-in.out")).expect("the stream");
+    assert!(
+        !out.is_empty() && out.lines().all(|line| line == "x"),
+        "{out:?}"
     );
+}
+
+#[test]
+fn a_program_starts_with_sigxfsz_at_its_default_where_the_judge_ignores_it() {
+    let scratch = fresh();
+    let output = helper_process("xfsz", scratch.path())
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
+    let out = std::fs::read_to_string(scratch.path().join("stand-in.out")).expect("the stream");
+    let mask = out
+        .strip_prefix("SigIgn:")
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .expect("the ignored signals");
+    assert_eq!(mask & 1 << (libc::SIGXFSZ - 1), 0, "{out}");
 }
 
 #[test]
@@ -1444,7 +1474,7 @@ fn a_file_size_limit_below_a_stream_file_is_refused_before_any_file() {
 fn an_existing_status_is_refused_before_any_file_or_program() {
     let scratch = fresh();
     std::fs::write(scratch.path().join("stand-in.status"), "exit 0\n").expect("a status");
-    let (status, _) = with_seams_in(&scratch, "touch ran", 60, SEAMS);
+    let (status, _) = with_seams_in(&scratch, "touch ran", 60, SEAMS, 0);
     let detail = status.expect_err("a refused phase").detail;
     assert!(
         detail.ends_with("stand-in.status already exists"),
@@ -1557,13 +1587,24 @@ fn a_descriptor_the_judge_holds_without_cloexec_stays_out_of_the_phase() {
     let held = scratch.path().join("held");
     std::fs::write(&held, "x").expect("a file");
     let named = CString::new(held.as_os_str().as_bytes()).expect("a path");
-    // SAFETY: `named` is a NUL-terminated path; the descriptor goes to an `OwnedFd` at once.
-    let held = unsafe { OwnedFd::from_raw_fd(libc::open(named.as_ptr(), libc::O_RDONLY)) };
-    let fd = held.as_raw_fd();
-    assert!(fd > 2);
-    let script = format!("if [ -e /proc/$$/fd/{fd} ]; then echo leaked; else echo closed; fi");
+    // SAFETY: `named` is a NUL-terminated path that lives through the call.
+    let fd = unsafe { libc::open(named.as_ptr(), libc::O_RDONLY) };
+    assert!(fd > 2, "{}", io::Error::last_os_error());
+    // SAFETY: `open` returned a new descriptor, and this `OwnedFd` is its only owner.
+    let kept = unsafe { OwnedFd::from_raw_fd(fd) };
+    let script = format!(
+        "if [ \"$(readlink /proc/$$/fd/{fd})\" = '{}' ]; then echo leaked; else echo closed; fi",
+        held.display()
+    );
+    let (leaked, _, _) = stand_in(
+        &format!("readlink /proc/{}/fd/{fd}", std::process::id()),
+        60,
+        10,
+        &AtomicI32::new(0),
+    );
+    assert_eq!(leaked, Status::Exited(0), "the judge holds the descriptor");
     let (status, _, ran) = stand_in(&script, 60, 10, &AtomicI32::new(0));
-    drop(held);
+    drop(kept);
     assert_eq!(status, Status::Exited(0));
     assert_eq!(recorded(&ran, "out"), "closed\n");
 }
@@ -1662,4 +1703,122 @@ fn a_leader_that_leaves_its_group_takes_the_sigkill_itself() {
     unsafe { libc::kill(-other, libc::SIGKILL) };
     assert_eq!(status, Status::Sent(124));
     assert_eq!(state(leader), None, "the leader is reaped");
+}
+
+#[test]
+fn a_stale_stream_file_is_refused_before_a_pending_stop_is_recorded() {
+    for suffix in ["out", "err", "pgid", "status.partial"] {
+        let scratch = fresh();
+        std::fs::write(scratch.path().join(format!("stand-in.{suffix}")), "").expect("a file");
+        let (status, _) = with_seams_in(&scratch, "touch ran", 60, SEAMS, libc::SIGINT);
+        let detail = status.expect_err("a refused phase").detail;
+        assert!(
+            detail.ends_with(&format!("stand-in.{suffix} already exists")),
+            "{detail}"
+        );
+        assert!(!scratch.path().join("stand-in.status").exists());
+        assert_eq!(entries(&scratch), 1);
+    }
+}
+
+#[test]
+fn a_pending_stop_is_recorded_on_a_kernel_that_cannot_signal_a_group() {
+    let scratch = fresh();
+    let seams = Seams {
+        signal: old_kernel,
+        ..SEAMS
+    };
+    let (status, _) = with_seams_in(&scratch, "touch ran", 60, seams, libc::SIGINT);
+    assert_eq!(status.expect("the stop"), Status::Sent(130));
+    assert_eq!(recorded(&scratch, "status"), "sent 130\n");
+    assert!(!scratch.path().join("ran").exists());
+}
+
+fn refusing_group_sigkill(
+    pin: &OwnedFd,
+    signal: libc::c_int,
+    flags: libc::c_uint,
+) -> io::Result<()> {
+    if signal == libc::SIGKILL && flags & libc::PIDFD_SIGNAL_PROCESS_GROUP != 0 {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
+    signalled(pin, signal, flags)
+}
+
+#[test]
+fn a_last_group_sigkill_the_kernel_refuses_refuses_an_ended_phase() {
+    let (status, _, scratch) = with_seams(
+        "echo out; exit 0",
+        60,
+        Seams {
+            signal: refusing_group_sigkill,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(
+        detail.contains(&format!("sending signal {}", libc::SIGKILL)),
+        "{detail}"
+    );
+    assert!(!scratch.path().join("stand-in.status").exists());
+}
+
+fn program(dir: &Path, name: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).expect("a directory");
+    let path = dir.join(name);
+    std::fs::write(&path, text).expect("a program");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+}
+
+fn named_run(scratch: &Scratch, cwd: &Path, program: &str, path: &str) -> Status {
+    let argv = vec![program.to_owned()];
+    let env = [("PATH".to_owned(), path.to_owned())];
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd,
+        env: &env,
+        seconds: 60,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    run(&phase, &context, &mut Clock::default()).expect("the phase runs")
+}
+
+#[test]
+fn a_program_is_looked_up_in_each_directory_of_path_as_execvp_does() {
+    let scratch = fresh();
+    let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+    program(&first, "tool", "#!/nonexistent/interpreter\necho first\n");
+    program(&second, "tool", "#!/bin/sh\necho second\n");
+    let path = format!("{}:{}", first.display(), second.display());
+    let status = named_run(&scratch, scratch.path(), "tool", &path);
+    assert_eq!(status, Status::Exited(0));
+    assert_eq!(recorded(&scratch, "out"), "second\n");
+}
+
+#[test]
+fn a_relative_path_entry_under_a_relative_phase_directory_is_found_once() {
+    let scratch = fresh();
+    program(
+        &scratch.path().join("bin"),
+        "tool",
+        "#!/bin/sh\necho found\n",
+    );
+    let here = std::env::current_dir().expect("the case's directory");
+    let up = "../".repeat(here.components().count() - 1);
+    let below = scratch
+        .path()
+        .strip_prefix("/")
+        .expect("an absolute scratch path");
+    let cwd = PathBuf::from(up).join(below);
+    assert!(cwd.is_relative());
+    let status = named_run(&scratch, &cwd, "tool", "bin");
+    assert_eq!(status, Status::Exited(0));
+    assert_eq!(recorded(&scratch, "out"), "found\n");
 }

@@ -22,10 +22,12 @@ other variable is cleared. The program itself has a parent-death SIGKILL;
 the other members of its group have none, and a grader stops them by the
 group id in `<name>.pgid`. The program starts
 with descriptors 0, 1 and 2 alone: every other descriptor is marked
-close-on-exec ahead of `execve`. The runner finds the program as `execvp`
-does (a name with a slash as given, another name in each directory of the
-phase's `PATH`) and starts it by `execve` alone, so a file the kernel cannot
-run (`ENOEXEC`) is `unstarted`, with no shell. A phase's name is one path
+close-on-exec ahead of `execve`, and SIGXFSZ at its default. The runner
+tries the paths `execvp` tries (a name with a slash as given, another name
+in each directory of the phase's `PATH`, made absolute from the judge's and
+the phase's directory), goes on after the errors `execvp` goes on after, and
+starts the program by `execve` alone, so a file the kernel cannot run
+(`ENOEXEC`) is `unstarted`, with no shell. A phase's name is one path
 component and its program the first word of a nonempty `argv`.
 
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
@@ -34,8 +36,9 @@ It runs from the spawn, after the phase's files are created, to the
 program's exit and the end of both its output streams. A deadline and two
 graces that `Instant` cannot hold are refused before any file is created; a
 grace of zero sends SIGKILL with SIGTERM. Before any file, the runner also
-refuses a `<name>.status` that exists, a kernel that refuses
-`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself, and a soft
+refuses an existing `<name>.out`, `.err`, `.pgid`, `.status` or
+`.status.partial`, and, once no stop is pending, a kernel that refuses
+`PIDFD_SIGNAL_PROCESS_GROUP` on a descriptor of the judge itself and a soft
 file-size limit (`RLIMIT_FSIZE`) under which a stream file of 64 MiB and one
 byte would raise SIGXFSZ. A stop flag that holds SIGINT or
 SIGTERM before the spawn, read before the phase's files are created and
