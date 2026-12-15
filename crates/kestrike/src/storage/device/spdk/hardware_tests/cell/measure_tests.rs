@@ -1461,8 +1461,9 @@ fn a_refused_input_is_named_before_any_effect() {
     let (upward, kept) = (upward.to_str().unwrap(), kept.to_str().unwrap());
     let absent = absent.to_str().unwrap();
     let classed = [("CLASS", "candidate"), ("TARGETS", absent)];
-    let pairs: [(&[(&str, &str)], _, _); 6] = [
+    let pairs: [(&[(&str, &str)], _, _); 7] = [
         (&[], ("STATE", upward), ("TOP", kept)),
+        (&[], ("STATE", upward), ("WC_MANIFEST", kept)),
         (&[], ("TOP", kept), ("WORKLOAD", absent)),
         (&[], ("SEED", "9"), ("BYTES", "2147483648")),
         (&[], ("SHAPE", absent), ("TOOLS", absent)),
@@ -2057,6 +2058,33 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     assert_eq!(end.record.get("io"), Some(&serde_json::Value::Null));
+}
+
+/// On a `limit` cut inside a stretch, `ended` preserves `Provenance::io` in the record, skips the judge, and returns exit code 1.
+#[test]
+fn a_run_cut_inside_a_stretch_keeps_its_io_in_the_record() {
+    let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
+    let limits = super::device::limits().unwrap().commands();
+    let io = io_shape(&storage, &arena, TABLE_DEPTH, limits);
+    let scratch = Scratch::new();
+    let short = Plan {
+        limit_us: super::phases_tests::FIRST_US + 1_000_000,
+        ..plan()
+    };
+    let (ran, _) = ran(&short, &scratch);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), Some("limit"));
+    assert_eq!(ran.opens.len(), 1);
+    let state = Scratch::new();
+    let inputs = inputs(state.path());
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let attached = Provenance {
+        io: Some(io.clone()),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), unstarted, attached);
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"limit".into()));
+    assert_eq!(end.record["io"], io);
 }
 
 #[test]

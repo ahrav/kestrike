@@ -1684,6 +1684,7 @@ impl Checked {
     }
 }
 
+/// `deepest` returns the longest ancestor of `path`, `path` itself included, whose entry `symlink_metadata` reads, or `/` where it reads none. A lookup through a regular file fails like an absent entry, so for a path below a regular file `deepest` returns that file, and [`located`] joins the rest of the path to the file's resolved path.
 fn deepest(path: &Path) -> &Path {
     let named = |level: &&Path| match (level.parent(), level.file_name()) {
         (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
@@ -1722,7 +1723,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-/// `collides` reports a collision when `owned` accepts an entry visited by `walked`, including entries of symlink targets, or the path `located` returns.
+/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. A later open of the returned `PathBuf` resolves its components again and can reach a replacement for a directory `walked` visited.
 pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {
@@ -1866,7 +1867,7 @@ fn free_pages(count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// All counts use 2 MiB pages. The arena's rounded-up page count must fit both `share` and the total free pages on the configured pool nodes. The host must have at least `share` free pages. The returned `free` field reports the host-wide count.
+/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`; the returned `free` field reports that count. If the calling task's memory policy places the arena on other nodes, the check can pass even when those nodes have too few free pages.
 pub(crate) fn hugepaged(
     share: Option<u64>,
     shape: &Shape,
@@ -1956,18 +1957,16 @@ pub(crate) fn generated(
     let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES) else {
         return null;
     };
+    let mut pattern = Pattern::new(seed, 0, 1);
     let Some(first) = clock().filter(|&at| at < limit_us) else {
         return null;
     };
-    let mut pattern = Pattern::new(seed, 0, 1);
     let mut matched = true;
-    let mut covered = 0usize;
     for piece in bytes.chunks(piece) {
         matched &= matches(&mut pattern, piece);
-        covered += piece.len();
     }
     let last = clock().filter(|&at| at < limit_us);
-    let (Some(last), true, PATTERN_BYTES) = (last, std::hint::black_box(matched), covered) else {
+    let (Some(last), true) = (last, std::hint::black_box(matched)) else {
         return null;
     };
     let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {

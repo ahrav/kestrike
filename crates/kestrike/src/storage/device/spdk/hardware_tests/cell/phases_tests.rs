@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,12 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use super::measure::stepping;
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, packet_bytes,
-    released,
+    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gated,
+    packet_bytes, released,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -40,10 +41,9 @@ pub(crate) const WARM_TAPE: &str = include_str!("fixtures/tape.jsonl");
 const WARM_WORKLOAD: &str = include_str!("fixtures/workload.json");
 
 const MARKER: u8 = 0xA5;
-const FIRST_US: u64 = 5_000_000;
+pub(crate) const FIRST_US: u64 = 5_000_000;
 const SECOND_US: u64 = 1_000_000;
 const SLOW_US: u64 = 7_000;
-const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 pub(crate) fn planned(large: usize) -> Plan {
     Plan {
@@ -2338,6 +2338,7 @@ pub(crate) fn gate() -> ((PipeWriter, PipeReader), Step) {
 }
 
 fn secs(seconds: u64) -> u64 {
+    const _: () = assert!(WATCH.as_micros() == SECOND_US as u128);
     seconds * SECOND_US
 }
 
@@ -2370,8 +2371,9 @@ fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchange
         |flags: [i32; 2]| (flags.iter()).all(|flags| *flags >= 0 && flags & libc::O_NONBLOCK == 0);
     let before = flags(&looks);
     assert!(blocking(before));
-    let refused = Step::new(go, ready).err().map(|error| error.kind());
-    assert_eq!(refused, Some(std::io::ErrorKind::InvalidInput));
+    let refused = stepping((go.as_raw_fd(), ready.as_raw_fd())).err();
+    let one = "KESTRIKE_CELL_STEP: go and ready are ends of one pipe";
+    assert_eq!(refused.as_deref(), Some(one));
     assert_eq!(flags(&looks), before);
 
     let (go, _release) = std::io::pipe().unwrap();
@@ -2379,6 +2381,7 @@ fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchange
     let looks = (go.try_clone().unwrap(), ready.try_clone().unwrap());
     let before = flags(&looks);
     assert!(blocking(before));
+    assert_eq!(stepping((go.as_raw_fd(), ready.as_raw_fd())), Ok(()));
     let _step = Step::new(go, ready).unwrap();
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
@@ -2401,6 +2404,9 @@ fn packet_gate() -> (PipeWriter, PipeReader, Step) {
     assert_eq!(made, 0);
     // SAFETY: the kernel opened both descriptors for this call, and these two values alone own them.
     let (go, release) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `release` holds the descriptor open.
+    let flags = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0 && flags & libc::O_DIRECT != 0, "{flags:#x}");
     let (word, ready) = std::io::pipe().unwrap();
     let step = Step::new(PipeReader::from(go), ready).unwrap();
     (PipeWriter::from(release), word, step)
@@ -2487,8 +2493,10 @@ fn a_run_reaches_its_first_stretch_with_no_allocation_of_a_size_by_the_load_s_ro
     });
     let taken = bench.allocated.map(|at| at.wrapping_sub(before));
     assert_eq!(cut_of(&ran), Some("the first stretch"));
+    const AHEAD: usize = 16 * 1024;
+    const { assert!(AHEAD < ROWS, "a byte a load row passes the bound") };
     assert!(
-        taken.is_some_and(|taken| taken < ROWS * std::mem::size_of::<u64>()),
+        taken.is_some_and(|taken| taken < AHEAD),
         "{taken:?} bytes allocated ahead of the first stretch"
     );
 }
@@ -2874,7 +2882,7 @@ fn a_dropped_step_with_a_look_pending_returns_within_one_watch_interval() {
     });
     let _ = stalled.release.send(());
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
-    let watch = Duration::from_secs(1);
+    let watch = WATCH;
     assert!(
         took.is_some_and(|took| watch <= took && took < 2 * watch),
         "{took:?}"
@@ -2899,7 +2907,38 @@ fn a_reply_wait_behind_a_reading_that_moved_toward_the_limit_lasts_what_that_rea
     assert_eq!((waited, turned.len()), (Err("limit".to_owned()), 2));
     let took = turned[1] - turned[0];
     let left = Duration::from_millis(50);
-    assert!(left <= took && took < Duration::from_secs(1), "{took:?}");
+    assert!(left <= took && took < WATCH, "{took:?}");
+}
+
+/// The clock sets the second reading to `limit_us - 1` and keeps the same offset for the third, so their difference measures elapsed time. The `FLOOR` lower bound checks the minimum wait; the 100 ms overshoot bound allows for scheduling delay.
+#[test]
+fn a_wait_behind_a_reading_under_the_floor_of_its_limit_ends_within_the_floor_past_it_on_its_clock()
+{
+    let (stalled, mut step) = parked(1, 0, |_| Some(0), None);
+    let limit_us = secs(10);
+    let timed = within(move || {
+        let (mut start, mut ahead, mut readings) = (None, None, Vec::new());
+        let mut clock = || {
+            let elapsed = start.get_or_insert_with(Instant::now).elapsed().as_micros() as u64;
+            if readings.len() == 1 {
+                ahead = Some(limit_us - 1 - (elapsed + 1));
+            }
+            let at = elapsed + 1 + ahead.unwrap_or(0);
+            readings.push(at);
+            Some(at)
+        };
+        let waited = released(&mut step, "steady", (&mut clock, limit_us), &mut || {});
+        (step, waited.map_err(|cut| cut.what), readings)
+    });
+    let _ = stalled.release.send(());
+    assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
+    let (_step, waited, readings) = timed.expect("the wait's end within the bound");
+    assert_eq!((waited, readings.len()), (Err("limit".to_owned()), 3));
+    let (stale, last) = (readings[1], readings[2]);
+    assert_eq!(stale, limit_us - 1);
+    let floor = FLOOR.as_micros() as u64;
+    assert!(last - stale >= floor, "{readings:?}");
+    assert!(last - limit_us < 100_000, "{readings:?}");
 }
 
 #[test]
@@ -2933,13 +2972,23 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
     assert_eq!(late(b"", false, None, u32::MAX), cut("clock"));
 }
 
-/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. A descriptor can close after enumeration, so `held_on` skips listed descriptors whose metadata lookup returns `NotFound`. Other lookup errors cause a panic.
+/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. It enumerates `/proc/self/fd` once, then calls `fstat` directly on each listed descriptor. A descriptor can close after enumeration, so `held_on` skips listed descriptors on `EBADF` and panics on other `fstat` errors.
 pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
-    use std::os::unix::fs::MetadataExt;
-    let placed = |fd: i32| match std::fs::metadata(format!("/proc/self/fd/{fd}")) {
-        Ok(meta) => Some((meta.dev(), meta.ino())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => panic!("descriptor {fd}: {error}"),
+    let placed = |fd: i32| {
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `found` provides aligned, writable storage for one `libc::stat`, which `fstat` uses as an output buffer.
+        if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(libc::EBADF),
+                "descriptor {fd}: {error}"
+            );
+            return None;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        Some((found.st_dev, found.st_ino))
     };
     let pipe = placed(end.as_raw_fd()).expect("an open pipe end");
     let open = std::fs::read_dir("/proc/self/fd").unwrap();
@@ -2952,7 +3001,10 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
             .parse()
             .unwrap()
     });
-    open.filter(|&fd| placed(fd) == Some(pipe)).collect()
+    let listed: Vec<i32> = open.collect();
+    (listed.into_iter())
+        .filter(|&fd| placed(fd) == Some(pipe))
+        .collect()
 }
 
 #[test]
@@ -3005,7 +3057,7 @@ fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interva
         let _ = done.send(start.elapsed());
     });
     let start = begun.recv_timeout(HELD).expect("the drop's start");
-    let watch = Duration::from_secs(1);
+    let watch = WATCH;
     std::thread::sleep((start + watch / 2).saturating_duration_since(Instant::now()));
     stalled.release.send(()).unwrap();
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
@@ -3064,7 +3116,7 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
         drop(step);
         start.elapsed()
     });
-    let watch = Duration::from_secs(1);
+    let watch = WATCH;
     assert!(
         took.is_some_and(|took| watch <= took && took < 2 * watch),
         "{took:?}"
@@ -3089,12 +3141,52 @@ fn a_wait_whose_first_reading_fails_or_is_at_the_limit_writes_no_word() {
     assert_eq!(read_whole(word), Some(b"steady\n".to_vec()));
 }
 
+/// `CAPTURE` limits the bytes `read_whole` returns. `read_whole` probes for one extra byte to distinguish EOF at `CAPTURE` from overflow.
+const CAPTURE: usize = 4096;
+
+/// `read_whole` retries interrupted reads and returns the captured bytes at EOF. It returns `None` on overflow, timeout, polling errors, or other read errors. A poll started before the `HELD` deadline can finish after it.
 fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
     let read = move || {
-        let mut all = Vec::new();
-        pipe.read_to_end(&mut all).map(|_| all).ok()
+        let (until, mut all) = (Instant::now() + HELD, Vec::new());
+        let mut block = [0u8; CAPTURE + 1];
+        while Instant::now() < until && all.len() <= CAPTURE {
+            if !readable(&pipe).ok()? {
+                continue;
+            }
+            match pipe.read(&mut block[..CAPTURE + 1 - all.len()]) {
+                Ok(0) => return Some(all),
+                Ok(read) => all.extend_from_slice(&block[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        None
     };
     within(read).flatten()
+}
+
+/// `LINE_MOST` bounds the bytes of one line the starter reads, its line feed included.
+const LINE_MOST: usize = 64;
+
+/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the next poll would start after `until` or if all `LINE_MOST` bytes precede the line feed.
+fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
+    let mut line = Vec::new();
+    while line.last() != Some(&b'\n') {
+        if Instant::now() > until || line.len() == LINE_MOST {
+            return None;
+        }
+        if !readable(word).unwrap() {
+            continue;
+        }
+        let mut byte = [0u8; 1];
+        match word.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => line.push(byte[0]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("ready: {error}"),
+        }
+    }
+    Some(String::from_utf8(line).unwrap())
 }
 
 #[derive(Clone, Copy)]
@@ -3109,16 +3201,12 @@ fn starter(
     steps: &AtomicUsize,
     act: impl Fn(&str) -> Release,
 ) -> Vec<String> {
-    let (mut word, mut heard) = (BufReader::new(word), Vec::new());
-    for _ in WORDS {
-        let until = Instant::now() + WALL;
-        while word.buffer().is_empty() && !readable(word.get_ref()).unwrap() {
-            if Instant::now() > until {
-                return heard;
-            }
-        }
-        let mut line = String::new();
-        if word.read_line(&mut line).unwrap() == 0 {
+    let (mut word, mut heard) = (word, Vec::new());
+    for _ in PHASES {
+        let Some(line) = line_of(&mut word, Instant::now() + WALL) else {
+            return heard;
+        };
+        if line.is_empty() {
             break;
         }
         heard.push(line.clone());
@@ -3214,7 +3302,7 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
     };
     let (ran, stepped, heard) = gated_run(&plan, pause);
     assert_eq!(ran.cut, None);
-    assert_eq!(heard, WORDS.map(|word| format!("{word}\n")));
+    assert_eq!(heard, PHASES.map(|word| format!("{word}\n")));
     let (_, _, phases) = form(ran.samples.text());
     let [load, steady, saturation, ..] = phases.as_slice() else {
         panic!("{}", ran.samples.text());
@@ -3234,13 +3322,13 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
 #[test]
 fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_first_reading() {
     let plan = plan();
-    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
     let ran = released_ahead(&plan, &lines);
     assert_eq!(ran.cut, None);
     let (_, _, gated) = form(ran.samples.text());
     let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
     let (_, _, ungated) = form(ungated.samples.text());
-    assert_eq!(names(&gated), WORDS);
+    assert_eq!(names(&gated), PHASES);
     for (waits, (gated, ungated)) in (1..).zip(gated.iter().zip(&ungated)) {
         let moved = |at: u64| at + 2 * waits * STEP_US;
         let read = (gated.begin_us, gated.command_us, gated.end_us);
@@ -3363,6 +3451,30 @@ fn counts(ran: &Ran) -> Vec<(&'static str, u64, u64)> {
     PHASES.iter().map(of).collect()
 }
 
+/// Tests expect these counts when the draining state reports the first saturation `get` as a hit.
+const ONE_DRAINED_HIT: [(&str, u64, u64); 5] = [
+    ("load", 0, 0),
+    ("steady", 0, 0),
+    ("saturation", 1, 0),
+    ("restart", 0, 0),
+    ("refill", 0, 0),
+];
+
+/// Gated and ungated runs share the same cut contract: when the draining state reports the first saturation `get` as a hit, sampling ends with saturation closed.
+fn cut_at_its_drained_hit(ran: &Ran) -> Vec<Phase> {
+    assert_eq!(counts(ran), ONE_DRAINED_HIT);
+    let cut = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(cut_of(ran), Some(cut));
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    assert!(ran.samples.whole(), "the saturation is closed");
+    let first = (phases[2].rows.iter())
+        .min_by_key(|row| row.start_us)
+        .unwrap();
+    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
+    phases
+}
+
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_run_behind_it() {
     let (whole, watch) = drained_in_saturation(&Scratch::new(), true);
@@ -3371,26 +3483,13 @@ fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_r
     assert_eq!(entries, PHASES);
     assert_eq!(counts(&whole.ran), PHASES.map(|phase| (phase, 0, 0)));
 
-    let read = [
-        ("load", 0, 0),
-        ("steady", 0, 0),
-        ("saturation", 1, 0),
-        ("restart", 0, 0),
-        ("refill", 0, 0),
-    ];
-    assert_eq!(counts(&watch.ran), read);
-    let cut = "saturation: 1 of its hits reported from the draining state";
-    assert_eq!(cut_of(&watch.ran), Some(cut));
-    let (_, _, phases) = form(watch.ran.samples.text());
-    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
-    assert!(watch.ran.samples.whole(), "the saturation is closed");
+    let phases = cut_at_its_drained_hit(&watch.ran);
     let saturation = &phases[2];
     let cutoff = saturation.begin_us + SECOND_US;
     assert!(saturation.end_us.is_some_and(|end_us| end_us >= cutoff));
     let first = (saturation.rows.iter())
         .min_by_key(|row| row.start_us)
         .unwrap();
-    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
     let overtaken = (saturation.rows.iter())
         .filter(|row| row.start_us > first.start_us && row.end_us < first.end_us)
         .count();
@@ -3434,25 +3533,19 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_c
 fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_with_its_compared_bytes_and_writes_no_later_word()
  {
     let (plan, tape) = drained_plan();
-    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
     let (whole, written) = released_over(&plan, &tape, &lines, None);
     assert_eq!((cut_of(&whole), written.as_str()), (None, lines.as_str()));
     assert_eq!(counts(&whole), PHASES.map(|phase| (phase, 0, 0)));
     let (_, _, phases) = form(whole.samples.text());
     let (ran, written) = released_over(&plan, &tape, &lines, Some(phases[2].begin_us));
 
-    let (_, _, phases) = form(ran.samples.text());
-    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    let phases = cut_at_its_drained_hit(&ran);
     let saturation = &phases[2];
     let end_us = saturation.end_us.expect("the saturation's closing line");
     let closing = format!("{{\"phase\":\"saturation\",\"end_us\":{end_us}}}\n");
     assert!(ran.samples.text().ends_with(&closing));
-    assert!(ran.samples.whole());
     let hits = saturation.of("get", "hit");
-    let first = (saturation.rows.iter())
-        .min_by_key(|row| row.start_us)
-        .unwrap();
-    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
     assert!(hits.len() > 1, "{} hits", hits.len());
     let staged = plan.shape.classes[1].staged() as u64;
     let span = ran.samples.spanned("saturation").unwrap();
@@ -3464,15 +3557,7 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
     assert!(span.compared_bytes > Some(span.hit_bytes));
 
     let cut = "saturation: 1 of its hits reported from the draining state";
-    assert_eq!(cut_of(&ran), Some(cut));
-    let read = [
-        ("load", 0, 0),
-        ("steady", 0, 0),
-        ("saturation", 1, 0),
-        ("restart", 0, 0),
-        ("refill", 0, 0),
-    ];
-    assert_eq!(counts(&ran), read);
+    let read = ONE_DRAINED_HIT;
     let state = Scratch::new();
     let inputs = super::measure_tests::inputs(state.path());
     let unstarted =

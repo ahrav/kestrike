@@ -8069,7 +8069,12 @@ fn a_grant_that_fits_four_commands_and_not_the_shape_s_depth_is_refused_ahead_of
         record: Some(super::shape::Record::parse(deep.as_bytes()).unwrap()),
         ..shape()
     };
-    let cases = [(&deep, 16, 8), (&shape(), 8, 4), (&shape(), 8, 7)];
+    let cases = [
+        (&deep, 16, 8),
+        (&deep, 16, 15),
+        (&shape(), 8, 4),
+        (&shape(), 8, 7),
+    ];
     for (shaped, depth, grant) in cases {
         let scratch = Scratch::new();
         let arena = shaped.arena(TestPlatform::heap(4096));

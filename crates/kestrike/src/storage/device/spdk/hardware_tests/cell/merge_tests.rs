@@ -18,7 +18,7 @@ use super::merge::{
 };
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
-use super::phases::{Plan, Ran, Step, WORDS, gated};
+use super::phases::{PHASES, Plan, Ran, Step, gated};
 use super::phases_tests::{SAMPLES, TAPE, gate, plan};
 use super::record::{IDENTITY, RECORD, ended, identity};
 use super::samples::{FILE_LIMIT, Samples, header_line};
@@ -254,7 +254,7 @@ fn the_merge_of_two_units_of_the_golden_samples_writes_the_merged_fixture_and_th
     assert_eq!(stored, record);
     let golden = parts(SAMPLES, &header()).unwrap();
     let merged = parts(MERGED, &header()).unwrap();
-    for (k, phase) in WORDS.iter().enumerate() {
+    for (k, phase) in PHASES.iter().enumerate() {
         let entry = &record["phases"][k];
         assert_eq!(entry["phase"], *phase);
         let one = &golden[k];
@@ -837,7 +837,7 @@ fn stepped_units(
             let serial = format!("vol0e{k}");
             units.push(scope.spawn(move || unit_run(dir, &serial, mask, clock, Some(step))));
         }
-        for word in WORDS {
+        for word in PHASES {
             let line = format!("{word}\n");
             let mut standing = Vec::new();
             for (k, (release, ready)) in ends.iter_mut().enumerate() {
@@ -910,7 +910,7 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
     assert_ne!(records[0]["cpus"]["owner"], records[1]["cpus"]["owner"]);
     assert_ne!(dirs[0], dirs[1]);
     let each = dirs.map(unit_parts);
-    for (k, pair) in WORDS.windows(2).enumerate() {
+    for (k, pair) in PHASES.windows(2).enumerate() {
         let ended = each.iter().map(|parts| parts[k].end_us).max().unwrap();
         let begun = each
             .iter()
@@ -927,7 +927,7 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
     let (exit, record) = merging(run.path(), &dirs, None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     let merged = parts(&read(run.path(), CELL_SAMPLES).unwrap(), &header()).unwrap();
-    for (k, phase) in WORDS.iter().enumerate() {
+    for (k, phase) in PHASES.iter().enumerate() {
         let sum =
             |figure: fn(&Part) -> u64| each.iter().map(|parts| figure(&parts[k])).sum::<u64>();
         let sums = [
@@ -1424,7 +1424,7 @@ fn a_samples_line_of_4096_bytes_is_read_and_one_of_4097_bytes_is_refused() {
     let at_limit = "h".repeat(super::samples::LINE_LIMIT);
     assert_eq!(at_limit.len(), 4096);
     let read = parts(&format!("{at_limit}{rest}"), &at_limit);
-    assert_eq!(read.map(|parts| parts.len()), Ok(WORDS.len()));
+    assert_eq!(read.map(|parts| parts.len()), Ok(PHASES.len()));
     let past = "h".repeat(4097);
     let read = parts(&format!("{past}{rest}"), &past);
     let lacks = "the samples file lacks its record's header".to_owned();
@@ -1745,7 +1745,7 @@ fn a_samples_file_that_lands_behind_a_failed_publication_is_removed_ahead_of_the
     let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
     assert_eq!(stored.as_ref(), Some(&printed));
     let phases = printed["phases"].as_array().unwrap();
-    assert_eq!(phases.len(), WORDS.len(), "{printed}");
+    assert_eq!(phases.len(), PHASES.len(), "{printed}");
     let (exit, again) = pair.merged(None);
     let read_back = (exit, &again["refusal"]);
     let why = "the record of exit 1 and five phases is a merge's";
@@ -2298,7 +2298,7 @@ fn tallied(text: &str) -> Vec<Tally> {
 fn expected(texts: &[&str]) -> String {
     let each: Vec<Vec<Tally>> = texts.iter().map(|text| tallied(text)).collect();
     let mut merged = format!("{}\n", texts[0].lines().next().unwrap());
-    for (k, phase) in WORDS.iter().enumerate() {
+    for (k, phase) in PHASES.iter().enumerate() {
         let of = || each.iter().map(|phases| &phases[k]);
         let begin_us = of().map(|unit| unit.begin_us).min().unwrap();
         let command = of().filter_map(|unit| unit.command_us).min();
@@ -2313,7 +2313,7 @@ fn expected(texts: &[&str]) -> String {
 
 fn stated(record: &Value, texts: &[&str]) {
     let each: Vec<Vec<Tally>> = texts.iter().map(|text| tallied(text)).collect();
-    for (k, phase) in WORDS.iter().enumerate() {
+    for (k, phase) in PHASES.iter().enumerate() {
         let entry = &record["phases"][k];
         assert_eq!(entry["phase"], *phase);
         let of = || each.iter().map(|phases| &phases[k]);
@@ -2379,7 +2379,7 @@ fn second_unit() -> String {
     let golden = tallied(SAMPLES);
     let filled = without(SAMPLES, "steady", "fill", "acked");
     let mut text = without(&filled, "steady", "get", "hit");
-    for (phase, tally) in WORDS.iter().zip(&golden) {
+    for (phase, tally) in PHASES.iter().zip(&golden) {
         let end_us = match *phase {
             "saturation" => tally.end_us - 7,
             _ => tally.end_us + 9,
@@ -2571,7 +2571,7 @@ fn units_that_differ_in_a_compared_key_are_refused_by_that_key_and_merge_where_b
 fn a_phase_that_begins_at_the_reading_the_phase_ahead_ended_at_merges_and_one_reading_earlier_is_refused()
  {
     let golden = tallied(SAMPLES);
-    for (k, pair_of) in WORDS.windows(2).enumerate() {
+    for (k, pair_of) in PHASES.windows(2).enumerate() {
         let ended = golden[k].end_us;
         let mut pair = Pair::golden();
         let at_end = retimed(SAMPLES, pair_of[1], "begin_us", ended);
@@ -2943,7 +2943,7 @@ fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_arra
         |record| record["gets_reported_from_draining"]["steady"] = json!([0, 0]),
         |record| {
             let counts = &mut record["gets_reported_from_draining"];
-            let values: Vec<Value> = WORDS.iter().map(|phase| counts[*phase].clone()).collect();
+            let values: Vec<Value> = PHASES.iter().map(|phase| counts[*phase].clone()).collect();
             *counts = values.into();
         },
     ];
@@ -2961,7 +2961,7 @@ fn a_record_member_the_measure_command_writes_as_an_object_is_refused_as_an_arra
 fn a_record_of_exit_0_that_counts_a_hit_reported_from_the_draining_state_is_refused() {
     let marked = "cell-record reads exit 0 beside a failure";
     let counts = "gets_reported_from_draining";
-    for phase in WORDS {
+    for phase in PHASES {
         let none = json!({"hit": 0, "other": 0});
         let mut pair = recorded(1, |record| {
             assert_eq!(record[counts][phase], none);
@@ -4166,7 +4166,7 @@ fn steadied(record: &mut Value, rows: u64, hit_bytes: u64, fill_bytes: u64) {
 }
 
 fn lined_rows(record: &Value) -> u64 {
-    (0..WORDS.len())
+    (0..PHASES.len())
         .map(|phase| figure(record, phase, "rows"))
         .sum()
 }
@@ -4174,7 +4174,7 @@ fn lined_rows(record: &Value) -> u64 {
 #[test]
 fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_nothing() {
     let merged = golden_merged();
-    for (k, phase) in WORDS.iter().enumerate() {
+    for (k, phase) in PHASES.iter().enumerate() {
         for key in ["begin_us", "end_us"] {
             let entries = [0, 1].map(|unit| entry_figure(&merged, k, unit, key));
             assert_eq!(entries, [figure(&merged, k, key); 2], "{phase} {key}");
@@ -5529,7 +5529,7 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     assert_eq!(record["units"].as_array().map(Vec::len), Some(2));
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
     let phases = record["phases"].as_array().map(Vec::len);
-    assert_eq!(phases, Some(WORDS.len()), "{record}");
+    assert_eq!(phases, Some(PHASES.len()), "{record}");
     let (exit, again) = pair.merged(None);
     let why = "the record of exit 1 that a failed print wrote again is a merge's";
     assert_eq!(
@@ -6396,7 +6396,7 @@ fn the_earlier_files_are_removed_record_first_and_a_removal_that_fails_leaves_th
 fn a_phase_that_closes_before_it_opens_or_its_command_is_refused_ahead_of_the_saturation_s_span() {
     let golden = tallied(SAMPLES);
     let mut texts = Vec::new();
-    for (phase, tally) in WORDS.iter().zip(&golden) {
+    for (phase, tally) in PHASES.iter().zip(&golden) {
         let at = tally.command_us.unwrap_or(tally.begin_us);
         texts.push((*phase, retimed(SAMPLES, phase, "end_us", at - 1)));
         if tally.command_us.is_some() {

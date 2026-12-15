@@ -1367,15 +1367,10 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         }
         let checked = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
         let checked = checked.unwrap_or_else(|why| panic!("{why}"));
-        for number in numbers {
-            // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
-            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
-            assert!(flags >= 0, "{number}");
-            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{number}");
-        }
         assert!(checked.step.is_some());
-        for on_pipe in [held_on(&go), held_on(&ready)] {
+        for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
+            assert!(on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -1405,4 +1400,77 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
         assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
     }
     assert!(!scratch.path().join("state").exists());
+}
+
+/// `Inputs::read` names the first invalid variable in `USAGE` order, so operators can fix invalid inputs in list order.
+#[test]
+fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
+    let listed: Vec<&str> = (super::inputs::USAGE.lines())
+        .filter_map(|line| {
+            let named = line.strip_prefix("  KESTRIKE_CELL_");
+            let named = named.or_else(|| line.strip_prefix("Optional: KESTRIKE_CELL_"))?;
+            let end = named.find(|letter: char| !(letter.is_ascii_uppercase() || letter == '_'));
+            Some(&named[..end.unwrap_or(named.len())])
+        })
+        .collect();
+    let order = [
+        "RUN",
+        "CYCLE",
+        "DEVICE",
+        "BYTES",
+        "STATE",
+        "LIMIT_S",
+        "WC_MANIFEST",
+        "WORKLOAD",
+        "SEED",
+        "COMMIT",
+        "TOOLS",
+        "TOP",
+        "CLASS",
+        "TARGETS",
+        "SHAPE",
+        "STEP",
+        "HUGEPAGES",
+    ];
+    assert_eq!(listed, order);
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    for (at, first) in listed.iter().enumerate() {
+        let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
+        let changed = given(&whole, &emptied);
+        let read = Inputs::read(&|name| changed.get(name).cloned().map(Into::into));
+        let named = format!("KESTRIKE_CELL_{first}");
+        assert_eq!(read.err(), Some(named), "{first}");
+    }
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// `collides` distinguishes `workload.json/below` from `state/cell-tape/below`; only the latter collides. Both refusals report `KESTRIKE_CELL_SHAPE`.
+#[test]
+fn a_path_below_a_regular_file_reads_as_that_file_and_an_absent_rest_at_the_input_check() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let workload = scratch.path().join("workload.json");
+    let below = workload.join("below");
+    let state = scratch.path().join("state");
+    assert!(!super::measure::collides(&state, &below).unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", below.to_str().unwrap())]),
+        named
+    );
+    assert!(!state.exists());
+
+    let other = Scratch::new();
+    let whole = admitted(&other);
+    let state = other.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let reserved = state.join("cell-tape");
+    std::fs::write(&reserved, b"x").unwrap();
+    let below = reserved.join("below");
+    assert!(super::measure::collides(&state, &below).unwrap());
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", below.to_str().unwrap())]),
+        named
+    );
 }
