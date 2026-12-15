@@ -13,7 +13,7 @@ use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tree, verdict};
 
-const SOURCES: [(&str, &[u8]); 14] = [
+const SOURCES: [(&str, &[u8]); 16] = [
     ("Cargo.lock", include_bytes!("../Cargo.lock")),
     ("Cargo.toml", include_bytes!("../Cargo.toml")),
     ("src/bin/loom.rs", include_bytes!("bin/loom.rs")),
@@ -23,8 +23,10 @@ const SOURCES: [(&str, &[u8]); 14] = [
     ("src/ledger.rs", include_bytes!("ledger.rs")),
     ("src/lib.rs", include_bytes!("lib.rs")),
     ("src/phase.rs", include_bytes!("phase.rs")),
+    ("src/quint.rs", include_bytes!("quint.rs")),
     ("src/receipt.rs", include_bytes!("receipt.rs")),
     ("src/scratch.rs", include_bytes!("scratch.rs")),
+    ("src/tlc.rs", include_bytes!("tlc.rs")),
     ("src/tree.rs", include_bytes!("tree.rs")),
     ("src/verdict.rs", include_bytes!("verdict.rs")),
     ("src/words.rs", include_bytes!("words.rs")),

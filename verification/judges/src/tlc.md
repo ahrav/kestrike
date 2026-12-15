@@ -1,0 +1,53 @@
+# The TLC lane
+
+The TLC lane checks one `Safety` conjunct of one TLA+ model on a scratch copy.
+
+## Selectors
+
+`--model tla/<Model>MC.tla --config tla/<Model>.cfg --invariant NAME`, each once, in any
+order. NAME must be a conjunct that `verification/tlc/expected.json` lists under `models` for
+`<Model>.tla`. A model and a configuration of two models, a NAME outside that list (`TypeOK`
+or another model's operator among them), an unknown word and a missing selector are refused
+with exit 2.
+
+## The copy and the commands
+
+The judge writes `tla/<Model>.judge.cfg` in the copy: the configuration with its one
+`INVARIANT` or `INVARIANTS` line set to `INVARIANTS TypeOK NAME` and each `PROPERTY` or
+`PROPERTIES` line dropped, since a liveness property is another check. A configuration with no
+such line, with two, or with a section that continues on an indented line is refused. In
+`tla/` of the copy the judge then runs, as its build phase and its run phase,
+
+```text
+java -cp <jar> tla2sany.SANY <Model>MC.tla
+java -Xmx4g -XX:+UseParallelGC -cp <jar> tlc2.TLC -workers 1 -fp 0 -seed 1 -config <Model>.judge.cfg <Model>MC.tla
+```
+
+One worker makes a violation's state counts repeat from run to run.
+
+## Decision lines
+
+The lines below were recorded from runs of Temurin 21.0.12.1 and the TLA+ tools on this
+lane's models on an aarch64 worker; the recorded cases of `tlc_tests.rs` hold them.
+
+| Lines | Outcome |
+| --- | --- |
+| SANY exits 0 and prints `Semantic processing of module <Model>MC`, with no `*** Errors:` and no `Fatal errors` | TLC runs |
+| any other SANY run, such as `*** Errors: 1` after `Semantic errors:` at exit 0, or `***Parse Error***` at exit 255 | tool failure (2) |
+| `Error: Java ran out of memory.` on standard output, or `java.lang.OutOfMemoryError` on standard error | incomplete (3) |
+| exit 0, `Model checking completed. No error has been found.` once, `G states generated, D distinct states found, 0 states left on queue.` once with D above 0, and no other line that starts `Error:` | credited (0) |
+| the same with D equal to 0 | mismatch (1): no state was checked |
+| exit 12 and the one error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
+| exit 11 and the one error line `Error: Deadlock reached.` | mismatch (1) |
+| any other output | tool failure (2) |
+
+The line `Error: The behavior up to this point is:` heads a trace; the decision reads it as no
+error of its own.
+
+## Pins
+
+| Tool | Probe | Pin |
+| --- | --- | --- |
+| `java` | the quoted version on the first line of `java -version`'s standard error | `java` |
+| the jar | its sha256 | `jar.sha256` of `verification/tlc/expected.json` |
+| the jar | `Implementation-Version` of `META-INF/MANIFEST.MF`, which the JDK's own `jar` tool extracts: `java -m jdk.jartool/sun.tools.jar.Main --extract --file <jar> META-INF/MANIFEST.MF` | `tla2tools` |

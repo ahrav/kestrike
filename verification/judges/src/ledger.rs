@@ -198,18 +198,20 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
             continue;
         }
         let words: Vec<&str> = content.split_whitespace().collect();
-        let [dash, name, version] = words.as_slice() else {
+        let [dash, name, version @ ..] = words.as_slice() else {
             return Err(refuse(format!(
                 "{shown}:{number}: a tools item is not `- <name> <version>`"
             )));
         };
+        if version.is_empty() {
+            return Err(refuse(format!(
+                "{shown}:{number}: a tools item is not `- <name> <version>`"
+            )));
+        }
         if *dash != "-" {
             return Err(refuse(format!("{shown}:{number}: a malformed tools item")));
         }
-        if found
-            .insert(name.to_string(), version.to_string())
-            .is_some()
-        {
+        if found.insert(name.to_string(), version.join(" ")).is_some() {
             return Err(refuse(format!("{shown}:{number}: a repeated tools item")));
         }
     }

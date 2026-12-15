@@ -85,14 +85,21 @@ fn json_with_a_repeated_key_or_trailing_text_is_refused() {
 fn the_tools_list_pins_each_wanted_tool_once() {
     let scratch = fresh();
     let path = scratch.path().join("project.yaml");
-    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  - rustc 1.99.0\n  - loom 0.7.2\nfrozen_paths:\n  - verification/judges/\n";
+    let pinned = "system: kestrike\ntools:\n  - cargo 1.99.0 # the stable pin\n  - rustc 1.99.0\n  - loom 0.7.2\n  - tla2tools 2.0  2026-10-06\nfrozen_paths:\n  - verification/judges/\n";
     fs::write(&path, pinned).expect("a project");
-    let found = pins(&path, &["cargo", "rustc"]).expect("the pins");
+    let found = pins(&path, &["cargo", "rustc", "tla2tools"]).expect("the pins");
     let wanted: Vec<(&str, &str)> = found
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    assert_eq!(wanted, [("cargo", "1.99.0"), ("rustc", "1.99.0")]);
+    assert_eq!(
+        wanted,
+        [
+            ("cargo", "1.99.0"),
+            ("rustc", "1.99.0"),
+            ("tla2tools", "2.0 2026-10-06")
+        ]
+    );
     let cases = [
         (
             "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\n  - cargo 1.99.0\n",
@@ -100,7 +107,11 @@ fn the_tools_list_pins_each_wanted_tool_once() {
         ),
         ("tools:\n  - cargo 1.99.0\n", "pins no version of rustc"),
         (
-            "tools:\n  - cargo 1.99.0 extra\n  - rustc 1.99.0\n",
+            "tools:\n  - cargo\n  - rustc 1.99.0\n",
+            "is not `- <name> <version>`",
+        ),
+        (
+            "tools:\n  -\n  - rustc 1.99.0\n",
             "is not `- <name> <version>`",
         ),
         (

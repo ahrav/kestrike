@@ -129,8 +129,10 @@ the group id stays the program's while the phase signals it.
 rows, a row with no string `id`, and a row with no string `judge` are
 refused. A JSON key that occurs twice in an object and trailing text are
 refused. `ledger::pins` reads the one `tools` list of
-`verification/project.yaml`, each item `- <name> <version>`, and refuses a
-repeated tool, another item form and a wanted tool with no pin. A read
+`verification/project.yaml`, each item `- <name> <version>`, where the
+version is every word after the name joined by one space, as
+`- tla2tools 2.0 2026-10-06`, and refuses a repeated tool, an item with no
+version, another item form and a wanted tool with no pin. A read
 refuses what is no regular file, a FIFO included, and a file of more than
 64 MiB.
 
