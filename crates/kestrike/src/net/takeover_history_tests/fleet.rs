@@ -2258,9 +2258,6 @@ impl From<Refusal> for Stopped {
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
 /// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
 /// reconciler actor.
-/// In a run whose `recon.incarnations` is empty, `judge` keeps a settle row's failure and otherwise fails the
-/// settle verdict by `oracles::SETTLE_ROWS` when the sorted shard numbers of `evidence.settle` differ from
-/// `1..=config.shape.shards`.
 /// In every run `judge` keeps a retention row's failure and otherwise fails the retained-set verdict by
 /// `oracles::RETENTION_ROWS` when the sorted shard numbers of `evidence.retention` differ from
 /// `1..=config.shape.shards`. Credit evaluation reads every failed verdict in every scenario
