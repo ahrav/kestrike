@@ -72,8 +72,8 @@ pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 if [ -n "${STUB_WATCH:-}" ]; then
   for watched in $STUB_WATCH; do
-    if [ -n "${!watched+set}" ]; then
-      echo "$watched set=[${!watched}] $*"
+    if env | grep -q -- "^$watched="; then
+      echo "$watched set $*"
     else
       echo "$watched unset $*"
     fi
