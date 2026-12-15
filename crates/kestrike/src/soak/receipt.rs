@@ -38,7 +38,9 @@ use crate::bind::{
 ///
 /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
 /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
-/// a different directory, and if the soak store's name resolves to a directory other than the alias scan listed.
+/// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
+/// presence, and if the receipt's opened parent is the soak store or is the locked directory with the receipt at a
+/// reserved name.
 /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
 /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
 /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
@@ -86,15 +88,21 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             if own.file_type().is_block_device() {
                 return Err(block.to_owned());
             }
-            alias(state, &own).and_then(|scanned| {
-                #[cfg(test)]
-                if let Some(pause) = BEHIND_ALIAS.take() {
-                    pause();
-                }
-                still_named(state)?;
-                still_target(path, &own)?;
-                still_store(state, scanned.as_ref())
-            })?;
+            #[cfg(test)]
+            if let Some(pause) = BEHIND_OPEN.take() {
+                pause();
+            }
+            let scanned = alias(state, &own)?;
+            #[cfg(test)]
+            if let Some(pause) = BEHIND_ALIAS.take() {
+                pause();
+            }
+            still_named(state)?;
+            still_target(path, &own)?;
+            still_store(state, scanned.as_ref())?;
+            if let Some(record) = entry.record(state)? {
+                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+            }
             Ok(own)
         });
     let own = match checked {
@@ -261,29 +269,34 @@ fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 /// # Errors
 ///
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
-/// returns an error, listing the store directory fails, reading a record's metadata fails with an error other than
-/// `NotFound`, or reading a store entry fails.
+/// returns an error, listing the store directory fails, reading a fixed record's metadata fails with an error other
+/// than `NotFound`, or reading the metadata of a name either listing returned fails, `NotFound` included.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr| match directory
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| match directory
         .target_metadata(name)
     {
         Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
     };
     let state = state.directory();
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, shown, OsStr::new(&staged))? {
+            if same(state, shown, OsStr::new(&staged), false)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
     }
     // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
     // finds them.
-    for name in state.names().map_err(state_lookup)? {
-        if digested(name.as_bytes()) && same(state, shown, &name)? {
+    let names = state.names().map_err(state_lookup)?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_STATE_LISTING.take() {
+        pause();
+    }
+    for name in names {
+        if digested(name.as_bytes()) && same(state, shown, &name, true)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
@@ -293,8 +306,13 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     let Some(store) = store(state).map_err(store_lookup)? else {
         return Ok(None);
     };
-    for name in store.names().map_err(store_lookup)? {
-        if same(&store, &shown.join(STORE_DIR), &name)? {
+    let names = store.names().map_err(store_lookup)?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_STORE_LISTING.take() {
+        pause();
+    }
+    for name in names {
+        if same(&store, &shown.join(STORE_DIR), &name, true)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
                 name.to_string_lossy()
@@ -305,7 +323,8 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
 }
 
 /// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed, or
-/// to be absent if `alias` returned `None`. `still_store` checks that condition at its post-scan lookup.
+/// to be absent if `alias` returned `None`. A stand-in directory present at that name through the scan and this
+/// lookup passes, and the store client resolves the name again when it opens the store.
 fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(), String> {
     let standing = store(state.directory()).map_err(store_lookup)?;
     let listed = match (scanned, standing) {
@@ -318,7 +337,7 @@ fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(),
     };
     if !listed {
         return Err(format!(
-            "receipt: the {STORE_DIR} directory names another directory than the one the alias scan listed"
+            "receipt: the {STORE_DIR} name resolves otherwise than at the alias scan"
         ));
     }
     Ok(())
@@ -386,6 +405,9 @@ thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_STATE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
