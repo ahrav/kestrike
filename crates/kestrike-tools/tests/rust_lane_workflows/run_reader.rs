@@ -434,6 +434,29 @@ fn the_credit_reader_refuses_a_line_it_cannot_place_and_a_credit_command_of_a_re
     assert_eq!(workflow::credit(&noted, "miri"), "bash scripts/real.sh");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn each_job_that_credits_a_receipt_holds_one_credit_step_that_names_the_job() {
+    let text = workflow::read(workflow::WORKFLOW);
+    let jobs = workflow::workflow_jobs(&text);
+    let credited: Vec<&str> = jobs
+        .iter()
+        .filter(|(_, body)| {
+            body.contains("Obligation receipt and credit")
+                || body.contains("verify-receipts credit")
+        })
+        .map(|(job, _)| job)
+        .collect();
+    for job in ["workspace", "fuzz", "quint"] {
+        assert!(credited.contains(&job), "{job} among {credited:?}");
+    }
+    for job in credited {
+        let command = workflow::credit(&text, job);
+        let head = format!("bash scripts/tool.sh verify-receipts credit --job {job} ");
+        assert!(command.starts_with(&head), "{job}: {command}");
+    }
+}
+
 #[test]
 fn a_document_start_line_opens_the_workflow() {
     let text = "---\njobs:\n  fis:\n    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
