@@ -147,7 +147,7 @@ fn a_handoff_notes_the_outgoing_tenure_s_withdrawal_before_its_close_and_its_tea
     let own: Vec<&Step> = (steps.list.iter())
         .filter(|step| match step {
             Step::Commands { tenure: of, .. } | Step::Withdrawn { tenure: of } => *of == tenure,
-            Step::Fenced { .. } | Step::Recovered { .. } => false,
+            Step::Fenced { .. } | Step::Recovered { .. } | Step::Dropped { .. } => false,
         })
         .collect();
     let [
