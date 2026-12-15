@@ -20,7 +20,7 @@ use super::crash::{Interrupted, Recovered, Timing, filling_left, ruled, unreache
 use super::crash_tests::{Cycle, KEYS, SESSION, armed, check, rows_of, tagged, tenure};
 use super::instants::{Checkpoint, Given, Instant, Loaded, Record, line};
 use super::ops::{PLANT, Plant};
-use super::owner_tests::{Doubled, SEED, rig, shape};
+use super::owner_tests::{Doubled, rig, shape};
 use super::passes::Removal;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -158,8 +158,9 @@ fn a_crash_at_a_held_pass_relays_the_hold_and_the_check_reads_the_checkpoint_the
         let named = named.expect("the checkpoint the record names");
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
-        let (second, (whole, strayed, unheld), _) =
+        let (second, (whole, strayed, unheld, behind), _) =
             tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+                let behind = (capture(exercise, &given), settle(exercise, Form::Published));
                 let whole = judged(exercise);
                 let loaded = Loaded::read(dir, base, 2).unwrap().unwrap();
                 let other = Checkpoint {
@@ -175,8 +176,13 @@ fn a_crash_at_a_held_pass_relays_the_hold_and_the_check_reads_the_checkpoint_the
                 unheld.pass.as_mut().unwrap().reached = false;
                 let name = record_name("instant", 1);
                 state::publish(dir, &name, line(&unheld).as_bytes()).unwrap();
-                (whole, strayed, judged(exercise))
+                (whole, strayed, judged(exercise), behind)
             });
+        assert_eq!(
+            behind,
+            ((1, Vec::new()), 1),
+            "{word}: a start behind an earlier one holds no pass to capture or to release"
+        );
         assert_eq!(
             (second.open, &second.stopped),
             (Opened::Warm, &Stopped::Clean),
@@ -224,16 +230,21 @@ fn a_mutation_under_a_held_pass_lands_a_row_for_each_act_and_a_settled_publish_i
         let mut doubled = Doubled::new();
         let (first, done, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             let filled = fill(exercise, &given, true);
+            let unheld = mutate(exercise, &given);
             let left = ledger(exercise);
             let (captured, _) = capture(exercise, &given);
             let mutated = mutate(exercise, &given);
             let landed = record(exercise);
             let settled = settle(exercise, form);
             kill.store(true, Ordering::Release);
-            (filled, left, captured, mutated, landed, settled)
+            (filled, unheld, left, captured, mutated, landed, settled)
         });
-        let (filled, left, captured, mutated, landed, settled) = done;
+        let (filled, unheld, left, captured, mutated, landed, settled) = done;
         assert_eq!((filled, captured), (0, 0), "{word}: {first:?}");
+        assert_eq!(
+            unheld, 1,
+            "{word}: a mutation sends nothing while the record shows no hold at the stage"
+        );
         let first_fills: Vec<Act> = cycle.acts.steps().take(KEYS as usize - 1).collect();
         assert_eq!(rows(&left), first_fills, "{word}: the fill left its tail");
         assert_eq!((mutated, settled), (0, 0), "{word}: {first:?}");
