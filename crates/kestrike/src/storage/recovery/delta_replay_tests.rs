@@ -991,8 +991,8 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
             .err()
             .map(|hole| (hole, fed))
     });
-    let (hole, fed) = refused.unwrap();
-    assert_eq!(hole, BlockHole::Content);
+    let (refusal, fed) = refused.unwrap();
+    assert_eq!(refusal, BlockHole::Content);
     assert!(
         fed <= 57 + 72 + 8 * 2115 + 4000,
         "refused once the body passed the widest"
@@ -1041,11 +1041,7 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
     let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
     assert_eq!(load.entries, vec![x.clone()]);
     assert!(load.report.superseded.is_empty());
-    let content_hole = vec![Hole {
-        lsn: 0,
-        cause: BlockHole::Content,
-    }];
-    assert_eq!(load.report.damage, content_hole);
+    assert_eq!(load.report.damage, hole(0));
     // A REPLACE whose body fails its decode, its new entry's two extents made one, is no whole record: it is a content
     // hole that applies neither half, so it excludes nothing and the old entry stays.
     let replace = Record::Replace {
@@ -1062,18 +1058,26 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
     let mut packer = Packer::default();
     push(&mut packer, 0, (kind, &body));
     packer.seal();
-    let payload = packer.sealed.pop_front().unwrap();
+    let unit = seal(
+        Crc32c::detect(),
+        block(0),
+        &packer.sealed.pop_front().unwrap(),
+    );
+    // The block passes its own checks and yields the body whole, so the record's decode is what fails.
+    let parts = decode(Crc32c::detect(), block(0), SESSION, &unit[..], Vec::new()).unwrap();
+    let mut assembler = Assembler::default();
+    assert_eq!((assembler.admit(&parts), parts.len()), (Ok(()), 1));
+    let whole = assembler.feed(parts[0]).unwrap();
+    assert_eq!(whole.as_deref(), Some(&body[..]), "premise: a whole body");
     let mut medium = Medium::default();
-    medium
-        .units
-        .insert(0, seal(Crc32c::detect(), block(0), &payload));
+    medium.units.insert(0, unit);
     let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
     assert_eq!(load.entries, vec![x]);
     assert!(
         load.report.excluded.is_empty(),
         "a REPLACE whose body fails its decode excludes nothing"
     );
-    assert_eq!(load.report.damage, content_hole);
+    assert_eq!(load.report.damage, hole(0));
     // A base entry whose own extents overlap is withheld, so it claims no unit another entry owns.
     let overlapping = owner(2, &[(10, 3), (11, 1)]);
     let mut neighbour = owner(3, &[(12, 1)]);
