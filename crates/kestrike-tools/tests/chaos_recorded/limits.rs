@@ -4,6 +4,10 @@
 //! compares standard output, standard error, the exit status and the receipt with what the
 //! frozen script gave under the limit the row's `start` names in kibibytes.
 //!
+//! A shell sets the limit with `ulimit -v` and executes the tool in its own place, so the exit
+//! status of a start is the tool's. When `ulimit -v` fails, the shell exits 125 and the replay
+//! fails that start with the limit named.
+//!
 //! The tool's image holds address space the script never held, and its size follows the build's
 //! profile and the tools the binary carries. The address space limit applies both to the initial
 //! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
@@ -68,6 +72,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Object, Value};
 
 use super::command::{ENVIRONMENT, TOOLS};
+use super::contract_child::limited;
 use super::judges::{now, receipt};
 use super::roots::{end, read, stream};
 use super::support::{
@@ -89,6 +94,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 
 /// The replay treats a tool still running after 120 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// The shell exits with `REFUSED` when `ulimit -v` fails. The replay fails a start that ends
+/// with this status.
+const REFUSED: i32 = 125;
 
 /// The count of the rows for which [`conditional`] gives `false`.
 const UNCONDITIONAL: usize = 48;
@@ -571,19 +580,30 @@ impl Room {
 
 /// `limit` uses kibibytes; `None` selects `unlimited`.
 fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
+    started_below(tree, row, limit, None)
+}
+
+/// `Some(ceiling)` starts the shell with a hard address space limit of `ceiling` bytes.
+fn started_below(
+    tree: &Tree,
+    row: &Object,
+    limit: Option<u64>,
+    ceiling: Option<u64>,
+) -> (Outcome, bool) {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
     let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
-    let mut script = format!("ulimit -v {limit} && exec \"$@\"");
+    let mut script = format!("ulimit -v {limit} || exit {REFUSED}; exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
             script.push_str(&format!(" {number}>&-"));
         }
     }
     let words = items_of(row, "args").iter();
-    let mut child = Command::new(executable_on("sh", &search))
+    let mut command = Command::new(executable_on("sh", &search));
+    command
         .args(["-c", &script, "sh", env!("CARGO_BIN_EXE_kestrike-tools")])
         .arg(&tree.root)
         .arg(tool_of(row))
@@ -593,9 +613,12 @@ fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
         .envs(environment(row))
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .expect("the tool starts");
+        .stderr(stderr);
+    let spawn = |mut command: Command| match ceiling {
+        Some(ceiling) => limited(command, ceiling),
+        None => command.spawn().expect("the tool starts"),
+    };
+    let mut child = spawn(command);
     let begun = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("the start is waited for") {
@@ -611,6 +634,13 @@ fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    assert_ne!(
+        status.code(),
+        Some(REFUSED),
+        "{}: the shell could not set an address space limit of {limit} KiB, or the tool gave \
+         the shell's status for that, {REFUSED}",
+        text_of(row, "id")
+    );
     let code = status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
@@ -899,6 +929,33 @@ fn one_command_is_refused_under_one_limit_and_held_under_another() {
         })
         .count();
     assert_eq!(pairs, 19);
+}
+
+/// A shell that exits 1 when it cannot set the limit matches this row's recorded result.
+#[test]
+fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
+    const CLOSED: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.\
+                          address-space-25000.stderr-closed";
+    let (document, _) = document(NAME);
+    let row = document.rows().find(|row| text_of(row, "id") == CLOSED);
+    let row = row.expect("the file holds the row");
+    assert!(matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "1"));
+    assert_eq!((text_of(row, "stdout"), text_of(row, "stderr")), ("", ""));
+    assert!(items_of(row, "written").is_empty());
+    assert_eq!(end(row, "stderr"), "closed");
+    let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
+    let ceiling = own.map_or(1 << 40, |own| own.min(1 << 40));
+    let limit = ceiling / 1024 * 2;
+    let tree = Tree::build(&document, row);
+    tree.sources("chaos_judges");
+    let start = || started_below(&tree, row, Some(limit), Some(ceiling));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+    let said = match refused {
+        Ok((result, _)) => panic!("a refused limit gave exit {}", result.exit),
+        Err(said) => *said.downcast::<String>().expect("a panic with a message"),
+    };
+    let owed = format!("{CLOSED}: the shell could not set an address space limit of {limit} KiB");
+    assert!(said.contains(&owed), "{said}");
 }
 
 #[test]
