@@ -6,18 +6,25 @@
 //!
 //! - REFUSE-BEFORE-ACCESS: [`PrincipalKeys::load`] takes a path, the configuration's principals and its PUT grant
 //!   and holds no disk, store or port, so each refusal returns before any device or store access.
-//! - KEYS-NOT-QUOTED: a refusal names a principal of the configuration or a line number and holds no key text,
-//!   and `Debug` prints no key byte. Each line is judged by itself, from its bytes: a line whose key is
-//!   malformed, bytes that are no text among them, names its principal where the configuration holds that
-//!   principal and its line number otherwise.
+//! - KEYS-NOT-QUOTED: no refusal holds key text, and `Debug` prints no key byte. A refusal of the loader's own
+//!   rules names a principal of the configuration or a line number: each line is judged by itself, from its
+//!   bytes, and a line whose key is malformed, bytes that are no text among them, names its principal where
+//!   the configuration holds that principal and its line number otherwise. A refusal of [`KeyRing::load`] or of
+//!   the grant's load is carried as returned, and the ring's `Unknown` names a principal that stands in the key
+//!   file alone.
 //! - ONE-BODY-A-RULE: the rules over the peers are [`KeyRing::load`]'s and the rules over the PUT grant are
 //!   `PutPermits::load`'s, the two loads an owner's start runs over the same view. The loader runs each once
 //!   over a scratch budget it drops and restates neither, and [`PrincipalKeys::with_view`] is the one body
 //!   that builds the view, for the loader's check and for the caller.
-//! - READ-ONCE: the configuration file and the key file are each read once, at a start, and nothing pairs the
-//!   two. A writer that changes both replaces the key file first where the change grants a principal and the
-//!   configuration first where it takes a grant away, each by a rename, so that no start between the two
-//!   replacements reads a grant beside a key it was not meant for.
+//! - READ-ONCE: the configuration file and the key file are each read once, at a start, the configuration first
+//!   and then the key file its `keys` value names, and nothing else pairs the two. A writer therefore publishes
+//!   a change of the keys at one point. It writes the whole new key file under a name no configuration names
+//!   yet, syncs that file and its directory, and then replaces the configuration, whose `keys` line names the
+//!   new file: a synced file renamed into place, and its directory synced. It leaves the earlier key file as
+//!   it stands while a start that read the earlier configuration can still open it. A start then reads one
+//!   configuration beside the key file that configuration was written for, wherever its two reads fall, and a
+//!   power loss leaves the earlier pair or the new one. A change of the configuration alone is that one
+//!   replacement.
 
 use std::path::Path;
 
