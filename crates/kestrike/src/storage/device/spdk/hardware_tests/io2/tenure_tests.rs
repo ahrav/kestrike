@@ -1,6 +1,7 @@
 //! The capture tenure over the cell's simulated rig.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -673,6 +674,71 @@ fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
         assert_eq!(behind, expected, "{word}: {:?}", ran.spans);
         assert!(!steady.held() && !saturation.held(), "{word}");
     }
+}
+
+/// A stand over a simulated rig that records each stretch and each draw, and hands the rig a session only in its draw, so an open with no draw ahead of it finds none.
+struct Drawn<'a> {
+    sim: Sim<'a>,
+    calls: Vec<&'static str>,
+    refuses: bool,
+}
+
+impl<'a> Stand<'a> for Drawn<'a> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        Ok(dir.to_owned())
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.calls.push(match stretch {
+            Stretch::Zero => "zero",
+            Stretch::Serve => "serve",
+        });
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        self.calls.push("draw");
+        if self.refuses {
+            return Err(Cut::new("draw refused"));
+        }
+        self.sim.drawn = None;
+        let session = self.sim.authority();
+        self.sim.drawn = Some(VecDeque::from([session]));
+        Ok(())
+    }
+}
+
+/// The tenure draws its open's session between its zeroing and its open: the stretches and the draw run in that order, the cold open takes the session the draw brought, and a draw that refuses cuts the tenure there with no open.
+#[test]
+fn the_capture_tenure_draws_its_session_between_its_zeroing_and_its_open() {
+    let (plan, dir) = (plan(), Dir::new());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let drawing = |refuses: bool| {
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        sim.drawn = Some(VecDeque::new());
+        let mut stand = Drawn {
+            sim,
+            calls: Vec::new(),
+            refuses,
+        };
+        let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+        let left = stand.sim.drawn.as_ref().map(VecDeque::len);
+        (ran, stand.calls, left)
+    };
+    let (ran, calls, left) = drawing(false);
+    assert_eq!(calls, ["zero", "draw", "serve"]);
+    assert_eq!(ran.cut, None);
+    assert_eq!(ran.open.as_ref().map(|open| open.open), Some(Opened::Cold));
+    assert_eq!(left, Some(0), "the open took the session the draw brought");
+
+    let (ran, calls, _) = drawing(true);
+    assert_eq!(calls, ["zero", "draw"]);
+    assert_eq!(ran.cut, Some(Cut::new("draw refused")));
+    assert!(ran.open.is_none());
 }
 
 /// A stand over a simulated rig that admits `held` for whatever directory it is given.

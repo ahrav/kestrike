@@ -540,6 +540,113 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
     stop(&mut sim, tenure).unwrap();
 }
 
+/// The walk takes `UNIT_ENTRIES` slots a step: over a pool of one slot more than a turn, and over a pool of exactly two turns, it takes two steps that copy slots and a third that finds none.
+#[test]
+fn the_walk_takes_a_turn_of_unit_entries_slots_a_step() {
+    let turn = UNIT_ENTRIES as usize;
+    for slots in [turn + 1, 2 * turn] {
+        let (mut plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+        plan.shape.keys = slots as u64 - 1;
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+        let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+        let pool = tenure.volume().storage().pool().records().len();
+        assert_eq!(pool, slots, "premise: the pool's slots");
+        let layout = plan.shape.admitted().unwrap();
+        let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+        pass.borrow_mut().start(now.get()).unwrap();
+        let walked = |pass: &Pass<'_>| pass.turn() != Turn::Walk;
+        let (_, walks) = stepped(&mut sim, &mut tenure, (&pass, &now), walked);
+        assert_eq!(walks, 3, "{slots} slots");
+        stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+        assert!(pass.borrow().intact(), "{slots} slots");
+        stop(&mut sim, tenure).unwrap();
+    }
+}
+
+/// A layout that admits the members and not their extent rows refuses the stage's reservation: the pass ends early there with that refusal, takes no unit turn, does not read intact and is not in flight behind its end.
+#[test]
+fn a_refused_reservation_ends_the_pass_early_with_no_unit_staged() {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let mut layout = plan.shape.admitted().unwrap();
+    (layout.entries, layout.slot_units) = (8, 2);
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let (turns, _) = stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let taken: Vec<Turn> = turns.iter().map(|(turn, _)| *turn).collect();
+    assert_eq!(
+        taken,
+        [Turn::Save, Turn::Encode, Turn::Finish, Turn::Ended],
+        "no unit turn"
+    );
+    let pass = pass.into_inner();
+    let cut = pass.ended_early().map(|cut| cut.what.as_str());
+    assert!(
+        cut.is_some_and(|cut| cut.starts_with("capture-reserve Placement")),
+        "{cut:?}"
+    );
+    assert_eq!(
+        (pass.intact(), pass.units(), pass.word()),
+        (false, 0, Word::Out)
+    );
+    stop(&mut sim, tenure).unwrap();
+}
+
+/// A busy capture mutex keeps the pass at its walk, at its side list and at its proof, and reads as not in flight; with the mutex free again the pass runs intact to its end. A pass the storage abandons at its side list ends early there.
+#[test]
+fn a_busy_mutex_keeps_the_pass_at_its_turn_and_an_abandonment_at_the_side_list_ends_it() {
+    for at in [Turn::Walk, Turn::Save, Turn::Prove] {
+        let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+        let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+        let storage = tenure.volume().storage();
+        let layout = plan.shape.admitted().unwrap();
+        let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+        pass.borrow_mut().start(now.get()).unwrap();
+        let reached = |pass: &Pass<'_>| pass.turn() == at;
+        stepped(&mut sim, &mut tenure, (&pass, &now), reached);
+        let busy = storage.pool().capture_membership_lock().unwrap();
+        let left = Cell::new(3usize);
+        let three = |_: &Pass<'_>| left.replace(left.get().saturating_sub(1)) == 0;
+        let (turns, steps) = stepped(&mut sim, &mut tenure, (&pass, &now), three);
+        assert_eq!((turns, steps), (Vec::new(), 3), "{at:?} waits");
+        assert_eq!(pass.borrow().word(), Word::Out, "{at:?}");
+        drop(busy);
+        stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+        let pass = pass.into_inner();
+        assert!(pass.intact() && pass.ended_early().is_none(), "{at:?}");
+        stop(&mut sim, tenure).unwrap();
+    }
+
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let storage = tenure.volume().storage();
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut().start(now.get()).unwrap();
+    let saves = |pass: &Pass<'_>| pass.turn() == Turn::Save;
+    stepped(&mut sim, &mut tenure, (&pass, &now), saves);
+    storage.pool().capture_membership_lock().unwrap().abandon();
+    stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
+    let pass = pass.into_inner();
+    let cut = pass.ended_early().map(|cut| cut.what.as_str());
+    assert_eq!(
+        (cut, pass.intact()),
+        (Some("capture-saved Abandoned"), false)
+    );
+    stop(&mut sim, tenure).unwrap();
+}
+
 /// A pass the storage abandoned ends early at its next call, and one ended early never reads intact.
 #[test]
 fn an_abandoned_pass_ends_early_at_its_next_call_with_its_cut() {
