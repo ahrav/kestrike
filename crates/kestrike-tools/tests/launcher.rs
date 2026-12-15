@@ -18,10 +18,7 @@
 //! write; `build-keeps` makes it preserve an existing binary.
 //!
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
-//! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
-//! readonly `RUSTC` with no value on bash 4.4, where `${name@a}` is empty for such a name, and the values
-//! that hold lines like records up to bash 5.1, where `declare -p` prints a value's line feed as it
-//! stands.
+//! directory first there.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -84,8 +81,27 @@ const CHECKED: [&str; 16] = [
     "CARGO_TARGET_DIR",
 ];
 
+const LISTED: [&str; 15] = [
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "CARGO_BUILD_JOBS",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "TERM",
+];
+
 const RUSTUP: &str = r#"#!/bin/sh
 root='@ROOT@'
+env > "$root/rustup.$1.env"
 args=
 for arg; do args="$args[$arg]"; done
 printf 'rustup %s|%s|RUSTUP_HOME=%s|CARGO_HOME=%s|RUSTUP_TOOLCHAIN=%s|RUSTUP_AUTO_INSTALL=%s\n' "$args" \
@@ -108,6 +124,8 @@ args=
 for arg; do args="$args[$arg]"; done
 printf 'cargo %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
 env > "$root/cargo.env"
+cat "/proc/$PPID/cmdline" > "$root/cargo.argv"
+cat "/proc/$PPID/environ" > "$root/cargo.start"
 echo 'stand-in cargo: compiling'
 echo 'warning: the stand-in cargo on standard error' >&2
 if [ -e "$root/answers/build-fails" ]; then
@@ -505,13 +523,11 @@ fn refused_early(tree: &Tree, row: &str, output: &Output, line: &str) {
     assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
 }
 
-/// Asserts that the last build saw the caller's environment `caller` with the cleared variables
-/// removed, and each of the launcher's own settings, apart from the variables a shell sets.
 fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) {
     let pinned = format!("{PIN}-{HOST}");
     let mut expected: BTreeMap<String, String> = caller
         .iter()
-        .filter(|(name, _)| !CLEARED.contains(name))
+        .filter(|(name, _)| LISTED.contains(name))
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     expected.insert("PATH".to_owned(), tree.default_path());
@@ -529,10 +545,48 @@ fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) 
     assert_eq!(tree.environment("rustc.env"), expected);
 }
 
+fn started_clean(tree: &Tree, row: &str, path: &str, caller: &[(&str, &str)]) {
+    let fields = |name: &str| -> Vec<String> {
+        let bytes = fs::read(tree.at(name)).expect("the start's record reads");
+        bytes
+            .split_inclusive(|&byte| byte == 0)
+            .map(|field| {
+                let (end, field) = field.split_last().expect("a field holds its end");
+                assert_eq!(*end, 0, "{row}: {name} ends each field in a NUL byte");
+                String::from_utf8(field.to_vec()).expect("the field reads as UTF-8")
+            })
+            .collect()
+    };
+    let launcher = tree.launcher().display().to_string();
+    let words = [
+        "/bin/bash",
+        "--noprofile",
+        "--norc",
+        "--",
+        launcher.as_str(),
+        "--build",
+    ];
+    assert_eq!(fields("cargo.argv"), words, "{row}");
+    let entries: Vec<String> = LISTED
+        .iter()
+        .filter_map(|&name| {
+            let value = match name {
+                "PATH" => Some(path),
+                _ => caller
+                    .iter()
+                    .find(|(given, _)| *given == name)
+                    .map(|&(_, value)| value),
+            };
+            value.map(|value| format!("{name}={value}"))
+        })
+        .collect();
+    assert_eq!(fields("cargo.start"), entries, "{row}");
+}
+
 enum Pin {
     Read,
     NoneSingle,
-    /// The pin read, with a NUL byte read as 0x02, that the list then does not name.
+    /// `NotInstalled` carries the pin of a failed lookup in rustup's toolchain list.
     NotInstalled(&'static str),
 }
 
@@ -614,7 +668,7 @@ fn the_pin_is_read_by_the_line_rule() {
         (
             "NUL in the value",
             lf.replace(&quoted, "\"1.99\0.0\""),
-            Pin::NotInstalled("1.99\u{2}.0"),
+            Pin::NoneSingle,
         ),
         (
             "value with a tab",
@@ -634,12 +688,47 @@ fn the_pin_is_read_by_the_line_rule() {
         (
             "a control byte in the value",
             lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
-            Pin::NotInstalled("1.99\u{2}.0\u{7f}"),
+            Pin::NoneSingle,
         ),
         (
             "bytes above ASCII in the value",
             lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
-            Pin::NotInstalled("1.99\u{a0}.0\u{2003}"),
+            Pin::NoneSingle,
+        ),
+        (
+            "the byte 0x02 in the value",
+            lf.replace(&quoted, "\"1.99\u{2}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "the byte 0x1f ahead of the value",
+            lf.replace(&quoted, "\"\u{1f}1.99.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "the byte 0x7f behind the value",
+            lf.replace(&quoted, "\"1.99.0\u{7f}\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+00A0 in the value",
+            lf.replace(&quoted, "\"1.99\u{a0}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+2003 in the value",
+            lf.replace(&quoted, "\"1.99\u{2003}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+2003 alone",
+            lf.replace(&quoted, "\"\u{2003}\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "a letter above ASCII in the value",
+            lf.replace(&quoted, "\"1.99.0-\u{e9}\""),
+            Pin::NoneSingle,
         ),
         (
             "an empty value on the line before",
@@ -655,6 +744,11 @@ fn the_pin_is_read_by_the_line_rule() {
             "a glob value",
             lf.replace(&quoted, "\"*\""),
             Pin::NotInstalled("*"),
+        ),
+        (
+            "the first and the last ASCII graphic byte",
+            lf.replace(&quoted, "\"!~\""),
+            Pin::NotInstalled("!~"),
         ),
         (
             "the closing quote at the end",
@@ -711,21 +805,27 @@ fn the_pin_is_read_by_the_line_rule() {
     refused_early(&tree, "no pin and no rustup", &output, &line);
 }
 
-/// What the launcher makes of a pin under one locale: it builds with the pin, it reads the pin and
-/// finds it in no line of rustup's list, or it refuses the workflow.
-#[derive(Clone, Copy)]
-enum Taken {
-    Builds,
-    Listed,
-    Refused,
+fn rustup_ran_under(tree: &Tree, row: &str, locale: &str) {
+    for call in ["show", "toolchain", "which"] {
+        let environment = tree.environment(&format!("rustup.{call}.env"));
+        assert_eq!(
+            environment.get("LC_ALL").map(String::as_str),
+            Some(locale),
+            "{row}: rustup {call}"
+        );
+    }
 }
 
-/// The chaos digests hash the pin's line where every byte of the pin is ASCII graphic, 0x21 to 0x7E, and
-/// the launcher builds with such a pin under the C locale and under `C.UTF-8` alike. The digests refuse a
-/// workflow whose pin holds another byte, whatever the launcher makes of it: the launcher reads a pin
-/// with U+2003 or with a byte that is no UTF-8 under the C locale and refuses it under `C.UTF-8`, and it
-/// refuses a pin with a tab under both. The case fails on a host whose bash reads a letter of two bytes
-/// as one character under the C locale or as two under `C.UTF-8`.
+#[derive(Debug, PartialEq)]
+enum Taken {
+    Builds,
+    Refused,
+    Other(Option<i32>, String),
+}
+
+/// For each pin, the verdict of the chaos digests' projection and the launcher's verdict under
+/// `LC_ALL=C` and under `LC_ALL=C.UTF-8` agree: `Taken::Builds` where the projection hashes the pin's
+/// line and `Taken::Refused` where it refuses the workflow.
 #[test]
 fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
     use kestrike_tools::chaos_contract::projection::Input;
@@ -744,102 +844,212 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
         assert_eq!(
             text(&output.stdout),
             letters,
-            "{locale}: the characters bash counts in a letter of two bytes"
+            "{locale}: a letter of two bytes"
         );
     }
-    let rows: [(&str, &[u8], bool, [Taken; 2]); 4] = [
+    let rows: [(&str, &[u8], bool); 9] = [
+        ("a plain pin", PIN.as_bytes(), false),
+        ("a pin with U+2003", "1.99\u{2003}.0".as_bytes(), false),
+        ("a pin with a byte that is no UTF-8", b"1.99\xff.0", false),
+        ("a pin with a tab", b"1.99\t.0", false),
+        ("a pin with a DEL byte", b"1.99\x7f.0", false),
+        ("a pin with a space", b"1.99 .0", false),
+        ("a pin with the byte 0x1f", b"1.99\x1f.0", false),
+        ("a pin with the byte 0x80", b"1.99\x80.0", false),
         (
-            "a plain pin",
-            PIN.as_bytes(),
+            "a pin with U+212A under nocasematch",
+            "1.99\u{212a}.0".as_bytes(),
             true,
-            [Taken::Builds, Taken::Builds],
-        ),
-        (
-            "a pin with U+2003",
-            "1.99\u{2003}.0".as_bytes(),
-            false,
-            [Taken::Listed, Taken::Refused],
-        ),
-        (
-            "a pin with a byte that is no UTF-8",
-            b"1.99\xff.0",
-            false,
-            [Taken::Listed, Taken::Refused],
-        ),
-        (
-            "a pin with a tab",
-            b"1.99\t.0",
-            false,
-            [Taken::Refused, Taken::Refused],
         ),
     ];
-    for (row, pin, hashed, taken) in rows {
+    let (mut taken, mut expected) = (Vec::new(), Vec::new());
+    for (row, pin, folds) in rows {
         let workflow = [
             &b"name: checks\nenv:\n  STABLE: \""[..],
             pin,
             b"\"\njobs:\n",
         ]
         .concat();
-        match Input::Pin.sha256(&workflow) {
+        let hashed = match Input::Pin.sha256(&workflow) {
             Ok(digest) => {
-                assert!(hashed, "{row}: the digests hash the pin's line");
                 let line = [&b"  STABLE: \""[..], pin, b"\"\n"].concat();
                 let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
                 assert_eq!(digest, hexdigest(&line), "{row}");
+                true
             }
             Err(refusal) => {
-                assert!(!hashed, "{row}: the digests refuse the workflow");
                 assert!(refusal.reason().contains("no single STABLE"), "{row}");
+                false
             }
-        }
-        for ((locale, _), taken) in locales.into_iter().zip(taken) {
-            let row = format!("{row} under {locale}");
-            assert!(
-                !hashed || matches!(taken, Taken::Builds),
-                "{row}: the launcher builds with each pin the digests hash"
-            );
+        };
+        assert_eq!(
+            hashed,
+            pin == PIN.as_bytes(),
+            "{row}: the projection's verdict"
+        );
+        for (locale, _) in locales {
+            let case = format!("{row} under {locale}");
             let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
             fs::write(tree.workflow(), &workflow).expect("the row's workflow is written");
+            let file = tree.at("startup.sh").display().to_string();
+            let mark = tree.at("folds");
+            let mut caller = vec![("LC_ALL", locale)];
+            if folds {
+                let startup = format!(
+                    "shopt -s nocasematch\n[[ a == A ]] && : > '{}'\n",
+                    mark.display()
+                );
+                fs::write(&file, startup).expect("the startup file is written");
+                caller.push(("BASH_ENV", file.as_str()));
+            }
             let output = tree.start(
                 &tree.launcher(),
                 &tree.at("caller"),
                 &tree.default_path(),
-                &[("LC_ALL", locale)],
+                &caller,
                 &["scan-weakened-tests"],
             );
-            match taken {
-                Taken::Builds => {
-                    ran(&row, &output, 2);
+            assert_eq!(mark.exists(), folds, "{case}: the startup file ran");
+            let line = format!(
+                "{} pins no single STABLE toolchain",
+                tree.workflow().display()
+            );
+            let made = match output.status.code() {
+                Some(7) => {
+                    ran(&case, &output, 2);
                     assert_eq!(
                         tree.take_log(),
                         tree.resolved(text(pin), ("unset", "unset"), 2),
-                        "{row}"
+                        "{case}"
                     );
+                    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    rustup_ran_under(&tree, &case, locale);
+                    Taken::Builds
                 }
-                Taken::Listed => {
-                    let line = [
-                        &b"tool.sh: the pinned toolchain "[..],
-                        pin,
-                        format!("-{HOST} is not installed; install it with: ").as_bytes(),
-                        b"rustup toolchain install ",
-                        pin,
-                        b"\n",
-                    ]
-                    .concat();
-                    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
-                    assert_eq!(output.stderr, line, "{row}: {output:?}");
-                    assert!(output.stdout.is_empty(), "{row}: {output:?}");
-                    assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
+                Some(127) if output.stderr == format!("tool.sh: {line}\n").as_bytes() => {
+                    refused_early(&tree, &case, &output, &line);
+                    Taken::Refused
                 }
-                Taken::Refused => {
+                code => Taken::Other(code, String::from_utf8_lossy(&output.stderr).into_owned()),
+            };
+            taken.push((case.clone(), made));
+            expected.push((
+                case,
+                if hashed {
+                    Taken::Builds
+                } else {
+                    Taken::Refused
+                },
+            ));
+        }
+    }
+    assert_eq!(taken, expected);
+}
+
+/// The pin verdict is independent of the caller shell's tested `LC_ALL` attributes and `nocasematch`
+/// setting.
+#[test]
+fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
+    let states: [(&str, &str, &str, bool); 4] = [
+        ("a readonly LC_ALL", "readonly LC_ALL", "rx", false),
+        ("an integer LC_ALL", "declare -i LC_ALL", "ix", false),
+        (
+            "a lowercase LC_ALL with nocasematch",
+            "declare -l LC_ALL; shopt -s nocasematch",
+            "xl",
+            true,
+        ),
+        (
+            "a readonly LC_ALL with nocasematch",
+            "readonly LC_ALL; shopt -s nocasematch",
+            "rx",
+            true,
+        ),
+    ];
+    let pins: [(&str, &str, bool); 2] = [
+        ("the plain pin", PIN, true),
+        ("a pin with U+212A", "1.99\u{212a}.0", false),
+    ];
+    for (state, commands, attributes, folds) in states {
+        for locale in ["C", "C.UTF-8"] {
+            for (row, pin, builds) in pins {
+                let case = format!("{row} under {state} and {locale}");
+                let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+                fs::write(tree.workflow(), workflow_text("\n").replace(PIN, pin))
+                    .expect("the row's workflow is written");
+                let file = tree.at("startup.sh").display().to_string();
+                let mark = tree.at("state");
+                let startup = format!(
+                    "{commands}\ndeclare -p LC_ALL >> '{mark}'\n[[ a == A ]] && echo folds >> '{mark}'\n",
+                    mark = mark.display()
+                );
+                fs::write(&file, startup).expect("the startup file is written");
+                let caller = [("LC_ALL", locale), ("BASH_ENV", file.as_str())];
+                let output = tree.start(
+                    &tree.launcher(),
+                    &tree.at("caller"),
+                    &tree.default_path(),
+                    &caller,
+                    &["scan-weakened-tests"],
+                );
+                let mut recorded = format!("declare -{attributes} LC_ALL=\"{locale}\"\n");
+                if folds {
+                    recorded.push_str("folds\n");
+                }
+                assert_eq!(
+                    fs::read_to_string(&mark).expect("the startup file's record reads"),
+                    recorded,
+                    "{case}"
+                );
+                if builds {
+                    ran(&case, &output, 2);
+                    assert_eq!(
+                        tree.take_log(),
+                        tree.resolved(PIN, ("unset", "unset"), 2),
+                        "{case}"
+                    );
+                    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    rustup_ran_under(&tree, &case, locale);
+                } else {
                     let line = format!(
                         "{} pins no single STABLE toolchain",
                         tree.workflow().display()
                     );
-                    refused_early(&tree, &row, &output, &line);
+                    refused_early(&tree, &case, &output, &line);
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_pin_test_that_cannot_start_or_fails_refuses_the_pin() {
+    const PROGRAMS: &str = "/usr/bin/env -i LC_ALL=C /usr/bin/grep";
+    assert!(!Path::new("/nonexistent").exists());
+    let rows: [(&str, &str); 5] = [
+        ("no env", "/nonexistent/env -i LC_ALL=C /usr/bin/grep"),
+        ("an env of mode 644", "/dev/null -i LC_ALL=C /usr/bin/grep"),
+        ("no grep", "/usr/bin/env -i LC_ALL=C /nonexistent/grep"),
+        ("a grep of mode 644", "/usr/bin/env -i LC_ALL=C /dev/null"),
+        (
+            "a grep that exits 2 on an unknown option",
+            "/usr/bin/env -i LC_ALL=C /usr/bin/grep --no-such-option",
+        ),
+    ];
+    for (row, programs) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+        assert_eq!(launcher.matches(PROGRAMS).count(), 1, "{row}");
+        fs::write(tree.launcher(), launcher.replace(PROGRAMS, programs))
+            .expect("the row's launcher is written");
+        let output = tree.call(&["scan-weakened-tests"]);
+        let line = format!(
+            "{} pins no single STABLE toolchain",
+            tree.workflow().display()
+        );
+        refused_early(&tree, row, &output, &line);
     }
 }
 
@@ -1168,8 +1378,7 @@ fn a_rustc_path_with_an_equals_sign_gets_the_empty_wrappers() {
 /// one before the host, a host with a `/`, a failing `toolchain list`, a list without the pin, a failing
 /// `which` or one whose reply is no absolute path, a `rustc` missing or not executable beside `cargo`, a
 /// `rustc -vV` that fails or cannot start, a cache path that is a link, a dangling link or a directory,
-/// a variable the launcher clears or sets given an attribute other than export through `BASH_ENV`, a read
-/// of those variables' attributes that gives no record, and a failed build, which also prints Cargo's
+/// and a failed build, which also prints Cargo's
 /// output. The calls a refusal needs come first in the log, and nothing after them. A
 /// failed probe or build removes the cache file, and the call after it builds again; a refused link
 /// leaves its target unchanged. A launcher whose directory is gone, read through a descriptor of its
@@ -1383,290 +1592,6 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         );
     }
 
-    // Each startup file runs in the launcher's shell through `BASH_ENV`, with `RUSTFLAGS` and
-    // `CARGO_PROFILE_DEV_OPT_LEVEL` set by the caller. Bash reads no startup file in posix mode, so the
-    // second call of each row sets that mode in the file's first line.
-    let refused_at_startup = |row: &str, startup: &str, line: &str| {
-        for startup in [startup.to_owned(), format!("set -o posix\n{startup}")] {
-            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-            fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
-            let file = tree.at("startup.sh").display().to_string();
-            let env = [
-                ("BASH_ENV", file.as_str()),
-                ("RUSTFLAGS", "caller's value"),
-                ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
-            ];
-            let output = tree.start(
-                &tree.launcher(),
-                &tree.at("caller"),
-                &tree.default_path(),
-                &env,
-                &["scan-weakened-tests"],
-            );
-            refused_early(&tree, &format!("{row}: {startup:?}"), &output, line);
-        }
-    };
-
-    let readonly = [
-        ("an exported RUSTFLAGS", "readonly RUSTFLAGS\n", "RUSTFLAGS"),
-        ("an unset RUSTC", "declare -r RUSTC\n", "RUSTC"),
-        (
-            "a CARGO_PROFILE_ name",
-            "readonly CARGO_PROFILE_DEV_OPT_LEVEL\n",
-            "CARGO_PROFILE_DEV_OPT_LEVEL",
-        ),
-        (
-            "a RUSTC made readonly with no value",
-            "readonly RUSTC\n",
-            "RUSTC",
-        ),
-        (
-            "a readonly RUSTC_WRAPPER that holds a value",
-            "readonly RUSTC_WRAPPER=/usr/bin/true\n",
-            "RUSTC_WRAPPER",
-        ),
-    ];
-    for (row, startup, name) in readonly {
-        refused_at_startup(row, startup, &format!("the variable {name} is readonly"));
-    }
-    // One call for each name the check reads, so no earlier name's refusal stands in for a later one.
-    for name in CHECKED {
-        let startup = format!("export {name}=/value\nreadonly {name}\n");
-        let line = format!("the variable {name} is readonly");
-        refused_at_startup(&format!("a readonly {name}"), &startup, &line);
-    }
-    // Bash through 5.2 rejects `[` as a function name in POSIX mode, so each row starts the launcher in
-    // the default mode.
-    for status in [1, 0] {
-        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-        let startup = format!("[() {{ return {status}; }}\nreadonly RUSTFLAGS\n");
-        fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
-        let file = tree.at("startup.sh").display().to_string();
-        let env = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
-        let output = tree.start(
-            &tree.launcher(),
-            &tree.at("caller"),
-            &tree.default_path(),
-            &env,
-            &["scan-weakened-tests"],
-        );
-        let line = "the variable RUSTFLAGS is readonly";
-        refused_early(&tree, &format!("{startup:?}"), &output, line);
-    }
-
-    // `unset` and `export` of a name reference act on its target, so the name itself would reach the
-    // build unset or with the target's name as its value.
-    let references = [
-        (
-            "a reference named RUSTC",
-            "declare -n RUSTC=OTHER\n",
-            "RUSTC",
-        ),
-        (
-            "a reference named RUSTC_WRAPPER",
-            "declare -n RUSTC_WRAPPER=OTHER\n",
-            "RUSTC_WRAPPER",
-        ),
-        (
-            "a reference to a variable that holds a value",
-            "OTHER=/usr/bin/true\ndeclare -n RUSTC=OTHER\n",
-            "RUSTC",
-        ),
-        ("a reference with no target", "declare -n RUSTC\n", "RUSTC"),
-        ("a readonly reference", "declare -rn RUSTC=OTHER\n", "RUSTC"),
-        (
-            "a reference named as the caller's RUSTFLAGS",
-            "declare -n RUSTFLAGS=OTHER\n",
-            "RUSTFLAGS",
-        ),
-        (
-            "a reference named as the caller's CARGO_PROFILE_ name",
-            "declare -n CARGO_PROFILE_DEV_OPT_LEVEL=OTHER\n",
-            "CARGO_PROFILE_DEV_OPT_LEVEL",
-        ),
-    ];
-    for (row, startup, name) in references {
-        let line = format!("the variable {name} is a name reference");
-        refused_at_startup(row, startup, &line);
-    }
-
-    // An array is not exported, and an assignment stores its value changed under the integer and case
-    // attributes. The trace attribute stands for every attribute the launcher names no line for. A name
-    // with two refused attributes gets the line of the earlier one in the order name reference,
-    // readonly, array, integer, case, other. With `nocasematch` set, the name the launcher leaves alone
-    // is still that exact name.
-    let attributes = [
-        (
-            "an indexed array",
-            "declare -a RUSTC\n",
-            "RUSTC is an array",
-        ),
-        (
-            "an exported indexed array",
-            "declare -ax RUSTC_WRAPPER\n",
-            "RUSTC_WRAPPER is an array",
-        ),
-        (
-            "an associative array",
-            "declare -A RUSTC_WORKSPACE_WRAPPER\n",
-            "RUSTC_WORKSPACE_WRAPPER is an array",
-        ),
-        (
-            "an integer",
-            "declare -i CARGO_BUILD_BUILD_DIR\n",
-            "CARGO_BUILD_BUILD_DIR is an integer",
-        ),
-        (
-            "the caller's RUSTFLAGS made an integer",
-            "declare -i RUSTFLAGS\n",
-            "RUSTFLAGS is an integer",
-        ),
-        (
-            "a lower case attribute",
-            "declare -l RUSTC\n",
-            "RUSTC carries a case attribute",
-        ),
-        (
-            "an upper case attribute",
-            "declare -u RUSTUP_TOOLCHAIN\n",
-            "RUSTUP_TOOLCHAIN carries a case attribute",
-        ),
-        (
-            "a capitalizing attribute",
-            "declare -c RUSTUP_AUTO_INSTALL\n",
-            "RUSTUP_AUTO_INSTALL carries a case attribute",
-        ),
-        (
-            "a trace attribute on an exported name",
-            "declare -tx RUSTDOC=/usr/bin/true\n",
-            "RUSTDOC carries the attribute t",
-        ),
-        (
-            "an array named as the caller's CARGO_PROFILE_ name",
-            "declare -a CARGO_PROFILE_DEV_OPT_LEVEL\n",
-            "CARGO_PROFILE_DEV_OPT_LEVEL is an array",
-        ),
-        (
-            "a readonly array",
-            "declare -ar RUSTC\n",
-            "RUSTC is readonly",
-        ),
-        (
-            "an integer array",
-            "declare -ai RUSTC\n",
-            "RUSTC is an array",
-        ),
-        (
-            "an integer associative array",
-            "declare -Ai RUSTC\n",
-            "RUSTC is an array",
-        ),
-        (
-            "a lower case integer",
-            "declare -il RUSTC\n",
-            "RUSTC is an integer",
-        ),
-        (
-            "a traced lower case name",
-            "declare -lt RUSTC\n",
-            "RUSTC carries a case attribute",
-        ),
-        (
-            "an associative array with nocasematch set",
-            "shopt -s nocasematch\ndeclare -A RUSTC\n",
-            "RUSTC is an array",
-        ),
-        (
-            "a readonly CARGO_BUILD_jobs with nocasematch set",
-            "shopt -s nocasematch\nexport CARGO_BUILD_jobs=3\nreadonly CARGO_BUILD_jobs\n",
-            "CARGO_BUILD_jobs is readonly",
-        ),
-    ];
-    for (row, startup, tail) in attributes {
-        refused_at_startup(row, startup, &format!("the variable {tail}"));
-    }
-
-    // The check takes each name from the positional parameters, so an attribute that a working variable
-    // inherits from the caller's variable of its name, under `localvar_inherit` from bash 5.0 on, changes
-    // no name the check looks up. A function named `declare` is passed over for the builtin. Under
-    // `inherit_errexit`, as in posix mode, the check's subshell starts with errexit set.
-    let working = [
-        (
-            "a reference with a lower case name inherited",
-            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\ndeclare -n RUSTC=OTHER\n",
-            "RUSTC is a name reference",
-        ),
-        (
-            "a readonly RUSTFLAGS with a lower case name inherited",
-            "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\nreadonly RUSTFLAGS\n",
-            "RUSTFLAGS is readonly",
-        ),
-        (
-            "a declare function that prints no record",
-            "readonly RUSTC\ndeclare() { :; }\n",
-            "RUSTC is readonly",
-        ),
-        (
-            "a declare function that fails",
-            "readonly RUSTC\ndeclare() { return 1; }\n",
-            "RUSTC is readonly",
-        ),
-        (
-            "errexit inherited by a command substitution",
-            "shopt -s inherit_errexit\nreadonly RUSTC\n",
-            "RUSTC is readonly",
-        ),
-    ];
-    for (row, startup, tail) in working {
-        refused_at_startup(row, startup, &format!("the variable {tail}"));
-    }
-
-    // The read gives no record for a name that is readonly: the `declare` builtin is disabled, or a
-    // shell function stands in the place of `builtin`.
-    let unread = [
-        ("a disabled declare", "readonly RUSTC\nenable -n declare\n"),
-        (
-            "a builtin function that prints no record",
-            "readonly RUSTC\nbuiltin() { :; }\n",
-        ),
-        (
-            "a builtin function that prints another text",
-            "readonly RUSTC\nbuiltin() { echo text; }\n",
-        ),
-        (
-            "a builtin function that fails",
-            "readonly RUSTC\nbuiltin() { return 1; }\n",
-        ),
-    ];
-    for (row, startup) in unread {
-        let line = "cannot read the attributes of the build's variables";
-        refused_at_startup(row, startup, line);
-    }
-
-    // With `set` disabled the launcher cannot list the names, and bash adds lines of its own for each
-    // `set` the launcher runs.
-    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-    fs::write(tree.at("startup.sh"), "readonly RUSTFLAGS\nenable -n set\n")
-        .expect("the startup file is written");
-    let file = tree.at("startup.sh").display().to_string();
-    let env = [("BASH_ENV", file.as_str()), ("RUSTFLAGS", "caller's value")];
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &env,
-        &["scan-weakened-tests"],
-    );
-    assert_eq!(output.status.code(), Some(127), "{output:?}");
-    assert!(
-        text(&output.stderr)
-            .lines()
-            .any(|line| line == "tool.sh: cannot read the attributes of the build's variables"),
-        "a disabled set: {output:?}"
-    );
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(tree.take_log(), Vec::<String>::new(), "a disabled set");
-
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let mut command = Command::new("sh");
     command
@@ -1691,16 +1616,105 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
     assert_eq!(tree.take_log(), Vec::<String>::new());
 }
 
-/// The attribute check reads each name from that name's own record and passes a name that carries the
-/// export attribute or none. A call runs where a caller's value holds lines that read as the records of
-/// other names, where each name is exported and empty, set and not exported, exported with no value or
-/// declared with no value, where `CARGO_BUILD_JOBS`, which the launcher neither clears nor sets, is
-/// readonly or an array, where a working variable of the check inherits the integer attribute, and in
-/// posix mode. The loop that clears the caller's prefix-class variables takes its names the same way and
-/// keeps the one name `CARGO_BUILD_JOBS`, whose letters it reads exactly with `nocasematch` set or unset,
-/// in posix mode too, and through no `[` command.
 #[test]
-fn a_writable_variable_passes_the_attribute_check() {
+fn a_caller_s_startup_file_changes_no_start_of_the_build_s_shell() {
+    let mut startups: Vec<String> = [
+        "readonly RUSTFLAGS\n",
+        "declare -r RUSTC\n",
+        "readonly CARGO_PROFILE_DEV_OPT_LEVEL\n",
+        "readonly RUSTC\n",
+        "readonly RUSTC_WRAPPER=/usr/bin/true\n",
+        "declare -n RUSTC=OTHER\n",
+        "declare -n RUSTC_WRAPPER=OTHER\n",
+        "OTHER=/usr/bin/true\ndeclare -n RUSTC=OTHER\n",
+        "declare -n RUSTC\n",
+        "declare -rn RUSTC=OTHER\n",
+        "declare -n RUSTFLAGS=OTHER\n",
+        "declare -n CARGO_PROFILE_DEV_OPT_LEVEL=OTHER\n",
+        "declare -a RUSTC\n",
+        "declare -ax RUSTC_WRAPPER\n",
+        "declare -A RUSTC_WORKSPACE_WRAPPER\n",
+        "declare -i CARGO_BUILD_BUILD_DIR\n",
+        "declare -i RUSTFLAGS\n",
+        "declare -l RUSTC\n",
+        "declare -u RUSTUP_TOOLCHAIN\n",
+        "declare -c RUSTUP_AUTO_INSTALL\n",
+        "declare -tx RUSTDOC=/usr/bin/true\n",
+        "declare -a CARGO_PROFILE_DEV_OPT_LEVEL\n",
+        "declare -ar RUSTC\n",
+        "declare -ai RUSTC\n",
+        "declare -Ai RUSTC\n",
+        "declare -il RUSTC\n",
+        "declare -lt RUSTC\n",
+        "shopt -s nocasematch\ndeclare -A RUSTC\n",
+        "shopt -s nocasematch\nexport CARGO_BUILD_jobs=3\nreadonly CARGO_BUILD_jobs\n",
+        "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\ndeclare -n RUSTC=OTHER\n",
+        "shopt -s localvar_inherit 2>/dev/null\ndeclare -l name\nreadonly RUSTFLAGS\n",
+        "readonly RUSTC\ndeclare() { :; }\n",
+        "readonly RUSTC\ndeclare() { return 1; }\n",
+        "shopt -s inherit_errexit\nreadonly RUSTC\n",
+        "readonly RUSTC\nenable -n declare\n",
+        "readonly RUSTC\nbuiltin() { :; }\n",
+        "readonly RUSTC\nbuiltin() { echo text; }\n",
+        "readonly RUSTC\nbuiltin() { return 1; }\n",
+        "readonly RUSTFLAGS\nenable -n set\n",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    startups.extend(
+        CHECKED
+            .iter()
+            .map(|name| format!("export {name}=/value\nreadonly {name}\n")),
+    );
+    let mut rows: Vec<(String, String)> = startups
+        .iter()
+        .flat_map(|startup| [startup.clone(), format!("set -o posix\n{startup}")])
+        .map(|startup| (format!("{startup:?}"), startup))
+        .collect();
+    // Bash through 5.2 rejects `[` as a function name in POSIX mode.
+    for status in [1, 0] {
+        let startup = format!("[() {{ return {status}; }}\nreadonly RUSTFLAGS\n");
+        rows.push((format!("{startup:?}"), startup));
+    }
+    for (row, startup) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let mut caller = vec![
+            ("BASH_ENV", file.as_str()),
+            ("RUSTFLAGS", "caller's value"),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+        ];
+        let exported = |name: &str| startup.contains(&format!("export {name}=/value\n"));
+        let homes = ["RUSTUP_HOME", "CARGO_HOME"].map(|name| {
+            if exported(name) {
+                caller.push((name, "/value"));
+                "/value"
+            } else {
+                "unset"
+            }
+        });
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["scan-weakened-tests"],
+        );
+        ran(&row, &output, 2);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, (homes[0], homes[1]), 2),
+            "{row}"
+        );
+        let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+        built_with(&tree, &caller, &rustc, WRAPPER);
+        started_clean(&tree, &row, &tree.default_path(), &caller);
+    }
+}
+
+#[test]
+fn a_caller_s_variables_reach_the_build_as_listed_names() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let rustc = tree.at("toolchain/bin/rustc").display().to_string();
     let file = tree.at("startup.sh").display().to_string();
@@ -1790,13 +1804,8 @@ fn a_writable_variable_passes_the_attribute_check() {
         built_with(&tree, &caller, &rustc, WRAPPER);
     }
 
-    // The clearing loop holds no name in a working variable either: with a caller's variable `name` that
-    // is lower case under `localvar_inherit`, or readonly, each of the caller's prefix-class variables is
-    // cleared. Each startup file of the three `nocasematch` rows exports `KESTRIKE_MATCH` where a `[[`
-    // comparison of `a` with `A` answers in it as the row names the option, and the row expects that value
-    // in the build's environment: such a row passes only where bash read its file and the option stood so
-    // at the file's end. The function of the last row answers every `[` command with success, and its file
-    // exports the value where `[ a = b ]` succeeds.
+    // A matching `KESTRIKE_MATCH` value in `binary.env` confirms that bash read the startup file and its
+    // comparison produced the expected result.
     let rows = [
         (
             "a lower case name inherited",
@@ -1848,9 +1857,13 @@ fn a_writable_variable_passes_the_attribute_check() {
             tree.resolved(PIN, ("unset", "unset"), build),
             "{row}"
         );
-        let mut expected = caller.to_vec();
-        expected.extend(marker.map(|marker| ("KESTRIKE_MATCH", marker)));
-        built_with(&tree, &expected, &rustc, WRAPPER);
+        built_with(&tree, &caller, &rustc, WRAPPER);
+        let binary = tree.environment("binary.env");
+        assert_eq!(
+            binary.get("KESTRIKE_MATCH").map(String::as_str),
+            marker,
+            "{row}"
+        );
     }
 
     let caller = [("POSIXLY_CORRECT", "y"), ("RUSTFLAGS", "caller's value")];
@@ -2393,4 +2406,295 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
     let output = tree.call(&args);
     ran("the directory once its entry is removed", &output, 2);
     assert_eq!(tree.take_log(), resolved_fresh(&tree, &held, 2));
+}
+
+#[test]
+fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let output = tree.call(&["x"]);
+    ran("the control", &output, 1);
+    started_clean(&tree, "the control", &tree.default_path(), &[]);
+    tree.take_log();
+
+    let marks = tree.at("marks").display().to_string();
+    let mut startup = String::new();
+    for word in ["builtin", "exec", "unset", "set", "allowed", "launch"] {
+        startup.push_str(&format!(
+            "{word}() {{ printf 'function {word} %s\\n' \"$1\" >> \"{marks}\"; command {word} \"$@\"; }}\n"
+        ));
+    }
+    for word in ["env", "/usr/bin/env", "/bin/bash"] {
+        startup.push_str(&format!(
+            "function {word} {{ printf 'function {word} %s\\n' \"$1\" >> \"{marks}\"; command {word} \"$@\"; }}\n"
+        ));
+    }
+    startup.push_str("shopt -s expand_aliases\n");
+    for word in ["builtin", "exec", "unset", "set", "env"] {
+        startup.push_str(&format!(
+            "alias {word}='printf \"alias {word}\\n\" >> \"{marks}\"; {word}'\n"
+        ));
+    }
+    fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let caller = [("BASH_ENV", file.as_str())];
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &caller,
+        &["x"],
+    );
+    ran("the planted words", &output, 2);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 2));
+    started_clean(&tree, "the planted words", &tree.default_path(), &[]);
+    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+    built_with(&tree, &caller, &rustc, WRAPPER);
+    let marked = fs::read_to_string(tree.at("marks")).expect("the marks read");
+    assert_eq!(
+        marked,
+        format!("alias exec\nfunction exec {}\n", tree.binary().display()),
+        "the binary's start alone runs a planted word"
+    );
+}
+
+#[test]
+fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let marks = tree.at("marks").display().to_string();
+    let traced = tree.at("traced").display().to_string();
+    let startup = format!(
+        "echo read >> '{root}/read'\n\
+         mapfile() {{ echo 'function mapfile' >> '{marks}'; return 1; }}\n\
+         printf() {{ echo 'function printf' >> '{marks}'; command printf '%s' '{PIN}'; }}\n\
+         set -T\n\
+         trap 'echo \"$BASH_COMMAND\" >> \"{traced}\"' DEBUG\n",
+        root = tree.root.display()
+    );
+    fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let caller = [("BASH_ENV", file.as_str()), ("ENV", file.as_str())];
+    let start = || {
+        tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &caller,
+            &["x"],
+        )
+    };
+    let output = start();
+    ran("the startup file", &output, 1);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+    started_clean(&tree, "the startup file", &tree.default_path(), &[]);
+    let read = fs::read_to_string(tree.at("read")).expect("the reads are recorded");
+    assert_eq!(read, "read\n", "one shell read the startup file");
+    assert!(!tree.at("marks").exists(), "a planted function ran");
+    let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
+    assert!(trace.contains("/usr/bin/env -i"), "{trace}");
+    for step in ["mapfile", "chunks"] {
+        assert!(!trace.contains(step), "the trap traced {step}: {trace}");
+    }
+
+    fs::write(
+        tree.workflow(),
+        workflow_text("\n").replace(PIN, "1.99\u{2003}.0"),
+    )
+    .expect("the workflow is written");
+    let output = start();
+    let line = format!(
+        "{} pins no single STABLE toolchain",
+        tree.workflow().display()
+    );
+    refused_early(&tree, "a pin with U+2003", &output, &line);
+    assert!(!tree.at("marks").exists(), "a planted function ran");
+}
+
+#[test]
+fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let traced = tree.at("traced").display().to_string();
+    let startup = format!("set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"' DEBUG\n");
+    fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["x"],
+    );
+    ran("the trace", &output, 1);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+    let trace = fs::read_to_string(tree.at("traced")).expect("the trace reads");
+    assert!(trace.contains("/usr/bin/env -i"), "{trace}");
+    for step in [
+        "declare -p",
+        "readlink",
+        "cd -P",
+        "rustup",
+        "STABLE",
+        "mapfile",
+        "$cargo",
+        "$rustc",
+        "prepare",
+    ] {
+        assert!(
+            !trace.contains(step),
+            "the caller's shell ran {step}: {trace}"
+        );
+    }
+}
+
+const UNPROVEN: &str =
+    "tool.sh: no build outside a clean shell: the build's shell gave no proof of its start\n";
+
+fn refused_unbuilt(tree: &Tree, row: &str, output: &Output, stderr: &str, stdout: &str) {
+    assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
+    assert_eq!(text(&output.stderr), stderr, "{row}");
+    assert_eq!(text(&output.stdout), stdout, "{row}");
+    assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
+}
+
+#[test]
+fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
+    let starts: [(&str, &str); 2] = [
+        ("no file in the place of /bin/bash", "/nonexistent/bash"),
+        ("a file of mode 644 in the place of /bin/bash", "/dev/null"),
+    ];
+    for (row, program) in starts {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+        let start = "\"${fields[@]}\" /bin/bash --noprofile";
+        assert_eq!(launcher.matches(start).count(), 2, "{row}");
+        let changed = format!("\"${{fields[@]}}\" {program} --noprofile");
+        fs::write(tree.launcher(), launcher.replace(start, &changed))
+            .expect("the row's launcher is written");
+        let output = tree.call(&["scan-weakened-tests"]);
+        refused_unbuilt(&tree, row, &output, UNPROVEN, "");
+    }
+    for startup in [
+        "readonly fields\n",
+        "readonly entry\n",
+        "readonly POSIXLY_CORRECT\n",
+    ] {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &["scan-weakened-tests"],
+        );
+        refused_unbuilt(&tree, startup, &output, UNPROVEN, "");
+    }
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let output = tree.call(&["--build"]);
+    let words = "tool.sh: no build outside a clean shell: /proc/self/cmdline is not the launcher's start \
+                 of the build's shell\n";
+    refused_unbuilt(
+        &tree,
+        "a start with --build",
+        &output,
+        words,
+        "no-clean-shell",
+    );
+
+    let path = format!("PATH={}", tree.default_path());
+    let home = format!("HOME={}", tree.root.display());
+    let launcher = tree.launcher().display().to_string();
+    let by_hand = |env: &[&str], options: &[&str], words: &[&str]| {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .arg("-i")
+            .args(env)
+            .arg("/bin/bash")
+            .args(["--noprofile", "--norc"])
+            .args(options)
+            .args(["--", launcher.as_str(), "--build"])
+            .args(words)
+            .current_dir(tree.at("caller"))
+            .env_clear();
+        finish(command, b"")
+    };
+    let names = "tool.sh: no build outside a clean shell: /proc/self/environ is not the launcher's list of \
+                 names\n";
+    let rows: [(&str, Vec<&str>, &[&str], &str); 3] = [
+        ("another option", vec![path.as_str()], &["-e"], words),
+        (
+            "another name",
+            vec![path.as_str(), "KESTRIKE_CASE=1"],
+            &[],
+            names,
+        ),
+        (
+            "the names in another order",
+            vec![home.as_str(), path.as_str()],
+            &[],
+            names,
+        ),
+    ];
+    for (row, env, options, line) in rows {
+        let output = by_hand(&env, options, &[]);
+        refused_unbuilt(&tree, row, &output, line, "no-clean-shell");
+    }
+
+    let output = by_hand(&[path.as_str()], &[], &["a", "b"]);
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert_eq!(
+        text(&output.stderr),
+        "tool.sh: --build is the launcher's own word\n"
+    );
+    assert_eq!(text(&output.stdout), "failed");
+    assert_eq!(tree.take_log(), Vec::<String>::new());
+
+    let output = by_hand(&[path.as_str()], &[], &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), tree.binary().display().to_string());
+    let mut log = tree.resolved(PIN, ("unset", "unset"), 0);
+    log.pop();
+    assert_eq!(tree.take_log(), log, "a clean start by hand builds");
+}
+
+#[test]
+fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
+    let rows: [(&str, &str, &str); 5] = [
+        (
+            "(BASH_VERSINFO[0] < 4 ||",
+            "(BASH_VERSINFO[0] < 99 ||",
+            "bash is older than bash 4.4",
+        ),
+        (
+            "[[ -f /usr/bin/env && -x /usr/bin/env ]]",
+            "[[ -f /nonexistent/env && -x /nonexistent/env ]]",
+            "/usr/bin/env is no executable file",
+        ),
+        (
+            "[[ -f /bin/bash && -x /bin/bash ]]",
+            "[[ -f /nonexistent/bash && -x /nonexistent/bash ]]",
+            "/bin/bash is no executable file",
+        ),
+        (
+            "[[ -r /proc/self/cmdline ]]",
+            "[[ -r /nonexistent/cmdline ]]",
+            "/proc/self/cmdline is not readable",
+        ),
+        (
+            "[[ -r /proc/self/environ ]]",
+            "[[ -r /nonexistent/environ ]]",
+            "/proc/self/environ is not readable",
+        ),
+    ];
+    for (test, changed, reason) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+        assert_eq!(launcher.matches(test).count(), 1, "{test}");
+        fs::write(tree.launcher(), launcher.replace(test, changed))
+            .expect("the row's launcher is written");
+        let output = tree.call(&["scan-weakened-tests"]);
+        let line = format!("tool.sh: no build outside a clean shell: {reason}\n");
+        refused_unbuilt(&tree, reason, &output, &line, "");
+    }
 }
