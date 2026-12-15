@@ -2347,6 +2347,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (hold, late.as_str(), between),
         (probed, copied.as_str(), between),
         (
+            "--message-format=json-render-diagnostics | bound)\"\npaired=",
+            "--message-format=json-render-diagnostics | bound)\"\ncp -- \"$binder\" \"$kind/binder\"\npaired=",
+            "a command stands between a build",
+        ),
+        (
             "cp -- \"$binder\" /dev/fd/8\n",
             "cp -- \"$binder\" \"$paired\"\n",
             key,
