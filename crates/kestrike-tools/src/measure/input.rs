@@ -108,14 +108,32 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 }
 
 /// `filled` reads up to one extra byte to detect a source that yields more than `length` bytes.
-pub(crate) fn filled(source: impl Read, mut bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn filled(source: impl Read, bytes: Vec<u8>, length: u64) -> io::Result<Vec<u8>> {
+    bounded_into(source, bytes, length).map_err(|unfilled| match unfilled {
+        Unfilled::Unread(error) => error,
+        Unfilled::Longer => {
+            io::Error::other("the file yields more bytes than the length it reported")
+        }
+    })
+}
+
+pub(crate) enum Unfilled {
+    Unread(io::Error),
+    Longer,
+}
+
+/// `bounded` reads up to one byte past `limit` to tell a source of `limit` bytes from a longer one.
+pub(crate) fn bounded(source: impl Read, limit: u64) -> Result<Vec<u8>, Unfilled> {
+    bounded_into(source, Vec::new(), limit)
+}
+
+fn bounded_into(source: impl Read, mut bytes: Vec<u8>, limit: u64) -> Result<Vec<u8>, Unfilled> {
     let read = source
-        .take(length.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    match read as u64 > length {
-        true => Err(io::Error::other(
-            "the file yields more bytes than the length it reported",
-        )),
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(Unfilled::Unread)?;
+    match read as u64 > limit {
+        true => Err(Unfilled::Longer),
         false => Ok(bytes),
     }
 }

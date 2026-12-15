@@ -4,6 +4,7 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Samples};
 use kestrike_tools::measure::workload::Workload;
+use kestrike_tools::tools::measure_judge::{Link, Publication};
 
 use super::{BINARY, Scratch, golden, hexdigest, package, read, tool};
 
@@ -2182,21 +2183,17 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let run = collected(&dir, &fio, &device, "empty");
     no_receipt("empty", &run, "the output is empty");
     assert!(!dir.join("empty.receipt.part").exists());
-    let mut wired = judge_command(&[
-        "fio-run",
-        "--workload",
-        &path("workload.json"),
-        "--device",
-        "/dev/stdout",
-        "--fio",
-        &fio,
-        "--job",
-        dir.join("stdout.fio").to_str().expect("UTF-8"),
-        "--output",
-        dir.join("stdout.json").to_str().expect("UTF-8"),
-        "--receipt",
-        dir.join("stdout.receipt").to_str().expect("UTF-8"),
-    ]);
+    let mut wired = judge_command(
+        &RunArgs {
+            workload: &path("workload.json"),
+            device: "/dev/stdout",
+            fio: &fio,
+            job: dir.join("stdout.fio").to_str().expect("UTF-8"),
+            output: dir.join("stdout.json").to_str().expect("UTF-8"),
+            receipt: dir.join("stdout.receipt").to_str().expect("UTF-8"),
+        }
+        .args(),
+    );
     let (out, err) = (dir.join("wired.out"), dir.join("wired.err"));
     let file = |path: &Path| fs::File::create_new(path).expect("the stream file is made");
     let status = wired
@@ -2232,21 +2229,17 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         assert!(!dir.join(format!("{name}.json.args")).exists(), "{name}");
     }
     let workload = path("workload.json");
-    let run = judge(&[
-        "fio-run",
-        "--workload",
-        &workload,
-        "--device",
-        &device,
-        "--fio",
-        &fio,
-        "--job",
-        "relative.fio",
-        "--output",
-        "./relative.json",
-        "--receipt",
-        "relative.receipt",
-    ]);
+    let run = judge(
+        &RunArgs {
+            workload: &workload,
+            device: &device,
+            fio: &fio,
+            job: "relative.fio",
+            output: "./relative.json",
+            receipt: "relative.receipt",
+        }
+        .args(),
+    );
     no_receipt(
         "relative",
         &run,
@@ -2388,21 +2381,17 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         "the receipt's .part name are one file",
     ];
     for (fio, reason) in relative_fio.into_iter().zip(reasons) {
-        let run = judge(&[
-            "fio-run",
-            "--workload",
-            &workload,
-            "--device",
-            &device,
-            "--fio",
-            fio,
-            "--job",
-            &one,
-            "--output",
-            &one,
-            "--receipt",
-            &receipt,
-        ]);
+        let run = judge(
+            &RunArgs {
+                workload: &workload,
+                device: &device,
+                fio,
+                job: &one,
+                output: &one,
+                receipt: &receipt,
+            }
+            .args(),
+        );
         assert_eq!(run.status.code(), Some(1), "{fio}: {}", stderr(&run));
         assert!(stderr(&run).contains(reason), "{reason}: {}", stderr(&run));
         assert!(!dir.join("one.json").exists(), "{fio}");
@@ -2422,21 +2411,17 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         (one.as_str(), linked.as_str()),
         (linked.as_str(), part.as_str()),
     ] {
-        let run = judge(&[
-            "fio-run",
-            "--workload",
-            &workload,
-            "--device",
-            &device,
-            "--fio",
-            &fio,
-            "--job",
-            job,
-            "--output",
-            output,
-            "--receipt",
-            &receipt,
-        ]);
+        let run = judge(
+            &RunArgs {
+                workload: &workload,
+                device: &device,
+                fio: &fio,
+                job,
+                output,
+                receipt: &receipt,
+            }
+            .args(),
+        );
         assert_eq!(
             run.status.code(),
             Some(1),
@@ -3597,6 +3582,13 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         procfs_devices(&repeated[..], proc),
         Err("/proc/self/mountinfo: line 3 repeats the mount id of an earlier line".to_owned())
     );
+    let repeated_malformed = [alone.as_bytes(), b"21 1 8:1 / /m rw - ext4 x\n"].concat();
+    assert_eq!(
+        procfs_devices(&repeated_malformed[..], proc),
+        Err("/proc/self/mountinfo: line 3 is no mount".to_owned()),
+        "a row is read whole ahead of the repeat check, so a malformed row that repeats a mount \
+         id is refused as malformed"
+    );
     let bytes = [alone.as_bytes(), b"7 1 8:1 / /m\xff rw - ext4 x rw\n"].concat();
     let named = procfs_devices(&bytes[..], proc);
     assert_eq!(
@@ -4322,14 +4314,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         (path, part, staged)
     };
     let (path, part, staged) = stage("swapped.receipt");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(swapped_link, plain_sync, plain_unlink),
-    )
-    .expect_err("refused");
+    let refusal = published(&path, &part, staged, bytes, calls(swapped_link)).expect_err("refused");
     let receipt =
         format!("{path:?} names another file than the receipt fio-run wrote, which stays");
     let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
@@ -4340,13 +4325,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     assert_eq!(read(&scratch.0.join("swapped.receipt.aside")), bytes);
     let (path, part, staged) = stage("linked.receipt");
     let link = |from: &Path, to: &Path| fs::hard_link(from, to);
-    let linked = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let linked = published(&path, &part, staged, bytes, calls(link));
     assert_eq!(linked, Ok(None), "a publication with no kept staging name");
     assert_eq!(read(&path), bytes);
     assert_eq!(
@@ -4355,14 +4334,8 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         "the staging name is removed"
     );
     let (path, part, staged) = stage("errored.receipt");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(errored_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a link error is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(errored_link))
+        .expect_err("a link error is refused");
     let stands = format!(
         "{path:?}: the link reports an error, and the receipt's name holds the staged file"
     );
@@ -4384,7 +4357,10 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         &part,
         staged,
         bytes,
-        calls(link, replacing_sync, plain_unlink),
+        Publication {
+            directory_sync: replacing_sync,
+            ..calls(link)
+        },
     )
     .expect_err("a refused sync is refused");
     let other = format!("{path:?} names another file than the one fio-run staged, which stays");
@@ -4396,14 +4372,8 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     assert_eq!(read(&path), FOREIGN);
     assert_eq!(read(&scratch.0.join("synced.receipt.aside")), bytes);
     let (path, part, staged) = stage("vanished.receipt");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(vanishing_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a failed link is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(vanishing_link))
+        .expect_err("a failed link is refused");
     let absent = format!("{part:?} is absent, and fio-run removes nothing there");
     assert!(
         refusal.contains("the receipt is not written: a link of a removed name"),
@@ -4411,13 +4381,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     );
     assert!(refusal.contains(&absent), "{refusal}");
     let (path, part, staged) = stage("replaced.receipt");
-    let linked = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(replacing_link, plain_sync, plain_unlink),
-    );
+    let linked = published(&path, &part, staged, bytes, calls(replacing_link));
     let note = format!("{part:?} names another file than the one fio-run staged, which stays");
     assert_eq!(
         linked,
@@ -4435,14 +4399,8 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     let unwritable = fs::File::open(&part).expect("the staging file opens for reads");
     fs::rename(&part, part.with_extension("aside")).expect("the staging entry moves aside");
     fs::write(&part, FOREIGN).expect("the replacement is written");
-    let refusal = published(
-        &path,
-        &part,
-        unwritable,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    )
-    .expect_err("a failed write is refused");
+    let refusal = published(&path, &part, unwritable, bytes, calls(link))
+        .expect_err("a failed write is refused");
     let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
     assert!(
         refusal.contains("the receipt is not written: "),
@@ -4457,14 +4415,8 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
         "no receipt is linked"
     );
     let (path, part, staged) = stage("displaced.receipt");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(displacing_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a failed link is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(displacing_link))
+        .expect_err("a failed link is refused");
     let kept = format!("{part:?} names another file than the one fio-run staged, which stays");
     assert!(
         refusal.contains("the receipt is not written: a link that fails"),
@@ -4595,21 +4547,17 @@ fn plain_unlink(name: &Path) -> std::io::Result<()> {
     fs::remove_file(name)
 }
 
-fn calls(
-    link: kestrike_tools::tools::measure_judge::Link,
-    directory_sync: kestrike_tools::tools::measure_judge::DirectorySync,
-    unlink: kestrike_tools::tools::measure_judge::Unlink,
-) -> kestrike_tools::tools::measure_judge::Publication {
-    kestrike_tools::tools::measure_judge::Publication {
+fn calls(link: Link) -> Publication {
+    Publication {
         link,
-        directory_sync,
-        unlink,
+        directory_sync: plain_sync,
+        unlink: plain_unlink,
         staged_sync: fs::File::sync_all,
     }
 }
 
 fn refused_staged_sync(_: &fs::File) -> std::io::Result<()> {
-    Err(std::io::Error::other("a refused sync"))
+    Err(std::io::Error::other("a refused staged sync"))
 }
 
 fn errored_link(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -5565,17 +5513,31 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     let unsearched = locked.join("m.fio");
     let denied = lookup_error(&unsearched) == Some(std::io::ErrorKind::PermissionDenied);
     let failed = through_proc(&unsearched, &mounts, proc);
-    let left = walked("locked/../plain");
+    let left = [walked("locked/../plain"), walked("locked/../linked")];
+    let entered = walked("locked");
+    let kernel = lookup_error(&dir.join("locked/../plain"));
     mode(0o700);
     fs::remove_dir(&locked).expect("the directory is removed");
-    let root_plain = Path::new("/..").join(
-        dir.join("plain")
+    let searched = dir.join("searchonly");
+    fs::create_dir(&searched).expect("the directory is made");
+    fs::set_permissions(&searched, fs::Permissions::from_mode(0o100)).expect("the mode is set");
+    let searchable = [
+        walked("searchonly/../plain"),
+        walked("searchonly/../linked"),
+    ];
+    fs::set_permissions(&searched, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    fs::remove_dir(&searched).expect("the directory is removed");
+    let from_root = |name: &str| {
+        let below = dir.join(name);
+        let below = below
             .strip_prefix("/")
-            .expect("the scratch path is absolute"),
-    );
+            .expect("the scratch path is absolute");
+        through_proc(&Path::new("/..").join(below), &mounts, proc)
+    };
     let at_root = [
         through_proc(Path::new("/../proc/self/status"), &mounts, proc),
-        through_proc(&root_plain, &mounts, proc),
+        from_root("plain"),
+        from_root("linked"),
     ];
     fs::remove_file(sub.join("linked")).expect("the file is removed");
     fs::remove_file(sub.join("plain")).expect("the link is removed");
@@ -5606,9 +5568,19 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
     assert_eq!(missing, Ok(false), "an absent middle component");
     assert_eq!(
         at_root,
-        [Ok(true), Ok(false)],
-        "a .. step at the root stays at the root and reaches procfs at /proc and the ordinary \
-         plain under the scratch directory"
+        [Ok(true), Ok(false), Ok(true)],
+        "a .. step at the root stays at the root and reaches procfs at /proc, the ordinary plain \
+         and the linked that leads onto procfs"
+    );
+    assert_eq!(
+        searchable,
+        [Ok(false), Ok(true)],
+        "a .. step out of a directory the process searches and cannot read is taken"
+    );
+    assert_eq!(
+        entered,
+        Ok(false),
+        "a name that ends at a directory of mode 0600 takes no search of that directory"
     );
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
@@ -5655,8 +5627,9 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
         );
         assert_eq!(
             left,
-            Ok(false),
-            "this account's .. step out of a directory of mode 0600 is admitted"
+            [Ok(false), Ok(true)],
+            "this account's .. step out of a directory of mode 0600 is admitted and reaches the \
+             ordinary plain and the linked that leads onto procfs"
         );
         println!("skip: this account looks up a name under a directory of mode 0600");
         return;
@@ -5667,10 +5640,17 @@ fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_fail
         Err(refusal.clone()),
         "a lookup that fails for another reason"
     );
-    let stepped = dir.join("locked/../plain");
+    let stepped = ["plain", "linked"].map(|name| {
+        let stepped = dir.join("locked/..").join(name);
+        Err::<bool, String>(format!("{stepped:?}: Permission denied (os error 13)"))
+    });
     assert_eq!(
-        left,
-        Err(format!("{stepped:?}: Permission denied (os error 13)")),
+        kernel,
+        Some(std::io::ErrorKind::PermissionDenied),
+        "the kernel refuses a .. step out of a directory the process cannot search"
+    );
+    assert_eq!(
+        left, stepped,
         "a .. step out of a directory the process cannot search is refused as the kernel refuses it"
     );
     fs::create_dir(&locked).expect("the directory is made");
@@ -5869,14 +5849,8 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     };
     let link = |from: &Path, to: &Path| fs::hard_link(from, to);
     let (dir, path, part, staged) = room("unknown");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(unlookable_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a link error with an unread receipt name is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(unlookable_link))
+        .expect_err("a link error with an unread receipt name is refused");
     let notdir = "Not a directory (os error 20)";
     let unknown = format!(
         "{path:?}: the link reports an error, and whether the receipt stands is unknown: a link \
@@ -5900,27 +5874,15 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "the staging name stands"
     );
     let (_, path, part, staged) = room("unlinked");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(unlinked_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a receipt name absent behind the link is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(unlinked_link))
+        .expect_err("a receipt name absent behind the link is refused");
     let absent = format!("{path:?} is absent behind the link, and no receipt stands there");
     assert_eq!(refusal, absent);
     assert_eq!(lookup_error(&path), gone, "the receipt's name stays absent");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     let (_, path, part, staged) = room("foreign");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(foreign_errored_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a link error is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(foreign_errored_link))
+        .expect_err("a link error is refused");
     let foreign = format!(
         "{path:?}: the link reports an error, and the receipt's name holds the staged file: a link that reports an \
          error; the receipt is removed; {part:?} names another file than the one fio-run staged, \
@@ -5934,14 +5896,8 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "the foreign staging entry keeps its bytes"
     );
     let (_, path, part, staged) = room("symbolic");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(symbolic_link, plain_sync, plain_unlink),
-    )
-    .expect_err("a symbolic link at the receipt's name is refused");
+    let refusal = published(&path, &part, staged, bytes, calls(symbolic_link))
+        .expect_err("a symbolic link at the receipt's name is refused");
     let other = format!("{path:?} names another file than the receipt fio-run wrote, which stays");
     assert_eq!(refusal, other);
     let at = fs::symlink_metadata(&path).expect("the symbolic link stands");
@@ -5961,8 +5917,17 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         ),
     ] {
         let (dir, path, part, staged) = room(name);
-        let refusal = published(&path, &part, staged, bytes, calls(link, sync, plain_unlink))
-            .expect_err("a refused directory sync is refused");
+        let refusal = published(
+            &path,
+            &part,
+            staged,
+            bytes,
+            Publication {
+                directory_sync: sync,
+                ..calls(link)
+            },
+        )
+        .expect_err("a refused directory sync is refused");
         let withdrawn = format!("{dir:?} is not synced: a refused sync; {end}");
         assert_eq!(refusal, withdrawn, "{name}");
         assert_eq!(
@@ -5982,25 +5947,13 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         format!("{path:?}: the receipt is not written: a link that reports an error; {path:?}")
     };
     let (_, path, part, staged) = room("taken");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(foreign_link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(foreign_link));
     let taken = format!("{} names another file, which stays", unwritten(&path));
     assert_eq!(refusal, Err(taken));
     assert_eq!(read(&path), FOREIGN, "the foreign receipt entry stays");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     let (_, path, part, staged) = room("unmade");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(absent_link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(absent_link));
     assert_eq!(refusal, Err(format!("{} is absent", unwritten(&path))));
     assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
@@ -6010,7 +5963,10 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         &part,
         staged,
         bytes,
-        calls(symbolic_link, plain_sync, lost_unlink),
+        Publication {
+            unlink: lost_unlink,
+            ..calls(symbolic_link)
+        },
     );
     let noted = format!(
         "{path:?} names another file than the receipt fio-run wrote, which stays; {part:?}: the \
@@ -6052,7 +6008,11 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
             &part,
             staged,
             bytes,
-            calls(link, refused_sync, unlink),
+            Publication {
+                directory_sync: refused_sync,
+                unlink,
+                ..calls(link)
+            },
         );
         let named = match name {
             "kept" => String::new(),
@@ -6112,7 +6072,11 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         &part,
         staged,
         bytes,
-        calls(link, refused_once_sync, lost_unlink),
+        Publication {
+            directory_sync: refused_once_sync,
+            unlink: lost_unlink,
+            ..calls(link)
+        },
     );
     let absent = ": the unlink reports an error, and the name is absent behind it: ";
     let lost = format!(
@@ -6131,39 +6095,21 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         |path: &Path| format!("{path:?} holds the staged file, complete, ahead of fio-run's link");
     let (_, path, part, staged) = room("moved");
     fs::rename(&part, &path).expect("the staged file moves onto the receipt's name");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(link));
     let moved = format!("{}: {part:?} is absent", ahead(&path));
     assert_eq!(refusal, Err(moved));
     assert_eq!(read(&path), bytes, "the staged file stands whole");
     let (_, path, part, staged) = room("supplanted");
     fs::rename(&part, &path).expect("the staged file moves onto the receipt's name");
     fs::write(&part, FOREIGN).expect("the replacement is written");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(link));
     let supplanted = format!("{}: {part:?} names another file, which stays", ahead(&path));
     assert_eq!(refusal, Err(supplanted));
     assert_eq!(read(&path), bytes, "the staged file stands whole");
     assert_eq!(read(&part), FOREIGN, "the foreign staging entry stays");
     let (_, path, part, staged) = room("vacated");
     fs::remove_file(&part).expect("the staging name is removed");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(link));
     let vacated =
         format!("{path:?}: the receipt is not written: {part:?} is absent; {path:?} is absent");
     assert_eq!(refusal, Err(vacated));
@@ -6172,13 +6118,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     fs::rename(&part, part.with_extension("aside")).expect("the staging entry moves aside");
     fs::write(&part, FOREIGN).expect("the replacement is written");
     fs::write(&path, FOREIGN).expect("the foreign receipt entry is written");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(link));
     let crowded = format!(
         "{path:?}: the receipt is not written: {part:?} names another file, which stays; \
          {path:?} names another file, which stays"
@@ -6189,13 +6129,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     let (_, path, part, staged) = room("unwritten");
     drop(staged);
     let unwritable = fs::File::open(&part).expect("the staging file opens for reads");
-    let refusal = published(
-        &path,
-        &part,
-        unwritable,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, unwritable, bytes, calls(link));
     let unwritten = format!("{path:?}: the receipt is not written: {badf}; {path:?} is absent");
     assert_eq!(refusal, Err(unwritten));
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
@@ -6203,13 +6137,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     drop(staged);
     let unwritable = fs::File::open(&part).expect("the staging file opens for reads");
     fs::hard_link(&part, &path).expect("the staged file is linked at the receipt's name");
-    let refusal = published(
-        &path,
-        &part,
-        unwritable,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, unwritable, bytes, calls(link));
     let partial = format!("{path:?} holds the staged file, which is not written whole: {badf}");
     assert_eq!(refusal, Err(partial));
     assert_eq!(
@@ -6218,14 +6146,14 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "the staged file stands with no byte written"
     );
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
-    let unsynced = kestrike_tools::tools::measure_judge::Publication {
+    let unsynced = Publication {
         staged_sync: refused_staged_sync,
-        ..calls(link, plain_sync, plain_unlink)
+        ..calls(link)
     };
     let (_, path, part, staged) = room("unsettled");
     let refusal = published(&path, &part, staged, bytes, unsynced);
     let unsettled =
-        format!("{path:?}: the receipt is not written: a refused sync; {path:?} is absent");
+        format!("{path:?}: the receipt is not written: a refused staged sync; {path:?} is absent");
     assert_eq!(
         refusal,
         Err(unsettled),
@@ -6236,21 +6164,32 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     let (_, path, part, staged) = room("unsettled-linked");
     fs::hard_link(&part, &path).expect("the staged file is linked at the receipt's name");
     let refusal = published(&path, &part, staged, bytes, unsynced);
-    let held =
-        format!("{path:?} holds the staged file, which is written and not synced: a refused sync");
+    let held = format!(
+        "{path:?} holds the staged file, which is written and not synced: a refused staged sync"
+    );
     assert_eq!(refusal, Err(held));
     assert_eq!(read(&path), bytes, "the staged file stands written whole");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
+    let (_, path, part, _) = room("unsyncable");
+    let null = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("the null device opens");
+    let refusal = published(&path, &part, null, bytes, Publication::SYSTEM);
+    let invalid = format!(
+        "{path:?}: the receipt is not written: Invalid argument (os error 22); {path:?} is \
+         absent; {part:?} names another file than the one fio-run staged, which stays"
+    );
+    assert_eq!(
+        refusal,
+        Err(invalid),
+        "fio-run's own staged sync is an fsync, which the null device refuses"
+    );
+    assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     let (dir, path, part, staged) = room("unsearched");
     fs::rename(&dir, dir.with_extension("aside")).expect("the directory moves aside");
     fs::write(&dir, FOREIGN).expect("a file stands for the directory");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(link));
     let unsearched = format!(
         "{path:?}: what the receipt's name holds is unknown: {part:?} is unread, and what it \
          names stays: {notdir}; {notdir}"
@@ -6274,7 +6213,10 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
             &part,
             staged,
             bytes,
-            calls(errored_link, sync, plain_unlink),
+            Publication {
+                directory_sync: sync,
+                ..calls(errored_link)
+            },
         );
         let stated = format!(
             "{path:?}: the link reports an error, and the receipt's name holds the staged file: \
@@ -6299,7 +6241,10 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         &part,
         staged,
         bytes,
-        calls(link, removing_sync, plain_unlink),
+        Publication {
+            directory_sync: removing_sync,
+            ..calls(link)
+        },
     );
     let removed = format!(
         "{dir:?} is not synced: a refused sync; {path:?} is absent, and fio-run removes nothing \
@@ -6316,7 +6261,10 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         &part,
         staged,
         bytes,
-        calls(link, unlooking_sync, plain_unlink),
+        Publication {
+            directory_sync: unlooking_sync,
+            ..calls(link)
+        },
     );
     let hidden = format!(
         "{dir:?} is not synced: a refused sync; {path:?} is unread, and what it names stays: \
@@ -6328,26 +6276,14 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "a receipt name unread at the withdrawal"
     );
     let (_, path, part, staged) = room("veiled");
-    let refusal = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(hiding_link, plain_sync, plain_unlink),
-    );
+    let refusal = published(&path, &part, staged, bytes, calls(hiding_link));
     let veiled = format!(
         "{path:?} is unread behind the link, and what it names stays: {notdir}; {part:?} is \
          unread, and what it names stays: {notdir}"
     );
     assert_eq!(refusal, Err(veiled), "both names unread behind the link");
     let (_, path, part, staged) = room("emptied");
-    let linked = published(
-        &path,
-        &part,
-        staged,
-        bytes,
-        calls(emptying_link, plain_sync, plain_unlink),
-    );
+    let linked = published(&path, &part, staged, bytes, calls(emptying_link));
     let emptied = format!("{part:?} is absent, and fio-run removes nothing there");
     assert_eq!(
         linked,
@@ -6380,6 +6316,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         "partial",
         "unsettled",
         "unsettled-linked",
+        "unsyncable",
     ]);
     made.extend([
         "unsearched",
@@ -6401,7 +6338,10 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         &part,
         staged,
         bytes,
-        calls(link, sealing_sync, plain_unlink),
+        Publication {
+            directory_sync: sealing_sync,
+            ..calls(link)
+        },
     );
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("the mode is set");
     made.push("sealed");
