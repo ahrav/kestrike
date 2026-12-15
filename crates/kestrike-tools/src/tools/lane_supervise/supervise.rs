@@ -513,18 +513,22 @@ pub(super) struct Request<'a> {
     pub(super) arguments: &'a [OsString],
 }
 
-/// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
-/// the pipe's read end, which reads without blocking. The caller registers the hook behind the
-/// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
-/// `execve`.
-fn reporting(command: &mut Command) -> io::Result<File> {
+fn piped() -> io::Result<(File, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `pipe2` returned two open descriptors that nothing else owns.
-    let (read, write) = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    Ok(unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
+/// the pipe's read end, which reads without blocking. The caller registers the hook behind the
+/// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
+/// `execve`.
+fn reporting(command: &mut Command) -> io::Result<File> {
+    let (read, write) = piped()?;
     // SAFETY: the hook runs in the forked child before `execve` and calls `getpid` and `write`,
     // which are async-signal-safe; it allocates nothing and its error holds a raw code alone.
     // The closure owns the pipe's write end.
@@ -542,22 +546,76 @@ fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-/// `pinned` reads the process ID that a launch reported and opens a process descriptor on it.
+/// `pinned` opens a process descriptor on `id`, the process ID that a launch's child reported.
 /// It keeps the descriptor where a state reading through it answers for a child of this process,
 /// so the descriptor names the launch's child whatever process the ID names later. `None` covers
-/// a report that has not arrived, an ID the start has reaped, and a refused open or reading.
-fn pinned(mut report: &File) -> Option<OwnedFd> {
-    let mut id = [0; size_of::<libc::pid_t>()];
-    if report.read(&mut id).ok()? != id.len() {
-        return None;
-    }
-    let pid = u32::try_from(libc::pid_t::from_ne_bytes(id)).ok()?;
+/// a child the start has reaped and a failure to open or check the descriptor.
+fn pinned(id: libc::pid_t) -> Option<OwnedFd> {
+    let pid = u32::try_from(id).ok()?;
     let descriptor = process::pidfd(pid).ok()?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
         Ok(Held::Gone) | Err(_) => None,
         Ok(_) => Some(descriptor),
     }
+}
+
+/// `Starting` tracks a command's child for the waiting thread until `Command::spawn` returns.
+///
+/// `report` receives the child's ID; `pin` holds the process descriptor for that ID. The child
+/// inherits the write end of `closing` at its fork and holds it until its `execve` closes it or
+/// the child exits. `own` is this process's copy of that write end, which [`Starting::pin`]
+/// drops once the child's ID has arrived: the child writes its ID after its fork, so it holds
+/// its copy by then, and `closing` reads end-of-file once that copy has closed. The
+/// [`reporting`] hook keeps the write end of `report` open for the command's lifetime, so
+/// `closing` supplies the end-of-file at the child's `execve`.
+struct Starting {
+    report: File,
+    pin: Option<OwnedFd>,
+    closing: File,
+    own: Option<OwnedFd>,
+}
+
+impl Starting {
+    /// Call `over` before starting the command so the child inherits the write end of
+    /// `closing`.
+    fn over(report: File) -> io::Result<Self> {
+        let (closing, own) = piped()?;
+        Ok(Self {
+            report,
+            pin: None,
+            closing,
+            own: Some(own),
+        })
+    }
+
+    /// `None` covers a report that has not arrived and an ID that [`pinned`] refused.
+    fn pin(&mut self) -> Option<&OwnedFd> {
+        if self.own.is_some() {
+            let mut id = [0; size_of::<libc::pid_t>()];
+            if (&self.report).read(&mut id).ok() == Some(id.len()) {
+                self.own = None;
+                self.pin = pinned(libc::pid_t::from_ne_bytes(id));
+            }
+        }
+        self.pin.as_ref()
+    }
+
+    /// `closed` returns whether the child has closed its close-on-exec descriptors, at its
+    /// `execve` or its exit: the child's ID has arrived and `closing` reads end-of-file. The
+    /// command's program starts after that close, so a signal recorded before a call that
+    /// returns false preceded the program's start.
+    fn closed(&mut self) -> bool {
+        self.pin();
+        self.own.is_none() && matches!((&self.closing).read(&mut [0]), Ok(0))
+    }
+}
+
+/// Why the waiting thread stopped waiting for `Command::spawn`.
+enum Awaited {
+    Returned(io::Result<Child>),
+    /// The tool recorded a signal and then [`Starting::closed`] returned `false`.
+    Signalled,
 }
 
 /// How the launch of a command ended.
@@ -584,15 +642,19 @@ fn returned(taken: &Receiver<io::Result<Child>>) -> Option<io::Result<Child>> {
     }
 }
 
-/// `launched` starts the request's command on a thread of its own and waits for the start's
-/// return up to `request.launch` or a signal recorded in `interrupt`. The start returns once the
-/// kernel has closed the child's close-on-exec descriptors inside `execve`, so a child that stalls
+/// `launched` starts the request's command on a thread of its own and waits up to
+/// `request.launch` for the start to return. On a successful `execve` the kernel closes the
+/// child's close-on-exec descriptors before the start returns, so a child that stalls
 /// ahead of that point holds that thread alone, and the time `execve` takes behind that point
 /// counts under the command's limit. The thread
 /// lives until the sender of [`Launch::Started`] drops: the kernel sends a child the parent-death
 /// signal it requested when the thread that forked it ends, and that thread ends behind the
 /// child's reap. The thread blocks SIGINT, SIGTERM and SIGHUP, so a signal to the tool runs its
 /// handler on the thread that waits for the command, ahead of that thread's next reading.
+///
+/// A signal recorded in `interrupt` cuts the launch while [`Starting::closed`] is false. Once
+/// [`Starting::closed`] is true, `launched` continues waiting for the start to return, and
+/// [`supervised`] sends SIGTERM and allows the command its grace period to exit.
 ///
 /// A launch that is cut sends SIGKILL to the child through its process descriptor, waits up to
 /// [`REAP`] for the start's return, and clears and reaps a child that the start then hands back,
@@ -608,8 +670,8 @@ fn launched(
     let mut command = Command::new(request.program);
     command.args(request.arguments);
     process::session(&mut command);
-    let report = match reporting(&mut command) {
-        Ok(report) => report,
+    let mut starting = match reporting(&mut command).and_then(Starting::over) {
+        Ok(starting) => starting,
         Err(error) => return Launch::Failed(error),
     };
     (kernel.prepare)(&mut command);
@@ -629,17 +691,20 @@ fn launched(
     if let Err(error) = starter {
         return Launch::Failed(error);
     }
-    let mut pin = None;
-    let interrupted = || interrupt.recorded().is_some();
-    let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
-        pin = pin.take().or_else(|| pinned(&report));
-        Ok(returned(&taken))
+    let waited = polled(request.launch, POLL, &|| false, kernel.pause, || {
+        starting.pin();
+        if let Some(started) = returned(&taken) {
+            return Ok(Some(Awaited::Returned(started)));
+        }
+        // If the waiting thread observes a signal recorded after the child's `execve`, its
+        // subsequent `closed` check finds end-of-file.
+        let cut = interrupt.recorded().is_some() && !starting.closed();
+        Ok(cut.then_some(Awaited::Signalled))
     });
-    let signal = interrupt.recorded();
     let line = match waited {
-        Ok(Some(Ok(child))) => return Launch::Started(child, alive),
-        Ok(Some(Err(error))) => return Launch::Failed(error),
-        Ok(None) if signal.is_some() => None,
+        Ok(Some(Awaited::Returned(Ok(child)))) => return Launch::Started(child, alive),
+        Ok(Some(Awaited::Returned(Err(error)))) => return Launch::Failed(error),
+        Ok(Some(Awaited::Signalled)) => None,
         Ok(None) => Some(format!(
             "deadline: the start of {name} passed its {:?}; stopping it",
             request.launch
@@ -648,14 +713,14 @@ fn launched(
             "deadline: the start of {name} cannot be awaited: {error}; stopping it"
         )),
     };
+    let signal = interrupt.recorded();
     let bound = line.is_some();
     if let Some(line) = line {
         (kernel.say)(line);
     }
     let mut killed = false;
     let handed_back = polled(REAP, POLL, &|| false, &unbroken(kernel), || {
-        pin = pin.take().or_else(|| pinned(&report));
-        if let Some(child) = pin.as_ref().filter(|_| !killed) {
+        if let Some(child) = starting.pin().filter(|_| !killed) {
             killed = process::killed_through(child).is_ok();
         }
         Ok(returned(&taken))

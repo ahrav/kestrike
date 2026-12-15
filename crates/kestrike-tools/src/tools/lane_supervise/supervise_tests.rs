@@ -1,8 +1,8 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -1045,4 +1045,115 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
     assert!(took >= launch && took < REAP, "{took:?}");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
+}
+
+/// `held_back` delays the return of `Command::spawn` until `release` yields a byte or EOF. The
+/// child proceeds to `execve` while the holder it forks keeps the spawn-status pipe open. The
+/// child closes descriptors marked `O_NONBLOCK` in `3..limit` before forking the holder, so
+/// the holder inherits only blocking descriptors in `3..limit`.
+fn held_back(command: &mut Command, release: OwnedFd, writer: RawFd, limit: RawFd) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the hook runs in the forked child and calls `close`, `fcntl`, `fork`, `read` and
+    // `_exit` alone, which are async-signal-safe; it allocates nothing, and `byte` lives
+    // through the `read`.
+    unsafe {
+        command.pre_exec(move || {
+            libc::close(writer);
+            for descriptor in 3..limit {
+                let flags = libc::fcntl(descriptor, libc::F_GETFL);
+                if flags != -1 && flags & libc::O_NONBLOCK != 0 {
+                    libc::close(descriptor);
+                }
+            }
+            match libc::fork() {
+                -1 => Err(io::Error::last_os_error()),
+                0 => {
+                    let mut byte = 0_u8;
+                    libc::read(release.as_raw_fd(), (&raw mut byte).cast(), 1);
+                    libc::_exit(0)
+                }
+                _ => Ok(()),
+            }
+        });
+    }
+}
+
+const HELD: &str = "KESTRIKE_LANE_SUPERVISE_HELD";
+
+/// The case records SIGTERM after `execve` and before the start returns.
+#[test]
+fn a_stop_behind_the_execve_and_ahead_of_the_start_s_return_reaches_the_program_as_a_term() {
+    const NAME: &str =
+        "a_stop_behind_the_execve_and_ahead_of_the_start_s_return_reaches_the_program_as_a_term";
+    if crate::restart::started_again(HELD).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, HELD);
+        return;
+    }
+    let scratch = Scratch::new("lane-supervise");
+    let (ran, trapped) = (scratch.0.join("ran"), scratch.0.join("trapped"));
+    let command = words(&[
+        "sh",
+        "-c",
+        "trap ': > \"$2\"; exit 0' TERM; : > \"$1\"; while :; do sleep 0.05; done",
+        "sh",
+        ran.to_str().expect("UTF-8"),
+        trapped.to_str().expect("UTF-8"),
+    ]);
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, release) = (Cell::new(0), RefCell::new(None));
+    let (readings, returned_first) = (Cell::new(0), Cell::new(false));
+    let held = behind_the_probe(|pid, _| {
+        readings.set(readings.get() + 1);
+        process::held(pid)
+    });
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let pause = |time: Duration| {
+        if interrupt.recorded().is_none() {
+            if ran.exists() {
+                returned_first.set(readings.get() != 0);
+                interrupt.record(libc::SIGTERM);
+            }
+        } else if let Some(mut writer) = release.borrow_mut().take() {
+            io::PipeWriter::write_all(&mut writer, &[0]).expect("the holder's pipe takes a byte");
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let prepare = |command: &mut Command| {
+        let (reader, writer) = io::pipe().expect("the holder's pipe opens");
+        let open = std::fs::read_dir("/proc/self/fd").expect("the descriptors list");
+        let limit = open
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<RawFd>().ok())
+            .max()
+            .map_or(3, |last| last + 1);
+        held_back(command, reader.into(), writer.as_raw_fd(), limit);
+        *release.borrow_mut() = Some(writer);
+    };
+    let kernel = Kernel {
+        held: &held,
+        signal: &signal,
+        pause: &pause,
+        prepare: &prepare,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let request = requested(Duration::from_secs(600), "600", &command);
+    let code = supervised(&request, &kernel, &interrupt);
+    assert!(
+        !returned_first.get(),
+        "the start returned ahead of the stop"
+    );
+    assert_eq!((code, lines.into_inner()), (143, Vec::new()));
+    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(
+        trapped.exists(),
+        "the command's program ended without running its TERM trap"
+    );
+    let reaped = left(group.get().unsigned_abs()).map(|left| left == Held::Gone);
+    assert_eq!(reaped, Some(true), "the child stays unreaped");
 }

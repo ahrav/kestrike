@@ -2664,13 +2664,22 @@ The ends:
 - Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
   126 for every other failed start.
 - The launch is cut. The tool starts the command on a thread of its own and waits for the start's
-  return up to 60 seconds (`LAUNCH`) or a recorded SIGTERM, SIGINT or SIGHUP. The start returns once
+  return up to 60 seconds (`LAUNCH`). A SIGTERM, SIGINT or SIGHUP cuts that wait only while the
+  child holds its close-on-exec descriptors. The child inherits the write end of a pipe at its
+  fork, and the tool closes its own copy of that end once the child's ID has arrived, so the pipe
+  reads end-of-file once the child's `execve` has closed the child's copy, or once the child has
+  exited. At each reading of its wait the tool reads the signal record first and the pipe second,
+  so a signal recorded after the child's `execve` finds the pipe at end-of-file. Such a signal
+  finds the command's program running while the start's return waits only for the thread that
+  forked the child to run again: the wait for the start's return goes on to its bound, and behind
+  that return the tool stops the command as one inside its limit, with SIGTERM, the wait of up to
+  30 seconds and SIGKILL, and exits 128 plus the signal's number. The start returns after
   the kernel has closed the child's close-on-exec descriptors inside `execve`, so the bound covers the
   child up to that point, and the time `execve` takes behind it counts under the command's limit and
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
-  `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
-  signal the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
+  `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a signal
+  that cuts the wait the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
   reported from behind its `setsid` and checked with `waitid` to name its own child. The tool then
   waits up to 10 seconds for the start's return, clears the group of a child the start hands back,
   SIGTERM and SIGKILL with no grace and the wait of up to 10 seconds behind the `KILL`, and reaps it.
@@ -2763,8 +2772,10 @@ record that a receipt reads as an interrupted run. Each of the two waits ends wh
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
-of 10 seconds. The
+for each line the tool writes. A stop that arrives inside the launch while the child holds its
+close-on-exec descriptors ends the tool inside two waits
+of 10 seconds; one that arrives after the child's `execve` ends the tool as the stop of a started
+command does, behind a start's return that the launch's 60 seconds bound. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 
 Limits. A member of the group under another user ID, or one that left the group, gets no signal the
