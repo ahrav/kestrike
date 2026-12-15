@@ -11,6 +11,7 @@ use regex::Regex;
 
 use super::*;
 use crate::fixtures::tests::script;
+use crate::gameday::test_support::within_deadline;
 use crate::json::parse_unique;
 use crate::measurement_frame::test_support::{Opens, shell_word};
 use crate::paths::tests::Scratch;
@@ -2118,4 +2119,89 @@ fn a_case_of_a_family_the_run_table_leaves_out_is_refused_by_name() {
         Err(Stop::Refused(2, text)) if text == line
     ));
     assert!(registered(&selected, true, &table[..1]).is_ok());
+}
+
+fn free(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut fields = CaseFields::new("free");
+    fields.family = "board".into();
+    fields.command = super::super::Command::Typecheck;
+    Ok(vec![Case::try_from(fields)?])
+}
+
+static FREE_MODULE: Module = Module {
+    witness_model: None,
+    cases: free,
+};
+static FREE: Family = Family {
+    constants: &[],
+    module: &FREE_MODULE,
+    inputs: no_inputs,
+    argv: no_argv,
+    binds_traces: Traces::None,
+};
+static MIXED_DISPATCH: Dispatch = Dispatch(&[("board", &FREE), ("burst", &MADE)]);
+
+/// The exit, the standard error and the case calls of a run of `--case <chosen>` under
+/// `MIXED_DISPATCH`, with a named pipe at the witness model's name. Each call holds the case's
+/// name and whether the load read the witness model. `served` is the text a writer puts into the
+/// pipe once a reader opens it, and `None` leaves the pipe with no writer.
+fn piped_run(
+    chosen: &'static str,
+    served: Option<&'static str>,
+) -> (u8, String, Vec<(String, bool)>) {
+    let row = row("the-selection-keeps-the-cases-order");
+    within_deadline("a run beside a witness pipe", move || {
+        let (scratch, top, _) = laid_out(row);
+        let model = top.0.join("quint").join(MODEL);
+        fs::remove_file(&model).unwrap();
+        let name = CString::new(model.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+        let writer = served.map(|text| {
+            std::thread::spawn(move || {
+                let mut pipe = fs::OpenOptions::new().write(true).open(&model).unwrap();
+                pipe.write_all(text.as_bytes()).unwrap();
+            })
+        });
+        let environ = environ_of(row, &scratch);
+        let interrupt = Interrupt::new();
+        let setting = Setting {
+            dispatch: &MIXED_DISPATCH,
+            environ: &environ,
+            bound: START_BOUND,
+            now: reading,
+            interrupt: &interrupt,
+        };
+        let at = |arg: &str| OsString::from(arg.replace("{scratch}", scratch_text(&scratch)));
+        let args = ["--quint", "{scratch}/quint", "--case", chosen];
+        let args = args.into_iter().chain(["--output", "{scratch}/out"]);
+        let args: Vec<OsString> = args.map(at).collect();
+        let mut calls = Vec::new();
+        let mut run =
+            |loaded: &LoadedCases<'_>, case: &Case, _: &Path, _: &Path, _: &OsStr, _: &Integer| {
+                let read = loaded.model("burst").is_some();
+                calls.push((case.fields().name.clone(), read));
+                End::Passed(Value::Null)
+            };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        if let Some(writer) = writer {
+            writer.join().unwrap();
+        }
+        (exit, String::from_utf8(err).unwrap(), calls)
+    })
+}
+
+#[test]
+fn a_run_that_names_no_case_of_a_witness_family_opens_no_witness_file() {
+    // An open of a named pipe for reading waits for a writer, and this pipe has none.
+    let (exit, stderr, calls) = piped_run("free", None);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("free".to_owned(), false)]);
+
+    // The control names a case of the witness family, and its load reads the pipe.
+    let (exit, stderr, calls) = piped_run("b", Some("a\nb\n"));
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("b".to_owned(), true)]);
 }

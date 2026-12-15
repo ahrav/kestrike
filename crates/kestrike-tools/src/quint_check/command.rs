@@ -102,8 +102,9 @@ pub enum End {
 pub type RunCase<'r> =
     dyn FnMut(&LoadedCases<'_>, &Case, &Path, &Path, &OsStr, &Integer) -> End + 'r;
 
-/// The dispatch whose `load_cases` gives [`command`] its cases, the environment its starts and its
-/// record read, the limit of each start, and the real-time clock the record's `date` reads once.
+/// [`command`] passes the `--case` values to `dispatch.load_chosen` and builds the roster from the result.
+/// [`command`] uses `environ` to launch starts and read the record.
+/// `bound` limits each start, and [`command`] calls `now` once for the record's `date`.
 pub struct Setting<'a> {
     pub dispatch: &'a Dispatch,
     pub environ: &'a Environ,
@@ -293,11 +294,11 @@ fn run(
     }
     let named = top.join("quint");
     let source = paths::resolve(&named).map_err(|error| failed(&named, &error))?;
+    let chosen = values.all("--case");
     let loaded = setting
         .dispatch
-        .load_cases(&source)
+        .load_chosen(&source, chosen)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
-    let chosen = values.all("--case");
     let roster = roster(&loaded)?;
     let selected = selected(reader, chosen, roster)?;
     registered(&selected, callback.is_some(), table)?;

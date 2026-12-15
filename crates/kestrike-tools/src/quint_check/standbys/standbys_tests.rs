@@ -819,3 +819,42 @@ fn the_model_reader_refuses_a_fifo_with_or_without_a_writer_and_reads_a_regular_
     assert_eq!(read_within_bound(&written.0), refused(&written));
     drop(writer);
 }
+
+#[test]
+fn a_model_past_the_limit_is_refused_with_the_file_s_name() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    let root = made_source("standbys-limit", "");
+    let path = root.0.join("standbys.qnt");
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
+    let length = || {
+        let read = model(&root.0, "standbys.qnt");
+        read.map(|text| text.len())
+            .map_err(|refusal| refusal.to_string())
+    };
+    file.set_len(FIXTURE_LIMIT).unwrap();
+    assert_eq!(length(), Ok(usize::try_from(FIXTURE_LIMIT).unwrap()));
+    file.set_len(FIXTURE_LIMIT + 1).unwrap();
+    let refusal = format!(
+        "{}: the file holds more than {FIXTURE_LIMIT} bytes",
+        path.display()
+    );
+    assert_eq!(length(), Err(refusal));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_whose_read_passes_the_limit_behind_a_smaller_reported_length_is_refused() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    // The kernel reports a length of zero for the regular file `/proc/self/pagemap`, whose read
+    // serves eight bytes for each page of the address space.
+    let pagemap = fs::metadata("/proc/self/pagemap").unwrap();
+    assert!(pagemap.is_file() && pagemap.len() == 0);
+    // The heap limit ends a read that passes twice the limit with `OutOfMemory`.
+    let twice = usize::try_from(2 * FIXTURE_LIMIT).unwrap();
+    let refusal = crate::heap::limited(twice, || {
+        let read = model(Path::new("/proc/self"), "pagemap");
+        read.err().map(|refusal| refusal.to_string())
+    });
+    let past = "/proc/self/pagemap: the file holds more bytes than its bound";
+    assert_eq!(refusal.as_deref(), Some(past));
+}

@@ -720,3 +720,97 @@ fn successful_pool_results_keep_declaration_order_after_out_of_order_completion(
     .unwrap();
     assert_eq!(output, ["first", "second", "third"]);
 }
+
+/// A text of U+007F under the input cap: each code point takes one byte in a trace and the six
+/// bytes of `\u007f` in the writer's text, which passes `FIXTURE_LIMIT`.
+fn escaping() -> String {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let text = "\u{7f}".repeat(limit / 6 + 1);
+    assert!(text.len() < limit && 6 * text.len() > limit);
+    text
+}
+
+#[test]
+fn an_encoding_past_the_output_limit_is_the_size_refusal_and_asks_for_no_text() {
+    let mut data = Object::new();
+    data.insert("p", Value::String(escaping().into()));
+    let (text, asked) = crate::heap::asked(|| encoded(data));
+    assert_eq!(text, Err(format!("the file exceeds {FIXTURE_LIMIT} bytes")));
+    assert!(asked < 1 << 10, "the refusal asked for {asked} bytes");
+}
+
+#[test]
+fn a_trace_under_the_input_cap_whose_escaped_text_passes_the_output_limit_gets_the_size_refusal() {
+    let scratch = Scratch::new("pooled-escaped");
+    let raw = format!(
+        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}"}}]}}"##,
+        escaping()
+    );
+    assert!((raw.len() as u64) < FIXTURE_LIMIT, "the input cap");
+    fs::write(scratch.0.join("raw.itf.json"), raw).unwrap();
+    let quint = scratch.0.join("quint");
+    // The stand-in runs in the trace's work directory, where the writer reads `quint.itf.json`.
+    let copy = "#!/bin/sh\ncp \"${0%/*}/raw.itf.json\" quint.itf.json\n";
+    super::super::tests::script(&quint, copy);
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let job = Job {
+        pool: &pool,
+        out: &out,
+        quint: &quint,
+        limit: Some(Duration::from_secs(300)),
+        text: "module standbys {}\n",
+        digest: String::new(),
+        validate: accept,
+    };
+    let trace = Trace::new("escaped".into(), 0, None, 0, |_, _| String::new(), vec![]);
+    // The thread's heap limit refuses each request of more than `FIXTURE_LIMIT` bytes.
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let staged = crate::heap::limited(limit, || job.one(&trace).map(drop));
+    let stage = out.join("escaped/escaped.itf.json.new");
+    let refusal = format!(
+        "{}: the file exceeds {FIXTURE_LIMIT} bytes",
+        stage.display()
+    );
+    assert_eq!(staged, Err(refusal));
+    assert!(!stage.exists(), "the writer stages no trace");
+}
+
+#[test]
+fn the_measure_of_a_value_is_the_length_of_its_compact_text() {
+    let measured = |value: &Value| {
+        let (bytes, asked) = crate::heap::asked(|| text_bytes(value));
+        assert_eq!(asked, 0, "the measure asks the allocator for nothing");
+        assert_eq!(bytes, json::text(value).len());
+        assert_eq!(bytes, json::text_sorted(value).len());
+    };
+    let values = [
+        r#"{"b":[1,-2.5,[],{}],"a":{"k\t":null,"\u00e9":"\u007f\ud83d\ude00\\\""},"c":"x y"}"#,
+        r#"[[[1e+16,-0.0001,5e-324],[true,false]],{"z":{"y":{"x":[NaN,Infinity,-Infinity]}}}]"#,
+        r#"[-1.7976931348623157e+308,123456789012345.67,100.0,0.0,-0.0,-12345678901234567890123]"#,
+        "[]",
+        "{}",
+        r#""""#,
+        "null",
+        "0",
+    ];
+    for text in values {
+        measured(&json::parse(text).unwrap());
+    }
+    // One string of every code point holds each width of the writers' ASCII form.
+    let every = Text::from_code_points(0..=0x10_ffff).unwrap();
+    measured(&Value::String(every));
+    for code in [0x8, 0x9, 0xa, 0xc, 0xd, 0x1f, 0x20, 0x22, 0x5c, 0x7e, 0x7f] {
+        let one = Text::from_code_points([code]).unwrap();
+        measured(&Value::String(one));
+    }
+    for code in [0x80, 0xd7ff, 0xd800, 0xdfff, 0xffff, 0x1_0000, 0x10_ffff] {
+        let one = Text::from_code_points([code]).unwrap();
+        measured(&Value::String(one));
+    }
+}

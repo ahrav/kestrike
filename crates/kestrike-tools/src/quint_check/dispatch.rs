@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{Traces, verify_fixtures};
+use super::traces::{LIMIT, Traces, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms};
 use crate::text::newlines;
 
@@ -156,8 +156,8 @@ impl LoadedCases<'_> {
         self.dispatch
     }
 
-    /// `model` returns the normalized witness text this load read for the group that holds `family`, or
-    /// `None` where no registered group holds `family` or its group names no witness model.
+    /// `model` returns the normalized witness text this load read for the group that holds `family`.
+    /// `model` returns `None` for a `family` outside the groups whose witness model this load read.
     pub fn model(&self, family: &str) -> Option<&str> {
         self.models
             .iter()
@@ -283,46 +283,80 @@ impl Dispatch {
 
     /// All witness reads and closes precede generation. Keep the listing to build commands from those texts.
     pub fn load_cases(&self, source: &Path) -> Result<LoadedCases<'_>, Refusal> {
-        self.load_closing(source, crate::fixtures::close)
+        self.load_chosen(source, &[] as &[&OsStr])
+    }
+
+    /// `load_chosen` lists cases for the requested names; an empty `chosen` selects every case.
+    /// For an empty `chosen`, every witness read and close precedes generation.
+    /// For a nonempty `chosen`, modules with `witness_model == None` generate before any witness read.
+    /// While a chosen name has no listed case, the load reads further witness models.
+    /// The listing holds the cases of the generated modules, in module order.
+    /// The loader reads and closes every witness file in a round before generating that round's cases.
+    pub fn load_chosen(
+        &self,
+        source: &Path,
+        chosen: &[impl AsRef<OsStr>],
+    ) -> Result<LoadedCases<'_>, Refusal> {
+        self.load_closing(source, chosen, crate::fixtures::close)
     }
 
     fn load_closing(
         &self,
         source: &Path,
+        chosen: &[impl AsRef<OsStr>],
         mut close: impl FnMut(File) -> io::Result<()>,
     ) -> Result<LoadedCases<'_>, Refusal> {
-        let mut loaded = Vec::new();
-        for &group in ORDER {
-            if let Some((name, family)) = group
-                .iter()
-                .find_map(|&name| Some((name, self.registered(name)?)))
-            {
-                let model = family
-                    .module
-                    .witness_model
-                    .map(|file| {
-                        let path = source.join(file);
-                        let failed = |e| Refusal(format!("{}: {e}", path.display()));
-                        read_model_closing(&path, &mut close).map_err(failed)
-                    })
-                    .transpose()?;
-                loaded.push((group, name, family, model));
+        let slots: Vec<Slot<'_>> = ORDER
+            .iter()
+            .filter_map(|&group| {
+                let registered = |&name| Some((name, self.registered(name)?));
+                let (name, family) = group.iter().find_map(registered)?;
+                Some((group, name, family))
+            })
+            .collect();
+        let witness = |at: usize| slots[at].2.module.witness_model;
+        let mut texts: Vec<Option<String>> = slots.iter().map(|_| None).collect();
+        let mut listed: Vec<Option<Vec<Case>>> = slots.iter().map(|_| None).collect();
+        let mut round: Vec<usize> = if chosen.is_empty() {
+            (0..slots.len())
+                .filter(|&at| witness(at).is_some())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        loop {
+            for &at in &round {
+                let Some(file) = witness(at) else { continue };
+                let path = source.join(file);
+                let failed = |e| Refusal(format!("{}: {e}", path.display()));
+                texts[at] = Some(read_model_closing(&path, &mut close).map_err(failed)?);
             }
-        }
-        let session = loaded.iter().find(|(_, name, _, _)| *name == "session");
-        if let Some((_, _, _, Some(text))) = session {
-            super::model_actions(text)?;
+            for &at in &round {
+                if let ("session", Some(text)) = (slots[at].1, &texts[at]) {
+                    super::model_actions(text)?;
+                }
+            }
+            for (at, &(_, name, family)) in slots.iter().enumerate() {
+                if listed[at].is_some() || (witness(at).is_some() && texts[at].is_none()) {
+                    continue;
+                }
+                let mut cases = module_cases(name, family, texts[at].as_deref())?;
+                cases.retain(|case| {
+                    let owner = case.fields().family.as_str();
+                    self.registered(owner).is_some() || !family_names().any(|f| f == owner)
+                });
+                listed[at] = Some(cases);
+            }
+            round = wanted(&slots, &listed, chosen);
+            if round.is_empty() {
+                break;
+            }
         }
         let mut cases = Vec::new();
         let mut models = Vec::new();
-        for (group, name, family, model) in loaded {
-            for case in module_cases(name, family, model.as_deref())? {
-                let owner = case.fields().family.as_str();
-                if self.registered(owner).is_some() || !family_names().any(|f| f == owner) {
-                    cases.push(case);
-                }
-            }
-            if let Some(text) = model {
+        for (((group, _, _), text), listed) in slots.into_iter().zip(texts).zip(listed) {
+            cases.extend(listed.into_iter().flatten());
+            if let Some(text) = text {
                 models.push((group, text));
             }
         }
@@ -331,6 +365,45 @@ impl Dispatch {
             cases,
             models,
         })
+    }
+}
+
+/// A registered group of [`ORDER`], its first registered family name and that family.
+type Slot<'d> = (&'static [&'static str], &'static str, &'d Family);
+
+/// `wanted` returns the unlisted slots that the next round of a load reads.
+/// Each committed witness family but `session` names its cases `<family>-...`, so the prefix picks its model.
+fn wanted(
+    slots: &[Slot<'_>],
+    listed: &[Option<Vec<Case>>],
+    chosen: &[impl AsRef<OsStr>],
+) -> Vec<usize> {
+    let cases = || listed.iter().flatten().flatten();
+    let open: Vec<&OsStr> = chosen
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|&name| !cases().any(|case| OsStr::new(&case.fields().name) == name))
+        .collect();
+    if open.is_empty() {
+        return Vec::new();
+    }
+    let starts = |family: &str, name: &OsStr| {
+        let rest = name.as_encoded_bytes().strip_prefix(family.as_bytes());
+        rest.is_some_and(|rest| rest.starts_with(b"-"))
+    };
+    let unread = || (0..slots.len()).filter(|&at| listed[at].is_none());
+    let named: Vec<usize> = unread()
+        .filter(|&at| {
+            let group = slots[at].0;
+            group
+                .iter()
+                .any(|family| open.iter().any(|name| starts(family, name)))
+        })
+        .collect();
+    if named.is_empty() {
+        unread().take(1).collect()
+    } else {
+        named
     }
 }
 
@@ -354,11 +427,12 @@ pub(super) fn read_model_closing(
 ///
 /// A packet-mode pipe discards the unread tail of a packet.
 /// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
+/// `read_opened` returns `FileTooLarge` when the total bytes read exceed [`LIMIT`].
 pub(super) fn read_opened(
     file: File,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<String> {
-    read_between(file, 0, u64::MAX, close)
+    read_between(file, 0, LIMIT, close)
 }
 
 /// [`read_opened`] on a file of `size` bytes: a read that takes the bytes read past `size` ends the
