@@ -2583,12 +2583,7 @@ const WITNESSED: u64 = 64;
 
 const PLACED: u64 = 256;
 
-fn watched(
-    path: &Path,
-    done: &AtomicBool,
-    reads: &AtomicU64,
-    started: Instant,
-) -> io::Result<u64> {
+fn watched(path: &Path, done: &AtomicBool, reads: &AtomicU64, started: Instant) -> io::Result<u64> {
     let mut vacant = 0_u64;
     while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
         match std::fs::symlink_metadata(path) {
