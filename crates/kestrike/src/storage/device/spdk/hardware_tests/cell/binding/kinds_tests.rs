@@ -1399,6 +1399,48 @@ impl super::super::super::units::Units for Running {
     }
 }
 
+impl Cycle {
+    /// The refusal `stopping` gives under this cycle's variables with those of `without` unset.
+    fn unstopped(&self, without: &[&str]) -> Option<String> {
+        let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
+        let var = |name: &str| {
+            let stated = self.vars.get(name);
+            let stated = stated.filter(|_| !unset.iter().any(|unset| unset == name));
+            stated.map(std::ffi::OsString::from)
+        };
+        stopping(&var, self.binder()).err()
+    }
+
+    /// `stop_by` over the cycle's one live unit, with no workload and a limit of one second on a clock that steps 100 ms a reading: its exit, the units it stopped and the cycle's unit. `None` on a cycle outside the commands' guard.
+    fn stop_run(&self) -> Option<(i32, Vec<String>, String)> {
+        if !self.guarded {
+            return None;
+        }
+        let (workload, limit) = (Reader::name("WORKLOAD"), Reader::name("LIMIT_S"));
+        let var = |name: &str| match name {
+            name if name == limit => Some(std::ffi::OsString::from("1")),
+            name => (self.vars.get(name))
+                .filter(|_| name != workload)
+                .map(std::ffi::OsString::from),
+        };
+        let base = Reader(&var).base().unwrap();
+        let unit = super::super::super::units::unit_name(&base, 1);
+        let mut units = Running {
+            live: vec![unit.clone()],
+            stopped: Vec::new(),
+        };
+        let caller = (euid(), (0, &Host::system()));
+        let kind = |made: Binder, word: Option<&str>| {
+            assert_eq!(word, None, "stop is given no kind word");
+            assert_eq!(made.state_dir(), self.state);
+            stopping(&var, self.binder())
+        };
+        let mut stepped = (1..).map(|reading: u64| Some(reading * 100_000));
+        let exit = stop_by(&base, caller, &kind, &mut units, &mut || stepped.next()?);
+        Some((exit, units.stopped, unit))
+    }
+}
+
 #[test]
 fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_stop() {
     let _quiet = spawn_quiet();
@@ -1456,39 +1498,17 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     for (at, (plant, serial, refusal)) in rows.into_iter().enumerate() {
         let cycle = Cycle::of("hdd", &hdd_pairs, serial);
         plant(&cycle.state);
-        let (workload, limit) = (Reader::name("WORKLOAD"), Reader::name("LIMIT_S"));
-        let var = |name: &str| match name {
-            name if name == limit => Some(std::ffi::OsString::from("1")),
-            name => (cycle.vars.get(name))
-                .filter(|_| name != workload)
-                .map(std::ffi::OsString::from),
-        };
-        let made = stopping(&var, cycle.binder());
-        assert_eq!(made.err(), refusal, "row {at}");
-        if !cycle.guarded {
-            continue;
-        }
-        let base = Reader(&var).base().unwrap();
-        let unit = super::super::super::units::unit_name(&base, 1);
-        let mut units = Running {
-            live: vec![unit.clone()],
-            stopped: Vec::new(),
-        };
+        assert_eq!(cycle.unstopped(&["WORKLOAD"]), refusal, "row {at}");
         let before = cycle.stood();
-        let caller = (euid(), (0, &Host::system()));
-        let kind = |made: Binder, word: Option<&str>| {
-            assert_eq!(word, None, "stop is given no kind word");
-            assert_eq!(made.state_dir(), cycle.state);
-            stopping(&var, cycle.binder())
+        let Some((exit, stopped, unit)) = cycle.stop_run() else {
+            continue;
         };
-        let mut stepped = (1..).map(|reading: u64| Some(reading * 100_000));
-        let exit = stop_by(&base, caller, &kind, &mut units, &mut || stepped.next()?);
         match refusal {
             Some(_) => {
-                assert_eq!((exit, units.stopped.len()), (2, 0), "row {at}");
+                assert_eq!((exit, stopped.len()), (2, 0), "row {at}");
                 assert_eq!(cycle.stood(), before, "row {at}");
             }
-            None => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "row {at}"),
+            None => assert_eq!((exit, stopped), (1, vec![unit]), "row {at}"),
         }
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
@@ -4880,17 +4900,7 @@ fn a_release_hands_a_directly_attached_disk_back_under_its_stated_serial() {
 #[test]
 fn a_stop_of_a_directly_attached_disk_takes_its_kind_from_the_stated_variable() {
     let _quiet = spawn_quiet();
-    let stopped = |cycle: &Cycle, without: &[&str]| {
-        let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
-        let var = |name: &str| {
-            let stated = cycle
-                .vars
-                .get(name)
-                .filter(|_| !unset.iter().any(|unset| unset == name));
-            stated.map(std::ffi::OsString::from)
-        };
-        stopping(&var, cycle.binder()).err()
-    };
+    let stopped = |cycle: &Cycle, without: &[&str]| cycle.unstopped(without);
     let another = |part: &str| Some(format!("the mappings file records another {part}"));
     let cycle = Cycle::of("hdd", &DIRECT_PAIRS, DIRECT_SERIAL);
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), None, "no record");
@@ -5142,26 +5152,74 @@ fn a_misbound_record_of_a_directly_attached_disk_is_released_by_its_stated_seria
     }
 }
 
-/// A `stop` that finds no record and whose stated serial shows on a controller of another kind's identity row is refused at once with both kinds named, ahead of any unit's stop. A controller of the selected row and a host that lists no controller of the serial pass.
+/// With a missing or earlier-boot record, `stop` reads the block node. If the stated `nvme` serial appears on the `hdd` controller `1d0f:cd02`, `stopping` names both kinds and `stop_by` exits 2 before stopping any unit or changing state. With a current-boot record, `stopping` accepts the controller; `stop_by` stops the unit, then exits 1 when `release` rejects the mismatch. In each of the three record states, `stopping` accepts a controller of the stated row and a host that lists no controller of the serial.
 #[test]
-fn a_stop_with_no_record_refuses_a_stated_serial_on_another_kind_s_controller() {
+fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_controller() {
     let _quiet = spawn_quiet();
-    let stopped = |cycle: &Cycle, without: &[&str]| {
-        let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
-        let var = |name: &str| {
-            let stated = cycle.vars.get(name);
-            let stated = stated.filter(|_| !unset.iter().any(|unset| unset == name));
-            stated.map(std::ffi::OsString::from)
-        };
-        stopping(&var, cycle.binder()).err()
-    };
-    let cycle = Cycle::of("hdd", &DIRECT_PAIRS, DIRECT_SERIAL);
-    assert_eq!(stopped(&cycle, &["WORKLOAD"]), None, "no controller listed");
-    planted(&cycle.host, "nvme1", BDF, DIRECT_SERIAL, DIRECT_DISK);
-    assert_eq!(stopped(&cycle, &["WORKLOAD"]), None, "the selected row");
-    let refused = stopped(&cycle, &["WORKLOAD", KIND]);
-    let named = "the stated serial: KindPci { kind: nvme, read: Some((7439, 52482)) }: the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd";
-    assert_eq!(refused.as_deref(), Some(named));
+    let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let pair = "KindPci { kind: nvme, read: Some((7439, 52482)) }";
+    let named = format!(
+        "the stated serial: {pair}: the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd"
+    );
+    type Plant<'p> = &'p dyn Fn(&Path);
+    let records: [(&str, Plant<'_>, bool); 3] = [
+        ("no record", &|_| {}, false),
+        (
+            "a record of an earlier boot",
+            &|state| {
+                Record::local().write(state);
+                rebooted(state, EARLIER_BOOT);
+            },
+            false,
+        ),
+        (
+            "a record of this boot",
+            &|state| rebooted(state, super::super::BOOT),
+            true,
+        ),
+    ];
+    let controllers = [
+        ("no controller of the serial", None),
+        ("a controller of the stated row", Some(INSTANCE_STORAGE)),
+        ("a controller of kind hdd's row", Some(DIRECT_DISK)),
+    ];
+    for (shown, identity) in controllers {
+        let cycle = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
+        if let Some(identity) = identity {
+            planted(&cycle.host, "nvme1", BDF, LOCAL_SERIAL, identity);
+        }
+        let other_kind = identity == Some(DIRECT_DISK);
+        for (record, plant, current) in records {
+            plant(&cycle.state);
+            let what = format!("{shown} beside {record}");
+            let refusal = (other_kind && !current).then(|| named.clone());
+            assert_eq!(cycle.unstopped(&["WORKLOAD"]), refusal, "{what}");
+            if !other_kind {
+                continue;
+            }
+            let before = cycle.stood();
+            if current {
+                let local = Local::of(&var(&nvme_pairs), cycle.binder()).unwrap();
+                let released = freed(|| local.release(LOCAL_SERIAL, None, NO_WAIT));
+                let refused = format!("release: the stated serial: {pair}");
+                assert_eq!(released.unwrap_err(), refused, "{what}");
+                assert_eq!(cycle.stood().1, before.1, "{what}");
+            }
+            let Some((exit, stopped, unit)) = cycle.stop_run() else {
+                continue;
+            };
+            match current {
+                false => {
+                    assert_eq!((exit, stopped.len()), (2, 0), "{what}");
+                    assert_eq!(cycle.stood(), before, "{what}");
+                }
+                true => {
+                    assert_eq!((exit, stopped), (1, vec![unit]), "{what}");
+                    assert_eq!(cycle.stood().1, before.1, "{what}");
+                }
+            }
+        }
+    }
 }
 
 fn captured_direct_disk(capacity: u64) -> Option<crate::storage::AttachFacts> {

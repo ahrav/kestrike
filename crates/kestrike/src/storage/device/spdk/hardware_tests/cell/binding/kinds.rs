@@ -196,7 +196,8 @@ pub(crate) struct Local {
 }
 
 impl Local {
-    fn recorded(&self) -> Result<Option<Recorded>, String> {
+    /// `recorded` performs an unlocked read of the state directory's record. A missing record yields `Ok(None)`; an instance ID mismatch yields `Err`. For a returned record, the boolean is `true` exactly when the stored boot ID matches the host's boot ID.
+    fn recorded(&self) -> Result<Option<(Recorded, bool)>, String> {
         match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("the mappings record: {error:?}")),
@@ -205,14 +206,15 @@ impl Local {
             }
             Ok(mappings) => {
                 let shown = self.host().instance_and_boot();
-                let (instance, _) = shown.ok_or("the host's identity")?;
+                let (instance, boot) = shown.ok_or("the host's identity")?;
                 if mappings.instance != instance {
                     return Err(format!(
                         "the mappings record: {:?}",
                         MappingsError::Instance
                     ));
                 }
-                (self.stated.standing(&mappings, Ok(()))).map(|(nvme, _)| Some(nvme))
+                let check = mappings.check_current(&instance, &boot);
+                self.stated.standing(&mappings, check).map(Some)
             }
         }
     }
@@ -598,7 +600,7 @@ impl Owner for Local {
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         let recorded = self.recorded()?;
-        Ok(recorded.map(|nvme| nvme.serial().to_owned()))
+        Ok(recorded.map(|(nvme, _)| nvme.serial().to_owned()))
     }
 
     fn release_within(
@@ -956,6 +958,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
+/// When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `Unlocated::Stated` before polling so the error identifies the controller mismatch. For `Unlocated::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -965,9 +968,8 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
             "the state directory's device has another serial than the stated one".to_owned(),
         );
     }
-    if recorded.is_none()
-        && let Err(Unlocated::Stated(why)) = local.located(&local.stated.serial)
-    {
+    let current = recorded.is_some_and(|(_, current)| current);
+    if !current && let Err(Unlocated::Stated(why)) = local.located(&local.stated.serial) {
         return Err(format!("the stated serial: {why}"));
     }
     Ok(Box::new(local))
