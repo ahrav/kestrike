@@ -204,6 +204,8 @@ pub enum StartError<E> {
     PortStart(DataplaneError),
     /// A peer has no recorded next hop, or the inventory records no ENI.
     Stations(DataplaneError),
+    /// The wire stage charges the peers' station table with the wire's own
+    /// state, so [`WireError::Budget`] covers both.
     Wire(WireError),
     Burst(BurstError),
 }
@@ -1022,13 +1024,27 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             let receive = &*receive.insert(stage!('up, ReceivePool, pool));
             let start = stages.start_port(&mut port, receive, &registration, mappings);
             let startup = stage!('up, PortStart, start);
-            let local;
-            (local, peers) = stage!(
+            let (local, table) = stage!(
                 'up,
                 Stations,
                 stages.stations(mappings, config.port, config.peers)
             );
-            let wire = stage!('up, Wire, stages.wire(local, &peers, budget));
+            // The wire stage commits the staged budget only after the wire's construction and the charge for the boxed table's byte size both succeed.
+            peers = table.into_boxed_slice();
+            let mut staged = *budget;
+            let wire = stages.wire(local, &peers, &mut staged).and_then(|wire| {
+                let table = size_of_val::<[Station]>(&peers);
+                staged.charge(table).map_err(WireError::Budget)?;
+                Ok(wire)
+            });
+            let wire = match wire {
+                Ok(wire) => wire,
+                Err(error) => {
+                    drop(peers);
+                    break 'up Err(StartError::Wire(error));
+                }
+            };
+            *budget = staged;
             Ok((view, [header, payload, receive], wire, startup))
         };
         // Every outcome behind the port's attach hands the port to the one release.

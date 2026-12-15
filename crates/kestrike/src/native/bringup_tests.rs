@@ -42,12 +42,12 @@ use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
 use crate::bind::{Host, Mappings};
-use crate::net::{PacketPool, PacketPoolError};
+use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
-    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, HugepageSize,
-    InitError, NodeMask, OsCode, PoolKind, PoolSpec, Region, ReleaseBlocked, Released,
-    RetainedMapping, ValidatedBufferConfig,
+    ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
+    HugepageSize, InitError, NodeMask, OsCode, PoolKind, PoolSpec, Region, ReleaseBlocked,
+    Released, RetainedMapping, ValidatedBufferConfig,
 };
 
 /// The acquisition order.
@@ -780,6 +780,7 @@ struct Process {
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
     charged: usize,
+    limit: usize,
 }
 
 impl Process {
@@ -817,6 +818,7 @@ impl Process {
             script,
             memory: None,
             charged: 0,
+            limit: usize::MAX,
         }
     }
 
@@ -848,7 +850,7 @@ impl Process {
         self.stages.armed = 0;
         let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
-        let mut budget = EngineBudget::unlimited();
+        let mut budget = EngineBudget::new(self.limit);
         let ended = run(
             &mut self.stages,
             config,
@@ -1887,4 +1889,70 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
         drop(lock);
         std::fs::remove_dir_all(&state).unwrap();
     });
+}
+
+fn charges(peers: usize) -> [usize; 4] {
+    let arena = config().arena.validate().unwrap().charge();
+    let wire = Wire::charge(peers).unwrap();
+    let table = peers * size_of::<Station>();
+    let translations = POOLS[0].count as usize;
+    let burst = Burst::<EnaPort<'_>>::charge(translations, peers, config().batch).unwrap();
+    [arena, wire, table, burst]
+}
+
+/// The wire stage charges the station table with the wire's own state. A
+/// limit of `arena + wire + table` lets the wire stage commit both charges.
+/// With one byte less, the wire stage returns `WireError::Budget` and leaves
+/// only the arena's charge committed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_wire_stage_charges_the_station_table_to_the_caller_s_budget() {
+    let start = |limit: usize, peers: &[(Ipv4Addr, u16)]| {
+        let mut process = Process::new();
+        process.limit = limit;
+        let config = DataplaneConfig { peers, ..config() };
+        let (ended, log) = process.start(None, None, &config, |dataplane, _| {
+            (Returned::Transport(dataplane.transport), ())
+        });
+        released(ended.release);
+        (ended.body, ups(&log).last().copied(), process.charged)
+    };
+    let exceeded = |limit, used, requested| EngineBudgetExceeded {
+        limit,
+        used,
+        requested,
+    };
+    for peers in [&[][..], &PEERS[..]] {
+        let [arena, wire, table, burst] = charges(peers.len());
+        let through = arena + wire + table;
+        let (body, last, charged) = start(through, peers);
+        let short = BurstError::Budget(exceeded(through, through, burst));
+        assert_eq!(body, Err(StartError::Burst(short)), "{peers:?}");
+        assert_eq!((last, charged), (Some(Stage::Burst), through), "{peers:?}");
+
+        let (used, requested) = match table {
+            0 => (arena, wire),
+            _ => (arena + wire, table),
+        };
+        let (body, last, charged) = start(through - 1, peers);
+        let short = WireError::Budget(exceeded(through - 1, used, requested));
+        assert_eq!(body, Err(StartError::Wire(short)), "{peers:?}");
+        assert_eq!((last, charged), (Some(Stage::Wire), arena), "{peers:?}");
+    }
+
+    // Station validation reports an unbound peer before the wire stage checks the remaining budget.
+    let [arena, ..] = charges(1);
+    let stranger = Ipv4Addr::new(10, 0, 3, 3);
+    let (body, last, charged) = start(arena, &[(stranger, 9000)]);
+    let unbound = DataplaneError::Peer(stranger);
+    assert_eq!(body, Err(StartError::Stations(unbound)));
+    assert_eq!((last, charged), (Some(Stage::Stations), arena));
+
+    let crowd = vec![PEERS[0]; MAX_PEERS + 1];
+    let (body, last, charged) = start(usize::MAX, &crowd);
+    assert_eq!(body, Err(StartError::Wire(WireError::Peers)));
+    assert_eq!((last, charged), (Some(Stage::Wire), arena));
 }

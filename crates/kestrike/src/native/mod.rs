@@ -55,7 +55,9 @@
 //!     each packet mempool's boxed ops state and a payload pool's
 //!     descriptor stack, out flags and descriptor memory, the burst logic's
 //!     translations, routes, batch arrays and boxed registration callbacks,
-//!     and the addressing's source table and header templates. Each
+//!     the addressing's source table and header templates, and the peers'
+//!     station table. The wire stage of [`bring_up`] charges the boxed
+//!     station slice. Each
 //!     constructor charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
 //!     before it allocates, claims a pool kind or creates a native pool, and
