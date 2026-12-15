@@ -3823,8 +3823,8 @@ fn a_local_release_stays_in_the_handoff_it_created_when_a_link_takes_the_name() 
     let scratch = state.parent().unwrap().to_owned();
     let handoff = state.join(HANDOFF);
     let (aside, created) = (scratch.join("aside"), scratch.join("created"));
-    std::fs::create_dir(&aside).unwrap();
-    std::fs::write(aside.join("mappings"), "kept").unwrap();
+    std::fs::create_dir(handed.cell.held_at(&aside)).unwrap();
+    std::fs::write(handed.cell.held_at(&aside).join("mappings"), "kept").unwrap();
     let (name, target, moved_to) = (handoff.clone(), aside.clone(), created.clone());
     HANDING.set(Some(Box::new(move |reached| {
         if reached == Handing::Held && !moved_to.exists() {

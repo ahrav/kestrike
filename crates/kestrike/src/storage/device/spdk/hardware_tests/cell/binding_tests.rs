@@ -8574,7 +8574,7 @@ impl Bound {
 
     pub(crate) fn held_at(&self, path: &std::path::Path) -> PathBuf {
         let rooted = self.scratch.held_at(path);
-        match path.strip_prefix(&self.state) {
+        match rooted.strip_prefix(self.scratch.held_at(&self.state)) {
             Ok(below) if below.as_os_str().is_empty() => self.held(),
             Ok(below) => self.held().join(below),
             Err(_) => rooted,

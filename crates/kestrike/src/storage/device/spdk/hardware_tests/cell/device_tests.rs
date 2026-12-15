@@ -128,8 +128,7 @@ impl BuildScratch {
             Ok(reached) => reached,
             Err(why) => return vec![why],
         };
-        let named = rest.iter().count() == 1;
-        let (held, at) = (within(&parent).join(rest), path);
+        let (held, at) = (within(&parent).join(&rest), path);
         let mut walk = Walk::new(self.device, mounted);
         let removed = match std::fs::symlink_metadata(&held) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -141,7 +140,8 @@ impl BuildScratch {
         walk.left
             .extend(removed.err().map(|why| format!("{at_name}: {why}")));
         if made && walk.left.is_empty() {
-            let created = Self::made_anew(&held, named).map_err(|error| error.to_string());
+            let created = Self::made_anew(&within(&parent), &rest);
+            let created = created.map_err(|error| error.to_string());
             walk.left
                 .extend(created.err().map(|why| format!("{at_name}: {why}")));
         }
@@ -164,6 +164,8 @@ impl BuildScratch {
         };
         let mut dir = self.root.try_clone().map_err(|error| error.to_string())?;
         let mut at = self.path.clone();
+        let inside = Self::boundary(&dir, self.device, mounted);
+        inside.map_err(|why| format!("{}: {why}", at.display()))?;
         for (index, name) in names[..parents].iter().enumerate() {
             at.push(name);
             let next = match Self::directory(&within(&dir).join(name)) {
@@ -180,11 +182,13 @@ impl BuildScratch {
         Ok((dir, PathBuf::from(names[parents])))
     }
 
-    fn made_anew(held: &Path, named: bool) -> std::io::Result<()> {
-        match named {
-            true => std::fs::create_dir(held),
-            false => std::fs::create_dir_all(held),
+    fn made_anew(parent: &Path, rest: &Path) -> std::io::Result<()> {
+        let mut held = parent.to_owned();
+        for name in rest {
+            held.push(name);
+            std::fs::create_dir(&held)?;
         }
+        Ok(())
     }
 
     fn below(&self, path: &Path) -> PathBuf {
@@ -5562,11 +5566,13 @@ fn a_reset_makes_no_directory_at_a_name_that_holds_an_entry() {
     let scratch = BuildScratch::new();
     let taken = scratch.path().join("taken");
     std::fs::create_dir(&taken).unwrap();
-    let made = BuildScratch::made_anew(&scratch.held_at(&taken), true);
+    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("taken"));
     let exists = Err(std::io::ErrorKind::AlreadyExists);
     assert_eq!(made.map_err(|error| error.kind()), exists);
+    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("taken/below"));
+    assert_eq!(made.map_err(|error| error.kind()), exists, "a taken parent");
     let below = scratch.path().join("absent/below");
-    let made = BuildScratch::made_anew(&scratch.held_at(&below), false);
+    let made = BuildScratch::made_anew(&scratch.anchored(), Path::new("absent/below"));
     assert_eq!(made.map_err(|error| error.kind()), Ok(()));
     assert!(below.is_dir(), "a directory made with its absent parent");
 }
