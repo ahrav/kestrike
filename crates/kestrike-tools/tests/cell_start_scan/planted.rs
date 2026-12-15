@@ -6,7 +6,7 @@ use super::scan::starts;
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 120] = [
+    let planted: [(&str, Read); 118] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -535,14 +535,6 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         (
             "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        | Mode::A => c.status(),\n    };\n}\n",
             &[(4, ".status()", true)],
-        ),
-        (
-            "super::super::binding::head_form! {\nuse super::*;\n\nfn case() {\n    let quiet = spawn_quiet();\n    command.spawn();\n}\n}\n",
-            &[(6, ".spawn()", true)],
-        ),
-        (
-            "head_form! {\nfn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n}\n",
-            &[(6, ".output()", false)],
         ),
     ];
 

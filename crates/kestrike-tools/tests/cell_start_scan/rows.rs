@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 94] = [
+pub const KINDS: [(&str, &str); 101] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -710,6 +710,34 @@ pub const KINDS: [(&str, &str); 94] = [
         "fn case() {\n    super::binding::head_form! {\n        fn inner() {\n            let g = spawn_quiet();\n            c.status();\n        }\n    }\n}\n",
         "4|spawn_quiet, 5|.status()",
     ),
+    (
+        "super::super::binding::head_form! {\nuse super::*;\n\nfn case() {\n    let quiet = spawn_quiet();\n    command.spawn();\n}\n}\n",
+        "6|.spawn()|quiet",
+    ),
+    (
+        "head_form! {\nfn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n}\n",
+        "6|.output()",
+    ),
+    (
+        "head_form! {\n#[cfg_attr(test, path = \"starts.inc\")]\nmod starts;\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "2|path, 6|.status()|g",
+    ),
+    (
+        "head_form![\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n];\n",
+        "4|.status()|g",
+    ),
+    (
+        "r#head_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|.status()|g",
+    ),
+    (
+        "#[allow(unused)]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form::other! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
 ];
 
 /// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
@@ -721,7 +749,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 8] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 10] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -757,6 +785,16 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 8] = [
         "macro_rules! head_form {\n",
         "/// The head form.\nmacro_rules! head_form {\n",
         Ok("($($tokens:tt)*) => { $($tokens)* };"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmacro_rules! r#head_form {\n    ($($tokens:tt)*) => {};\n}\n",
+        Err("2 definitions of head_form"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\n#[macro_use]\nmod inner {\n    macro_rules! head_form {\n        ($($tokens:tt)*) => {};\n    }\n}\n",
+        Err("2 definitions or renames of head_form at any depth"),
     ),
 ];
 

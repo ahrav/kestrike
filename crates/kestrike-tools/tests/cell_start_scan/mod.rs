@@ -2,7 +2,11 @@
 //! directory test passes when each recognized start has its credit, from a live spawn guard in the
 //! same body or from the cache crate's spawner, and the credited starts equal `CREDITED`. The scan
 //! assigns credit from syntax alone. The spawner takes the spawn guard in its own body, so the scan
-//! reports a call of the spawner under a live guard of its caller.
+//! reports a call of the spawner under a live guard of its caller. The scan reads a source whose
+//! sole item is a macro call whose path ends in `head_form` as the items of the call's tokens. The
+//! two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
+//! expands to its call's tokens, that the start form's in `binding_start.rs` expands to nothing,
+//! and that those two files alone define or rename a macro of that name.
 
 mod planted;
 mod rows;
@@ -12,8 +16,8 @@ use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder};
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use scan::Start;
@@ -22,7 +26,43 @@ use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
 
-fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Result<(), String> {
+fn cell() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell")
+}
+
+/// `source` reads the file at `path` through one descriptor. `O_NOFOLLOW` rejects a final symbolic
+/// link during the open, and `O_NONBLOCK` lets the open of a FIFO return without a writer, so
+/// `source` rejects the FIFO by the descriptor's type. It refuses an entry that is no regular file,
+/// a file longer than [`LIMIT`] bytes, and text that is not UTF-8. Each error names `path`.
+fn source(path: &Path) -> Result<String, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let refused = |why: &str| format!("{}: {why}", path.display());
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = match options.open(path) {
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(refused("the entry is no regular file"));
+        }
+        opened => opened.map_err(failed)?,
+    };
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(refused("the entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
+    read.map_err(failed)?;
+    if bytes.len() > LIMIT {
+        return Err(refused("the file is longer than 4 MiB"));
+    }
+    String::from_utf8(bytes).map_err(|_| refused("stream did not contain valid UTF-8"))
+}
+
+type Each<'a> = dyn FnMut(&str, &str) -> Result<(), String> + 'a;
+
+fn walk(directory: &Path, top: &Path, each: &mut Each<'_>) -> Result<(), String> {
     let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
     let refused = |path: &Path, why: &str| format!("{}: {why}", path.display());
     let listed = std::fs::read_dir(directory).map_err(|error| failed(directory, error))?;
@@ -40,21 +80,11 @@ fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Re
             return Err(refused(&path, "the name is not UTF-8"));
         };
         if kind.is_dir() {
-            sources(&path, top, found)?;
+            walk(&path, top, each)?;
         } else if !kind.is_file() {
             return Err(refused(&path, "the entry is no regular file"));
         } else if path.as_os_str().as_bytes().ends_with(b".rs") {
-            let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
-            let mut bytes = Vec::new();
-            let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
-            read.map_err(|error| failed(&path, error))?;
-            if bytes.len() > LIMIT {
-                return Err(refused(&path, "the file is longer than 4 MiB"));
-            }
-            let text = String::from_utf8(bytes);
-            let text = text.map_err(|_| refused(&path, "stream did not contain valid UTF-8"))?;
-            let read = scan::starts(&text).map_err(|error| format!("{named}:{error}"))?;
-            found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
+            each(named, &source(&path)?)?;
         }
     }
     Ok(())
@@ -62,7 +92,11 @@ fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Re
 
 fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
     let mut found = Vec::new();
-    sources(directory, directory, &mut found)?;
+    walk(directory, directory, &mut |named, text| {
+        let read = scan::starts(text).map_err(|error| format!("{named}:{error}"))?;
+        found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
+        Ok(())
+    })?;
     Ok(found)
 }
 
@@ -118,22 +152,23 @@ const CREDITED: [&str; 27] = [
 
 #[test]
 fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
-    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
-    let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
+    let found = scanned(&cell()).unwrap_or_else(|error| panic!("{error}"));
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
 /// `definition` returns the body tokens as a string when exactly one top-level macro item has the
-/// identifier `head_form` and every attribute on that item has path `doc`.
+/// identifier `head_form` after unrawing, `defines` counts one match in the file's tokens, and
+/// every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
-    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    let tokens: TokenStream = text.parse().map_err(|error| format!("{error}"))?;
+    let all = defines(tokens.clone());
+    let file: syn::File = syn::parse2(tokens).map_err(|error| error.to_string())?;
     let defined = file.items.iter().filter_map(|item| match item {
         syn::Item::Macro(item)
             if item
                 .ident
                 .as_ref()
-                .is_some_and(|ident| ident == "head_form") =>
+                .is_some_and(|ident| ident.unraw() == "head_form") =>
         {
             Some(item)
         }
@@ -143,62 +178,56 @@ fn definition(text: &str) -> Result<String, String> {
     let [item] = defined.as_slice() else {
         return Err(format!("{} definitions of head_form", defined.len()));
     };
+    if all != 1 {
+        return Err(format!(
+            "{all} definitions or renames of head_form at any depth"
+        ));
+    }
     if !item.attrs.iter().all(|attr| attr.path().is_ident("doc")) {
         return Err("head_form is defined under an attribute other than a doc comment".to_owned());
     }
     Ok(item.mac.tokens.to_string())
 }
 
-/// `defines` matches the token sequence `macro_rules ! head_form` or `as head_form` at any depth
-/// in `tokens`, including inside macro calls.
-fn defines(tokens: TokenStream) -> bool {
+/// `defines` counts definitions or renames of `head_form` at any depth in `tokens`.
+fn defines(tokens: TokenStream) -> usize {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let named = |tree: &TokenTree, word: &str| match tree {
         TokenTree::Ident(ident) => ident.unraw() == word,
         _ => false,
     };
     let bang = |tree: &TokenTree| matches!(tree, TokenTree::Punct(sign) if sign.as_char() == '!');
-    let defined = trees.windows(3).any(|three| {
+    let defined = trees.windows(3).filter(|three| {
         named(&three[0], "macro_rules") && bang(&three[1]) && named(&three[2], "head_form")
     });
     let renamed = trees
         .windows(2)
-        .any(|two| named(&two[0], "as") && named(&two[1], "head_form"));
-    let inner =
-        |tree: &TokenTree| matches!(tree, TokenTree::Group(group) if defines(group.stream()));
-    defined || renamed || trees.iter().any(inner)
+        .filter(|two| named(&two[0], "as") && named(&two[1], "head_form"));
+    let inner = trees.iter().map(|tree| match tree {
+        TokenTree::Group(group) => defines(group.stream()),
+        _ => 0,
+    });
+    defined.count() + renamed.count() + inner.sum::<usize>()
 }
 
-/// `defining` appends the `.rs` paths under `directory` whose tokens [`defines`] matches to
-/// `found` in path order. It strips the `top` prefix when present and otherwise keeps the entry
-/// path.
-fn defining(directory: &Path, top: &Path, found: &mut Vec<String>) -> std::io::Result<()> {
-    let mut entries = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(fs::DirEntry::path);
-    for entry in entries {
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            defining(&path, top, found)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let named = |error: &dyn std::fmt::Display| {
-                std::io::Error::other(format!("{}: {error}", path.display()))
-            };
-            let text = fs::read_to_string(&path).map_err(|error| named(&error))?;
-            let tokens = text.parse::<TokenStream>().map_err(|error| named(&error))?;
-            if defines(tokens) {
-                let named = path.strip_prefix(top).unwrap_or(&path);
-                found.push(named.display().to_string());
-            }
+/// `defining` returns the names of sources under `directory` whose tokens contain a definition or
+/// rename of `head_form`.
+fn defining(directory: &Path) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    walk(directory, directory, &mut |named, text| {
+        let tokens = text.parse::<TokenStream>();
+        let tokens = tokens.map_err(|error| format!("{named}: {error}"))?;
+        if defines(tokens) > 0 {
+            found.push(named.to_owned());
         }
-    }
-    Ok(())
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 #[test]
 fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none() {
-    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
-    let read = |name: &str| fs::read_to_string(cell.join(name)).unwrap_or_else(|e| panic!("{e}"));
+    let read = |name: &str| source(&cell().join(name)).unwrap_or_else(|error| panic!("{error}"));
     let tokens = |text: &str| {
         let tokens = text.parse::<TokenStream>();
         tokens.unwrap_or_else(|error| panic!("{error}")).to_string()
@@ -223,27 +252,41 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
 
 #[test]
 fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth() {
-    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
-    let mut defined = Vec::new();
-    defining(&cell, &cell, &mut defined).unwrap_or_else(|error| panic!("{error}"));
+    let defined = defining(&cell()).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
     let top =
         crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
     let nested = "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n";
     let wrapped = "head_form! {\n    macro_rules! r#head_form {\n        () => {};\n    }\n}\n";
     let made = DirBuilder::new().mode(0o700).create(top.join("inner"));
-    let mut planted = Vec::new();
-    let walked = made
+    let written = made
+        .and_then(|()| fs::write(top.join("inner/.rs"), "macro_rules! head_form {}\n"))
         .and_then(|()| fs::write(top.join("inner/nested.rs"), nested))
         .and_then(|()| fs::write(top.join("inner/wrapped.rs"), wrapped))
         .and_then(|()| fs::write(top.join("other.rs"), "macro_rules! head_formed {}\n"))
         .and_then(|()| fs::write(top.join("renamed.rs"), "use super::other as head_form;\n"))
-        .and_then(|()| defining(&top, &top, &mut planted));
+        .map_err(|error| error.to_string());
+    let planted = written.clone().and_then(|()| defining(&top));
+    let linked = written.and_then(|()| {
+        let link = symlink("nested.rs", top.join("inner/link.rs"));
+        link.map_err(|error| error.to_string())?;
+        defining(&top)
+    });
+    let absent = defining(&top.join("absent"));
     fs::remove_dir_all(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
-    let planted = walked.map(|()| planted).map_err(|error| error.to_string());
-    let expected = ["inner/nested.rs", "inner/wrapped.rs", "renamed.rs"].map(str::to_owned);
-    assert_eq!(planted, Ok(expected.to_vec()));
+    let expected = [
+        "inner/.rs",
+        "inner/nested.rs",
+        "inner/wrapped.rs",
+        "renamed.rs",
+    ];
+    assert_eq!(planted, Ok(expected.map(str::to_owned).to_vec()));
+    let link = top.join("inner/link.rs");
+    let refused = format!("{}: the entry is no regular file", link.display());
+    assert_eq!(linked, Err(refused));
+    let missing = format!("{}: ", top.join("absent").display());
+    let named = |error: &String| error.starts_with(&missing);
+    assert!(absent.as_ref().is_err_and(named), "{absent:?}");
 }
 
 #[derive(Default)]
@@ -619,6 +662,7 @@ pub fn planted_trees() -> Vec<String> {
     }
     failed.extend(verdict_tree(&top.join("verdict")));
     failed.extend(limit_tree(&top.join("limit")));
+    failed.extend(reader_tree(&top.join("reader")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
     }
@@ -663,6 +707,30 @@ fn limit_tree(case: &Path) -> Vec<String> {
     failed.into_iter().collect()
 }
 
+fn reader_tree(case: &Path) -> Vec<String> {
+    let made = DirBuilder::new().mode(0o700).create(case);
+    let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
+    let planted = written.and_then(|()| Ok([("link.rs", link(case)?), ("pipe", pipe(case)?)]));
+    let planted = match planted {
+        Ok(planted) => planted,
+        Err(error) => return vec![format!("the reader's plants: {error}")],
+    };
+    let mut failed = Vec::new();
+    let read = source(&case.join("a.rs"));
+    if read.as_deref() != Ok("fn a() {}\n") {
+        failed.push(format!("the reader of a regular file: {read:?}"));
+    }
+    for (named, expected) in planted {
+        let read = source(&case.join(named));
+        if read.as_ref() != Err(&expected) {
+            failed.push(format!(
+                "the reader of {named}: read {read:?}, expected {expected:?}"
+            ));
+        }
+    }
+    failed
+}
+
 fn verdict_tree(case: &Path) -> Vec<String> {
     let write = |name: &str, text: &str| fs::write(case.join(name), text);
     let credited = ["inner/a\u{FFFD}.rs f .status() g"];
@@ -695,10 +763,17 @@ fn verdict_tree(case: &Path) -> Vec<String> {
             ));
         }
     }
+    let wrapped = check(write(
+        "inner/a\u{FFFD}.rs",
+        &format!("head_form![\n{guarded}];\n"),
+    ));
     let after = check(write("inner/.rs", "fn h() {\n    c.output();\n}\n"));
     let unguarded = |error: &String| error.contains("[\"inner/.rs:2: .output()\"]");
     if before.is_err() {
         failed.push(format!("verdict of a guarded tree: {before:?}"));
+    }
+    if wrapped.is_err() {
+        failed.push(format!("verdict of a guarded wrapped tree: {wrapped:?}"));
     }
     if !after.as_ref().is_err_and(unguarded) {
         failed.push(format!(

@@ -294,6 +294,10 @@ fn dropped(stmt: &Stmt) -> Option<String> {
 
 /// `wrapped` accepts any delimiter. It returns `Some(file)` when the call has no outer attribute,
 /// its final path segment is [`HEAD_FORM`] and its tokens parse as a file, and `None` otherwise.
+/// `wrapped` interprets the call's tokens as the macro's expansion and matches the macro by its
+/// final path segment alone, so a call that resolves to another macro of that name reads the same.
+/// An outer attribute, as `cfg` or an attribute macro, can remove or rewrite the call's items, so
+/// an attributed call returns `None`.
 fn wrapped(item: &syn::ItemMacro) -> Option<syn::File> {
     let last = item.mac.path.segments.last()?;
     let named = item.attrs.is_empty() && name(&last.ident) == HEAD_FORM;
