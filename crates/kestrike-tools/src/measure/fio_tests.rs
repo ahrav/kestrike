@@ -2093,7 +2093,7 @@ fn a_flushed_section_of_one_job_a_size_gains_one_sync_at_each_pass_that_ends_sho
             ("\"raw_flush\": false", "\"raw_flush\": true"),
         ]);
         assert_eq!(fit(&workload), Ok(()));
-        assert_eq!(((1u128 << 30) % small == 0), passes == 0, "{small}");
+        assert_eq!((1u128 << 30).is_multiple_of(small), passes == 0, "{small}");
         let rates = ["write", &format!("write-{large}")]
             .map(|name| option_of(&workload, name, "rate").expect("a rate"));
         let stated = [375 * small, 375 * large].map(|rate| rate.to_string());
