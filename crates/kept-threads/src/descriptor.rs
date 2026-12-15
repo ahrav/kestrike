@@ -586,7 +586,7 @@ pub(crate) fn identifies(
 /// `call`, that opens a descriptor, with no other use of that value
 /// between the call and this one, so that a positive `result` the kernel
 /// gave is a new descriptor with no other owner.
-unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
+pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
     let number = returned(call, result)?;
     let words = [Word::from(number), Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.

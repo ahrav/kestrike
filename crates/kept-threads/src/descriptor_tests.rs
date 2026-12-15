@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, report, run};
 use super::*;
 use crate::descriptor::{
-    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, check_proc, child_of, identifies,
+    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, adopted, bounded, check_proc, child_of, identifies,
     in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
     open_descriptor, opened, parented, proc_numbers_caller, proc_root, record, regular, returned,
     seen,
@@ -382,6 +382,12 @@ struct Standing {
 }
 
 fn opened_at(path: &Path, flags: libc::c_int) -> io::Result<RawFd> {
+    returned("openat", open_result(path, flags)?)
+}
+
+/// `open_result` returns the `openat` result unread, a negative error
+/// value included, so that [`adopted`] can be its first use.
+fn open_result(path: &Path, flags: libc::c_int) -> io::Result<libc::c_long> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `openat` reads the NUL-terminated `name`, which lives
     // through the call.
@@ -398,7 +404,7 @@ fn opened_at(path: &Path, flags: libc::c_int) -> io::Result<RawFd> {
             ],
         )
     };
-    returned("openat", number)
+    Ok(number)
 }
 
 fn standing(dir: &Path) -> Result<Standing, String> {
@@ -513,16 +519,11 @@ const LOCAL: [&str; 8] = [
 const MOUNTS: &str = "/proc/self/mountinfo";
 
 fn premise_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    opened_at(path, PREMISE_FLAGS)
-        .and_then(|held| {
-            // SAFETY: `fcntl` takes `held` and `F_GETFD` by value.
-            if unsafe { libc::fcntl(held, libc::F_GETFD) } == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `opened_at` must transfer exclusive ownership of an
-            // open `held` to `premise_file` for `OwnedFd::from_raw_fd` to
-            // take ownership.
-            let held = unsafe { OwnedFd::from_raw_fd(held) };
+    open_result(path, PREMISE_FLAGS)
+        .and_then(|number| {
+            // SAFETY: `number` is the value `raw` returned for the `openat`
+            // of `open_result`, and no call has used it since.
+            let held = unsafe { adopted("openat", number) }?;
             regular(held.as_raw_fd())?;
             in_proc(held.as_raw_fd())?;
             bounded(held.as_fd(), limit)
@@ -584,6 +585,81 @@ fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refuse
         let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
         assert!(
             read.as_ref().is_err_and(|told| told.starts_with(&refused)),
+            "{read:?}"
+        );
+    });
+}
+
+/// The C library reads a result from -4095 to -1 as an error number, and
+/// -5000 lies below that range.
+#[test]
+fn a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused() {
+    let id = "child::tests::descriptor::a_premise_file_whose_f_getfd_answers_a_value_below_the_error_range_is_refused";
+    run(id, DEADLINE, || {
+        let status = fs::File::open("/proc/thread-self/status").unwrap();
+        let count = || {
+            let mut text = String::new();
+            (&status).rewind().unwrap();
+            (&status).read_to_string(&mut text).unwrap();
+            let counted = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+            counted.and_then(|counted| counted.trim().parse::<usize>().ok())
+        };
+        // The test thread starts the `answers` thread before installing the
+        // filter, so the `answers` thread keeps its original filters.
+        let (give, take) = std::sync::mpsc::channel::<OwnedFd>();
+        let answers = std::thread::spawn(move || {
+            let listener = take
+                .recv_timeout(DEADLINE)
+                .map_err(|error| format!("{id}: no listener reaches the answers: {error}"))?;
+            let get_fd = u64::try_from(libc::F_GETFD).unwrap();
+            let answered = answering(id, listener, libc::SYS_fcntl, 1, move |notice| {
+                if notice.data.args[1] != get_fd {
+                    return Err(format!("the `fcntl` command is {}", notice.data.args[1]));
+                }
+                Ok(Some(value(-5000)))
+            });
+            answered.join().unwrap()
+        });
+        let mut filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+            libc::sock_filter {
+                jf: 1,
+                ..statement(
+                    libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                    u32::try_from(libc::SYS_fcntl).unwrap(),
+                )
+            },
+            statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+            statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        ];
+        let flags =
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+        let before = count();
+        let number = RawFd::try_from(installed(&mut filter, flags)).unwrap();
+        let added = count();
+        let names = fs::read_link(format!("/proc/thread-self/fd/{number}"));
+        assert!(
+            before
+                .and_then(|before| before.checked_add(1))
+                .is_some_and(|after| Some(after) == added)
+                && names
+                    .as_ref()
+                    .is_ok_and(|names| names.as_os_str() == "anon_inode:seccomp notify"),
+            "{NO_LISTENER}: {before:?} filters before, {added:?} after, and {number} names {names:?}"
+        );
+        // SAFETY: `number` names the seccomp listener that the `seccomp`
+        // call above created with the one filter it added, and `listener`
+        // takes sole ownership of that descriptor.
+        let listener = unsafe { OwnedFd::from_raw_fd(number) };
+        give.send(listener).unwrap();
+        let read = premise_file(Path::new(OVERFLOW), 16);
+        assert_eq!(answers.join().unwrap(), Ok(()));
+        let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
+        assert!(
+            read.as_ref()
+                .is_err_and(|told| told.starts_with(&refused) && told.contains("names no open")),
             "{read:?}"
         );
     });
