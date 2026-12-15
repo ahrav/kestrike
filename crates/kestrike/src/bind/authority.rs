@@ -500,26 +500,30 @@ impl OwnerLock {
     /// # Errors
     ///
     /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment.
+    /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
+    /// the directory's owner, an absent one among them.
     pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
         self.assignment().map(|(_, assignment)| assignment)
     }
-    /// The binding of instance, volume and attachment that the admission checks admit for the lock's own verified
-    /// assignment, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It writes
-    /// nothing. Each call reads and verifies the assignment anew, so a caller that also holds a
-    /// [`verified_assignment`](Self::verified_assignment) holds two reads of the file.
+    /// The lock's verified assignment with the binding of instance, volume and attachment that the admission
+    /// checks admit for it, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It
+    /// writes nothing. The pair comes from one read and one verification of the assignment, so the binding is of
+    /// the assignment returned beside it.
     ///
     /// # Errors
     ///
-    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for an instance `metadata`
-    /// does not confirm; `Volume` and `Binding` for the mappings file; and the admission checks' errors.
+    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host whose instance or
+    /// boot ID cannot be read, an instance `metadata` does not confirm and an assignment that names another
+    /// instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and `Binding` for one
+    /// that is not of this instance and boot; and the admission checks' errors.
     pub fn admitted_binding(
         &self,
         host: &Host,
         metadata: &dyn Metadata,
-    ) -> Result<Binding, AdmissionError> {
+    ) -> Result<(AuthenticatedAssignment, Binding), AdmissionError> {
         let (_, assignment) = self.assignment()?;
-        self.binding(host, metadata, &assignment)
-            .map(|(binding, _)| binding)
+        let (binding, _) = self.binding(host, metadata, &assignment)?;
+        Ok((assignment, binding))
     }
     /// Prepares the authority a connect uses, confirming the instance through `metadata`: the admission checks, then the existing local record, which must be present, valid and bound to the assignment's instance, volume and attachment. It writes nothing.
     ///

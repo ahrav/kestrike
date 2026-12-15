@@ -5504,9 +5504,11 @@ fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_point
 }
 
 /// The binding is the admission's: instance metadata that names another instance refuses it, where the verified
-/// assignment alone would give the same binding.
+/// assignment alone would give the same binding. The pair is of one read: the assignment beside the binding is
+/// the verified one.
 #[test]
 fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_write_nothing() {
+    use crate::failover::record::Binding;
     struct Elsewhere;
     impl Metadata for Elsewhere {
         fn get(&self, path: &str) -> io::Result<String> {
@@ -5520,7 +5522,7 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
         assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
         assert_eq!(
             setup.lock.admitted_binding(setup.host(), &Placement),
-            Ok(record().binding().clone())
+            Ok((assignment(), record().binding().clone()))
         );
         assert_eq!(
             setup.lock.admitted_binding(setup.host(), &Elsewhere),
@@ -5532,10 +5534,28 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
         (snapshot(&setup), marker_files(&setup), hold_files(&setup)),
         before
     );
+    // A state directory with no authority record, where the fresh records take the binding: the binding is the
+    // signed assignment's instance, volume and attachment, and the read leaves the record absent.
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let signed = sample();
+    let named = Binding {
+        instance: signed.instance,
+        volume: signed.volume,
+        attachment: signed.attachment,
+    };
+    let steps = reached(|| {
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((assignment(), named))
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert!(!fresh.state.join("authority").exists());
 }
 
 /// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
-/// zero tag. Each refusal returns before the instance metadata is asked.
+/// zero tag. Each refusal returns before the instance metadata is asked, and writes nothing.
 #[test]
 fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_the_metadata() {
     use crate::failover::assignment::AssignmentError;
@@ -5569,10 +5589,19 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
             private(&setup.state.join("assignment"), &bytes);
         }
         let refused = AdmissionError::Assignment(error);
-        assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+        let before = (snapshot(&setup), marker_files(&setup), hold_files(&setup));
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
         assert_eq!(
-            setup.lock.admitted_binding(setup.host(), &Unreached),
-            Err(refused),
+            (snapshot(&setup), marker_files(&setup), hold_files(&setup)),
+            before,
             "{name}"
         );
     }
