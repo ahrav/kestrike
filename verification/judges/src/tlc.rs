@@ -245,10 +245,19 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
             }),
         },
     ];
+    let mut read = vec![(DECLARATION.to_owned(), tree::sha256(&bytes))];
+    for source in [
+        format!("tla/{}.tla", selectors.module()),
+        format!("tla/{}.cfg", selectors.model),
+    ] {
+        let digest = tree::sha256(&ledger::read(&root.join(&source))?);
+        read.push((source, digest));
+    }
     Ok(Plan {
         env: Vec::new(),
-        read: vec![(DECLARATION.to_owned(), tree::sha256(&bytes))],
+        read,
         probes,
+        installs: Vec::new(),
         build: Some(selectors.sany(&java, &jar)?),
         run: selectors.tlc(&java, &jar)?,
         dir: "tla",

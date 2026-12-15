@@ -184,8 +184,21 @@ word of `cargo +1.99.0 --version` must equal the `cargo` pin, that of
 each probe's line and the sha256 of the `cargo` and `rustc` that `PATH`
 names, the programs the judge starts. The `tlc` and `quint` lanes' pins are
 those of their documents: `java` and `tla2tools` (with the jar's sha256
-against `jar.sha256` of `verification/tlc/expected.json`), and `node` and
-`quint`.
+against `jar.sha256` of `verification/tlc/expected.json`), and `node`,
+`quint` and `quint-install`, the sha256 of the installed Quint package's tree.
+A live run takes each tool's sha256 again after the last phase and refuses (2)
+a tool that changed. A bare tool name is refused (2) where the `PATH` the
+phases receive holds a relative or empty entry, which a phase would search
+below the copy. A replay refuses (2) a record that holds no sha256, 64
+lowercase hexadecimal digits, for each tool and file the plan names.
+
+The judge reads `PATH` and the tool variables through the environment reader
+`judge` takes, which the binaries fill from the process environment. Each
+phase takes `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
+`SPDK_PKG_CONFIG_PATH` from the process environment, with the plan's own
+`PATH` where it sets one, and the scratch directory stands under the
+process's `TMPDIR`; a caller whose reader differs from the process
+environment gets tool digests for the files its reader names.
 
 ## Deadlines and bounds
 

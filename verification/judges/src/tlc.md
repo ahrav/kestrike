@@ -106,15 +106,25 @@ the judge takes the first executable `java`, or the first regular file `tla2tool
 absolute directory of `PATH`, and puts its absolute path into the commands; a relative
 directory of `PATH` is skipped, and a `PATH` that is not UTF-8 is refused. With no tool found,
 the plan keeps the bare name, which a replay reads and which a live run refuses where it takes
-each tool's sha256. The probes, the build phase (SANY) and the run phase (TLC) all start the
-same `java` with the same jar, and the receipt records the sha256 of both. The plan refuses a
+each tool's sha256. A live run copies the jar once into a directory of its own in the judge's
+scratch, takes the sha256 of the bytes it writes there, and the probes, the build phase (SANY)
+and the run phase (TLC) all start the same `java` with that copy, so the jar's sha256 in the
+receipt is that of the bytes Java reads, and the JVM resolves the manifest's relative
+`Class-Path` entries (`CommunityModules-deps.jar`, `CommunityModules.jar`) beside the copy,
+where none stands. The recorded command keeps the jar's own path. After the last phase the
+judge takes the sha256 of `java` again and refuses (2) a tool that changed. The plan refuses a
 jar that Java would read as more than one class path entry before any phase starts. The probe
 `jar-manifest` runs in its own directory `jar-manifest.dir` of the evidence, which then holds
 the extracted manifest, so `--evidence` reads the same manifest again. A replay takes the same
 tool variables and `PATH` as the run it replays, since the command it compares holds the
 tools' paths.
 
+Limit: `java` stands in the grader's own prefix and is hashed by path before the first phase and
+after the last; a tool replaced between the two hashes and put back before the second is not
+seen.
+
 ## Receipt inputs
 
 The sha256 of every tracked file under `tla/` and of `verification/tlc/expected.json`. The
-declaration the plan reads must stand among the copy's inputs with the same sha256.
+declaration, `tla/<Model>MC.tla` and `tla/<Model>.cfg`, which the plan reads, must stand among
+the copy's inputs with the same sha256, in a live run and in a replay alike.

@@ -68,17 +68,39 @@ at most N, or the run is a tool failure.
 | --- | --- | --- |
 | `node` | `node --version`, its one line less the leading `v` | `node` |
 | `quint` | `quint --version`, its one line, under the probed `node` | `quint` |
+| the installed Quint package | the sha256 of its tree, below | `quint-install` |
 
 Each probe parser returns the line it read, for the receipt, and the version it compares with
 the pin, in that order.
 
-`JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths. Where one is unset, the judge
-takes the first executable `node` or `quint` in an absolute directory of `PATH`; with none
-found, the plan keeps the bare name, which a replay reads and a live run refuses where it takes
-the tool's sha256. A `PATH` that is not UTF-8 is refused. The receipt records the sha256 of
-each, the file that `quint`'s link names for `quint`. Where `JUDGE_NODE` names a `node`, the
-judge puts its directory first on the `PATH` of every phase, the probes included, and the
-command in the receipt holds that `PATH`. Each Quint phase writes its streams straight into its
+`JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths. Where `JUDGE_NODE` is unset,
+the judge takes the first executable `node` in an absolute directory of `PATH`. Where the judge
+has a `node` path, from `JUDGE_NODE` or from `PATH`, it puts that `node`'s directory first on the
+`PATH` of every phase, the probes included, and the command in the receipt holds that `PATH`.
+Where `JUDGE_QUINT` is unset, the judge takes the first executable `quint` in an absolute
+directory of that phase `PATH`, so a `quint` beside the `node` wins, and puts its absolute path
+into the probe and the run. With no tool found, the plan keeps the bare name, which a replay
+reads and a live run refuses where it takes the tool's sha256. A `PATH` that is not UTF-8 is
+refused. The receipt records the sha256 of each, the file that `quint`'s link names for
+`quint`.
+
+A live run requires the first line of the `quint` file to be `#!/usr/bin/env node`, the line
+that starts the first `node` on the phase's `PATH`, the probed one; another first line is
+refused (2). It also takes the sha256 of the installed package's tree: the nearest directory
+above the file that `quint`'s link names that holds a `package.json` (the package
+`@informalsystems/quint`), every entry below it a regular file or a directory, a link or any
+other entry refused (2). The digest is the sha256 of a listing with one line
+`<sha256 of the file>  <path relative to the package's directory>` for each file, ending in a
+line feed, the lines in byte order of the paths, the form `sha256sum` prints. It must equal the
+`quint-install` pin of `verification/project.yaml`, an item `- quint-install <sha256>`, or the
+run is drift (2); a replay compares the recorded digest with the pin the same way, and the
+receipt's `tool` holds `quint-install` with its pin and the recorded digest. The digest covers
+the Quint package's own files; the packages it depends on, installed beside it under
+`node_modules`, stand outside it and outside every digest of the receipt. After
+the last phase the judge takes the sha256 of `node` and `quint` and of the package's tree again
+and refuses (2) one that changed. Limit: the tools stand in the grader's own prefix and are
+hashed by path before the first phase and after the last; a file replaced between the two
+hashes and put back before the second is not seen. Each Quint phase writes its streams straight into its
 evidence files (`Sink::File`), since Node.js drops queued pipe output at `process.exit`. A
 process that `quint` starts and that moves to another process group can write into those files
 after the phase ends: the judge decides on the bytes it reads at the phase's end, a replay reads

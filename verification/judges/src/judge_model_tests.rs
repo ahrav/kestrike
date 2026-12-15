@@ -11,6 +11,10 @@ const DEVICE_ROW: &str = "sample-device";
 const KEYOPS_ROW: &str = "sample-keyops";
 const CASE_TEXT: &str = quint::tests::MODULE;
 
+const MC_TEXT: &str = "---- MODULE DeviceMC ----\n====\n";
+
+const INSTALL: &[u8] = b"install";
+
 fn split(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
@@ -47,6 +51,10 @@ fn unset(_: &str) -> Option<OsString> {
     None
 }
 
+fn started(plan: &Plan, inherited: Option<OsString>) -> Judged<BTreeMap<String, String>> {
+    starts(plan, searched(plan, inherited).as_deref(), true)
+}
+
 struct Fixture {
     scratch: Scratch,
     root: PathBuf,
@@ -56,7 +64,7 @@ impl Fixture {
     fn new() -> Fixture {
         let scratch = fresh();
         let root = scratch.path().join("root");
-        for dir in ["verification/tlc", "verification/statements"] {
+        for dir in ["verification/tlc", "verification/statements", "tla"] {
             fs::create_dir_all(root.join(dir)).expect("the root");
         }
         let root = root.canonicalize().expect("the root's canonical path");
@@ -69,9 +77,14 @@ impl Fixture {
         ]);
         let ledger = json!({"schema": 1, "system": "kestrike", "rows": rows, "excluded": []});
         fs::write(root.join(LEDGER), ledger.to_string()).expect("the ledger");
-        let project = "system: kestrike\ntools:\n  - java 21.0.12.1\n  - tla2tools 2.0 2026-10-06\n  \
-                       - node 24.22.3\n  - quint 0.33.0\n";
+        let project = format!(
+            "system: kestrike\ntools:\n  - java 21.0.12.1\n  - tla2tools 2.0 2026-10-06\n  \
+             - node 24.22.3\n  - quint 0.33.0\n  - quint-install {}\n",
+            tree::sha256(INSTALL)
+        );
         fs::write(root.join(PROJECT), project).expect("the project");
+        fs::write(root.join("tla/DeviceMC.tla"), MC_TEXT).expect("the checked module");
+        fs::write(root.join("tla/Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
         fs::write(root.join(tlc::DECLARATION), declaration()).expect("the declaration");
         fs::write(root.join(quint::tests::CASE), CASE_TEXT).expect("the case");
         Fixture { scratch, root }
@@ -102,6 +115,8 @@ impl Fixture {
         if lane.name == "tlc" {
             json!({
                 "tla/Device.tla": tree::sha256(b"model"),
+                "tla/DeviceMC.tla": tree::sha256(MC_TEXT.as_bytes()),
+                "tla/Device.cfg": tree::sha256(tlc::tests::DEVICE_CFG.as_bytes()),
                 tlc::DECLARATION: tree::sha256(declaration().as_bytes()),
             })
         } else {
@@ -129,6 +144,9 @@ impl Fixture {
             if let Some(artifact) = &probe.artifact {
                 starts.insert(artifact.path.clone(), json!(tree::sha256(jar)));
             }
+        }
+        for install in &plan.installs {
+            starts.insert(install.tool.to_owned(), json!(tree::sha256(INSTALL)));
         }
         let record = json!({
             "row": id,
@@ -517,12 +535,14 @@ fn evidence_whose_inputs_differ_from_the_files_the_plan_read_is_refused() {
     let plan = fixture
         .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
         .expect("a plan");
+    let source = |path: &str, text: &str| (path.to_owned(), tree::sha256(text.as_bytes()));
     assert_eq!(
         plan.read,
-        [(
-            tlc::DECLARATION.to_owned(),
-            tree::sha256(changed.as_bytes())
-        )]
+        [
+            source(tlc::DECLARATION, &changed),
+            source("tla/DeviceMC.tla", MC_TEXT),
+            source("tla/Device.cfg", tlc::tests::DEVICE_CFG),
+        ]
     );
     let held = Fixture::inputs(&TLC);
     let detail = bound(&plan, &held).expect_err("another declaration").detail;
@@ -695,14 +715,14 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
     let java = bin.join("java").to_str().expect("a UTF-8 path").to_owned();
     assert_eq!(plan.probes[0].argv[0], java);
     assert_eq!(plan.probes[1].digested(), jar);
-    let found = starts(&plan, Some(path.clone())).expect("the starts");
+    let found = started(&plan, Some(path.clone())).expect("the starts");
     let expected = BTreeMap::from([
         (java.clone(), tree::sha256(b"java")),
         (jar, tree::sha256(b"jar")),
     ]);
     assert_eq!(found, expected);
     write("java", "java", 0o644);
-    let detail = starts(&plan, Some(path.clone()))
+    let detail = started(&plan, Some(path.clone()))
         .expect_err("no executable java")
         .detail;
     assert_eq!(detail, format!("{java} is no executable regular file"));
@@ -710,7 +730,7 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
         .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &env)
         .expect("a plan");
     assert_eq!(unplanned.probes[0].argv[0], "java");
-    let detail = starts(&unplanned, Some(path.clone()))
+    let detail = started(&unplanned, Some(path.clone()))
         .expect_err("no executable java")
         .detail;
     assert_eq!(detail, "no java on PATH");
@@ -728,13 +748,43 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
         _ => None,
     };
     write("node", "node", 0o755);
-    write("quint", "quint", 0o755);
+    let package = fixture.scratch.path().join("npm/node_modules/quint");
+    fs::create_dir_all(package.join("dist")).expect("a package");
+    fs::write(package.join("package.json"), "{}\n").expect("its manifest");
+    let cli = package.join("dist/cli.js");
+    fs::write(&cli, "#!/usr/bin/env node\n").expect("the entry");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("its mode");
+    std::os::unix::fs::symlink(&cli, bin.join("quint")).expect("the launcher");
     let plan = fixture
         .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &node)
         .expect("a plan");
-    let found = starts(&plan, None).expect("the starts on the plan's own PATH");
-    assert_eq!(plan.probes[1].argv[0], "quint");
-    assert_eq!(found["quint"], tree::sha256(b"quint"));
+    let quint = bin.join("quint").to_str().expect("a UTF-8 path").to_owned();
+    assert_eq!(plan.probes[1].argv[0], quint);
+    assert_eq!(plan.run[0], quint);
+    let found = started(&plan, None).expect("the starts on the plan's own PATH");
+    assert_eq!(found[&quint], tree::sha256(b"#!/usr/bin/env node\n"));
+    let listing = format!(
+        "{}  dist/cli.js\n{}  package.json\n",
+        tree::sha256(b"#!/usr/bin/env node\n"),
+        tree::sha256(b"{}\n")
+    );
+    assert_eq!(found[quint::INSTALL], tree::sha256(listing.as_bytes()));
+    fs::write(&cli, "#!/opt/other/node\n").expect("another interpreter");
+    let detail = started(&plan, None)
+        .expect_err("another interpreter")
+        .detail;
+    assert_eq!(
+        detail,
+        format!("{quint} opens with `#!/opt/other/node`, not `#!/usr/bin/env node`")
+    );
+    fs::write(&cli, "#!/usr/bin/env node\n").expect("the entry again");
+    std::os::unix::fs::symlink(&cli, package.join("dist/linked.js"))
+        .expect("a link in the package");
+    let detail = started(&plan, None).expect_err("a linked entry").detail;
+    assert!(
+        detail.ends_with("holds dist/linked.js, a link or no regular file"),
+        "{detail}"
+    );
 }
 
 fn replay_after(
@@ -837,7 +887,7 @@ fn git(root: &Path, args: &[&str]) {
 fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
     let fixture = Fixture::new();
     let tla = fixture.root.join("tla");
-    fs::create_dir(&tla).expect("the models' directory");
+    fs::create_dir_all(&tla).expect("the models' directory");
     fs::write(tla.join("Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
     fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
     fs::write(
@@ -899,7 +949,7 @@ fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
 fn a_jar_path_java_splits_is_refused_before_any_phase_runs() {
     let fixture = Fixture::new();
     let tla = fixture.root.join("tla");
-    fs::create_dir(&tla).expect("the models' directory");
+    fs::create_dir_all(&tla).expect("the models' directory");
     fs::write(tla.join("Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
     fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
     fs::write(
@@ -1004,5 +1054,244 @@ fn a_quint_plan_reads_the_invariants_declaration_and_binds_each_model_it_read() 
     assert!(
         detail.starts_with("the plan read quint/keyops.qnt at sha256"),
         "{detail}"
+    );
+}
+
+fn edited_record(fixture: &Fixture, edit: impl Fn(&mut Value)) {
+    let path = fixture.scratch.path().join("evidence/record.json");
+    let mut record = ledger::json(&path).expect("the record");
+    edit(&mut record);
+    fs::write(&path, record.to_string()).expect("the edited record");
+}
+
+#[test]
+fn a_replay_whose_record_lacks_a_tool_or_install_digest_is_refused() {
+    let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
+    let quint_phases = quint_case((&passed, "", "exit 0\n"));
+    let tlc_phases = tlc_case(
+        (tlc::tests::SANY_PASSED, "exit 0\n"),
+        (&tlc::tests::checked(), "", "exit 0\n"),
+    );
+    let cases: [(&Lane, &str, String, &[Phased], &str); 5] = [
+        (
+            &QUINT,
+            KEYOPS_ROW,
+            quint::tests::KEYOPS.to_owned(),
+            &quint_phases,
+            "node",
+        ),
+        (
+            &QUINT,
+            KEYOPS_ROW,
+            quint::tests::KEYOPS.to_owned(),
+            &quint_phases,
+            "quint",
+        ),
+        (
+            &QUINT,
+            KEYOPS_ROW,
+            quint::tests::KEYOPS.to_owned(),
+            &quint_phases,
+            quint::INSTALL,
+        ),
+        (
+            &TLC,
+            DEVICE_ROW,
+            device("ServedWhereWritten"),
+            &tlc_phases,
+            "java",
+        ),
+        (
+            &TLC,
+            DEVICE_ROW,
+            device("ServedWhereWritten"),
+            &tlc_phases,
+            "tla2tools.jar",
+        ),
+    ];
+    for (lane, row, selectors, phases, key) in cases {
+        for value in [
+            None,
+            Some(json!("ABC")),
+            Some(json!(tree::sha256(b"tool").to_uppercase())),
+        ] {
+            let fixture = Fixture::new();
+            let (code, receipt) = replay_after(&fixture, lane, row, &selectors, phases, || {
+                edited_record(&fixture, |record| {
+                    let starts = record["starts"].as_object_mut().expect("the starts");
+                    match &value {
+                        None => {
+                            starts.remove(key).expect("a recorded start");
+                        }
+                        Some(value) => {
+                            starts
+                                .insert(key.to_owned(), value.clone())
+                                .expect("a recorded start");
+                        }
+                    }
+                })
+            });
+            assert_eq!(code, 2, "{key} {value:?}: {}", detail(&receipt));
+            assert_eq!(
+                detail(&receipt),
+                format!("the evidence records no sha256 of {key}")
+            );
+        }
+        let fixture = Fixture::new();
+        let (code, receipt) = replay_after(&fixture, lane, row, &selectors, phases, || {});
+        assert_eq!(code, 0, "{}", detail(&receipt));
+    }
+}
+
+#[test]
+fn an_installed_quint_tree_other_than_its_pin_is_drift() {
+    let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
+    let phases = quint_case((&passed, "", "exit 0\n"));
+    let fixture = Fixture::new();
+    let other = tree::sha256(b"other");
+    let (code, receipt) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || {
+            edited_record(&fixture, |record| {
+                record["starts"][quint::INSTALL] = json!(other)
+            })
+        },
+    );
+    assert_eq!(code, 2, "{}", detail(&receipt));
+    let pin = tree::sha256(INSTALL);
+    assert_eq!(
+        detail(&receipt),
+        format!(
+            "drift: quint-install is pinned at sha256 {pin}; the installed package's tree holds {other}"
+        )
+    );
+    let fixture = Fixture::new();
+    let (code, receipt) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || {},
+    );
+    assert_eq!(code, 0, "{}", detail(&receipt));
+    assert_eq!(
+        receipt["tool"][quint::INSTALL],
+        json!({"pin": pin, "sha256": pin})
+    );
+}
+
+#[test]
+fn a_bare_tool_beside_a_relative_or_empty_path_entry_is_refused() {
+    let fixture = Fixture::new();
+    let bin = fixture.scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a tool directory");
+    fs::write(bin.join("java"), "java").expect("a stand-in");
+    fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
+    let plan = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &unset)
+        .expect("a plan with a bare java");
+    assert_eq!(plan.probes[0].argv[0], "java");
+    for (path, entry) in [
+        (format!("tools:{}", bin.display()), "tools"),
+        (format!(":{}", bin.display()), ""),
+        (format!("{}::/usr/bin", bin.display()), ""),
+    ] {
+        let detail = started(&plan, Some(OsString::from(&path)))
+            .expect_err("a relative entry")
+            .detail;
+        assert_eq!(
+            detail,
+            format!(
+                "PATH holds the entry `{entry}`, which a phase searches below the copy for java"
+            ),
+            "{path}"
+        );
+    }
+}
+
+fn live_tlc(java: &str) -> (Fixture, PathBuf, i32, Value) {
+    let fixture = Fixture::new();
+    let tla = fixture.root.join("tla");
+    fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
+    git(&fixture.root, &["init", "--quiet"]);
+    git(&fixture.root, &["add", "--all"]);
+    let bin = fixture.scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a tool directory");
+    fs::write(bin.join("java"), java).expect("a stand-in");
+    fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
+    fs::write(bin.join("tla2tools.jar"), "jar").expect("a jar");
+    fs::write(bin.join("CommunityModules.jar"), "companion").expect("a companion jar");
+    let path = bin.clone().into_os_string();
+    let env = |asked: &str| (asked == "PATH").then(|| path.clone());
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
+    let code = judge(
+        &TLC,
+        &fixture.root,
+        fixture.words(DEVICE_ROW, &device("ServedWhereWritten"), &tail),
+        &AtomicI32::new(0),
+        &env,
+    );
+    let key = ledger::json(&receipt).expect("the receipt is written")["key"].clone();
+    (fixture, bin, code, key)
+}
+
+#[test]
+fn a_live_tlc_run_starts_a_staged_copy_of_the_jar_alone() {
+    let scratch = fresh();
+    let log = scratch.path().join("java.log");
+    let recording = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nls \"$(dirname \"$5\")\" >> '{}'\n",
+        log.display(),
+        log.display()
+    );
+    let java = JAVA_STAND_IN.replacen("#!/bin/sh\n", &recording, 1);
+    let (_fixture, bin, code, key) = live_tlc(&java);
+    assert_eq!(code, 0, "{}", detail(&key));
+    let logical = bin
+        .join("tla2tools.jar")
+        .to_str()
+        .expect("a UTF-8 path")
+        .to_owned();
+    let phases = &key["command"]["phases"];
+    assert_eq!(phases["build"][2], json!(logical));
+    assert_eq!(phases["jar-manifest"][5], json!(logical));
+    assert_eq!(key["tool"]["tla2tools"]["sha256"], tree::sha256(b"jar"));
+    let started = fs::read_to_string(&log).expect("the stand-in's log");
+    let jars: Vec<&str> = started
+        .lines()
+        .flat_map(str::split_whitespace)
+        .filter(|word| word.contains('/') && word.ends_with("tla2tools.jar"))
+        .collect();
+    assert_eq!(jars.len(), 3, "{started}");
+    for jar in jars {
+        assert!(jar.ends_with("/artifact-0/tla2tools.jar"), "{started}");
+        assert_ne!(jar, logical);
+    }
+    assert!(!started.contains("CommunityModules.jar"), "{started}");
+    let listed: Vec<&str> = started.lines().filter(|line| !line.contains(' ')).collect();
+    assert!(listed.contains(&"tla2tools.jar"), "{started}");
+}
+
+#[test]
+fn a_tool_that_changes_during_the_phases_is_drift() {
+    let changing = JAVA_STAND_IN.replacen(
+        "  -Xmx4g) ",
+        "  -Xmx4g) printf '#\\n' >> \"$0\"\n          ",
+        1,
+    );
+    let (_fixture, bin, code, key) = live_tlc(&changing);
+    assert_eq!(code, 2, "{}", detail(&key));
+    let java = bin.join("java").display().to_string();
+    let before = tree::sha256(changing.as_bytes());
+    let after = tree::sha256(format!("{changing}#\n").as_bytes());
+    assert_eq!(
+        detail(&key),
+        format!("drift: {java} held sha256 {before} before the phases and {after} after them")
     );
 }
